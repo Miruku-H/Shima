@@ -376,34 +376,34 @@ public static class AirPodsModelIcons
         "L 17.4,17.6 C 20.2,17.6 21.8,16.0 21.8,13.6 L 21.8,12.8 C 21.8,12.4 21.5,12.1 21.1,12.1 Z";
 
     private static readonly AirPodsIconSet SetAirPods12 = new(
-        AirPodsIconFamily.AirPods1And2, AirPods12Left, AirPods12Right, AirPods12Case, AirPods12Left);
+        AirPodsIconFamily.AirPods1And2, AirPods12Right, AirPods12Left, AirPods12Case, AirPods12Left);
 
     private static readonly AirPodsIconSet SetAirPods3 = new(
-        AirPodsIconFamily.AirPods3, AirPods3Left, AirPods3Right, AirPods3Case, AirPods3Left);
+        AirPodsIconFamily.AirPods3, AirPods3Right, AirPods3Left, AirPods3Case, AirPods3Left);
 
     private static readonly AirPodsIconSet SetAirPods4 = new(
-        AirPodsIconFamily.AirPods4, AirPods4Left, AirPods4Right, AirPods4Case, AirPods4Left);
+        AirPodsIconFamily.AirPods4, AirPods4Right, AirPods4Left, AirPods4Case, AirPods4Left);
 
     private static readonly AirPodsIconSet SetAirPodsPro = new(
-        AirPodsIconFamily.AirPodsPro, AirPodsProLeft, AirPodsProRight, AirPodsProCase, AirPodsProLeft);
+        AirPodsIconFamily.AirPodsPro, AirPodsProRight, AirPodsProLeft, AirPodsProCase, AirPodsProLeft);
 
     private static readonly AirPodsIconSet SetAirPodsPro2 = new(
-        AirPodsIconFamily.AirPodsPro2, AirPodsProLeft, AirPodsProRight, AirPodsPro2Case, AirPodsProLeft);
+        AirPodsIconFamily.AirPodsPro2, AirPodsProRight, AirPodsProLeft, AirPodsPro2Case, AirPodsProLeft);
 
     private static readonly AirPodsIconSet SetAirPodsMax = new(
         AirPodsIconFamily.AirPodsMax, AirPodsMaxHeadphones, AirPodsMaxHeadphones, AirPodsMaxCase, AirPodsMaxHeadphones);
 
     private static readonly AirPodsIconSet SetPowerbeatsPro = new(
-        AirPodsIconFamily.PowerbeatsPro, PowerbeatsLeft, PowerbeatsRight, PowerbeatsCase, PowerbeatsLeft);
+        AirPodsIconFamily.PowerbeatsPro, PowerbeatsRight, PowerbeatsLeft, PowerbeatsCase, PowerbeatsLeft);
 
     private static readonly AirPodsIconSet SetBeatsStudioBuds = new(
-        AirPodsIconFamily.BeatsStudioBuds, BeatsStudioBudsLeft, BeatsStudioBudsRight, BeatsStudioBudsCase, BeatsStudioBudsLeft);
+        AirPodsIconFamily.BeatsStudioBuds, BeatsStudioBudsRight, BeatsStudioBudsLeft, BeatsStudioBudsCase, BeatsStudioBudsLeft);
 
     private static readonly AirPodsIconSet SetBeatsFitPro = new(
-        AirPodsIconFamily.BeatsFitPro, BeatsFitProLeft, BeatsFitProRight, BeatsFitProCase, BeatsFitProLeft);
+        AirPodsIconFamily.BeatsFitPro, BeatsFitProRight, BeatsFitProLeft, BeatsFitProCase, BeatsFitProLeft);
 
     private static readonly AirPodsIconSet SetBeatsSoloBuds = new(
-        AirPodsIconFamily.BeatsSoloBuds, BeatsSoloBudsLeft, BeatsSoloBudsRight, BeatsSoloBudsCase, BeatsSoloBudsLeft);
+        AirPodsIconFamily.BeatsSoloBuds, BeatsSoloBudsRight, BeatsSoloBudsLeft, BeatsSoloBudsCase, BeatsSoloBudsLeft);
 
     public static AirPodsIconFamily ResolveFamily(string? modelName)
     {
