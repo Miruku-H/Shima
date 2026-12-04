@@ -95,7 +95,8 @@ public static class ShelfTests
             bool roundtripOk = deserializedItem is not null
                             && deserializedItem.Text == "roundtrip payload"
                             && deserializedItem.IsTemporary
-                            && Math.Abs((deserializedItem.At - originalItem.At).TotalSeconds) < 2
+                            && deserializedItem.At.Kind == DateTimeKind.Utc
+                            && Math.Abs((deserializedItem.At - originalItem.At.ToUniversalTime()).TotalSeconds) < 2
                             && serializedJson.Contains("roundtrip payload")
                             && serializedJson.Contains("IsTemporary");
             Check("PersistedItem ISO-8601 往返序列化", roundtripOk,
@@ -110,7 +111,7 @@ public static class ShelfTests
             bool legacyOk = legacyItem is not null
                          && legacyItem.Text == "legacy string item"
                          && !legacyItem.IsTemporary
-                         && Math.Abs((DateTime.Now - legacyItem.At).TotalSeconds) < 10;
+                         && Math.Abs((DateTime.UtcNow - legacyItem.At.ToUniversalTime()).TotalSeconds) < 10;
             Check("旧版纯字符串数组向下兼容解析", legacyOk,
                 $"Text={legacyItem?.Text}, IsTemporary={legacyItem?.IsTemporary}, At={legacyItem?.At}");
         });
@@ -653,6 +654,70 @@ public static class ShelfTests
             finally
             {
                 CleanupTempDir(testDir18);
+            }
+        });
+
+        // 19. 剪贴板按类型分别限额：图片不挤掉文字，文字也不让图片无限堆积
+        RunCase("剪贴板按类型分别限额（文字 30 / 图片 10）", () =>
+        {
+            var testDir19 = CreateTempDir("19");
+            try
+            {
+                using var store19 = new ShelfStore(testDir19);
+                for (var i = 0; i < 25; i++) store19.AddText($"text {i}");
+                for (var i = 0; i < 12; i++)
+                {
+                    store19.AddImage(CreateSolidBitmap(4, 4, (byte)(i * 10), (byte)(255 - i), 7, 255, PixelFormats.Pbgra32, 96));
+                }
+                var textsAfterImages = store19.Clipboard.Count(e => e.Kind == ShelfKind.Text);
+                var imagesAfterImages = store19.Clipboard.Count(e => e.Kind == ShelfKind.Image);
+                for (var i = 25; i < 40; i++) store19.AddText($"text {i}");
+                var texts = store19.Clipboard.Count(e => e.Kind == ShelfKind.Text);
+                var images = store19.Clipboard.Count(e => e.Kind == ShelfKind.Image);
+                var newestKept = store19.Clipboard.Any(e => e.Text == "text 39") && !store19.Clipboard.Any(e => e.Text == "text 9");
+
+                Check("剪贴板按类型分别限额（文字 30 / 图片 10）",
+                    textsAfterImages == 25 && imagesAfterImages == 10 && texts == 30 && images == 10 && newestKept,
+                    $"TextsAfterImages={textsAfterImages}, ImagesAfterImages={imagesAfterImages}, Texts={texts}, Images={images}, NewestKept={newestKept}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir19);
+            }
+        });
+
+        // 20. 文字 / 文件交错的剪贴板历史重启后顺序不变，时间戳以 UTC 落盘
+        RunCase("剪贴板历史重启后顺序稳定 + UTC 落盘", () =>
+        {
+            var testDir20 = CreateTempDir("20");
+            try
+            {
+                var fileA = Path.Combine(testDir20, "a.txt");
+                File.WriteAllText(fileA, "a");
+                var now = DateTime.UtcNow;
+                using (var store = new ShelfStore(testDir20, () => now))
+                {
+                    store.AddText("first");
+                    now = now.AddSeconds(1);
+                    store.AddClipboardFiles([fileA]);
+                    now = now.AddSeconds(1);
+                    store.AddText("third");
+                    store.Save();
+                }
+
+                var json = File.ReadAllText(Path.Combine(testDir20, "shelf.json"));
+                using var reloaded = new ShelfStore(testDir20);
+                reloaded.Load();
+                var order = string.Join("|", reloaded.Clipboard.Select(e => e.Kind == ShelfKind.File ? "FILE" : e.Text));
+                var allUtc = reloaded.Clipboard.All(e => e.At.Kind == DateTimeKind.Utc);
+
+                Check("剪贴板历史重启后顺序稳定 + UTC 落盘",
+                    order == "third|FILE|first" && allUtc && json.Contains("Z\""),
+                    $"Order={order}, AllUtc={allUtc}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir20);
             }
         });
 

@@ -209,6 +209,18 @@ public partial class IslandWindow
 
     public bool IsShelfOpen => _shelfMode is not null;
 
+    // 设置里关掉"文件中转站"后，拖放必须一起失效：否则文件拖到岛上仍会打开 Files 页并被记下来。
+    private bool _shelfDropEnabled = true;
+
+    internal bool IsShelfDropEnabledForTest => _shelfDropEnabled;
+
+    /// <summary>由 App 按 <c>ShelfEnabled</c> 设置同步：关闭时拒收拖放（AllowDrop=false，效果 None，不落盘）。</summary>
+    public void SetShelfDropEnabled(bool enabled)
+    {
+        _shelfDropEnabled = enabled;
+        if (_shelfWired) AllowDrop = enabled;
+    }
+
     private void WireShelf()
     {
         if (_shelfWired || _shelfStore is null) return;
@@ -217,7 +229,7 @@ public partial class IslandWindow
         _shelfStore.Changed += OnShelfStoreChanged;
 
         // 拖放在绑定时就接上：列表收着时把文件拖到岛上，也能直接打开 Files 页
-        AllowDrop = true;
+        AllowDrop = _shelfDropEnabled;
         DragEnter += OnShelfDragOver;
         DragOver += OnShelfDragOver;
         Drop += OnShelfDrop;
@@ -1416,7 +1428,7 @@ public partial class IslandWindow
     {
         e.Handled = true;
 
-        if (_draggingOut || !e.Data.GetDataPresent(DataFormats.FileDrop))
+        if (!_shelfDropEnabled || _shelfStore is null || _draggingOut || !e.Data.GetDataPresent(DataFormats.FileDrop))
         {
             e.Effects = DragDropEffects.None;
             return;
@@ -1432,8 +1444,12 @@ public partial class IslandWindow
     private void OnShelfDrop(object sender, DragEventArgs e)
     {
         e.Handled = true;
-        if (_draggingOut) return;
-        if (!e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+        if (!_shelfDropEnabled || _shelfStore is null || _draggingOut || !e.Data.GetDataPresent(DataFormats.FileDrop))
+        {
+            // 中转站已关闭：拒收，不打开 Files 页，也不保存任何路径
+            e.Effects = DragDropEffects.None;
+            return;
+        }
 
         if (e.Data.GetData(DataFormats.FileDrop) is string[] paths)
         {

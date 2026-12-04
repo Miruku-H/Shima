@@ -15,6 +15,12 @@ public static class AutoStart
     private const string ValueName = "IslandX";
 
     /// <summary>
+    /// 任务管理器「启动应用」页的启用 / 禁用开关不动 Run 键，而是写在这里（同名 REG_BINARY 值）。
+    /// 只看 Run 键的话，用户在任务管理器里禁用之后，设置页仍显示"已开启"，但开机并不会启动。
+    /// </summary>
+    private const string StartupApprovedRunKey = @"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+
+    /// <summary>
     /// 当前是否已注册。比较的是可执行文件路径本身（兼容带或不带 --autostart 参数）——
     /// 程序被移动过之后，注册表里还留着指向旧位置的项，那种情况应视为"未启用"并允许重新写入。
     /// </summary>
@@ -28,13 +34,26 @@ public static class AutoStart
             {
                 using var key = Registry.CurrentUser.OpenSubKey(RunKey);
                 if (key?.GetValue(ValueName) is not string registered) return false;
-                return MatchesCommandLine(registered, Environment.ProcessPath, out _);
+                if (!MatchesCommandLine(registered, Environment.ProcessPath, out _)) return false;
+
+                using var approved = Registry.CurrentUser.OpenSubKey(StartupApprovedRunKey);
+                return IsApprovedValueEnabled(approved?.GetValue(ValueName));
             }
             catch
             {
                 return false;
             }
         }
+    }
+
+    /// <summary>
+    /// 解读 StartupApproved\Run 下的值。没有这个值（从没在任务管理器里动过）视为启用；
+    /// 首字节为偶数（0x02 / 0x06）为启用，奇数（0x03 等）为禁用。
+    /// </summary>
+    internal static bool IsApprovedValueEnabled(object? value)
+    {
+        if (value is not byte[] bytes || bytes.Length == 0) return true;
+        return (bytes[0] & 0x01) == 0;
     }
 
     /// <summary>若当前已启用自启但注册表仍为不带 --autostart 的旧格式，则静默升级为带参数命令行。</summary>
@@ -81,10 +100,26 @@ public static class AutoStart
             using var key = Registry.CurrentUser.CreateSubKey(RunKey, writable: true);
             if (key is null) return false;
 
-            if (enabled) key.SetValue(ValueName, CommandLine, RegistryValueKind.String);
-            else key.DeleteValue(ValueName, throwOnMissingValue: false);
+            if (!enabled)
+            {
+                key.DeleteValue(ValueName, throwOnMissingValue: false);
+                return true;
+            }
 
-            return true;
+            key.SetValue(ValueName, CommandLine, RegistryValueKind.String);
+
+            // 任务管理器里被禁用过的话，光写 Run 键没用 —— 同时把 StartupApproved 标回启用。
+            // 格式与任务管理器一致：12 字节，首字节 0x02，其余为 0（时间戳仅在禁用时有意义）。
+            using var approved = Registry.CurrentUser.CreateSubKey(StartupApprovedRunKey, writable: true);
+            if (approved is null) return false;
+            if (!IsApprovedValueEnabled(approved.GetValue(ValueName)))
+            {
+                var enabledValue = new byte[12];
+                enabledValue[0] = 0x02;
+                approved.SetValue(ValueName, enabledValue, RegistryValueKind.Binary);
+            }
+
+            return IsApprovedValueEnabled(approved.GetValue(ValueName));
         }
         catch
         {

@@ -234,6 +234,13 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>灵动点模式热键。</summary>
     public string? DotHotkey { get; set; }
 
+    /// <summary>
+    /// 节电模式（旧版 powrprof 阈值路径）开启前用户原本的自动开启阈值（%）。
+    /// 开启时阈值被改成 100，原值只在内存里的话，重启后再关闭就只能写回默认 20%。
+    /// 为 null 表示尚未记录。
+    /// </summary>
+    public uint? PowerSaverRestoreThreshold { get; set; }
+
     private readonly Lock _gate = new();
 
     /// <summary>串行化"序列化 + 写盘"：后序列化的一定后落盘，磁盘上永远是最新状态。</summary>
@@ -472,6 +479,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         WeatherRegion = NormalizeString(WeatherRegion);
         ExpandHotkey = NormalizeString(ExpandHotkey);
         DotHotkey = NormalizeString(DotHotkey);
+        if (PowerSaverRestoreThreshold is >= 100) PowerSaverRestoreThreshold = null;
 
         if (!Enum.IsDefined(LyricTranslation))
         {

@@ -16,7 +16,9 @@
     压缩单文件。体积 189MB → 78MB，常驻内存 182MB → 341MB。
 
 .PARAMETER Output
-    输出目录，默认 dist（位于仓库根目录下）。
+    输出目录，默认 dist（位于仓库根目录下）。该目录每次打包前会被整个删除，因此会拒绝
+    盘符根、仓库根及其上级、用户目录及其上级；仓库 dist\ / artifacts\ 之外的已存在非空目录，
+    只有带 .islandx-pack-output 标记（上次打包写入）时才会清理。
 
 .PARAMETER Deploy
     部署打包产物到目标路径，覆盖前自动备份旧版，并在校验 SHA-256 后自动清理超出 -MaxBackups 上限的旧备份。
@@ -33,6 +35,7 @@
 
 .PARAMETER PruneBackupsOnly
     仅按 -MaxBackups 清理部署目标同目录下的旧备份，不编译、不终止运行中的进程、不覆盖目标 exe。
+    （不带 -Deploy 的普通打包同样不会终止运行中的进程。）
 
 .EXAMPLE
     .\tools\pack.ps1
@@ -209,16 +212,66 @@ function Resolve-DotnetExe {
 
 $dotnetExe = Resolve-DotnetExe -ExplicitDotnet $DotnetExe
 $outDir = if ([IO.Path]::IsPathRooted($Output)) { $Output } else { Join-Path $root $Output }
+$outDir = [IO.Path]::GetFullPath($outDir).TrimEnd('\', '/')
 
-# 运行中的实例会锁住 exe，先停掉
-Get-Process -Name IslandX -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Milliseconds 500
+# 输出目录会被整个递归删除，所以先确认它确实是一个可以删的打包输出目录：
+#   - 绝不删：盘符根、仓库根及其祖先、用户目录及其祖先；
+#   - 只删：仓库内 dist\ / artifacts\ 之下的目录、空目录、或带本脚本标记文件（上次打包写入）的目录。
+$packMarkerName = '.islandx-pack-output'
 
-if (Test-Path $outDir) {
+function Test-IsSameOrAncestorPath {
+    param([string]$Candidate, [string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Candidate) -or [string]::IsNullOrWhiteSpace($Path)) { return $false }
+    $c = [IO.Path]::GetFullPath($Candidate).TrimEnd('\', '/')
+    $p = [IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    if ([string]::Equals($c, $p, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    return $p.StartsWith($c + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Assert-SafeOutputDir {
+    param([string]$Dir, [string]$RepoRoot, [string]$MarkerName)
+
+    $driveRoot = [IO.Path]::GetPathRoot($Dir)
+    if ([string]::IsNullOrWhiteSpace($Dir) -or
+        ($driveRoot -and [string]::Equals($driveRoot.TrimEnd('\', '/'), $Dir, [StringComparison]::OrdinalIgnoreCase))) {
+        throw "拒绝使用盘符根目录作为输出目录：$Dir"
+    }
+    if (Test-IsSameOrAncestorPath -Candidate $Dir -Path $RepoRoot) {
+        throw "拒绝使用仓库根目录或其上级目录作为输出目录：$Dir"
+    }
+    $userProfile = [Environment]::GetFolderPath('UserProfile')
+    if (Test-IsSameOrAncestorPath -Candidate $Dir -Path $userProfile) {
+        throw "拒绝使用用户目录或其上级目录作为输出目录：$Dir"
+    }
+
+    if (-not (Test-Path -LiteralPath $Dir)) { return }
+    if (-not (Test-Path -LiteralPath $Dir -PathType Container)) {
+        throw "输出路径已存在且不是目录：$Dir"
+    }
+
+    $repoFull = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
+    foreach ($allowed in @('dist', 'artifacts')) {
+        if (Test-IsSameOrAncestorPath -Candidate (Join-Path $repoFull $allowed) -Path $Dir) { return }
+    }
+    if (Test-Path -LiteralPath (Join-Path $Dir $MarkerName) -PathType Leaf) { return }
+    if (@(Get-ChildItem -LiteralPath $Dir -Force).Count -eq 0) { return }
+
+    throw "输出目录 $Dir 已存在、非空，且不像是 pack.ps1 的输出（不在仓库 dist\ / artifacts\ 下，也没有 $MarkerName 标记）。为避免误删，已中止；请换一个目录或手动清理。"
+}
+
+Assert-SafeOutputDir -Dir $outDir -RepoRoot $root -MarkerName $packMarkerName
+
+if ($Deploy) {
+    # 运行中的实例会锁住 exe；只在部署时才停掉它，单纯打包不碰正在运行的程序
+    Get-Process -Name IslandX -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Milliseconds 500
+}
+
+if (Test-Path -LiteralPath $outDir) {
     try {
-        Remove-Item $outDir -Recurse -Force -ErrorAction Stop
+        Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction Stop
     } catch {
-        throw "无法清理输出目录 $outDir（可能有文件被占用）：$($_.Exception.Message)"
+        throw "无法清理输出目录 $outDir（可能有文件被占用，例如正在运行的 IslandX.exe）：$($_.Exception.Message)"
     }
 }
 
@@ -240,7 +293,15 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 & $dotnetExe publish $project -c Release -r win-x64 -o $outDir --nologo @props
 if ($LASTEXITCODE -ne 0) { throw "打包失败（退出码 $LASTEXITCODE）" }
 
-$files = @(Get-ChildItem $outDir -Recurse -File)
+# 仓库 dist\ / artifacts\ 之外的自定义输出目录写一个标记文件，下次打包才敢清理它。
+# 标记文件不计入产物统计（CI 用的 dist 不写标记，保持目录里只有 exe）。
+$repoFullForMarker = [IO.Path]::GetFullPath($root).TrimEnd('\', '/')
+$inRepoPackDir = @('dist', 'artifacts') | Where-Object { Test-IsSameOrAncestorPath -Candidate (Join-Path $repoFullForMarker $_) -Path $outDir }
+if (-not $inRepoPackDir) {
+    Set-Content -LiteralPath (Join-Path $outDir $packMarkerName) -Value 'Created by tools/pack.ps1. This directory is wiped on the next pack.' -Encoding utf8
+}
+
+$files = @(Get-ChildItem -LiteralPath $outDir -Recurse -File | Where-Object Name -ne $packMarkerName)
 $exe = $files | Where-Object Name -eq 'IslandX.exe' | Select-Object -First 1
 if (-not $exe) { throw "打包成功但输出目录中找不到 IslandX.exe：$outDir" }
 

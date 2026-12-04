@@ -83,6 +83,11 @@ public partial class IslandWindow
 
     private readonly Dictionary<string, ImageSource?> _recentArtCache = new(StringComparer.OrdinalIgnoreCase);
 
+    // 封面在后台线程解码（Task.Run + OnLoad + Freeze），解码完成前先显示占位图块，
+    // 完成后回 UI 线程把等待中的图块原地换成封面。代次在显式清缓存时 +1，过期的解码结果直接丢弃。
+    private readonly Dictionary<string, List<Border>> _recentArtPending = new(StringComparer.OrdinalIgnoreCase);
+    private int _recentArtGeneration;
+
     private MediaSessionProvider? _recentMediaProvider;
     private Action? _recentTracksChangedHandler;
     private Action<UiLanguage>? _recentMediaLanguageHandler;
@@ -160,7 +165,7 @@ public partial class IslandWindow
         _recentTracksChangedHandler = null;
         _recentMediaLanguageHandler = null;
         _recentMediaProvider = null;
-        _recentArtCache.Clear();
+        ResetRecentArtCache();
     }
 
     private void StopRecentMediaTimers()
@@ -173,8 +178,9 @@ public partial class IslandWindow
     {
         if (_isClosed) return;
 
-        // 清理可能被淘汰或更新的缩略图缓存
-        _recentArtCache.Clear();
+        // 封面文件按内容 SHA-256 命名（同路径即同内容），解码成功的缓存可以继续复用，
+        // 否则每次切歌整张卡的封面都要重新异步解码、先闪占位图；只丢掉解码失败的条目以便重试。
+        PruneFailedRecentArt();
 
         if (IsRecentMediaCardVisible)
         {
@@ -594,23 +600,40 @@ public partial class IslandWindow
 
     private Border BuildRecentArtTile(RecentMediaItem item, FontFamily iconFont, bool light)
     {
-        var artwork = ResolveRecentArtwork(item.ArtworkPath);
+        var artwork = ResolveRecentArtwork(item.ArtworkPath, out var decodePending);
         if (artwork is not null)
         {
-            var imgBrush = new ImageBrush(artwork) { Stretch = Stretch.UniformToFill };
-            imgBrush.Freeze();
-
             var tile = new Border
             {
                 Width = 32,
                 Height = 32,
                 CornerRadius = new CornerRadius(8),
-                Background = imgBrush,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            RenderOptions.SetBitmapScalingMode(tile, BitmapScalingMode.HighQuality);
+            ApplyRecentArtToTile(tile, artwork);
             return tile;
         }
+
+        var fallback = BuildRecentArtFallbackTile(item, iconFont, light);
+        if (decodePending && item.ArtworkPath is { } pendingPath
+            && _recentArtPending.TryGetValue(pendingPath, out var waiters))
+        {
+            waiters.Add(fallback);
+        }
+        return fallback;
+    }
+
+    private static void ApplyRecentArtToTile(Border tile, ImageSource artwork)
+    {
+        var imgBrush = new ImageBrush(artwork) { Stretch = Stretch.UniformToFill };
+        imgBrush.Freeze();
+        tile.Child = null;
+        tile.Background = imgBrush;
+        RenderOptions.SetBitmapScalingMode(tile, BitmapScalingMode.HighQuality);
+    }
+
+    private Border BuildRecentArtFallbackTile(RecentMediaItem item, FontFamily iconFont, bool light)
+    {
 
         var accent = RecentMediaStore.TryParseAccentHex(item.AccentColorHex);
         Brush tileBg = light ? LightRecentArtFallbackBg : RecentArtFallbackBg;
@@ -646,8 +669,13 @@ public partial class IslandWindow
         };
     }
 
-    private ImageSource? ResolveRecentArtwork(string? artworkPath)
+    /// <summary>
+    /// 取缓存封面。未命中时：确定性测试 / 截图导出（覆盖列表）路径同步解码，保证一次渲染即完整；
+    /// 产品路径把文件读取与解码丢到线程池，<paramref name="pending"/>=true 表示调用方应先显示占位并登记等待。
+    /// </summary>
+    private ImageSource? ResolveRecentArtwork(string? artworkPath, out bool pending)
     {
+        pending = false;
         if (string.IsNullOrWhiteSpace(artworkPath))
             return null;
 
@@ -657,9 +685,80 @@ public partial class IslandWindow
         if (_recentArtCache.Count >= RecentMediaArtCacheLimit)
             _recentArtCache.Clear();
 
-        var loaded = RecentMediaStore.LoadArtwork(artworkPath, decodePixelWidth: 64);
+        if (_recentMediaOverrideItems is not null)
+        {
+            var loaded = RecentMediaStore.LoadArtwork(artworkPath, decodePixelWidth: 64);
+            _recentArtCache[artworkPath] = loaded;
+            return loaded;
+        }
+
+        pending = true;
+        if (!_recentArtPending.ContainsKey(artworkPath))
+        {
+            _recentArtPending[artworkPath] = [];
+            _ = DecodeRecentArtworkAsync(artworkPath, _recentArtGeneration);
+        }
+        return null;
+    }
+
+    private async Task DecodeRecentArtworkAsync(string artworkPath, int generation)
+    {
+        ImageSource? loaded = null;
+        try
+        {
+            // LoadArtwork 内部 OnLoad + Freeze，冻结后的位图可以跨线程交给 UI
+            loaded = await Task.Run(() => RecentMediaStore.LoadArtwork(artworkPath, decodePixelWidth: 64)).ConfigureAwait(false);
+        }
+        catch
+        {
+            loaded = null;
+        }
+
+        if (_isClosed) return;
+        try
+        {
+            _ = Dispatcher.BeginInvoke(() => CompleteRecentArtworkDecode(artworkPath, generation, loaded));
+        }
+        catch
+        {
+            // Dispatcher 已关闭：丢弃
+        }
+    }
+
+    private void CompleteRecentArtworkDecode(string artworkPath, int generation, ImageSource? loaded)
+    {
+        if (_isClosed || generation != _recentArtGeneration) return;
+        if (!_recentArtPending.Remove(artworkPath, out var waiters)) return;
+
+        if (_recentArtCache.Count >= RecentMediaArtCacheLimit)
+            _recentArtCache.Clear();
         _recentArtCache[artworkPath] = loaded;
-        return loaded;
+
+        if (loaded is null) return;
+        foreach (var tile in waiters)
+        {
+            // 卡片若已重建，旧图块已脱离可视树，改它无害；新图块会直接命中缓存
+            ApplyRecentArtToTile(tile, loaded);
+        }
+    }
+
+    /// <summary>显式清空封面缓存（解绑 Provider / 测试覆盖）：进行中的解码结果作废。</summary>
+    private void ResetRecentArtCache()
+    {
+        _recentArtGeneration++;
+        _recentArtCache.Clear();
+        _recentArtPending.Clear();
+    }
+
+    private void PruneFailedRecentArt()
+    {
+        List<string>? failed = null;
+        foreach (var (path, image) in _recentArtCache)
+        {
+            if (image is null) (failed ??= []).Add(path);
+        }
+        if (failed is null) return;
+        foreach (var path in failed) _recentArtCache.Remove(path);
     }
 
     private static string FormatRecentMediaSubtitle(RecentMediaItem item)
@@ -760,7 +859,7 @@ public partial class IslandWindow
         _recentMediaResumeOverride = resumeOverride;
         _recentMediaHintFlash = null;
         _recentMediaHintTimer?.Stop();
-        _recentArtCache.Clear();
+        ResetRecentArtCache();
 
         _recentMediaActive = true;
         _expanded = true;

@@ -50,18 +50,28 @@ public sealed class ShelfEntry
     /// <summary>懒生成的拖拽临时 PNG 文件路径（位于 Temp 目录，淘汰或移除时物理删除）。</summary>
     public string? DragTempPath { get; internal set; }
 
-    public DateTime At { get; init; } = DateTime.Now;
+    /// <summary>
+    /// 条目时间戳。新条目一律存 UTC（<see cref="DateTimeKind.Utc"/>）：本地时间在夏令时切换时会跳 1 小时，
+    /// 过期判定会因此早/晚一小时。旧数据 / 测试注入的 Local 时间仍兼容，比较前统一折算成 UTC。
+    /// 显示时用 <see cref="LocalAt"/>。
+    /// </summary>
+    public DateTime At { get; init; } = DateTime.UtcNow;
+
+    /// <summary>用于界面显示的本地时间。</summary>
+    public DateTime LocalAt => At.Kind == DateTimeKind.Utc ? At.ToLocalTime() : At;
 
     /// <summary>是否为暂存的临时物理文件（淘汰时需物理删除）。</summary>
     public bool IsTemporary { get; init; } = false;
 
     public bool IsExpired(DateTime? now = null)
     {
-        var current = now ?? DateTime.Now;
-        var entryAt = At.Kind == DateTimeKind.Utc ? At.ToLocalTime() : At;
-        var comp = current.Kind == DateTimeKind.Utc ? current.ToLocalTime() : current;
-        return comp - entryAt >= Ttl;
+        var current = ToUtc(now ?? DateTime.UtcNow);
+        return current - ToUtc(At) >= Ttl;
     }
+
+    /// <summary>Utc 原样返回；Local / Unspecified 按本机时区折算为 UTC。</summary>
+    internal static DateTime ToUtc(DateTime value) =>
+        value.Kind == DateTimeKind.Utc ? value : value.ToUniversalTime();
 
     public string Title => Kind switch
     {
@@ -74,7 +84,7 @@ public sealed class ShelfEntry
     {
         ShelfKind.File => DescribeSize(),
         ShelfKind.Image => Loc.Island.ShelfImageDetail,
-        _ => Loc.Island.ShelfTextDetail(Text.Length, At),
+        _ => Loc.Island.ShelfTextDetail(Text.Length, LocalAt),
     };
 
     private string DescribeSize()
@@ -84,11 +94,11 @@ public sealed class ShelfEntry
             var info = new FileInfo(Text);
             if (!info.Exists) return Loc.Island.ShelfFileMissing;
             var kb = info.Length / 1024.0;
-            return kb >= 1024 ? $"{kb / 1024:0.#} MB · {At:HH:mm}" : $"{kb:0.#} KB · {At:HH:mm}";
+            return kb >= 1024 ? $"{kb / 1024:0.#} MB · {LocalAt:HH:mm}" : $"{kb:0.#} KB · {LocalAt:HH:mm}";
         }
         catch
         {
-            return At.ToString("HH:mm");
+            return LocalAt.ToString("HH:mm");
         }
     }
 }
@@ -169,11 +179,7 @@ public sealed class ShelfStore : IDisposable
 
     private DateTime Now() => _clock();
 
-    private DateTime UtcNow()
-    {
-        var current = _clock();
-        return current.Kind == DateTimeKind.Utc ? current : current.ToUniversalTime();
-    }
+    private DateTime UtcNow() => ShelfEntry.ToUtc(_clock());
 
     private void OnTimerTick(object? state)
     {
@@ -454,8 +460,8 @@ public sealed class ShelfStore : IDisposable
                     if (Clipboard[i].Kind == ShelfKind.Text && Clipboard[i].Text == text) Clipboard.RemoveAt(i);
                 }
 
-                Clipboard.Insert(0, new ShelfEntry { Kind = ShelfKind.Text, Text = text, At = now });
-                Trim(Clipboard, MaxClipboardText);
+                Clipboard.Insert(0, new ShelfEntry { Kind = ShelfKind.Text, Text = text, At = ShelfEntry.ToUtc(now) });
+                TrimClipboardLocked();
                 SaveLocked();
                 changed = true;
             }
@@ -531,9 +537,9 @@ public sealed class ShelfStore : IDisposable
                     Image = image,
                     ImageFingerprint = fingerprint,
                     DragTempPath = reusedTempPath,
-                    At = now,
+                    At = ShelfEntry.ToUtc(now),
                 });
-                Trim(Clipboard, MaxClipboardImages);
+                TrimClipboardLocked();
                 addedOrPromoted = true;
             }
         }
@@ -600,14 +606,14 @@ public sealed class ShelfStore : IDisposable
                         Kind = ShelfKind.File,
                         Text = path,
                         IsTemporary = IsTemporaryPath(path),
-                        At = now,
+                        At = ShelfEntry.ToUtc(now),
                     });
                     added++;
                 }
 
                 if (added > 0)
                 {
-                    Trim(Clipboard, MaxClipboardText);
+                    TrimClipboardLocked();
                     SaveLocked();
                 }
                 else if (evicted)
@@ -660,7 +666,7 @@ public sealed class ShelfStore : IDisposable
                     Kind = ShelfKind.File,
                     Text = path,
                     IsTemporary = temp,
-                    At = now
+                    At = ShelfEntry.ToUtc(now)
                 });
                 added++;
             }
@@ -1070,6 +1076,42 @@ public sealed class ShelfStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// 剪贴板历史按类型分别限额：文字 + 文件路径共用 <see cref="MaxClipboardText"/>，图片单独 <see cref="MaxClipboardImages"/>。
+    /// 以前对整个混合列表套同一个上限：加一张图就把整段历史截到 10 条（文字永久丢失），
+    /// 反过来文字上限又能让 30 张 4K 位图常驻内存。这里从尾部（最旧）开始逐类计数，只淘汰超额的那一类。
+    /// 被淘汰的图片：引用随条目移出集合即释放（BitmapSource 无需 Dispose），拖拽临时 PNG 物理删除。
+    /// </summary>
+    private void TrimClipboardLocked()
+    {
+        var texts = 0;
+        var images = 0;
+        for (var i = 0; i < Clipboard.Count; i++)
+        {
+            if (Clipboard[i].Kind == ShelfKind.Image) images++;
+            else texts++;
+        }
+        if (texts <= MaxClipboardText && images <= MaxClipboardImages) return;
+
+        for (var i = Clipboard.Count - 1; i >= 0 && (texts > MaxClipboardText || images > MaxClipboardImages); i--)
+        {
+            var entry = Clipboard[i];
+            if (entry.Kind == ShelfKind.Image)
+            {
+                if (images <= MaxClipboardImages) continue;
+                images--;
+            }
+            else
+            {
+                if (texts <= MaxClipboardText) continue;
+                texts--;
+            }
+
+            Clipboard.RemoveAt(i);
+            TryDeletePhysicalFile(entry);
+        }
+    }
+
     // ===== 落盘 =====
 
     /// <summary>立即把当前内容同步写盘（不走防抖）。</summary>
@@ -1133,6 +1175,7 @@ public sealed class ShelfStore : IDisposable
                             Text = SecureText.Protect(item.Text),
                             At = item.At,
                             IsTemporary = item.IsTemporary,
+                            Order = item.Order,
                         });
                     }
                     catch
@@ -1157,30 +1200,37 @@ public sealed class ShelfStore : IDisposable
         {
             // 文字与文件分开存：旧版本 shelf.json 没有 ClipboardFiles 字段，
             // 反序列化时会得到空列表，完全兼容
+            // 文字与文件分两个数组存，重启后要靠 Order（在混合列表里的位置）还原原来的交错顺序；
+            // 图片不落盘，Order 留空洞无妨，只用于相对排序。
             Clipboard = Clipboard
-                .Where(e => e.Kind == ShelfKind.Text)
-                .Select(e => new PersistedItem
+                .Select((e, index) => (e, index))
+                .Where(x => x.e.Kind == ShelfKind.Text)
+                .Select(x => new PersistedItem
                 {
-                    Text = e.Text,
-                    At = e.At,
-                    IsTemporary = e.IsTemporary
+                    Text = x.e.Text,
+                    At = ShelfEntry.ToUtc(x.e.At),
+                    IsTemporary = x.e.IsTemporary,
+                    Order = x.index,
                 })
                 .ToList(),
             ClipboardFiles = Clipboard
-                .Where(e => e.Kind == ShelfKind.File)
-                .Select(e => new PersistedItem
+                .Select((e, index) => (e, index))
+                .Where(x => x.e.Kind == ShelfKind.File)
+                .Select(x => new PersistedItem
                 {
-                    Text = e.Text,
-                    At = e.At,
-                    IsTemporary = e.IsTemporary
+                    Text = x.e.Text,
+                    At = ShelfEntry.ToUtc(x.e.At),
+                    IsTemporary = x.e.IsTemporary,
+                    Order = x.index,
                 })
                 .ToList(),
             Files = Files
-                .Select(e => new PersistedItem
+                .Select((e, index) => new PersistedItem
                 {
                     Text = e.Text,
-                    At = e.At,
-                    IsTemporary = e.IsTemporary
+                    At = ShelfEntry.ToUtc(e.At),
+                    IsTemporary = e.IsTemporary,
+                    Order = index,
                 })
                 .ToList(),
         };
@@ -1203,6 +1253,8 @@ public sealed class ShelfStore : IDisposable
 
                 var now = Now();
                 var dirty = false;
+                // 文字与文件分两个数组读入，先收集再按持久化的 Order 还原交错顺序（见 RestoreClipboardOrder）
+                var loadedClip = new List<(ShelfEntry Entry, int? Order)>();
 
                 foreach (var item in payload.Clipboard ?? [])
                 {
@@ -1243,7 +1295,7 @@ public sealed class ShelfStore : IDisposable
                         continue;
                     }
 
-                    Clipboard.Add(entry);
+                    loadedClip.Add((entry, item.Order));
                 }
 
                 // ClipboardFiles 存的是用户曾经复制过的系统文件路径，本质上是瞬时剪贴板历史：
@@ -1275,12 +1327,17 @@ public sealed class ShelfStore : IDisposable
                         || File.Exists(item.Text)
                         || Directory.Exists(item.Text))
                     {
-                        Clipboard.Add(entry);
+                        loadedClip.Add((entry, item.Order));
                     }
                     else
                     {
                         dirty = true;
                     }
+                }
+
+                foreach (var entry in RestoreClipboardOrder(loadedClip))
+                {
+                    Clipboard.Add(entry);
                 }
 
                 // Files 页是用户显式拖入的中转站：故意保留本地已缺失的文件条目，
@@ -1333,6 +1390,21 @@ public sealed class ShelfStore : IDisposable
         }
     }
 
+    /// <summary>
+    /// 还原剪贴板历史的混合顺序（新在前）。新版数据每条都带 Order（落盘时在混合列表中的下标），直接按它排；
+    /// 旧版数据没有 Order：按 UTC 时间戳倒序做稳定排序（同一时间戳保持数组内原顺序），
+    /// 避免以前"先全部文字、再全部文件"把顺序打乱。
+    /// </summary>
+    private static IEnumerable<ShelfEntry> RestoreClipboardOrder(List<(ShelfEntry Entry, int? Order)> loaded)
+    {
+        if (loaded.Count == 0) return [];
+        if (loaded.TrueForAll(x => x.Order is not null))
+        {
+            return loaded.OrderBy(x => x.Order!.Value).Select(x => x.Entry).ToList();
+        }
+        return loaded.OrderByDescending(x => ShelfEntry.ToUtc(x.Entry.At)).Select(x => x.Entry).ToList();
+    }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
@@ -1343,8 +1415,11 @@ public sealed class ShelfStore : IDisposable
     public sealed class PersistedItem
     {
         public string Text { get; set; } = "";
-        public DateTime At { get; set; } = DateTime.Now;
+        /// <summary>时间戳（UTC）。旧版数据里的本地时间在读入时折算成 UTC。</summary>
+        public DateTime At { get; set; } = DateTime.UtcNow;
         public bool IsTemporary { get; set; }
+        /// <summary>在所属列表（剪贴板为文字/文件/图片混合列表）中的位置；旧版数据没有此字段（null）。</summary>
+        public int? Order { get; set; }
     }
 
     public sealed class PersistedItemConverter : JsonConverter<PersistedItem>
@@ -1362,7 +1437,7 @@ public sealed class ShelfStore : IDisposable
                 return new PersistedItem
                 {
                     Text = reader.GetString() ?? "",
-                    At = DateTime.Now,
+                    At = DateTime.UtcNow,
                     IsTemporary = false,
                 };
             }
@@ -1370,8 +1445,9 @@ public sealed class ShelfStore : IDisposable
             if (reader.TokenType == JsonTokenType.StartObject)
             {
                 string text = "";
-                DateTime at = DateTime.Now;
+                DateTime at = DateTime.UtcNow;
                 bool isTemporary = false;
+                int? order = null;
 
                 while (reader.Read())
                 {
@@ -1393,13 +1469,25 @@ public sealed class ShelfStore : IDisposable
                         {
                             if (reader.TokenType == JsonTokenType.String)
                             {
-                                if (reader.TryGetDateTime(out var dt))
+                                // 统一折算成 UTC：新版写的是 "...Z"；旧版写的是带偏移的本地时间（"o" 格式），
+                                // 用 DateTimeOffset 解析可按当时写下的偏移精确换算，不受当前夏令时影响；
+                                // 不带偏移的旧值按本机本地时间处理。
+                                var raw = reader.GetString();
+                                if (reader.TryGetDateTimeOffset(out var dto)
+                                    && raw is not null
+                                    && (raw.EndsWith('Z') || raw.EndsWith('z') || HasExplicitOffset(raw)))
                                 {
-                                    at = dt.Kind == DateTimeKind.Utc ? dt.ToLocalTime() : dt;
+                                    at = dto.UtcDateTime;
                                 }
-                                else if (DateTime.TryParse(reader.GetString(), out var parsedDt))
+                                else if (reader.TryGetDateTime(out var dt))
                                 {
-                                    at = parsedDt.Kind == DateTimeKind.Utc ? parsedDt.ToLocalTime() : parsedDt;
+                                    at = ShelfEntry.ToUtc(dt);
+                                }
+                                else if (DateTime.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture,
+                                             System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeLocal,
+                                             out var parsedDt))
+                                {
+                                    at = DateTime.SpecifyKind(parsedDt, DateTimeKind.Utc);
                                 }
                             }
                         }
@@ -1408,6 +1496,13 @@ public sealed class ShelfStore : IDisposable
                             if (reader.TokenType is JsonTokenType.True or JsonTokenType.False)
                             {
                                 isTemporary = reader.GetBoolean();
+                            }
+                        }
+                        else if (string.Equals(prop, "Order", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (reader.TokenType == JsonTokenType.Number && reader.TryGetInt32(out var o) && o >= 0)
+                            {
+                                order = o;
                             }
                         }
                         else
@@ -1422,6 +1517,7 @@ public sealed class ShelfStore : IDisposable
                     Text = text,
                     At = at,
                     IsTemporary = isTemporary,
+                    Order = order,
                 };
             }
 
@@ -1438,9 +1534,18 @@ public sealed class ShelfStore : IDisposable
 
             writer.WriteStartObject();
             writer.WriteString("Text", value.Text ?? "");
-            writer.WriteString("At", value.At.ToString("o"));
+            writer.WriteString("At", ShelfEntry.ToUtc(value.At).ToString("o", System.Globalization.CultureInfo.InvariantCulture));
             writer.WriteBoolean("IsTemporary", value.IsTemporary);
+            if (value.Order is { } order) writer.WriteNumber("Order", order);
             writer.WriteEndObject();
+        }
+
+        /// <summary>ISO-8601 时间串的时间部分是否带 ±hh:mm 偏移。</summary>
+        private static bool HasExplicitOffset(string raw)
+        {
+            var t = raw.IndexOf('T');
+            if (t < 0) return false;
+            return raw.IndexOf('+', t) > 0 || raw.IndexOf('-', t) > 0;
         }
     }
 

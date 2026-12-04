@@ -107,6 +107,7 @@ public partial class SettingsWindow : Window
         UpdateShape(Width, Height);
 
         Loaded += OnLoaded;
+        Closing += OnClosing;
         Closed += OnClosed;
     }
 
@@ -196,6 +197,30 @@ public partial class SettingsWindow : Window
             });
     }
 
+    /// <summary>
+    /// 任何关窗途径（关闭按钮、Esc、Alt+F4、任务栏关闭）都先提交还在输入框里的改动 ——
+    /// 这些框靠 LostFocus 提交，Alt+F4 之类直接销毁窗口时不保证有 LostFocus，改动会悄悄丢掉。
+    /// </summary>
+    private void OnClosing(object? sender, System.ComponentModel.CancelEventArgs e)
+    {
+        if (_isClosed) return;
+        try
+        {
+            CommitPendingInput();
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[settings] 关闭前提交输入失败: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private void CommitPendingInput()
+    {
+        if (LyricOffsetBox.IsKeyboardFocusWithin) CommitLyricOffset();
+        else if (LatBox.IsKeyboardFocusWithin || LonBox.IsKeyboardFocusWithin || RegionBox.IsKeyboardFocusWithin) CommitLocation();
+        else CommitFocusedAliasBox();
+    }
+
     private void OnClosed(object? sender, EventArgs e)
     {
         _isClosed = true;
@@ -248,11 +273,16 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>
-    /// 宽高均不超过工作区，避免高 DPI 或小屏竖屏下窗口裁出屏幕外。
+    /// 宽高均不超过窗口**所在显示器**的工作区，避免高 DPI 或小屏竖屏下窗口裁出屏幕外。
+    /// SystemParameters.WorkArea 只是主屏的工作区，窗口开在副屏上时按它夹会夹错。
     /// </summary>
     private void FitToWorkArea()
     {
-        var workArea = SystemParameters.WorkArea;
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        var workArea = WindowCentering.TryGetMonitorWorkAreaDip(hwnd, out var monitorWorkArea, out _, out _)
+            && monitorWorkArea.Width > 0 && monitorWorkArea.Height > 0
+                ? monitorWorkArea
+                : SystemParameters.WorkArea;
         var maxWidth = workArea.Width - 60;
         var maxHeight = workArea.Height - 60;
         var clamped = false;
@@ -1134,10 +1164,7 @@ public partial class SettingsWindow : Window
             // 正在录热键时 Esc 该被录入路径吃掉，不该关窗
             if (ExpandHotkeyBox.IsKeyboardFocusWithin || DotHotkeyBox.IsKeyboardFocusWithin) return;
 
-            if (LyricOffsetBox.IsKeyboardFocusWithin) CommitLyricOffset();
-            else if (LatBox.IsKeyboardFocusWithin || LonBox.IsKeyboardFocusWithin || RegionBox.IsKeyboardFocusWithin) CommitLocation();
-            else CommitFocusedAliasBox();
-
+            // 未提交的输入由 OnClosing 统一提交（与 Alt+F4 等其他关窗途径同一条路径）
             Close();
             e.Handled = true;
         };
@@ -1835,6 +1862,9 @@ public partial class SettingsWindow : Window
             var rounded = coord.Rounded();
             LatBox.Text = Fmt(rounded.Latitude);
             LonBox.Text = Fmt(rounded.Longitude);
+            // 填进框里就立刻提交：输入框没拿到过焦点，LostFocus 永远不会触发，
+            // 不提交的话检测结果根本不落盘，之后任何一次设置变更（NotifyChanged → 从配置回填）还会把它冲掉
+            CommitLocation();
 
             Status(DetectStatus, Loc.Settings.DetectCoordFound(rounded.Latitude, rounded.Longitude, coord.Source), ok: true);
 
@@ -1846,6 +1876,7 @@ public partial class SettingsWindow : Window
             if (region is { } r)
             {
                 RegionBox.Text = r.ToConfigText();
+                CommitLocation();
                 Status(DetectStatus, Loc.Settings.DetectDone(rounded.Latitude, rounded.Longitude, r.ToString()), ok: true);
             }
             else
@@ -1913,8 +1944,9 @@ public partial class SettingsWindow : Window
 
         var mods = Keyboard.Modifiers;
 
-        // 无修饰键的组合一律拒绝：单个字母做全局热键会把这个键在整个系统里吞掉
-        if (mods == ModifierKeys.None)
+        // 无修饰键、或只有 Shift 的组合一律拒绝：单个字母做全局热键会把这个键在整个系统里吞掉，
+        // Shift+字母则会吞掉全局的大写输入（与 Hotkey.TryParse 的规则一致）
+        if ((mods & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) == ModifierKeys.None)
         {
             Status(StatusOf(kind), Loc.Settings.HotkeyNeedModifier, ok: false);
             return;

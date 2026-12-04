@@ -486,9 +486,12 @@ public static class Weather
         // 既不在下、也没有开始时刻 —— 窗口内压根没有雨，没什么可高亮
         if (!outlook.RainingNow && outlook.StartsIn is null) return (-1, -1);
 
+        // StartsIn 是"第一格湿的起点 − now"，而 Bars[0] 的起点落在 now 之前（格子对齐到
+        // :00/:15/:30/:45）。所以 StartsIn / 格长 落在 (k−1, k] 区间里，k 才是那一格的下标 ——
+        // 用 Floor 会在 now 不恰好落在格子边界时（几乎总是）早一格。按 tick 向上取整。
         var from = outlook.RainingNow
             ? 0
-            : (int)Math.Floor(outlook.StartsIn!.Value / outlook.SlotSpan);
+            : (int)((outlook.StartsIn!.Value.Ticks + outlook.SlotSpan.Ticks - 1) / outlook.SlotSpan.Ticks);
 
         var count = (int)Math.Round(outlook.Duration / outlook.SlotSpan);
 
@@ -517,7 +520,7 @@ public static class Weather
     public static WeatherAlert[] MatchAlerts(
         IReadOnlyList<WeatherAlert> alerts,
         Region region,
-        DateTime now,
+        DateTimeOffset now,
         bool provinceWide = false)
     {
         if (!region.IsValid || alerts.Count == 0) return [];
@@ -581,10 +584,14 @@ public static class Weather
     /// 不过滤的话**每次重启都会把一堆隔夜预警当新消息连着弹出来**。
     /// 实测启动时一次弹了 5 条昨晚 21:50–23:50 发布的。
     /// </summary>
-    private static bool IsStale(WeatherAlert alert, DateTime now)
+    private static bool IsStale(WeatherAlert alert, DateTimeOffset now)
     {
-        if (!TryParseIssueTime(alert.IssueTime, out var issued)) return false;
+        if (!TryParseIssueTime(alert.IssueTime, out var wall)) return false;
 
+        // nmc.cn 的时间戳是**北京时间**的墙钟（无偏移）。按固定 UTC+8 钉成绝对时刻再比，
+        // 不能拿本机 DateTime.Now 比 —— 在欧美时区的机器上差 13–16 小时，
+        // 会把每一条预警都判成"过期"或"来自未来"而丢掉。
+        var issued = new DateTimeOffset(DateTime.SpecifyKind(wall, DateTimeKind.Unspecified), ChinaStandardOffset);
         var age = now - issued;
         return age > MaxAlertAge || age < -TimeSpan.FromHours(1);
     }
@@ -594,6 +601,9 @@ public static class Weather
     /// 未来 1 小时以上的时间戳也丢掉 —— 那是数据出了问题，不是预告。
     /// </summary>
     public static readonly TimeSpan MaxAlertAge = TimeSpan.FromHours(12);
+
+    /// <summary>中国标准时间（UTC+8，无夏令时）。nmc.cn 的预警时间都是这个时区的墙钟。</summary>
+    internal static readonly TimeSpan ChinaStandardOffset = TimeSpan.FromHours(8);
 
     /// <summary>nmc.cn 的时间格式是 <c>2026/08/24 23:50</c>。</summary>
     private static bool TryParseIssueTime(string text, out DateTime value)

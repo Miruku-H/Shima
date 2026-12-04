@@ -39,7 +39,7 @@ public static class AuditRegressionTests
             new WeatherAlert("sh3", "上海市崇明区气象台发布雷电黄色预警信号", freshTime),
         };
         var shCity = new Region("上海市", []);
-        var shMatched = Weather.MatchAlerts(shAlerts, shCity, now);
+        var shMatched = Weather.MatchAlerts(shAlerts, shCity, new DateTimeOffset(now, Weather.ChinaStandardOffset));
         Check("上海市空 Locals 匹配上海中心气象台且不误报外区",
             shMatched.Length == 1 && shMatched[0].Id == "sh1",
             $"命中 [{string.Join(",", shMatched.Select(a => a.Id))}]");
@@ -51,7 +51,7 @@ public static class AuditRegressionTests
                 new WeatherAlert("bj1", "北京市气象台发布大风蓝色预警信号", freshTime),
                 new WeatherAlert("bj2", "北京市房山区气象台发布暴雨蓝色预警信号", freshTime),
             };
-            var bjMatched = Weather.MatchAlerts(bjAlerts, bjRegion, now);
+            var bjMatched = Weather.MatchAlerts(bjAlerts, bjRegion, new DateTimeOffset(now, Weather.ChinaStandardOffset));
             Check("北京市朝阳区匹配市台且屏蔽其它郊区",
                 bjMatched.Length == 1 && bjMatched[0].Id == "bj1",
                 $"命中 [{string.Join(",", bjMatched.Select(a => a.Id))}]");

@@ -37,6 +37,10 @@ public partial class App : Application
     private AppConfig? _config;
     private SettingsBridge? _bridge;
     private readonly CancellationTokenSource _shutdownCts = new();
+
+    /// <summary>歌词偏移滑块的提交防抖（落盘 + 通知设置页），见 <see cref="ScheduleLyricOffsetCommit"/>。</summary>
+    private DispatcherTimer? _lyricOffsetCommitTimer;
+    private const int LyricOffsetCommitDebounceMs = 300;
     private volatile bool _isExiting;
     private long? _firstFrameMs;
     private long? _fullInitMs;
@@ -260,6 +264,58 @@ public partial class App : Application
     /// </summary>
     private void InitializeDeferredServices(Stopwatch startupSw)
     {
+        try
+        {
+            InitializeDeferredServicesCore(startupSw);
+        }
+        catch (Exception ex)
+        {
+            // 第二阶段跑在 Dispatcher 回调里，OnStartup 的 try/catch 罩不住它。
+            // 这里不兜底的话，异常只会被 DispatcherUnhandledException 吞掉：岛体在、托盘没有，
+            // 用户连退出的入口都找不到。
+            Diag.Log($"!!! 后台服务挂载失败: {ex}");
+            var crashPath = Diag.WriteCrash("StartupDeferred", ex);
+            EnsureExitPathAfterDeferredFailure(ex, crashPath);
+        }
+    }
+
+    /// <summary>
+    /// 第二阶段失败后保证用户至少还有一条退出路径：
+    /// 托盘已建好就照常运行（部分模块缺失）；桥已建好但托盘没起来就补建托盘；
+    /// 都不行就弹错误框并退出，绝不留一个关不掉的岛体。
+    /// </summary>
+    private void EnsureExitPathAfterDeferredFailure(Exception error, string crashPath)
+    {
+        if (_isExiting || _tray is not null) return;
+
+        if (_bridge is { } bridge)
+        {
+            try
+            {
+                _tray = new TrayIconHost(bridge);
+                return;
+            }
+            catch (Exception trayEx)
+            {
+                Diag.Log($"!!! 兜底创建托盘失败: {trayEx}");
+            }
+        }
+
+        try
+        {
+            MessageBox.Show(
+                Loc.App.StartupFailedMessage(error.Message, crashPath),
+                Loc.App.StartupFailedTitle,
+                MessageBoxButton.OK,
+                MessageBoxImage.Error);
+        }
+        catch { }
+
+        Shutdown(1);
+    }
+
+    private void InitializeDeferredServicesCore(Stopwatch startupSw)
+    {
         if (_isExiting || _island is not { } island || _scheduler is not { } scheduler || _config is not { } config)
             return;
 
@@ -336,6 +392,19 @@ public partial class App : Application
         RegisterToggleable(power, Loc.ProviderLabel(power.Id, "Power"));
         island.BindPower(power);
         island.BindPowerSaver(power);
+        if (power.PowerSaver is { } powerSaver)
+        {
+            // 开启节电前的原阈值落盘：重启后关闭节电恢复的是用户自己的阈值，而不是默认 20%
+            if (config.PowerSaverRestoreThreshold is { } savedThreshold)
+                powerSaver.SeedSavedDcThreshold(savedThreshold);
+            powerSaver.SavedDcThresholdChanged += threshold =>
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (_isExiting || _config is not { } cfg || cfg.PowerSaverRestoreThreshold == threshold) return;
+                    cfg.PowerSaverRestoreThreshold = threshold;
+                    cfg.Save();
+                });
+        }
         var volume = new VolumeProvider();
         RegisterToggleable(volume, Loc.ProviderLabel(volume.Id, "Volume"));
 
@@ -353,6 +422,7 @@ public partial class App : Application
         _shelf = shelf;
         shelf.Load();
         island.BindShelf(shelf);
+        island.SetShelfDropEnabled(_config?.ShelfEnabled ?? true);
         var clipboard = new ClipboardProvider(shelf);
         _clipboard = clipboard;
         RegisterToggleable(clipboard, Loc.ProviderLabel(clipboard.Id, "Clipboard & Screenshots"));
@@ -461,14 +531,12 @@ public partial class App : Application
 
             SetLyricOffset = ms =>
             {
-                if (_config is not null)
-                {
-                    _config.LyricOffsetMs = ms;
-                    // 滑块拖动时每个刻度都会进来：防抖后台保存，不在 UI 线程上逐帧写盘
-                    _config.RequestSave();
-                }
+                // 滑块拖动时每个刻度都会进来。内存里的值（配置 + 媒体）立刻改，歌词实时跟着动；
+                // 写盘与"通知设置页/托盘全量刷新"防抖到拖动停下 —— 逐刻度 NotifyChanged
+                // 会让设置窗口每一格都整页重同步一遍。
+                if (_config is not null) _config.LyricOffsetMs = ms;
                 if (_media is not null) _media.LyricOffsetMs = ms;   // 立刻生效，不用等下一首
-                _bridge?.NotifyChanged();
+                ScheduleLyricOffsetCommit();
             },
 
             SetWeather = enabled =>
@@ -820,6 +888,7 @@ public partial class App : Application
             _config.Save();
         }
 
+        _island?.SetShelfDropEnabled(enabled);
         if (enabled)
         {
             if (_config?.IsProviderEnabled("clipboard") == true)
@@ -1051,6 +1120,7 @@ public partial class App : Application
 
     private void ApplyShelfEnabledLive(bool enabled)
     {
+        _island?.SetShelfDropEnabled(enabled);
         if (enabled)
         {
             if (_config?.IsProviderEnabled("clipboard") == true)
@@ -1235,9 +1305,48 @@ public partial class App : Application
         catch { /* 打不开就算了，不值得为此弹错误框 */ }
     }
 
+    /// <summary>
+    /// 歌词偏移的"提交"：停手 <see cref="LyricOffsetCommitDebounceMs"/> 毫秒后才保存配置并广播变更。
+    /// 运行在 UI 线程（SetLyricOffset 由设置页的滑块/输入框在 UI 线程调用）。
+    /// </summary>
+    private void ScheduleLyricOffsetCommit()
+    {
+        if (_isExiting)
+        {
+            _config?.RequestSave();
+            return;
+        }
+
+        if (_lyricOffsetCommitTimer is null)
+        {
+            _lyricOffsetCommitTimer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromMilliseconds(LyricOffsetCommitDebounceMs),
+            };
+            _lyricOffsetCommitTimer.Tick += (_, _) =>
+            {
+                _lyricOffsetCommitTimer?.Stop();
+                if (_isExiting) return;
+                _config?.RequestSave();
+                _bridge?.NotifyChanged();
+            };
+        }
+
+        // 重新计时：拖动过程中一直往后推
+        _lyricOffsetCommitTimer.Stop();
+        _lyricOffsetCommitTimer.Start();
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
         _isExiting = true;
+
+        // 还没到点的偏移提交：直接落盘（配置里已是最新值），不再广播
+        if (_lyricOffsetCommitTimer is { IsEnabled: true } pendingOffset)
+        {
+            pendingOffset.Stop();
+            _config?.RequestSave();
+        }
 
         // 单实例互斥锁**不能**一上来就释放：那样新实例会在本进程还在写 config / 中转站文件时
         // 起来并读到半截状态。改为在配置落盘、中转站与各 Provider 释放之后立即释放（见下方）

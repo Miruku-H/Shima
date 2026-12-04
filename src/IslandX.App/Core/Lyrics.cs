@@ -74,19 +74,33 @@ public static partial class Lyrics
             var last = matches[^1];
             var text = line[(last.Index + last.Length)..].Trim();
 
-            if (text.Length == 0) continue;
-            if (CreditLine().IsMatch(text)) continue;
+            // 只有时间戳、没有正文的行（[01:23.45]）**保留成空行**：它是 LRC 里"这一句唱完了"的标记，
+            // 间奏 / 尾奏靠它把岛体上的上一句清掉。丢掉的话上一句会一直挂到下一句（或歌曲结束）。
+            // 显示层见 Present：空行与"前奏还没唱到"走同一条路径，回落到歌名。
+            if (text.Length > 0 && CreditLine().IsMatch(text)) continue;
 
             foreach (Match m in matches)
             {
                 if (!TryReadTime(m, out var time)) continue;
 
                 time = ApplyOffset(time, offset);
-                result.Add(new LyricLine(time, text, MatchTranslation(translations, time)));
+                result.Add(text.Length == 0
+                    ? new LyricLine(time, "")
+                    : new LyricLine(time, text, MatchTranslation(translations, time)));
             }
         }
 
-        result.Sort((a, b) => a.Time.CompareTo(b.Time));
+        // 全是空行就等于没有歌词 —— 不能让调用方以为"拿到了"而不再显示歌名之外的东西
+        if (!result.Exists(l => l.Text.Length > 0)) return [];
+
+        // 稳定排序：同一时刻既有空行又有正文时，正文排在后面（LineAt 取最后一个 ≤ position 的），
+        // 不让一个空标记把同时刻的真歌词吃掉。List.Sort 不稳定，所以把"是否为空"也纳入比较。
+        result.Sort((a, b) =>
+        {
+            var byTime = a.Time.CompareTo(b.Time);
+            if (byTime != 0) return byTime;
+            return (b.Text.Length == 0).CompareTo(a.Text.Length == 0);
+        });
         return [.. result];
     }
 
@@ -239,6 +253,9 @@ public static partial class Lyrics
     public static (string? Main, string? Sub) Present(LyricLine? line, LyricTranslationMode mode)
     {
         if (line is not { } hit) return (null, null);
+
+        // 空行（间奏 / 尾奏的清屏标记）：和"还没唱到第一句"一样返回 null，岛体淡出歌词、回到歌名
+        if (string.IsNullOrWhiteSpace(hit.Text)) return (null, null);
 
         return mode switch
         {

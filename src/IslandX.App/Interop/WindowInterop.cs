@@ -34,14 +34,91 @@ internal static class WindowInterop
     }
 
     /// <summary>
-    /// 前台是否为全屏游戏 / 投影模式，此时岛体应当隐藏。
+    /// 前台是否为全屏应用（独占全屏游戏、无边框全屏游戏、浏览器 F11 / 视频全屏、投影模式），此时岛体应当隐藏、
+    /// 且不再周期性重申置顶。
     /// 刻意不认 ImmersiveApp：开始菜单打开时也是这个值，认了岛就会跟着消失。
     /// </summary>
-    internal static bool ShouldYieldToFullscreen()
+    /// <param name="islandHwnd">岛体窗口句柄；给出时几何判定只认与岛体同一显示器上的全屏窗口（多屏时副屏全屏不影响主屏岛体）。</param>
+    internal static bool ShouldYieldToFullscreen(IntPtr islandHwnd = default)
     {
-        if (NativeMethods.SHQueryUserNotificationState(out var state) != 0) return false;
+        if (NativeMethods.SHQueryUserNotificationState(out var state) == 0
+            && state is NativeMethods.UserNotificationState.Busy
+                or NativeMethods.UserNotificationState.RunningD3dFullScreen
+                or NativeMethods.UserNotificationState.PresentationMode)
+        {
+            return true;
+        }
 
-        return state is NativeMethods.UserNotificationState.RunningD3dFullScreen
-            or NativeMethods.UserNotificationState.PresentationMode;
+        // QUNS 对无边框全屏（多数现代游戏、浏览器 F11 / 网页视频全屏）并不总能报出 BUSY，补一道几何判定。
+        return IsForegroundCoveringMonitor(islandHwnd);
+    }
+
+    /// <summary>不参与全屏判定的系统外壳窗口类（桌面、任务栏、开始菜单 / 搜索 / 任务视图等沉浸式外壳）。</summary>
+    private static readonly string[] ShellClassNames =
+    [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+        "Windows.UI.Core.CoreWindow",
+        "XamlExplorerHostIslandWindow",
+        "MultitaskingViewFrame",
+        "TaskSwitcherWnd",
+        "ForegroundStaging",
+        "LockScreenControllerProxyWindow",
+    ];
+
+    /// <summary>
+    /// 前台窗口（非外壳 / 桌面 / 本进程窗口）是否覆盖其所在显示器的完整物理边界且没有标题栏。
+    /// 去掉标题栏这一条是为了排除"任务栏自动隐藏 + 最大化"这类边框溢出到显示器外的普通窗口。
+    /// </summary>
+    private static bool IsForegroundCoveringMonitor(IntPtr islandHwnd)
+    {
+        try
+        {
+            var fg = NativeMethods.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+            if (fg == NativeMethods.GetShellWindow() || fg == NativeMethods.GetDesktopWindow()) return false;
+            if (!NativeMethods.IsWindowVisible(fg) || NativeMethods.IsIconic(fg)) return false;
+
+            _ = NativeMethods.GetWindowThreadProcessId(fg, out var pid);
+            if (pid == (uint)Environment.ProcessId) return false;
+
+            var buf = new char[256];
+            var len = NativeMethods.GetClassName(fg, buf, buf.Length);
+            if (len > 0)
+            {
+                var cls = new string(buf, 0, len);
+                foreach (var shell in ShellClassNames)
+                {
+                    if (string.Equals(cls, shell, StringComparison.Ordinal)) return false;
+                }
+            }
+
+            var style = (long)NativeMethods.GetWindowLongPtr(fg, NativeMethods.GWL_STYLE);
+            if ((style & NativeMethods.WS_CAPTION) == NativeMethods.WS_CAPTION) return false;
+
+            if (!NativeMethods.GetWindowRect(fg, out var wr)) return false;
+
+            var monitor = NativeMethods.MonitorFromWindow(fg, NativeMethods.MONITOR_DEFAULTTONEAREST);
+            if (monitor == IntPtr.Zero) return false;
+            if (islandHwnd != IntPtr.Zero
+                && NativeMethods.MonitorFromWindow(islandHwnd, NativeMethods.MONITOR_DEFAULTTONEAREST) != monitor)
+            {
+                return false;
+            }
+
+            var mi = new NativeMethods.MONITORINFO { cbSize = System.Runtime.InteropServices.Marshal.SizeOf<NativeMethods.MONITORINFO>() };
+            if (!NativeMethods.GetMonitorInfo(monitor, ref mi)) return false;
+
+            var mr = mi.rcMonitor;
+            return mr.Width > 0 && mr.Height > 0
+                && wr.Left <= mr.Left && wr.Top <= mr.Top
+                && wr.Right >= mr.Right && wr.Bottom >= mr.Bottom;
+        }
+        catch
+        {
+            return false;
+        }
     }
 }

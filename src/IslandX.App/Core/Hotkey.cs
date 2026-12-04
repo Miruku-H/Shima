@@ -13,8 +13,8 @@ public static class Hotkey
 {
     /// <summary>
     /// 解析形如 "Ctrl+Alt+I"、"Ctrl+Shift+F9"、"Win+Alt+Space" 的文本。
-    /// 分隔符两侧的空格与大小写都不敏感；无修饰键的组合一律拒绝 ——
-    /// 单个字母做全局热键会把这个键在整个系统里吞掉。
+    /// 分隔符两侧的空格与大小写都不敏感；无修饰键、或只有 Shift 的组合一律拒绝 ——
+    /// 单个字母做全局热键会把这个键在整个系统里吞掉，Shift+字母则会吞掉全局的大写输入。
     /// </summary>
     public static bool TryParse(string? text, out uint modifiers, out uint vk, out string label)
     {
@@ -75,12 +75,20 @@ public static class Hotkey
         }
 
         if (mods == 0 || key == 0) return false;
+        if (!HasRequiredModifier(mods)) return false;
 
         modifiers = mods;
         vk = key;
         label = string.Join("+", names);
         return true;
     }
+
+    /// <summary>
+    /// 至少要有一个 Ctrl / Alt / Win。只带 Shift 不算：Shift+A 注册成全局热键后，
+    /// 整个系统里再也打不出大写 A。
+    /// </summary>
+    public static bool HasRequiredModifier(uint modifiers)
+        => (modifiers & (NativeMethods.MOD_CONTROL | NativeMethods.MOD_ALT | NativeMethods.MOD_WIN)) != 0;
 
     private static bool TryParseKey(string name, out uint vk, out string label)
     {

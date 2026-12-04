@@ -719,13 +719,9 @@ public sealed partial class AgyUsageReader
         {
             var item = toScan[0];
             var res = ReadSingleDatabaseWithState(item.Path);
-            resolvedResults[item.Slot] = res;
-            if (!res.TransientBusy)
+            lock (_cacheGate)
             {
-                lock (_cacheGate)
-                {
-                    _cache[item.Path] = new CachedDb(item.Stamp, res);
-                }
+                resolvedResults[item.Slot] = StoreOrKeepPrevious(item.Path, item.Stamp, res);
             }
         }
         else if (scanned > 1)
@@ -744,16 +740,31 @@ public sealed partial class AgyUsageReader
             lock (_cacheGate)
             {
                 foreach (var item in fresh)
-                {
-                    resolvedResults[item.Slot] = item.Result;
-                    if (!item.Result.TransientBusy)
-                        _cache[item.Path] = new CachedDb(item.Stamp, item.Result);
-                }
+                    resolvedResults[item.Slot] = StoreOrKeepPrevious(item.Path, item.Stamp, item.Result);
             }
         }
 
         PruneCache(selectedPaths);
         return resolvedResults;
+    }
+
+    /// <summary>
+    /// 完整读到的结果写入缓存；瞬时失败（BUSY / LOCKED / 读到一半出错）不写缓存，
+    /// 有上一次的完整结果就沿用它的用量事件（缓存里的旧戳不变，下个 tick 会重读），没有才用这次的空结果。
+    /// 必须在 <see cref="_cacheGate"/> 内调用。
+    /// </summary>
+    private DbReadResult StoreOrKeepPrevious(string path, FileStamp stamp, DbReadResult result)
+    {
+        if (!result.TransientBusy)
+        {
+            _cache[path] = new CachedDb(stamp, result);
+            return result;
+        }
+
+        return _cache.TryGetValue(path, out var previous)
+            // 步骤状态置空：此刻读不到最新状态，交给"瞬时锁 + .db-shm 仍在变 → Running"的兜底判定
+            ? previous.Result with { TransientBusy = true, LastStepStatus = null }
+            : result;
     }
 
     private static (string? ActiveModelName, AgyModelUsage[] TopModels) AggregateUsageWindow(
@@ -1509,9 +1520,13 @@ public sealed partial class AgyUsageReader
                     out genStmt,
                     out _);
 
+                if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+                    return TransientBusyDbResult;
+
                 if (prepRc == NativeSqlite.SQLITE_OK && genStmt != 0)
                 {
-                    while (NativeSqlite.Step(genStmt) == NativeSqlite.SQLITE_ROW)
+                    int genRc;
+                    while ((genRc = NativeSqlite.Step(genStmt)) == NativeSqlite.SQLITE_ROW)
                     {
                         var rowIdx = NativeSqlite.ColumnInt(genStmt, 0);
                         var blobPtr = NativeSqlite.ColumnBlob(genStmt, 1);
@@ -1532,6 +1547,11 @@ public sealed partial class AgyUsageReader
                                 neededStepIndices.Add(si);
                         }
                     }
+
+                    // 循环不是以 SQLITE_DONE 收尾（BUSY / LOCKED / 其他读错误）= 只读到一半：
+                    // 丢掉这份残缺结果，不进缓存，调用方沿用上一次的完整结果，下个 tick 重读
+                    if (genRc != NativeSqlite.SQLITE_DONE)
+                        return TransientBusyDbResult;
                 }
             }
             finally
@@ -1567,6 +1587,9 @@ public sealed partial class AgyUsageReader
                         out stepStmt,
                         out _);
 
+                    if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+                        return TransientBusyDbResult;
+
                     // Graceful fallback for minimal test schemas without a status column.
                     if (prepRc != NativeSqlite.SQLITE_OK || stepStmt == 0)
                     {
@@ -1585,9 +1608,13 @@ public sealed partial class AgyUsageReader
                             out _);
                     }
 
+                    if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+                        return TransientBusyDbResult;
+
                     if (prepRc == NativeSqlite.SQLITE_OK && stepStmt != 0)
                     {
-                        while (NativeSqlite.Step(stepStmt) == NativeSqlite.SQLITE_ROW)
+                        int stepsRc;
+                        while ((stepsRc = NativeSqlite.Step(stepStmt)) == NativeSqlite.SQLITE_ROW)
                         {
                             var stepIdx = NativeSqlite.ColumnInt(stepStmt, 0);
                             if (hasStatusColumn && stepIdx >= maxStepIdx)
@@ -1609,6 +1636,9 @@ public sealed partial class AgyUsageReader
                             if (createdMs is { } ts && ts > 0)
                                 stepTimes[stepIdx] = ts;
                         }
+
+                        if (stepsRc != NativeSqlite.SQLITE_DONE)
+                            return TransientBusyDbResult;
                     }
                 }
                 finally
@@ -1619,7 +1649,9 @@ public sealed partial class AgyUsageReader
             else
             {
                 // Even when no step metadata blobs are needed, check the tail step status via PK index.
-                lastStepStatus = QueryLastStepStatus(db, out _);
+                lastStepStatus = QueryLastStepStatus(db, out var tailBusy);
+                if (tailBusy)
+                    return TransientBusyDbResult;
             }
 
             var events = new List<UsageEvent>(generations.Count);
@@ -1650,7 +1682,8 @@ public sealed partial class AgyUsageReader
         }
         catch
         {
-            return EmptyDbResult;
+            // 读到一半抛异常同样视为瞬时失败：不缓存残缺结果，沿用上一次的完整结果
+            return TransientBusyDbResult;
         }
         finally
         {
@@ -1958,6 +1991,7 @@ public sealed partial class AgyUsageReader
         internal const int SQLITE_BUSY = 5;
         internal const int SQLITE_LOCKED = 6;
         internal const int SQLITE_ROW = 100;
+        internal const int SQLITE_DONE = 101;
         internal const int SQLITE_NULL = 5;
         internal const int SQLITE_OPEN_READONLY = 0x00000001;
 
