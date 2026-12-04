@@ -14,11 +14,6 @@
         d.style.setProperty("--x-vm", v); d.style.setProperty("--x-tv", v); d.style.setProperty("--x-st", v);
         if (n) d.classList.add("x-night");
         var m = document.getElementById("theme-color"); if (m) m.setAttribute("content", n ? "#14120f" : "#f6f4ec");
-        var prev = -1, k = Math.floor(Math.random() * 6);
-        try { prev = parseInt(sessionStorage.getItem("shima-fx"), 10); } catch (e) { /* storage blocked */ }
-        if (k === prev) k = (k + 1 + Math.floor(Math.random() * 5)) % 6;
-        try { sessionStorage.setItem("shima-fx", String(k)); } catch (e) { /* storage blocked */ }
-        d.setAttribute("data-fx", String(k + 1));
       })();
     </script>
     <link rel="icon" href="/favicon.ico" sizes="any" />
@@ -601,10 +596,10 @@
       .xi.is-over .xi-drop__b { display: inline; font-weight: 600; }
       .xi-pm { margin: -2px 0 6px; font-size: 12px; line-height: 16px; color: rgba(var(--fg), var(--a3)); }
       /* clipboard demo: a paper file card to drag onto the island */
-      .x-board { position: absolute; right: 16px; bottom: 16px; z-index: 3; display: flex; align-items: center; gap: 10px; min-height: 44px; max-width: calc(100% - 76px); margin: 0; padding: 9px 14px 9px 9px; border: 1px solid rgba(20,20,19,.08); border-radius: 12px; background: #f7f3e6; color: var(--ink); font-family: var(--ui); text-align: left; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 6px 16px rgba(0,0,0,.24); transform: rotate(-3deg); will-change: transform; transition: box-shadow .25s; }
+      .x-board { position: absolute; right: 16px; bottom: 16px; z-index: 3; display: flex; align-items: center; gap: 10px; min-height: 44px; max-width: calc(100% - 76px); margin: 0; padding: 9px 14px 9px 9px; border: 1px solid rgba(20,20,19,.08); border-radius: 12px; background: var(--x-card); color: var(--ink); font-family: var(--ui); text-align: left; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 6px 16px rgba(0,0,0,.24); transform: rotate(-3deg); will-change: transform; transition: box-shadow .25s; }
       .x-board.is-lift { cursor: grabbing; box-shadow: 0 2px 5px rgba(0,0,0,.22), 0 20px 44px rgba(0,0,0,.42); }
       .x-board:focus-visible { outline: 2px solid #60a5fa; outline-offset: 3px; }
-      .x-board__ic { flex: none; width: 32px; height: 38px; border-radius: 6px; background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,19,.1); display: flex; align-items: center; justify-content: center; color: #b8553a; }
+      .x-board__ic { flex: none; width: 32px; height: 38px; border-radius: 6px; background: var(--x-card-ic); box-shadow: inset 0 0 0 1px var(--x-line); display: flex; align-items: center; justify-content: center; color: var(--x-card-acc); }
       .x-board__ic svg { display: block; }
       .x-board__tx { min-width: 0; }
       .x-board__tx b { display: block; font-size: 13px; font-weight: 600; line-height: 17px; }
@@ -615,18 +610,18 @@
       .x-desk[data-demo="clip"] .x-desk-note.is-on { transform: none; }
       @media (max-width: 480px) { .x-board { right: 12px; bottom: 12px; padding-right: 12px; } .x-board__arrow { left: -40px; top: -36px; width: 44px; height: 40px; } }
       /* drag-out: shelf entries, the lifted copy and the desktop files it lands as */
-      .x-board__tx small.x-board__out { margin-top: 2px; color: #6b5f48; }
+      .x-board__tx small.x-board__out { margin-top: 2px; color: var(--x-card-sub); }
       .x-board__tx small.x-board__out[hidden] { display: none; }
       .xi-files .xi-file { cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; outline: none; transition: box-shadow .2s; }
       .xi-files .xi-file:focus-visible { box-shadow: inset 0 0 0 2px #60a5fa; }
       .xi-files .xi-file.is-lifted { opacity: .35; }
       .xi-row .xi-3.is-hint { color: rgba(var(--fg),.92); }
-      .x-dfile { position: absolute; left: 0; top: 0; z-index: 2; width: 92px; min-height: 44px; margin: 0; padding: 8px 8px 7px; border: 1px solid rgba(20,20,19,.08); border-radius: 10px; background: #f7f3e6; color: var(--ink); font-family: var(--ui); text-align: center; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 5px 14px rgba(0,0,0,.26); will-change: transform, opacity; transition: box-shadow .25s; }
+      .x-dfile { position: absolute; left: 0; top: 0; z-index: 2; width: 92px; min-height: 44px; margin: 0; padding: 8px 8px 7px; border: 1px solid rgba(20,20,19,.08); border-radius: 10px; background: var(--x-card); color: var(--ink); font-family: var(--ui); text-align: center; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 5px 14px rgba(0,0,0,.26); will-change: transform, opacity; transition: box-shadow .25s; }
       .x-dfile.is-lift { z-index: 6; cursor: grabbing; box-shadow: 0 2px 5px rgba(0,0,0,.22), 0 18px 40px rgba(0,0,0,.42); }
       .x-dfile:focus-visible { outline: 2px solid #60a5fa; outline-offset: 3px; }
-      .x-dfile__ic { display: flex; align-items: center; justify-content: center; width: 30px; height: 34px; margin: 0 auto 6px; border-radius: 6px; background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,19,.1); color: #b8553a; }
+      .x-dfile__ic { display: flex; align-items: center; justify-content: center; width: 30px; height: 34px; margin: 0 auto 6px; border-radius: 6px; background: var(--x-card-ic); box-shadow: inset 0 0 0 1px var(--x-line); color: var(--x-card-acc); }
       .x-dfile b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 12px; font-weight: 600; line-height: 15px; overflow-wrap: anywhere; }
-      .x-dfile small { display: block; margin-top: 1px; font-size: 12px; line-height: 15px; color: #6b5f48; font-variant-numeric: tabular-nums; }
+      .x-dfile small { display: block; margin-top: 1px; font-size: 12px; line-height: 15px; color: var(--x-card-sub); font-variant-numeric: tabular-nums; }
       .xi-item .xi-ib--sw { box-shadow: inset 0 0 0 1px rgba(var(--fg),.22); }
       .xi-item .xi-tx span { font-variant-numeric: tabular-nums; }
       .xi-list .xi-item .xi-tx b { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; word-break: break-word; }
@@ -655,7 +650,7 @@
       .xi-wel .w2 { font-size: 22px; filter: blur(8px); }
       .xi-wel .w3 { transform: translateY(8px); }
       .xi-wel .w3 b { font-size: 22px; font-weight: 600; letter-spacing: .02em; line-height: 24px; }
-      .xi-wel .w3 small { font-size: 12px; color: rgba(var(--fg), var(--a3)); }
+      .xi-wel .w3 small { font-size: 12px; color: rgba(var(--fg), var(--a2)); }
       .xi-clk-l { font-size: 36px; font-weight: 300; line-height: 44px; letter-spacing: .01em; }
       .xi-roll { display: inline-flex; font-variant-numeric: tabular-nums; }
       .xi-roll > span { position: relative; display: inline-block; overflow: hidden; height: 1.3em; line-height: 1.3em; }
@@ -693,14 +688,19 @@
       .x-keys kbd { font-family: var(--mono); }
       /* feature demos */
       .x-dw { width: 100%; display: grid; gap: 12px; }
-      .x-desk { position: relative; border-radius: 20px; overflow: hidden; background: radial-gradient(120% 90% at 15% 0%, #fbf3e6 0%, rgba(251,243,230,0) 60%), radial-gradient(90% 80% at 100% 100%, #e3e8f3 0%, rgba(227,232,243,0) 60%), linear-gradient(160deg, #f4efe4, #ebe6da); border: 1px solid var(--hair); }
+      /* demo stages are small Windows desktops: the hero's day wallpaper under a soft cream veil (the island and notes stay readable);
+         the night wallpaper under a dark veil sits on ::before and crossfades in with --x-vm. --x-wp-d / --x-wp-n are set from the hero images once loaded. */
+      .x-desk { position: relative; border-radius: 20px; overflow: hidden; background: linear-gradient(180deg, rgb(250 246 236 / .38), rgb(246 240 228 / .58)), var(--x-wp-d, none) 50% 60% / cover no-repeat, radial-gradient(120% 90% at 15% 0%, #fbf3e6 0%, rgba(251,243,230,0) 60%), radial-gradient(90% 80% at 100% 100%, #dfe9ef 0%, rgba(223,233,239,0) 60%), linear-gradient(160deg, #eef0ea, #e3e6de); border: 1px solid var(--hair); }
       /* the dark desk is an overlay that crossfades over the light one (gradients cannot transition), 400ms ease-in-out like the island */
       .x-desk { isolation: isolate; transition: border-color .4s cubic-bezier(.45,.05,.35,1); }
-      .x-desk::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; background: radial-gradient(110% 90% at 20% 0%, #2a2f3a 0%, rgba(42,47,58,0) 60%), radial-gradient(90% 80% at 100% 100%, #1d2230 0%, rgba(29,34,48,0) 60%), #14161b; opacity: 0; transition: opacity .4s cubic-bezier(.45,.05,.35,1); }
+      .x-desk::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; background: linear-gradient(180deg, rgb(11 12 30 / .28), rgb(11 12 30 / .5)), var(--x-wp-n, none) 50% 60% / cover no-repeat, radial-gradient(110% 90% at 20% 0%, #262a48 0%, rgba(38,42,72,0) 60%), radial-gradient(90% 80% at 100% 100%, #1c1838 0%, rgba(28,24,56,0) 60%), #0b0c1e; opacity: var(--x-vm); transition: opacity .4s cubic-bezier(.45,.05,.35,1); }
       .x-desk--dark { border-color: #22252c; }
       .x-desk--dark::before { opacity: 1; }
-      .x-desk--split { background: linear-gradient(160deg, #f6f1e6, #ece6d8); }
-      .x-split-dark { position: absolute; top: 0; bottom: 0; right: 0; left: 50%; background: radial-gradient(100% 90% at 80% 10%, #2b303b, #121419); }
+      /* section 06 keeps one light and one dark half (that is the demo); the whole stage follows the theme:
+         the light half is the day wallpaper, dimmed by a dusk veil at night; the dark half is the night wallpaper */
+      .x-desk--split { background: linear-gradient(180deg, rgb(250 246 236 / .3), rgb(246 240 228 / .48)), var(--x-wp-d, none) 30% 60% / cover no-repeat, linear-gradient(160deg, #eef0ea, #e3e6de); }
+      .x-desk--split::before { background: linear-gradient(180deg, rgb(28 24 48 / .34), rgb(20 18 36 / .42)); }
+      .x-split-dark { position: absolute; top: 0; bottom: 0; right: 0; left: 50%; z-index: 0; background: linear-gradient(180deg, rgb(11 12 30 / .3), rgb(11 12 30 / .45)), var(--x-wp-n, none) 80% 30% / cover no-repeat, radial-gradient(100% 90% at 80% 10%, #262a48, #0b0c1e); }
       .x-divider { position: absolute; top: 0; bottom: 0; left: 50%; width: 44px; margin-left: -22px; border: 0; background: transparent; cursor: ew-resize; touch-action: none; z-index: 3; padding: 0; }
       @media (prefers-reduced-motion: reduce) { .x-desk, .x-desk::before, .x-split-dark, .x-divider { transition: none; } }
       .x-divider i { position: absolute; left: 21px; top: 0; bottom: 0; width: 2px; background: rgba(255,255,255,.7); box-shadow: 0 0 0 1px rgba(20,20,19,.12); }
@@ -775,7 +775,7 @@
       /* one black split bubble right of the island: 32px tall, 32 / 48 / 64px wide for 1 / 2 / 3 dots (IslandWindow.AudioDevices.cs) */
       .xi-cap { position: absolute; left: 0; top: 0; width: 32px; height: 32px; border-radius: 16px; background: #000; box-shadow: inset 0 0 0 1px rgba(255,255,255,.19), 0 4px 12px rgba(0,0,0,.18); opacity: 0; visibility: hidden; pointer-events: none; will-change: transform, opacity, width; }
       .xi-cap i { position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; opacity: 0; will-change: transform, opacity; }
-      .xi-live { position: absolute; left: -10000px; top: 0; width: auto; height: auto; overflow: visible; white-space: nowrap; }
+      .xi-live { position: absolute; left: -10000px; top: 0; width: auto; height: auto; overflow: visible; white-space: nowrap; color: #fff; background: #161615; }
       .xi-pl .xi-num, .xi-pl .xi-bf { transition: color .35s, fill .35s; }
     </style>
     <style>
@@ -785,9 +785,31 @@
       .x-hero__fine { margin: 16px 0 0; }
       .x-scr-wrap { max-width: 1168px; margin: 56px auto 0; padding: 0 24px; }
       .x-scr { position: relative; max-width: 1120px; margin: 0 auto; padding: 7px; border-radius: 26px; background: #161615; box-shadow: 0 1px 0 rgba(255,255,255,.06) inset, 0 40px 80px -36px rgba(20,20,19,.38), 0 0 0 1px rgba(20,20,19,.12); }
-      .x-scr__in { position: relative; aspect-ratio: 16 / 10; border-radius: 19px; overflow: hidden; background: #d9c3a0; isolation: isolate; -webkit-mask-image: -webkit-radial-gradient(white, black); }
+      .x-scr__in { position: relative; aspect-ratio: 16 / 10; border-radius: 19px; overflow: hidden; background: #9ec3d6; background: color-mix(in oklab, #0b0c1e calc(var(--x-vm) * 100%), #9ec3d6); isolation: isolate; -webkit-mask-image: -webkit-radial-gradient(white, black); }
       @supports not (aspect-ratio: 1 / 1) { .x-scr__in { height: 0; padding-top: 62.5%; } }
-      .x-scr__wall { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; object-fit: cover; }
+      /* wallpaper: a box with the photo's own shape, height-filling and centred, so sparkles and the glow stay pinned to the scene at any frame ratio */
+      .x-wall { position: absolute; top: 0; bottom: 0; left: 50%; z-index: 0; height: 100%; width: 100%; min-width: 100%; aspect-ratio: 1584 / 672; transform: translate3d(-50%, 0, 0) scale(1.04); transform-origin: 50% 30%; pointer-events: none; }
+      @supports (aspect-ratio: 1 / 1) { .x-wall { width: auto; } }
+      .x-scr__wall { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; object-fit: cover; object-position: 50% 60%; }
+      .x-scr__night { display: none; opacity: var(--x-vm); }
+      .x-wall__glow, .x-wall__sps--n { display: none; }
+      .x-night .x-scr__night, .x-wall.x-nl .x-scr__night, .x-night .x-wall__glow, .x-wall.x-nl .x-wall__glow, .x-night .x-wall__sps--n, .x-wall.x-nl .x-wall__sps--n { display: block; }
+      .x-wall__glow { position: absolute; left: 78.3%; top: 26%; width: 36%; height: 52%; transform: translate(-50%, -50%); opacity: var(--x-vm); mix-blend-mode: screen; }
+      .x-wall__glow::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(closest-side, rgb(184 120 255 / .42), rgb(150 84 240 / .16) 58%, rgb(150 84 240 / 0)); opacity: .5; }
+      .x-wall__sps { position: absolute; inset: 0; opacity: calc(1 - var(--x-vm)); }
+      .x-wall__sps--n { opacity: var(--x-vm); }
+      .x-wall__sps i { position: absolute; left: var(--x); top: var(--y); width: calc(clamp(9px, 1.25vw, 16px) * var(--s)); aspect-ratio: 1; transform: translate(-50%, -50%) scale(.2); opacity: 0; background: radial-gradient(circle, #fff 0 14%, rgb(255 255 255 / 0) 30%), linear-gradient(90deg, rgb(255 248 224 / 0), rgb(255 248 224 / .95) 50%, rgb(255 248 224 / 0)) center / 100% 10% no-repeat, linear-gradient(180deg, rgb(255 248 224 / 0), rgb(255 248 224 / .95) 50%, rgb(255 248 224 / 0)) center / 10% 100% no-repeat; }
+      .x-wall__sps--n i { background: radial-gradient(circle, #fff 0 14%, rgb(255 255 255 / 0) 30%), linear-gradient(90deg, rgb(226 200 255 / 0), rgb(236 216 255 / .95) 50%, rgb(226 200 255 / 0)) center / 100% 10% no-repeat, linear-gradient(180deg, rgb(226 200 255 / 0), rgb(236 216 255 / .95) 50%, rgb(226 200 255 / 0)) center / 10% 100% no-repeat; }
+      @keyframes x-kb { from { transform: translate3d(-50%, 0, 0) scale(1.04); } to { transform: translate3d(calc(-50% - 7px), -4px, 0) scale(1.08); } }
+      @keyframes x-spk { 0%, 62%, 100% { opacity: 0; transform: translate(-50%, -50%) scale(.2); } 76% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 88% { opacity: .35; transform: translate(-50%, -50%) scale(.55); } }
+      @keyframes x-pulse { from { opacity: .45; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: no-preference) {
+        .x-wall { animation: x-kb 40s ease-in-out infinite alternate; will-change: transform; }
+        .x-wall__sps i { animation: x-spk 4.6s ease-in-out var(--d) infinite; }
+        .x-wall__glow::before { animation: x-pulse 6.5s ease-in-out infinite alternate; }
+        .x-scr__in.x-off .x-wall, .x-scr__in.x-off .x-wall__sps i, .x-scr__in.x-off .x-wall__glow::before { animation-play-state: paused; }
+      }
+      @media (prefers-reduced-motion: reduce) { .x-wall__sps { display: none !important; } .x-wall__glow::before { opacity: .7; } }
       .xi-mount.x-scr__isl { position: absolute; left: 50%; top: 0; width: 100%; height: calc(100% - 36px); transform-origin: 50% 0; overflow: hidden; z-index: 2; }
       .x-scr .xi .xi-svg { transition: filter .35s ease; }
       .x-scr .xi.is-exp .xi-svg { filter: drop-shadow(0 10px 22px rgba(0,0,0,.2)); }
@@ -822,6 +844,10 @@
       .x-tbar__clock { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; font-family: "Segoe UI Variable Text", "Segoe UI", var(--ui); font-size: 12px; color: #1f1f1e; font-variant-numeric: tabular-nums; }
       .x-tbar__clock b { font-weight: 400; }
       /* caption + controls */
+      .x-scr-visit { display: flex; justify-content: flex-end; max-width: 1120px; margin: 2px auto -18px; }
+      .x-scr-visit a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 6px; font-family: var(--mono); font-size: 12px; letter-spacing: .02em; color: var(--gray); text-decoration: none; transition: color .2s ease; }
+      .x-scr-visit a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+      .x-scr-visit a:focus-visible { outline: 2px solid var(--ink); outline-offset: -4px; border-radius: 8px; }
       .x-tour-cap { position: relative; height: 20px; margin: 18px auto 0; text-align: center; font-family: var(--mono); font-size: 12px; letter-spacing: .02em; color: var(--gray); }
       .x-tour-cap span { position: absolute; left: 0; right: 0; top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 8px; opacity: 0; transform: translateY(3px); transition: opacity .45s ease, transform .55s var(--spring); }
       .x-tour-cap span.is-on { opacity: 1; transform: none; }
@@ -875,20 +901,19 @@
       @media (prefers-reduced-motion: reduce) { .x-tour-cap span, .x-scr .xi .xi-svg { transition: none; } }
     </style>
     <style>
-      /* ===== Day / Night: every colour is a mix of a day and a night value by --x-vm (surfaces) and --x-tv (text, a beat later) ===== */
-      @property --x-e { syntax: "<number>"; inherits: true; initial-value: 0; }
-      :root { --x-vm: 0; --x-tv: 0; --x-st: 0; --x-m: var(--x-vm); --x-t: var(--x-tv); }
+      /* ===== Day / Night (ported from Cathedral's crossfade): one eased mix --x-vm, 0 = day, 1 = night.
+         While a fade runs, the engine writes every themed token on :root, interpolated in OKLCH; text follows the same mix.
+         The rules below are the first-paint values the pre-paint script picks from --x-vm. ===== */
+      :root { --x-vm: 0; --x-tv: 0; --x-st: 0; --x-m: var(--x-vm); --x-t: var(--x-tv); --x-bg-top: #f6f4ec; --x-bg-bot: #f6f4ec; }
+      html:root.x-night { --x-bg-top: #14120f; --x-bg-bot: #1d1915; }
       html:root:not(.x-night) { color-scheme: light; }
       html:root.x-night { color-scheme: dark; }
-      /* surfaces that flip one by one in the wave effects; they follow the page unless the wave has set them */
-      .x-pill-btn, .x-chip, .x-shot, .x-demo, .x-desk:not(.x-desk--split), .x-seg, .x-mini, .x-sw, .x-case, .x-thumb, .x-toggle, .x-key, .x-lang { --x-e: var(--x-vm); --x-m: var(--x-e); --x-t: var(--x-tv); }
-      .x-w.nt { --x-e: 1; --x-t: var(--x-e); }
-      .x-w.dy { --x-e: 0; --x-t: var(--x-e); }
-      html.x-wv .x-w { transition: --x-e .45s cubic-bezier(.45, .05, .35, 1); }
-      /* stays as it is in both themes: section 06's own light / dark demo, and the paper file cards on the demo desks */
-      .x-desk--split, .x-board, .x-dfile { --x-m: 0; --x-t: 0; }
       @supports (color: color-mix(in oklab, red 50%, blue)) {
-        :root, .x-pill-btn, .x-chip, .x-shot, .x-demo, .x-desk, .x-seg, .x-mini, .x-sw, .x-case, .x-thumb, .x-toggle, .x-key, .x-lang, .x-board, .x-dfile {
+        :root {
+          --x-card: color-mix(in oklab, #2b2621 calc(var(--x-m) * 100%), #f7f3e6);
+          --x-card-sub: color-mix(in oklab, #b8ab93 calc(var(--x-m) * 100%), #6b5f48);
+          --x-card-ic: color-mix(in oklab, #3a332b calc(var(--x-m) * 100%), #ffffff);
+          --x-card-acc: color-mix(in oklab, #e48f70 calc(var(--x-m) * 100%), #b8553a);
           --cream: color-mix(in oklab, #14120f calc(var(--x-m) * 100%), #f6f4ec);
           --cream-2: color-mix(in oklab, #1d1a16 calc(var(--x-m) * 100%), #faf9f5);
           --ink: color-mix(in oklab, #f3ede2 calc(var(--x-t) * 100%), #141413);
@@ -906,14 +931,8 @@
         ::selection { background: color-mix(in oklab, var(--x-gold) 32%, transparent); color: var(--ink); }
         .x-sw i { background: color-mix(in oklab, #4a443b calc(var(--x-m) * 100%), #d6d3c8); }
         .x-sw[aria-checked="true"] i { background: color-mix(in oklab, var(--x-gold) calc(var(--x-m) * 100%), var(--ink)); }
-        /* demo stages: warm cream by day, dark warm glass by night */
-        .x-desk:not(.x-desk--split) {
-          background:
-            radial-gradient(120% 90% at 15% 0%, color-mix(in oklab, #3a3026 calc(var(--x-m) * 100%), #fbf3e6) 0%, rgb(251 243 230 / 0) 60%),
-            radial-gradient(90% 80% at 100% 100%, color-mix(in oklab, #262019 calc(var(--x-m) * 100%), #e3e8f3) 0%, rgb(227 232 243 / 0) 60%),
-            linear-gradient(160deg, color-mix(in oklab, #221d18 calc(var(--x-m) * 100%), #f4efe4), color-mix(in oklab, #18150f calc(var(--x-m) * 100%), #ebe6da));
-          box-shadow: inset 0 1px 0 var(--x-rim);
-        }
+        .x-desk { box-shadow: inset 0 1px 0 var(--x-rim); }
+        .x-board__arrow { color: color-mix(in oklab, var(--ink) 55%, transparent); }
         .x-shot { box-shadow: 0 24px 60px rgb(20 20 19 / .08), inset 0 1px 0 var(--x-rim); }
         .x-lb__x span { background: color-mix(in oklab, var(--ink) 88%, transparent); color: var(--cream-2); box-shadow: 0 0 0 1px var(--x-line), 0 6px 18px -6px rgb(0 0 0 / .45); }
         .x-lb__x:hover span { background: var(--ink); }
@@ -929,11 +948,10 @@
         @media (max-width: 640px) { .x-scr { box-shadow: 0 18px 36px -22px rgb(0 0 0 / .35), 0 0 0 1px color-mix(in oklab, rgb(255 255 255 / .09) calc(var(--x-vm) * 100%), rgb(20 20 19 / .12)); } }
       }
       @supports not (color: color-mix(in oklab, red 50%, blue)) {
-        :root { --x-line: rgba(20,20,19,.12); --x-well: #edece2; --x-paper: #fff; --x-gold: #a87a26; --x-rim: rgba(255,255,255,0); }
-        html.x-night { --cream: #14120f; --cream-2: #1d1a16; --ink: #f3ede2; --gray: #a69d8f; --hair: rgba(243,237,226,.12); --x-line: rgba(243,237,226,.16); --x-well: #24201b; --x-paper: #342e27; --x-gold: #e0b25a; --x-rim: rgba(255,255,255,.08); }
-        html.x-night .x-desk--split, html.x-night .x-board, html.x-night .x-dfile { --cream: #f6f4ec; --cream-2: #faf9f5; --ink: #141413; --gray: #5e5d59; --hair: #e8e6dc; }
+        :root { --x-line: rgba(20,20,19,.12); --x-well: #edece2; --x-paper: #fff; --x-gold: #a87a26; --x-rim: rgba(255,255,255,0); --x-card: #f7f3e6; --x-card-sub: #6b5f48; --x-card-ic: #fff; --x-card-acc: #b8553a; }
+        html.x-night { --cream: #14120f; --cream-2: #1d1a16; --ink: #f3ede2; --gray: #a69d8f; --hair: rgba(243,237,226,.12); --x-line: rgba(243,237,226,.16); --x-well: #24201b; --x-paper: #342e27; --x-gold: #e0b25a; --x-rim: rgba(255,255,255,.08); --x-card: #2b2621; --x-card-sub: #b8ab93; --x-card-ic: #3a332b; --x-card-acc: #e48f70; }
         html.x-night .x-nav { background: rgba(20,18,15,.8); }
-        html.x-night .x-desk:not(.x-desk--split) { background: linear-gradient(160deg, #221d18, #18150f); }
+        .x-board__arrow { color: var(--gray); }
         html.x-night .x-barrow__track { background: rgba(243,237,226,.11); }
         html.x-night .x-tbar { background: rgba(30,28,25,.84); color: #eee; }
       }
@@ -948,14 +966,19 @@
       .x-mini:hover { background: var(--x-paper); }
       .x-case { background: var(--x-paper); border-color: var(--x-line); }
       .x-thumb[aria-expanded="true"] { border-color: var(--ink); }
+      /* real screenshots: the one matching the theme comes first (light by day, dark by night); where a row has both, the other is quieter */
+      .x-thumbs > span:first-child { order: 0; }
+      .x-thumb { order: 2; transition: transform .35s var(--spring), opacity .3s ease; }
+      html:not(.x-night) .x-thumb[data-tone="light"], html.x-night .x-thumb[data-tone="dark"] { order: 1; }
+      .x-thumbs:has([data-tone="light"]):has([data-tone="dark"]) .x-thumb[data-tone] { opacity: .7; }
+      html:not(.x-night) .x-thumbs .x-thumb[data-tone="light"], html.x-night .x-thumbs .x-thumb[data-tone="dark"], .x-thumbs .x-thumb[data-tone]:hover, .x-thumbs .x-thumb[data-tone]:focus-visible { opacity: 1; }
       /* ::backdrop does not inherit custom properties in every engine: plain colours only */
       .x-lb[open]::backdrop, .x-lb.is-on::backdrop { background: rgba(20,20,19,.6); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
       html.x-night .x-lb[open]::backdrop, html.x-night .x-lb.is-on::backdrop { background: rgba(0,0,0,.7); }
       #corner-shape { fill: var(--ink); }
       /* colour transitions would chase the per-frame tween and lag it; the engine drives colour while a switch runs */
       .x-nav { transition: border-color .3s ease; }
-      html.x-fxon .x-pill-btn, html.x-fxon .x-seg button, html.x-fxon .x-toggle button, html.x-fxon .x-mini, html.x-fxon .x-sw i, html.x-fxon .x-desk, html.x-fxon .x-lang button { transition: none; }
-      html.x-wv.x-fxon .x-w { transition: --x-e .45s cubic-bezier(.45, .05, .35, 1); }
+      html.x-fading .x-pill-btn, html.x-fading .x-seg button, html.x-fading .x-toggle button, html.x-fading .x-mini, html.x-fading .x-sw i, html.x-fading .x-desk, html.x-fading .x-desk::before, html.x-fading .x-lang button { transition: none; }
       .x-mini-island, .x-code { box-shadow: 0 0 0 1px var(--x-rim); }
       #privacy.x-dark { box-shadow: inset 0 1px 0 var(--x-rim), inset 0 -1px 0 var(--x-rim); }
 
@@ -970,30 +993,19 @@
       .x-dn:focus-visible .x-dn__track { box-shadow: 0 0 0 2px var(--ink); }
 
       /* night sky behind the page */
-      .x-nightbg { position: fixed; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(180deg, #14120f 0%, #1b1814 72%, #1d1915 100%); opacity: var(--x-vm); }
+      /* page background on its own fixed layer, so scrolling never repaints it (Cathedral's .x-bg) */
+      .x-nightbg { position: fixed; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(180deg, var(--x-bg-top), var(--x-bg-bot)); }
+      /* glow layers: static radial gradients, no blur filter; only opacity changes, set from the engine during a fade */
+      .x-glow { position: fixed; inset: 0; z-index: -1; pointer-events: none; will-change: opacity; }
+      .x-glow--sun { background: radial-gradient(55vmax 55vmax at 85% 0%, rgb(232 150 60 / .14), transparent 62%), radial-gradient(40vmax 40vmax at 70% 10%, rgb(255 200 120 / .12), transparent 60%); opacity: calc(1 - var(--x-vm)); }
+      .x-glow--moon { background: radial-gradient(50vmax 50vmax at 15% 0%, rgb(150 140 255 / .14), transparent 60%), radial-gradient(45vmax 45vmax at 90% 100%, rgb(160 100 240 / .1), transparent 60%); opacity: var(--x-vm); }
       .x-stars { position: fixed; left: 0; right: 0; top: 0; height: 36vh; z-index: -1; pointer-events: none; }
       .x-stars i { position: absolute; width: 2px; height: 2px; opacity: clamp(0, calc((var(--x-st) - var(--d)) * 7), 1); }
       .x-stars i.b { width: 3px; height: 3px; }
       .x-stars i::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: #f1dfb6; box-shadow: 0 0 6px 1px rgb(224 178 90 / .5); animation: x-tw var(--tw, 5s) ease-in-out var(--dl, 0s) infinite alternate; }
-      html:not(.x-night):not(.x-fxon) .x-stars i::after { animation-play-state: paused; }
+      html:not(.x-night):not(.x-fading) .x-stars i::after { animation-play-state: paused; }
       @keyframes x-tw { from { opacity: .4; } to { opacity: 1; } }
-      .x-stars svg { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; overflow: visible; }
-      .x-stars polyline { fill: none; stroke: rgb(224 178 90 / .55); stroke-width: .8; vector-effect: non-scaling-stroke; stroke-linecap: round; stroke-linejoin: round; }
-
-      /* transition overlays: shown only while a switch runs, one set per effect */
-      .x-fx { position: fixed; inset: 0; z-index: 95; pointer-events: none; overflow: hidden; display: none; contain: strict; }
-      html.x-fxon .x-fx { display: block; }
-      .x-fx > div { position: absolute; display: none; }
-      html[data-fx="2"] .x-fx__band, html[data-fx="3"] .x-fx__dusk, html[data-fx="3"] .x-fx__vig, html[data-fx="4"] .x-fx__ring, html[data-fx="5"] .x-fx__isl { display: block; }
-      .x-fx__band { left: 0; right: 0; top: 0; height: 240px; opacity: 0; will-change: transform, opacity; background: linear-gradient(180deg, rgb(224 178 90 / 0) 0%, rgb(224 178 90 / .14) 28%, rgb(255 222 160 / .4) 47%, rgb(255 244 220 / .75) 50%, rgb(255 222 160 / .4) 53%, rgb(224 178 90 / .14) 72%, rgb(224 178 90 / 0) 100%); }
-      .x-fx__dusk { inset: 0; background: linear-gradient(180deg, rgb(214 150 120 / .55), rgb(120 92 150 / .45)); opacity: calc(var(--x-vm) * (1 - var(--x-vm)) * 2.4); }
-      .x-fx__vig { inset: 0; background: radial-gradient(130% 95% at 50% 42%, rgb(90 45 20 / 0) 52%, rgb(90 45 20 / .5) 100%); opacity: calc(var(--x-vm) * (1 - var(--x-vm)) * 3.2); }
-      .x-fx__ring { left: 0; top: 0; width: 600px; height: 600px; border-radius: 50%; opacity: 0; will-change: transform, opacity; background: radial-gradient(circle closest-side, rgb(224 178 90 / 0) 60%, rgb(224 178 90 / .2) 67%, rgb(255 240 210 / .6) 70%, rgb(224 178 90 / .2) 73%, rgb(224 178 90 / 0) 80%); }
-      .x-fx__ring::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(circle closest-side, var(--x-to, #14120f) 0 64%, rgb(0 0 0 / 0) 70%); opacity: var(--o2, 0); }
-      html.x-to-day .x-fx__ring { --x-to: #f6f4ec; }
-      .x-fx__isl { inset: 0; background: #000; opacity: 0; -webkit-clip-path: inset(0 0 100% 0); clip-path: inset(0 0 100% 0); will-change: clip-path, opacity; }
-      .x-fx__isl span { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); font-family: var(--serif); font-weight: 300; font-size: 44px; color: #f3ede2; opacity: 0; }
-      @media (prefers-reduced-motion: reduce) { .x-stars, .x-fx { display: none !important; } }
+      @media (prefers-reduced-motion: reduce) { .x-stars { display: none !important; } }
     </style>
   </head>
   <body>
@@ -1039,7 +1051,23 @@
           <div class="x-scr-wrap">
             <div class="x-scr" id="scr">
               <div class="x-scr__in" id="scr-in">
-                <img class="x-scr__wall" src="shima-hero.png" alt="日落时分静海中的一座小岛" id="hero-img" />
+                <div class="x-wall" id="hero-wall">
+                  <img class="x-scr__wall x-scr__day" src="shima-hero-day.jpg" alt="泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" id="hero-img" fetchpriority="high" />
+                  <img class="x-scr__wall x-scr__night" src="shima-hero-night.jpg" alt="" aria-hidden="true" loading="lazy" decoding="async" id="hero-img-night" />
+                  <span class="x-wall__glow" aria-hidden="true"></span>
+                  <span class="x-wall__sps" aria-hidden="true">
+                    <i style="--x:48.2%;--y:68.4%;--d:0s;--s:1"></i>
+                    <i style="--x:53.1%;--y:71.2%;--d:-1.3s;--s:.8"></i>
+                    <i style="--x:57.4%;--y:67.6%;--d:-2.6s;--s:1.15"></i>
+                    <i style="--x:60.6%;--y:74.4%;--d:-3.4s;--s:.9"></i>
+                    <i style="--x:55.2%;--y:77.2%;--d:-0.7s;--s:.75"></i>
+                  </span>
+                  <span class="x-wall__sps x-wall__sps--n" aria-hidden="true">
+                    <i style="--x:76.8%;--y:72.5%;--d:-1.9s;--s:.9"></i>
+                    <i style="--x:79.4%;--y:81%;--d:-3.1s;--s:1.1"></i>
+                    <i style="--x:77.6%;--y:89.5%;--d:-0.4s;--s:.8"></i>
+                  </span>
+                </div>
                 <div class="xi-mount x-scr__isl" id="hero-isl"></div>
                 <div class="x-tbar" aria-hidden="true">
                   <div class="x-tbar__apps">
@@ -1060,6 +1088,7 @@
                 </div>
               </div>
             </div>
+            <p class="x-scr-visit"><a href="https://miruku.tech/" target="_blank" rel="noopener" data-i="visit">前往教堂 →</a></p>
             <p class="x-tour-cap" aria-live="off"><span id="cap-a"></span><span id="cap-b"></span></p>
             <div class="x-hero-ctl">
               <div class="x-seg" role="group" aria-label="Island theme" id="hero-theme">
@@ -1149,7 +1178,7 @@
                         </div>
                         <span class="x-dhint" data-i="hMusic">点击岛屿展开 · 拖动进度条</span>
                       </div>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb"><img src="music-dark.png" alt="深色音乐岛：播放控制与频谱" loading="lazy" /></button><button type="button" class="x-thumb"><img src="music-white.png" alt="浅色音乐岛：播放控制与频谱" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb" data-tone="dark"><img src="music-dark.png" alt="深色音乐岛：播放控制与频谱" loading="lazy" /></button><button type="button" class="x-thumb" data-tone="light"><img src="music-white.png" alt="浅色音乐岛：播放控制与频谱" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="1">
@@ -1171,7 +1200,7 @@
                   </div>
                   <div class="x-stage-item" data-item="3">
                     <div class="x-dw">
-                      <div class="x-desk x-desk--dark" data-demo="clip" style="height: 460px"><button type="button" class="x-board" id="clip-board"><svg class="x-board__arrow" viewBox="0 0 50 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M46 40C34 36 20 26 9 9" stroke-dasharray="3 4"/><path d="M7.5 6.5 8.6 15M7.5 6.5l8 3"/></svg><span class="x-board__ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3.5H7.2a1.7 1.7 0 0 0-1.7 1.7v13.6a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V8z"/><path d="M14 3.5V8h4.5"/><path d="M9 13h6M9 16.5h4"/></svg></span><span class="x-board__tx"><b data-i="brdL">拖我到岛上</b><small id="clip-board-f">Shima-notes.pdf · 1.2 MB</small><small class="x-board__out" id="clip-board-o" data-i="brdO" hidden>也可以把文件拖出来</small></span></button></div>
+                      <div class="x-desk" data-demo="clip" style="height: 460px"><button type="button" class="x-board" id="clip-board"><svg class="x-board__arrow" viewBox="0 0 50 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M46 40C34 36 20 26 9 9" stroke-dasharray="3 4"/><path d="M7.5 6.5 8.6 15M7.5 6.5l8 3"/></svg><span class="x-board__ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3.5H7.2a1.7 1.7 0 0 0-1.7 1.7v13.6a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V8z"/><path d="M14 3.5V8h4.5"/><path d="M9 13h6M9 16.5h4"/></svg></span><span class="x-board__tx"><b data-i="brdL">拖我到岛上</b><small id="clip-board-f">Shima-notes.pdf · 1.2 MB</small><small class="x-board__out" id="clip-board-o" data-i="brdO" hidden>也可以把文件拖出来</small></span></button></div>
                       <div class="x-dctl">
                         <div class="x-seg" role="group" aria-label="View">
                           <button type="button" aria-pressed="true" data-cv="clip" data-i="vClip">剪贴板</button>
@@ -1182,7 +1211,7 @@
                         <button type="button" class="x-mini" data-sample="画面の上に、静かに浮かぶ小さな島。" data-i="smpText">复制一句话</button>
                       </div>
                       <p class="x-dhint" data-i="hClip">在页面任意处复制文字也会记录 · 把文件拖到岛上暂存 · 仅在你的浏览器内</p>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb"><img src="clipboard-white.png" alt="剪贴板历史卡片" loading="lazy" /></button><button type="button" class="x-thumb"><img src="files-shelf.png" alt="文件中转站" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb" data-tone="light"><img src="clipboard-white.png" alt="剪贴板历史卡片" loading="lazy" /></button><button type="button" class="x-thumb"><img src="files-shelf.png" alt="文件中转站" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="4">
@@ -1372,8 +1401,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
       </footer>
     </div>
     <div class="x-nightbg" aria-hidden="true"></div>
+    <div class="x-glow x-glow--sun" id="glowSun" aria-hidden="true"></div>
+    <div class="x-glow x-glow--moon" id="glowMoon" aria-hidden="true"></div>
     <div class="x-stars" aria-hidden="true">
-      <svg viewBox="0 0 100 100" preserveAspectRatio="none" id="x-const"><polyline points="8,30 17,52 29,38 41,62 55,44 68,70 80,40 92,58" /></svg>
       <i style="left:8%;top:30%;--d:0;--tw:5.2s;--dl:-1s" class="b"></i>
       <i style="left:17%;top:52%;--d:.06;--tw:6.1s;--dl:-3s"></i>
       <i style="left:29%;top:38%;--d:.12;--tw:4.6s;--dl:-2s" class="b"></i>
@@ -1390,13 +1420,6 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
       <i style="left:74%;top:88%;--d:.72;--tw:5.3s;--dl:-2.2s"></i>
       <i style="left:86%;top:18%;--d:.76;--tw:6s;--dl:-4s"></i>
       <i style="left:97%;top:30%;--d:.8;--tw:5.7s;--dl:-1.2s"></i>
-    </div>
-    <div class="x-fx" aria-hidden="true">
-      <div class="x-fx__dusk"></div>
-      <div class="x-fx__vig"></div>
-      <div class="x-fx__band" id="fx-band"></div>
-      <div class="x-fx__ring" id="fx-ring"></div>
-      <div class="x-fx__isl" id="fx-isl"><span>島</span></div>
     </div>
     <dialog class="x-lb" id="lb" aria-label="Real screenshot"><button type="button" class="x-lb__x" id="lb-x" aria-label="Close"><span><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 2.5l9 9M11.5 2.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></span></button><div id="lb-fig"></div></dialog>
     <script src="hark.js"></script>
@@ -1423,6 +1446,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           sub: "A minimal, fluid Dynamic Island for the Windows desktop.",
           ch3: "Black / white adaptive", ch4: "Chinese / English", ch5: "100% local-first",
           dl1: "Download <span data-ver>v1.0.1</span> for Windows", dl2: "View source on GitHub", dl1b: "Download <span data-ver>v1.0.1</span> for Windows",
+          visit: "Visit the Cathedral →",
           herofine: "<span data-ver>v1.0.1</span> · 2026-12-04 · Single file, no .NET runtime to install",
           statement: "A quiet capsule most of the time. When music plays, your AirPods case opens or a file is dragged near, it springs open with fluid motion. Idle, it detaches from rendering entirely — CPU sits at ~0%.",
           f1: "Morph frame rate", f2: "Idle CPU", f3: "Continuous-curvature corners", f4: "Original AirPods &amp; Beats icons",
@@ -1478,8 +1502,8 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         $$("[data-i]").forEach(function (el) { ZH[el.dataset.i] = el.innerHTML; });
         var stEl = $("#statement-text");
         ZH.statement = stEl.textContent;
-        var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — Windows 桌面上的极简流体灵动岛", alt: "日落时分静海中的一座小岛" },
-                  en: { date: "Wed, Dec 2", copied: "Copied", title: "Shima 島 — a minimal, fluid Dynamic Island for Windows", alt: "A small island in a still sea at sunset" } };
+        var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — Windows 桌面上的极简流体灵动岛", alt: "泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" },
+                  en: { date: "Wed, Dec 2", copied: "Copied", title: "Shima 島 — a minimal, fluid Dynamic Island for Windows", alt: "A Gothic cathedral on a small island in a lagoon: at golden hour by day, under a starry sky with a violet black hole by night" } };
 
         function splitWords() {
           var txt = lang === "zh" ? ZH.statement : EN.statement;
@@ -1716,7 +1740,15 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         };
         var lbOpen = function (im) {
           if (lbBusy && lbFin) lbFin(); /* a close still animating: finish it now so this tap opens */
-          if (lb.open) return;
+          if (lb.open) { /* already open: show this screenshot in place */
+            if (lbSrc === im) return;
+            if (lbSrc && lbSrc.parentNode) lbSrc.parentNode.setAttribute("aria-expanded", "false");
+            lbSrc = im; lbFig.innerHTML = "";
+            var sw = lbImg = im.cloneNode(); sw.removeAttribute("loading"); sw.classList.add("is-fade");
+            lbFig.appendChild(sw);
+            if (im.parentNode) im.parentNode.setAttribute("aria-expanded", "true");
+            return;
+          }
           lbSrc = im; lbFig.innerHTML = "";
           var c = lbImg = im.cloneNode(); c.removeAttribute("loading");
           var rm = RMlb.matches; if (rm) c.classList.add("is-fade");
@@ -3223,6 +3255,45 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             if (isl.theme === "auto") isl.setTheme("auto");
           };
           if (heroImg && heroImg.complete) sample(); else if (heroImg) heroImg.addEventListener("load", sample);
+
+          /* wallpaper: the night layer joins only once night is needed or the page is idle; its drift pauses off-screen */
+          (function () {
+            var wall = document.getElementById("hero-wall"), root = document.documentElement;
+            if (!wall) return;
+            var nl = false, mo = null;
+            var needNight = function () {
+              if (nl) return; nl = true; wall.classList.add("x-nl");
+              var ni = document.getElementById("hero-img-night"); if (ni) ni.loading = "eager"; /* the stages need it even when the hero is scrolled away */
+              if (mo) { mo.disconnect(); mo = null; }
+            };
+            if (root.classList.contains("x-night")) needNight();
+            else {
+              var dn = document.getElementById("dn");
+              if (dn) { dn.addEventListener("pointerdown", needNight); dn.addEventListener("click", needNight); }
+              if ("MutationObserver" in window) {
+                mo = new MutationObserver(function () { if (parseFloat(root.style.getPropertyValue("--x-vm")) > 0) needNight(); });
+                mo.observe(root, { attributes: true, attributeFilter: ["style", "class"] });
+              }
+              var idle = function () { if ("requestIdleCallback" in window) requestIdleCallback(needNight, { timeout: 4000 }); else setTimeout(needNight, 2500); };
+              if (document.readyState === "complete") idle(); else window.addEventListener("load", idle);
+            }
+            if ("IntersectionObserver" in window) {
+              new IntersectionObserver(function (es) { scrIn.classList.toggle("x-off", !es[0].isIntersecting); }).observe(scrIn);
+            }
+            /* the demo stages reuse the hero's two wallpapers, already in the page: hand each loaded image to the stage backdrops */
+            var stages = [].slice.call(document.querySelectorAll(".x-desk, .x-split-dark"));
+            var feed = function (img, prop) {
+              var put = function () {
+                var src = img.currentSrc || img.src; if (!src || !img.naturalWidth) return;
+                var v = 'url("' + src.replace(/"/g, "%22") + '")';
+                stages.forEach(function (el) { el.style.setProperty(prop, v); });
+              };
+              if (img.complete && img.naturalWidth) put(); else img.addEventListener("load", put);
+            };
+            if (heroImg) feed(heroImg, "--x-wp-d");
+            var nightImg = document.getElementById("hero-img-night");
+            if (nightImg) feed(nightImg, "--x-wp-n");
+          })();
           [].slice.call(document.querySelectorAll("#hero-theme [data-ht]")).forEach(function (b, _, all) {
             b.addEventListener("click", function () {
               all.forEach(function (o) { o.setAttribute("aria-pressed", o === b ? "true" : "false"); });
@@ -3768,159 +3839,167 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
       })();
     </script>
     <script>
-      /* ===== Day / Night: one engine (--x-vm, --x-tv), six transition styles, one drawn per visit ===== */
+      /* ===== Day / Night: the Cathedral crossfade, ported. One fade per switch: a linear mix over |Δ| × 3 s (a mid-fade
+         reversal starts from where it is), shown through smoothstep; every themed token, text included, is interpolated in
+         OKLCH and written on :root, only while a fade runs. Reduced motion: the switch lands at once. ===== */
       (function () {
-        var d = document.documentElement, btn = document.getElementById("dn");
+        var root = document.documentElement, btn = document.getElementById("dn");
         if (!btn) return;
-        var RMq = window.matchMedia("(prefers-reduced-motion: reduce)");
-        var FX = [
-          { en: "I · Dissolve", zh: "I · 溶解", D: 1000 },
-          { en: "II · Horizon", zh: "II · 地平线", D: 1600 },
-          { en: "III · Dusk", zh: "III · 黄昏", D: 2000 },
-          { en: "IV · Ripple", zh: "IV · 涟漪", D: 2000 },
-          { en: "V · Island", zh: "V · 島", D: 2400 },
-          { en: "VI · Constellation", zh: "VI · 星座", D: 3000 }
-        ];
-        var fx = Math.max(0, Math.min(5, (parseInt(d.getAttribute("data-fx"), 10) || 1) - 1));
-        var WAVE = ".x-pill-btn, .x-chip, .x-shot, .x-demo, .x-desk:not(.x-desk--split), .x-seg, .x-mini, .x-sw, .x-case, .x-thumb, .x-toggle, .x-key, .x-lang";
-        var band = document.getElementById("fx-band"), ring = document.getElementById("fx-ring"), isl = document.getElementById("fx-isl"), islTx = isl && isl.firstElementChild, cons = document.getElementById("x-const");
         var meta = document.getElementById("theme-color");
-        var night = d.classList.contains("x-night");
-        var p = night ? 1 : 0, vm = p, tv = p, target = p, from = p, t0 = 0, dur = 1, last = 0, raf = 0, rm = false, fromNight = night, endT = 0;
-        var els = [], th = [], geo = null;
+        var glowSun = document.getElementById("glowSun"), glowMoon = document.getElementById("glowMoon");
+        var reduceMQ = window.matchMedia("(prefers-reduced-motion: reduce)");
+        var FADE_TIME = 3.0;
+        var clock = function () { return performance.now() / 1000; };
 
-        function c01(x) { return x < 0 ? 0 : x > 1 ? 1 : x; }
-        function ease(k) { return k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; }
-        function sstep(a, b, x) { var t = c01((x - a) / (b - a)); return t * t * (3 - 2 * t); }
-        function eo(k) { return 1 - Math.pow(1 - k, 3); }
-        function lerp(a, b, t) { return a + (b - a) * t; }
+        /* sRGB hex -> OKLCH, and back. Interpolating in OKLCH keeps midpoints bright and saturated instead of muddy grey. */
+        var toLin = function (c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+        var toSrgb = function (c) { return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055; };
+        function hexToOklch(hex) {
+          var h = hex.replace("#", "");
+          var n = function (i) { return parseInt(h.slice(i, i + 2), 16) / 255; };
+          var r = toLin(n(0)), g = toLin(n(2)), b = toLin(n(4)), a = h.length === 8 ? n(6) : 1;
+          var l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+          var m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+          var s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+          var L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+          var A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+          var B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+          return { L: L, C: Math.hypot(A, B), H: Math.atan2(B, A), a: a };
+        }
+        function oklchToCss(o) {
+          var A = o.C * Math.cos(o.H), B = o.C * Math.sin(o.H);
+          var l = Math.pow(o.L + 0.3963377774 * A + 0.2158037573 * B, 3);
+          var m = Math.pow(o.L - 0.1055613458 * A - 0.0638541728 * B, 3);
+          var s = Math.pow(o.L - 0.0894841775 * A - 1.291485548 * B, 3);
+          var ch = function (v) { return Math.round(Math.min(1, Math.max(0, toSrgb(v))) * 255); };
+          var r = ch(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
+          var g = ch(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
+          var b = ch(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
+          return "rgb(" + r + " " + g + " " + b + " / " + o.a.toFixed(3) + ")";
+        }
+        function mixOklch(p, q, t) {
+          /* a near-grey colour has no meaningful hue: borrow the other end's so the path doesn't swing through a random hue */
+          var h1 = p.C < 0.02 ? q.H : p.H, h2 = q.C < 0.02 ? p.H : q.H;
+          var dh = h2 - h1;
+          if (dh > Math.PI) dh -= 2 * Math.PI;
+          else if (dh < -Math.PI) dh += 2 * Math.PI;
+          return { L: p.L + (q.L - p.L) * t, C: p.C + (q.C - p.C) * t, H: h1 + dh * t, a: p.a + (q.a - p.a) * t };
+        }
+
+        /* [token, day, night]: Shima's two palettes */
+        var THEME = [
+          ["--x-bg-top", "#f6f4ec", "#14120f"],
+          ["--x-bg-bot", "#f6f4ec", "#1d1915"],
+          ["--cream", "#f6f4ec", "#14120f"],
+          ["--cream-2", "#faf9f5", "#1d1a16"],
+          ["--hair", "#e8e6dc", "#f3ede21f"],
+          ["--x-line", "#1414131f", "#f3ede229"],
+          ["--x-well", "#edece2", "#24201b"],
+          ["--x-paper", "#ffffff", "#342e27"],
+          ["--x-rim", "#ffffff00", "#ffffff14"],
+          ["--x-card", "#f7f3e6", "#2b2621"],
+          ["--x-card-ic", "#ffffff", "#3a332b"],
+          ["--ink", "#141413", "#f3ede2"],
+          ["--gray", "#5e5d59", "#a69d8f"],
+          ["--x-gold", "#a87a26", "#e0b25a"],
+          ["--x-card-sub", "#6b5f48", "#b8ab93"],
+          ["--x-card-acc", "#b8553a", "#e48f70"]
+        ].map(function (t) { return { name: t[0], d: hexToOklch(t[1]), n: hexToOklch(t[2]) }; });
+        var smooth01 = function (t) { return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t); };
+
+        var lastVm = -1;
+        function applyTheme(vm) {
+          if (Math.abs(vm - lastVm) < 1e-4) return;
+          lastVm = vm;
+          var s = root.style;
+          for (var i = 0; i < THEME.length; i++) s.setProperty(THEME[i].name, oklchToCss(mixOklch(THEME[i].d, THEME[i].n, vm)));
+          var v = vm.toFixed(4);
+          s.setProperty("--x-vm", v); s.setProperty("--x-tv", v); s.setProperty("--x-st", v);
+          /* glows: opacity only, set on the layers themselves */
+          if (glowSun) glowSun.style.opacity = (1 - vm).toFixed(3);
+          if (glowMoon) glowMoon.style.opacity = vm.toFixed(3);
+          var n = vm >= 0.5;
+          if (n !== root.classList.contains("x-night")) {
+            root.classList.toggle("x-night", n);
+            if (meta) meta.setAttribute("content", n ? "#14120f" : "#f6f4ec");
+          }
+        }
+
+        /* the fade: a linear mix on its own clock (Cathedral runs it on the audio clock) */
+        var init = root.classList.contains("x-night") ? 1 : 0;
+        var fade = { from: init, to: init, t0: 0, dur: 0 };
+        function currentMix() {
+          var f = fade, t = clock();
+          if (f.dur <= 0 || t >= f.t0 + f.dur) return f.to;
+          if (t <= f.t0) return f.from;
+          return f.from + ((f.to - f.from) * (t - f.t0)) / f.dur;
+        }
+        function setMode(mode) {
+          var target = mode === "night" ? 1 : 0, from = currentMix();
+          var dur = Math.max(0.05, Math.abs(target - from) * FADE_TIME);
+          fade = { from: from, to: target, t0: clock() + 0.001, dur: dur };
+        }
+
+        /* visualMix: eased per fade. Each new fade (including a mid-fade reversal) starts from the current visual value */
+        var vis = { fade: null, from: init, to: init }, visualMix = init;
+        function visualState() {
+          var f = fade;
+          if (f !== vis.fade) vis = { fade: f, from: visualMix, to: f.to };
+          if (reduceMQ.matches || f.dur <= 0) return { vm: f.to, done: true };
+          var p = (clock() - f.t0) / f.dur;
+          if (p >= 1) return { vm: vis.to, done: true };
+          return { vm: vis.from + (vis.to - vis.from) * smooth01(p), done: false };
+        }
+
+        /* theme loop: runs only while a fade is in progress; idle frames write nothing */
+        var themeRaf = 0;
+        function themeTick() {
+          themeRaf = 0;
+          if (document.hidden) return;
+          var st = visualState();
+          visualMix = st.vm;
+          applyTheme(st.vm);
+          root.classList.toggle("x-fading", !st.done);
+          if (!st.done) themeRaf = requestAnimationFrame(themeTick);
+        }
+        function kickTheme() {
+          if (!themeRaf && !document.hidden) themeRaf = requestAnimationFrame(themeTick);
+        }
 
         /* labels follow the page language */
         function label() {
-          var zh = (d.lang || "").indexOf("zh") === 0, l = zh ? "白天 / 黑夜" : "Day / Night";
-          btn.setAttribute("aria-label", l);
-          btn.title = l + " · " + (zh ? FX[fx].zh : FX[fx].en);
+          var l = (root.lang || "").indexOf("zh") === 0 ? "白天 / 黑夜" : "Day / Night";
+          btn.setAttribute("aria-label", l); btn.title = l;
         }
         document.addEventListener("shima:lang", label);
         label();
-        btn.setAttribute("aria-checked", night ? "true" : "false");
+        btn.setAttribute("aria-checked", init ? "true" : "false");
 
-        /* geometry is read once when a switch starts, so frames never touch layout */
-        function measure() {
-          var vw = window.innerWidth, vh = window.innerHeight, r = btn.getBoundingClientRect();
-          var cx = r.left + r.width / 2, cy = r.top + r.height / 2, m = 120;
-          var R = Math.max(Math.hypot(cx, cy), Math.hypot(vw - cx, cy), Math.hypot(cx, vh - cy), Math.hypot(vw - cx, vh - cy));
-          geo = { vw: vw, vh: vh, cx: cx, cy: cy, m: m, R: R };
-          els = []; th = [];
-          if (fx !== 1 && fx !== 3) return;
-          [].slice.call(document.querySelectorAll(WAVE)).forEach(function (el) {
-            var b = el.getBoundingClientRect(), ex = b.left + b.width / 2, ey = b.top + b.height / 2, t;
-            if (fx === 1) t = fromNight ? (vh + m - ey) / (vh + 2 * m) : (ey + m) / (vh + 2 * m);
-            else t = Math.hypot(ex - cx, ey - cy) / R;
-            els.push(el); th.push(c01(t));
-            el.classList.add("x-w");
-            el.classList.toggle("nt", night); el.classList.toggle("dy", !night);
-          });
-        }
-        function clearWave() {
-          els.forEach(function (el) { el.classList.remove("x-w", "nt", "dy"); });
-          els = []; th = [];
-          d.classList.remove("x-wv");
-        }
-
-        function paint() {
-          var s = d.style;
-          s.setProperty("--x-vm", vm.toFixed(4));
-          s.setProperty("--x-tv", tv.toFixed(4));
-          s.setProperty("--x-st", (!rm && fx === 5 ? c01(p / 0.55) : vm).toFixed(4));
-          var n = vm >= 0.5;
-          if (n !== d.classList.contains("x-night")) {
-            d.classList.toggle("x-night", n);
-            if (meta) meta.setAttribute("content", n ? "#14120f" : "#f6f4ec");
-          }
-          if (rm || !geo) return;
-          var q = fromNight ? 1 - p : p, g = geo;
-          if (fx === 1 && band) {
-            var y = fromNight ? g.vh + g.m - q * (g.vh + 2 * g.m) : q * (g.vh + 2 * g.m) - g.m;
-            band.style.transform = "translate3d(0," + (y - 120).toFixed(1) + "px,0)";
-            band.style.opacity = c01(4 * q * (1 - q) * 1.4).toFixed(3);
-          }
-          if (fx === 3 && ring) {
-            var sc = Math.max(0.001, (q * g.R) / 210);
-            ring.style.transform = "translate3d(" + (g.cx - 300).toFixed(1) + "px," + (g.cy - 300).toFixed(1) + "px,0) scale(" + sc.toFixed(4) + ")";
-            ring.style.opacity = (c01(q * 10) * Math.pow(1 - q, 0.6)).toFixed(3);
-            ring.style.setProperty("--o2", (0.38 * Math.sin(Math.PI * q)).toFixed(3));
-          }
-          if (fx === 4 && isl) {
-            var a = p < 0.5 ? p / 0.5 : (1 - p) / 0.5, sv = ease(c01(a * 1.15));
-            var wk = eo(c01(sv * 1.25)), hk = eo(c01((sv - 0.15) / 0.85));
-            var w = lerp(120, g.vw + 80, wk), h = lerp(34, g.vh + 80, hk), top = lerp(11, -40, hk), left = (g.vw - w) / 2, rad = lerp(17, 44, hk);
-            var cp = "inset(" + top.toFixed(1) + "px " + (g.vw - left - w).toFixed(1) + "px " + (g.vh - top - h).toFixed(1) + "px " + left.toFixed(1) + "px round " + rad.toFixed(1) + "px)";
-            isl.style.webkitClipPath = cp; isl.style.clipPath = cp;
-            isl.style.opacity = c01(sv * 14).toFixed(3);
-            if (islTx) islTx.style.opacity = c01((sv - 0.8) / 0.2).toFixed(3);
-          }
-          if (fx === 5 && cons) cons.style.opacity = (0.9 * sstep(0.22, 0.42, p) * (1 - sstep(0.7, 0.95, p))).toFixed(3);
-          if (els.length) {
-            for (var i = 0; i < els.length; i++) {
-              var on = q >= th[i], nt = fromNight ? !on : on, el = els[i];
-              if (el.classList.contains("nt") !== nt) { el.classList.toggle("nt", nt); el.classList.toggle("dy", !nt); }
-            }
-          }
-        }
-
-        function frame(now) {
-          var dt = Math.min(0.1, (now - (last || now)) / 1000); last = now;
-          var k = c01((now - t0) / dur);
-          p = from + (target - from) * ease(k);
-          if (rm) { vm = p; tv = p; }
-          else {
-            vm = fx === 4 ? sstep(0.42, 0.58, p) : fx === 5 ? sstep(0.45, 1, p) : p;
-            var tau = (0.15 * FX[fx].D) / 3000;
-            tv += (vm - tv) * (1 - Math.exp(-dt / Math.max(tau, 0.001)));
-          }
-          if (k >= 1 && Math.abs(tv - vm) < 0.003) { tv = vm; paint(); finish(); return; }
-          paint();
-          raf = requestAnimationFrame(frame);
-        }
-        function finish() {
-          raf = 0; last = 0;
-          d.classList.remove("x-fxon", "x-to-day", "x-to-night");
-          if (band) band.style.opacity = "0";
-          if (ring) ring.style.opacity = "0";
-          if (isl) isl.style.opacity = "0";
-          if (cons) cons.style.opacity = "0";
-          clearTimeout(endT);
-          endT = setTimeout(function () { if (!raf) clearWave(); }, 520);
-        }
-
-        function go(toNight, persist) {
-          var t = toNight ? 1 : 0;
-          if (t === target && (raf || p === t)) return;
-          if (persist) { try { localStorage.setItem("shima-theme", toNight ? "night" : "day"); } catch (e) { /* storage blocked: the choice lasts this visit */ } }
-          btn.setAttribute("aria-checked", toNight ? "true" : "false");
-          rm = RMq.matches;
-          if (!raf) {
-            clearTimeout(endT); clearWave();
-            fromNight = p >= 0.5; night = fromNight;
-            tv = vm;
-            if (!rm) {
-              measure();
-              if (els.length) d.classList.add("x-wv");
-              d.classList.add("x-fxon");
-            }
-          }
-          d.classList.toggle("x-to-day", !toNight); d.classList.toggle("x-to-night", toNight);
-          target = t; from = p; t0 = performance.now();
-          dur = Math.max(120, (rm ? 250 : FX[fx].D) * Math.abs(target - from));
-          if (!raf) { last = 0; raf = requestAnimationFrame(frame); }
-        }
-        btn.addEventListener("click", function () { go(target < 0.5, true); });
+        btn.addEventListener("click", function () {
+          var night = btn.getAttribute("aria-checked") !== "true";
+          btn.setAttribute("aria-checked", String(night));
+          try { localStorage.setItem("shima-theme", night ? "night" : "day"); } catch (e) { /* storage blocked: the choice lasts this visit */ }
+          setMode(night ? "night" : "day");
+          kickTheme();
+        });
 
         /* no saved choice: follow the system as it changes */
         var sys = window.matchMedia("(prefers-color-scheme: dark)");
-        var onSys = function (e) { var s = null; try { s = localStorage.getItem("shima-theme"); } catch (x) { /* storage blocked */ } if (!s) go(e.matches, false); };
+        var onSys = function (e) {
+          var s = null; try { s = localStorage.getItem("shima-theme"); } catch (x) { /* storage blocked */ }
+          if (s) return;
+          btn.setAttribute("aria-checked", e.matches ? "true" : "false");
+          setMode(e.matches ? "night" : "day"); kickTheme();
+        };
         if (sys.addEventListener) sys.addEventListener("change", onSys); else if (sys.addListener) sys.addListener(onSys);
+
+        document.addEventListener("visibilitychange", function () {
+          if (document.hidden) { if (themeRaf) cancelAnimationFrame(themeRaf); themeRaf = 0; return; }
+          kickTheme();
+        });
+        if (reduceMQ.addEventListener) reduceMQ.addEventListener("change", kickTheme);
+
+        applyTheme(init);
       })();
     </script>
   </body>
