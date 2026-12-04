@@ -574,6 +574,26 @@
       .xi-clear.is-arm span { background: rgba(var(--red),.2); color: rgb(var(--red)); box-shadow: inset 0 0 0 1px rgba(var(--red),.45); }
       .xi-drop { position: absolute; inset: 8px; border: 1.5px dashed rgba(var(--fg),.4); border-radius: 20px; display: flex; align-items: center; justify-content: center; font-size: 14px; opacity: 0; transition: opacity .2s; pointer-events: none; background: var(--fill); }
       .xi.is-drag .xi-drop { opacity: 1; }
+      .xi-drop { transition: opacity .2s, border-color .2s, box-shadow .25s; }
+      .xi-drop__b { display: none; }
+      .xi.is-over .xi-drop { border-color: rgba(var(--fg),.92); box-shadow: inset 0 0 0 999px rgba(var(--fg),.07); }
+      .xi.is-over .xi-drop__a { display: none; }
+      .xi.is-over .xi-drop__b { display: inline; font-weight: 600; }
+      .xi-pm { margin: -2px 0 6px; font-size: 12px; line-height: 16px; color: rgba(var(--fg), var(--a3)); }
+      /* clipboard demo: a paper file card to drag onto the island */
+      .x-board { position: absolute; right: 16px; bottom: 16px; z-index: 3; display: flex; align-items: center; gap: 10px; min-height: 44px; max-width: calc(100% - 76px); margin: 0; padding: 9px 14px 9px 9px; border: 1px solid rgba(20,20,19,.08); border-radius: 12px; background: #f7f3e6; color: var(--ink); font-family: var(--ui); text-align: left; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 6px 16px rgba(0,0,0,.24); transform: rotate(-3deg); will-change: transform; transition: box-shadow .25s; }
+      .x-board.is-lift { cursor: grabbing; box-shadow: 0 2px 5px rgba(0,0,0,.22), 0 20px 44px rgba(0,0,0,.42); }
+      .x-board:focus-visible { outline: 2px solid #60a5fa; outline-offset: 3px; }
+      .x-board__ic { flex: none; width: 32px; height: 38px; border-radius: 6px; background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,19,.1); display: flex; align-items: center; justify-content: center; color: #b8553a; }
+      .x-board__ic svg { display: block; }
+      .x-board__tx { min-width: 0; }
+      .x-board__tx b { display: block; font-size: 13px; font-weight: 600; line-height: 17px; }
+      .x-board__tx small { display: block; font-size: 12px; line-height: 16px; color: var(--gray); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
+      .x-board__arrow { position: absolute; left: -46px; top: -40px; width: 50px; height: 44px; pointer-events: none; color: rgba(246,244,236,.62); transition: opacity .2s; }
+      .x-board.is-lift .x-board__arrow, .x-board.is-gone .x-board__arrow { opacity: 0; }
+      .x-desk[data-demo="clip"] .x-desk-note { left: auto; right: 16px; bottom: 104px; transform: translateY(6px); max-width: calc(100% - 32px); }
+      .x-desk[data-demo="clip"] .x-desk-note.is-on { transform: none; }
+      @media (max-width: 480px) { .x-board { right: 12px; bottom: 12px; padding-right: 12px; } .x-board__arrow { left: -40px; top: -36px; width: 44px; height: 40px; } }
       .xi-item .xi-ib--sw { box-shadow: inset 0 0 0 1px rgba(var(--fg),.22); }
       .xi-item .xi-tx span { font-variant-numeric: tabular-nums; }
       .xi-list .xi-item .xi-tx b { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; word-break: break-word; }
@@ -777,7 +797,7 @@
         .x-code { padding-top: 60px; }
       }
       @media (max-width: 480px) {
-        .x-desk[data-demo="agy"] { height: 560px !important; }
+        .x-desk[data-demo="agy"] { height: 600px !important; }
         .x-desk[data-demo="agy"] .xi-pools { grid-template-columns: minmax(0, 1fr); }
         .x-desk[data-demo="agy"] .xi-agy > .xi-row { flex-wrap: wrap; row-gap: 2px; }
         .x-desk[data-demo="agy"] .xi-agy > .xi-row .xi-h { white-space: nowrap; }
@@ -955,13 +975,13 @@
                   </div>
                   <div class="x-stage-item" data-item="2">
                     <div class="x-dw">
-                      <div class="x-desk" data-demo="agy" style="height: 420px"></div>
+                      <div class="x-desk" data-demo="agy" style="height: 440px"></div>
                       <div class="x-thumbs"><span data-i="demoData">演示数据 · 切换 Alt / Main</span><button type="button" class="x-thumb"><img src="agy-quota-dark.png" alt="Antigravity 双池额度卡片" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="3">
                     <div class="x-dw">
-                      <div class="x-desk x-desk--dark" data-demo="clip" style="height: 460px"></div>
+                      <div class="x-desk x-desk--dark" data-demo="clip" style="height: 460px"><button type="button" class="x-board" id="clip-board"><svg class="x-board__arrow" viewBox="0 0 50 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M46 40C34 36 20 26 9 9" stroke-dasharray="3 4"/><path d="M7.5 6.5 8.6 15M7.5 6.5l8 3"/></svg><span class="x-board__ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3.5H7.2a1.7 1.7 0 0 0-1.7 1.7v13.6a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V8z"/><path d="M14 3.5V8h4.5"/><path d="M9 13h6M9 16.5h4"/></svg></span><span class="x-board__tx"><b data-i="brdL">拖我到岛上</b><small id="clip-board-f">Shima-notes.pdf · 1.2 MB</small></span></button></div>
                       <div class="x-dctl">
                         <div class="x-seg" role="group" aria-label="View">
                           <button type="button" aria-pressed="true" data-cv="clip" data-i="vClip">剪贴板</button>
@@ -1191,7 +1211,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           rcHint: "Click to expand · right-click to switch view", kI: "Expand", kD: "Dot mode", tapHint: "Tap to expand · long-press to switch view",
           hMusic: "Click the island · drag the progress bar", realShot: "Real screenshot",
           caseOpen: "Open the case", podsRm: "Remove left bud", podsBack: "Put it back",
-          demoData: "Demo data · switch Alt / Main", vClip: "Clipboard", vShelf: "File Shelf",
+          demoData: "Demo data · switch Alt / Main", vClip: "Clipboard", vShelf: "File Shelf", brdL: "Drag me onto the island",
           smpLink: "Copy a link", smpText: "Copy a sentence",
           hClip: "Copying text anywhere on this page is recorded too · drop files on the island to shelve them · stays in your browser",
           pCam: "Camera", pMic: "Microphone", pLoc: "Location", pSave: "Power saver", usb: "Plug in USB",
@@ -1705,7 +1725,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           this.W.configure(p[0], p[1]).setTarget(t[0]);
           this.H.configure(p[2], p[3]).setTarget(t[1]);
           this.R.configure(p[4], p[5]).setTarget(t[2]);
-          this.Hv.setTarget(this.mode === "pill" && this.hover ? 1.06 : 1);
+          this.Hv.setTarget(this.mode === "pill" && this.hover ? 1.06 : this.dropT || 1);
           var self = this, m = this.mode;
           this.order.forEach(function (v) {
             var c = OP[swap ? "swap" : "compact"], e = OP[swap ? "swap" : "expanded"];
@@ -2248,17 +2268,17 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         Island.views.agy = function (isl, cL, eL) {
           var v = { w: 440, label: { zh: "AGY 额度", en: "AGY Quota" }, icon: SV(15, '<path d="M4 19h16"/><path d="M7 16V10"/><path d="M12 16V5"/><path d="M17 16v-3"/>') };
           var sw = function (cls) { return '<span class="xi-swapi' + (cls ? " " + cls : "") + '"><span></span><span></span></span>'; };
-          var pool = function (name, dot) {
-            return '<div class="xi-tile xi-pool"><h4><i class="xi-dot" style="background:' + dot + '"></i>' + name + "</h4>" +
+          var pool = function (name, dot, models) {
+            return '<div class="xi-tile xi-pool"><h4><i class="xi-dot" style="background:' + dot + '"></i>' + name + "</h4>" + '<p class="xi-pm">' + models + "</p>" +
               '<div class="xi-q"><span class="xi-3">5h</span><b>' + sw() + '</b><span class="xi-sp"></span><span class="xi-3 xi-num" data-cd></span></div>' +
               '<div class="xi-bar"><i></i></div><div class="xi-kv"><span class="xi-3">' + sw() + '</span><span class="xi-left">' + sw("r") + "</span></div>" +
               '<div class="xi-gap"></div><div class="xi-q"><span class="xi-3">7d</span><b>' + sw() + '</b><span class="xi-sp"></span><span class="xi-3 xi-num" data-cd></span></div><div class="xi-bar"><i></i></div></div>';
           };
-          var MODELS = [["Gemini 3 Pro", "High", "rgb(var(--blue))"], ["Claude Sonnet 4.5", "Thinking", "rgb(var(--purple))"], ["GPT-OSS 120B", "Medium", "rgb(var(--green))"]];
+          var MODELS = [["Gemini 4 Neon", "High", "rgb(var(--blue))"], ["Claude Opus 5.5", "Thinking", "rgb(var(--purple))"], ["Sonnet 5.5", "Thinking", "rgb(var(--purple))"]];
           var mu = MODELS.map(function (m) { return '<div><i class="xi-dot" style="background:' + m[2] + '"></i><span>' + m[0] + '</span><span class="xi-act">' + m[1] + '</span><span class="xi-num">' + sw("r") + "</span></div>"; }).join("");
           cL.innerHTML = '<i class="xi-dot" style="background:rgb(var(--yellow))"></i><span style="font-weight:600;font-size:14px">AGY</span><span class="xi-2 xi-num" style="font-size:13px"></span>';
           eL.innerHTML = '<div class="xi-agy"><div class="xi-row"><span class="xi-h">AGY Quota</span><span class="xi-tag" data-t="demo"></span><span class="xi-sp"></span><span class="xi-3 xi-num" style="font-size:12px" data-t="ago"></span></div>' +
-            '<div class="xi-pools" style="margin-top:10px">' + pool("Gemini", "rgb(var(--blue))") + pool("Claude / GPT", "rgb(var(--purple))") + "</div>" +
+            '<div class="xi-pools" style="margin-top:10px">' + pool("Gemini", "rgb(var(--blue))", "Gemini 4 Neon · Carbon · Hydrogen") + pool("Claude", "rgb(var(--purple))", "Claude Opus 5.5 · Sonnet 5.5") + "</div>" +
             '<div class="xi-mu"><div class="xi-3" style="font-size:12px" data-t="mu"></div>' + mu + "</div>" +
             '<div class="xi-3" style="font-size:12px;line-height:16px;padding-top:8px" data-t="ex"></div></div>' +
             '<div class="xi-foot xi-foot--abs"><span class="xi-3" data-t="acct"></span><span class="xi-sp"></span><div class="xi-seg" role="group"><span class="xi-seg__k"></span><button type="button" data-a="alt" aria-pressed="true">Alt</button><button type="button" data-a="main" aria-pressed="false">Main</button></div></div>';
@@ -2287,7 +2307,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             var D = AGY[acct];
             for (var p = 0; p < 2; p++) {
               var o = p * 4, p5 = D.p[p * 2], p7 = D.p[p * 2 + 1], c = col(p5);
-              setTxt(F[o], pct(p5), inst); setTxt(F[o + 1], rsAt(p * 2), inst); setTxt(F[o + 2], approx(left(p * 2)), inst); setTxt(F[o + 3], pct(p7), inst);
+              setTxt(F[o], pct(p5), inst); setTxt(F[o + 1], rsAt(p * 2), inst); setTxt(F[o + 2], approx(left(p * 2)), inst); setTxt(F[o + 3], p7 <= 0 ? (L === "zh" ? "已锁定" : "Locked") : pct(p7), inst);
               pcB[p * 2].style.color = c; lefts[p].style.color = c; bars[p * 2].style.background = c; bars[p * 2 + 1].style.background = "rgba(var(--fg),.85)";
             }
             for (var m = 0; m < 3; m++) setTxt(F[8 + m], D.mu[m] + (L === "zh" ? " 次" : " req"), inst);
@@ -2455,11 +2475,11 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           eL.innerHTML = '<div><div class="xi-row"><span class="xi-h"></span><span class="xi-sp"></span><span class="xi-3" style="font-size:12px;white-space:nowrap"></span></div>' +
             '<div class="xi-empty"></div><div class="xi-files"></div>' +
             '<div class="xi-foot"><span class="xi-3 xi-num"></span><span class="xi-sp"></span><button type="button" class="xi-clear" data-k="add"><span></span></button><button type="button" class="xi-clear" data-k="clr"><span></span></button></div></div>' +
-            '<div class="xi-drop" aria-hidden="true"></div>';
+            '<div class="xi-drop" aria-hidden="true"><span class="xi-drop__a"></span><span class="xi-drop__b"></span></div>';
           var hT = eL.querySelector(".xi-h"), hS = eL.querySelector(".xi-row .xi-3"), empty = eL.querySelector(".xi-empty"), grid = eL.querySelector(".xi-files");
           var cd = eL.querySelector(".xi-foot .xi-3"), addB = eL.querySelector('[data-k="add"]'), clrB = eL.querySelector('[data-k="clr"]'), drop = eL.querySelector(".xi-drop");
           var cT = cL.children[1], cN = cL.children[2];
-          var files = [], L = lng(), MAX = 9, TTL = 5 * 3600 * 1000, until = 0, iv = null, armed = false, armT = null;
+          var files = [], L = lng(), MAX = 6, TTL = 5 * 3600 * 1000, until = 0, iv = null, armed = false, armT = null;
           function size(b) { return b >= 1048576 ? (b / 1048576).toFixed(1) + " MB" : Math.max(1, b / 1024).toFixed(b < 10240 ? 1 : 0) + " KB"; }
           function kind(f) {
             var n = (f.name || "").toLowerCase(), t = f.type || "";
@@ -2485,15 +2505,25 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             clrB.firstChild.textContent = armed ? (z ? "确认清空?" : "Confirm?") : (z ? "清空" : "Clear");
             clrB.disabled = !files.length;
           }
+          /* new tiles pop in on the shared spring engine */
+          var popS = new Spring(1, 340, 17), popEls = [];
+          Loop.clients.push(function () {
+            if (!popEls.length) return;
+            var x = popS.x, tf = popS.rest ? "" : "translateY(" + ((1 - x) * -10).toFixed(2) + "px) scale(" + (0.82 + 0.18 * x).toFixed(4) + ")", op = popS.rest ? "" : clamp(x * 1.6, 0, 1).toFixed(3);
+            popEls.forEach(function (el) { el.style.transform = tf; el.style.opacity = op; });
+            if (popS.rest) popEls = [];
+          });
           function tile(f, fresh) {
-            var el = h("div", "xi-tile xi-file" + (fresh && !RM ? " xi-new" : "")), b = h("b"), s = h("span");
+            var el = h("div", "xi-tile xi-file"), b = h("b"), s = h("span");
             el.innerHTML = SV(22, CI[kind(f)]); b.textContent = f.name; b.title = f.name; s.textContent = size(f.size);
             el.appendChild(b); el.appendChild(s); el.setAttribute("aria-label", f.name + ", " + size(f.size));
+            if (fresh && !RM) { el.style.opacity = 0; popEls.push(el); }
             return el;
           }
           function paint(fresh) {
-            grid.textContent = "";
+            grid.textContent = ""; popEls = [];
             files.forEach(function (f, i) { grid.appendChild(tile(f, i < fresh)); });
+            if (popEls.length) { popS.snap(0); popS.setTarget(1); }
             empty.style.display = files.length ? "none" : "";
             cT.textContent = v.label[L];
             cN.textContent = files.length ? String(files.length) : "";
@@ -2524,7 +2554,8 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             hT.textContent = z ? "中转站" : "File Shelf";
             hS.textContent = z ? "仅在你的浏览器内" : "stays in your browser";
             empty.textContent = z ? "把文件拖到岛上暂存，或添加示例文件。" : "Drag files onto the island, or add sample files.";
-            drop.textContent = z ? "松手暂存" : "Drop to shelve";
+            drop.children[0].textContent = z ? "拖到岛上暂存" : "Drag onto the island to shelve";
+            drop.children[1].textContent = z ? "松手暂存" : "Drop to shelve";
             paintBtns(); tick();
           }
           v.onLang = function (l) { L = l; texts(); cT.textContent = v.label[L]; v._hw = 0; };
@@ -2785,18 +2816,96 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             var s = window.getSelection ? String(window.getSelection() || "") : "";
             if (s.trim()) setTimeout(function () { clipAdd(s); }, 0);
           });
+          /* drop-target state: 0 off, 1 dragging somewhere, 2 over the island (it swells slightly on the spring) */
+          var dropK = 0;
+          var setDrop = function (k) {
+            if (k === dropK) return; dropK = k;
+            cIsl.root.classList.toggle("is-drag", k > 0); cIsl.root.classList.toggle("is-over", k === 2);
+            cIsl.dropT = k === 2 ? 1.045 : k === 1 ? 1.02 : 0; cIsl.apply();
+          };
+          var overIsl = function (x, y) { var r = cIsl.hb.getBoundingClientRect(), p = 12; return x >= r.left - p && x <= r.right + p && y >= r.top - p && y <= r.bottom + p; };
+          var added = function () { note(board || cDesk.firstChild, "✓ " + (lng() === "zh" ? "已加入中转站" : "Added to the shelf")); };
           var dragN = 0;
           var hasFiles = function (e) { var t = e.dataTransfer && e.dataTransfer.types; return !!t && [].indexOf.call(t, "Files") >= 0; };
-          var endDrag = function () { dragN = 0; cIsl.root.classList.remove("is-drag"); };
+          var endDrag = function () { dragN = 0; setDrop(0); };
           cDesk.addEventListener("dragenter", function (e) {
             if (!hasFiles(e)) return; e.preventDefault();
-            if (++dragN === 1) { showView("shelf"); cIsl.root.classList.add("is-drag"); }
+            if (++dragN === 1) { showView("shelf"); setDrop(1); }
           });
-          cDesk.addEventListener("dragover", function (e) { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
-          cDesk.addEventListener("dragleave", function (e) { if (!hasFiles(e)) return; dragN = Math.max(0, dragN - 1); if (!dragN) cIsl.root.classList.remove("is-drag"); });
-          cDesk.addEventListener("drop", function (e) { if (!hasFiles(e)) return; e.preventDefault(); endDrag(); shv.addFiles(e.dataTransfer.files); });
+          cDesk.addEventListener("dragover", function (e) { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; setDrop(overIsl(e.clientX, e.clientY) ? 2 : 1); });
+          cDesk.addEventListener("dragleave", function (e) { if (!hasFiles(e)) return; dragN = Math.max(0, dragN - 1); if (!dragN) setDrop(0); });
+          /* real files: only name, size and type are kept; contents are never read or uploaded */
+          cDesk.addEventListener("drop", function (e) {
+            if (!hasFiles(e)) return; e.preventDefault(); endDrag();
+            var fl = e.dataTransfer.files; if (fl && fl.length) { shv.addFiles(fl); added(); }
+          });
           window.addEventListener("dragend", endDrag);
           window.addEventListener("drop", endDrag);
+
+          /* the paper card: pointer drag (mouse + touch), or Enter / Space to drop it straight in */
+          var board = document.getElementById("clip-board"), boardF = document.getElementById("clip-board-f");
+          if (board && cDesk.contains(board)) {
+            var bX = new Spring(0, 320, 22), bY = new Spring(0, 320, 22), bS = new Spring(1, 420, 26), bO = new Spring(1, 260, 30);
+            var bDrag = null, busy = false, nDrop = 0, bT = [];
+            var fileName = function () { return nDrop ? "Shima-notes-" + (nDrop + 1) + ".pdf" : "Shima-notes.pdf"; };
+            var boardLabel = function () { if (boardF) boardF.textContent = fileName() + " · 1.2 MB"; };
+            Loop.clients.push(function () {
+              board.style.transform = "translate(" + bX.x.toFixed(2) + "px," + bY.x.toFixed(2) + "px) rotate(-3deg) scale(" + Math.max(0, bS.x).toFixed(4) + ")";
+              board.style.opacity = clamp(bO.x, 0, 1).toFixed(3);
+            });
+            var back = function () {
+              bDrag = null; board.classList.remove("is-lift");
+              bX.configure(300, 19).setTarget(0); bY.configure(300, 19).setTarget(0); bS.configure(420, 26).setTarget(1);
+              setDrop(0);
+            };
+            var dropIn = function () {
+              busy = true; bDrag = null; board.classList.remove("is-lift"); board.classList.add("is-gone");
+              showView("shelf"); setDrop(2);
+              var dr = cDesk.getBoundingClientRect(), ir = cIsl.hb.getBoundingClientRect();
+              var hx = board.offsetLeft + board.offsetWidth / 2, hy = board.offsetTop + board.offsetHeight / 2;
+              var tx = ir.left - dr.left - cDesk.clientLeft + ir.width / 2 - hx, ty = ir.top - dr.top - cDesk.clientTop + Math.min(ir.height / 2, 44) - hy;
+              bX.configure(240, 23).setTarget(tx); bY.configure(240, 23).setTarget(ty); bS.configure(260, 19).setTarget(0.12); bO.configure(260, 30).setTarget(0);
+              bT.forEach(clearTimeout);
+              bT = [setTimeout(function () {
+                setDrop(0);
+                shv.addFiles([{ name: fileName(), size: 1258291, type: "application/pdf" }]);
+                nDrop++; added();
+              }, RM ? 0 : 320), setTimeout(function () {
+                boardLabel();
+                bX.snap(0); bY.snap(0); bS.snap(0.9); bO.snap(0);
+                bS.configure(420, 26).setTarget(1); bO.configure(200, 28).setTarget(1);
+                board.classList.remove("is-gone"); busy = false; Loop.wake();
+              }, (RM ? 0 : 320) + 1200)];
+            };
+            board.addEventListener("pointerdown", function (e) {
+              if (busy || bDrag || (e.pointerType === "mouse" && e.button !== 0)) return;
+              e.preventDefault();
+              try { board.setPointerCapture(e.pointerId); } catch (x) { /* capture unsupported */ }
+              bX.snap(bX.x); bY.snap(bY.x);
+              bDrag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, ox: bX.x, oy: bY.x, over: false };
+              board.classList.add("is-lift"); bS.configure(420, 26).setTarget(1.04);
+              showView("shelf"); setDrop(1);
+            });
+            board.addEventListener("pointermove", function (e) {
+              if (!bDrag || e.pointerId !== bDrag.id) return;
+              e.preventDefault();
+              bX.snap(bDrag.ox + e.clientX - bDrag.sx); bY.snap(bDrag.oy + e.clientY - bDrag.sy); Loop.wake();
+              var o = overIsl(e.clientX, e.clientY);
+              if (o !== bDrag.over) { bDrag.over = o; setDrop(o ? 2 : 1); }
+            });
+            board.addEventListener("pointerup", function (e) {
+              if (!bDrag || e.pointerId !== bDrag.id) return;
+              if (overIsl(e.clientX, e.clientY)) dropIn(); else back();
+            });
+            board.addEventListener("pointercancel", function (e) { if (bDrag && e.pointerId === bDrag.id) back(); });
+            board.addEventListener("lostpointercapture", function (e) { if (bDrag && e.pointerId === bDrag.id) back(); });
+            /* keyboard activation arrives as a click with detail 0; pointer clicks are handled by the drag above */
+            board.addEventListener("click", function (e) { if (e.detail === 0 && !busy && !bDrag) dropIn(); });
+            board.addEventListener("dragstart", function (e) { e.preventDefault(); });
+            var boardAria = function () { board.setAttribute("aria-label", lng() === "zh" ? "拖到岛上，或按 Enter 放入中转站：" + fileName() : "Drag onto the island, or press Enter to add " + fileName() + " to the shelf"); };
+            boardAria(); document.addEventListener("shima:lang", boardAria);
+            var oldLabel = boardLabel; boardLabel = function () { oldLabel(); boardAria(); };
+          }
         }
         });
 
