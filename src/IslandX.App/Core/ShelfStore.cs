@@ -1402,7 +1402,9 @@ public sealed class ShelfStore : IDisposable
         {
             return loaded.OrderBy(x => x.Order!.Value).Select(x => x.Entry).ToList();
         }
-        return loaded.OrderByDescending(x => ShelfEntry.ToUtc(x.Entry.At)).Select(x => x.Entry).ToList();
+        // 旧版数据没有 Order：保持文件中的原有顺序（与旧版加载行为一致）。纯字符串条目的时间戳是读入时刻，
+        // 按时间排序会把顺序颠倒；下次保存后即带上 Order。
+        return loaded.Select(x => x.Entry).ToList();
     }
 
     private static readonly JsonSerializerOptions JsonOptions = new()
