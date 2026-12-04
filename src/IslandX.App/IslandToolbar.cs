@@ -555,6 +555,7 @@ public partial class IslandWindow
         {
             Toolbar.Opacity = 0;
             Toolbar.Visibility = Visibility.Collapsed;
+            RequestMinWindowHeight(ToolbarHeightSource, 0.0);
             UpdateWindowHeight();
         }
     }
@@ -816,6 +817,7 @@ public partial class IslandWindow
                 if (_toolbarOpen) return;
 
                 Toolbar.Visibility = Visibility.Collapsed;
+                RequestMinWindowHeight(ToolbarHeightSource, 0.0);
 
                 // 收完立刻把窗口还原。多出来的那块是**每帧**都要推给 DWM 的
                 // 分层表面，不能因为"工具栏偶尔会用到"就一直占着
@@ -939,6 +941,8 @@ public partial class IslandWindow
     /// 把工具栏推到岛体底边下方。岛体高度是弹簧驱动、每帧在变的，
     /// 所以这里要跟着走 —— 展开／收起岛体时工具栏会**跟着滑**，而不是跳一下。
     /// </summary>
+    private const string ToolbarHeightSource = "toolbar";
+
     internal void UpdateToolbarPosition(double islandHeight)
     {
         // 岛体形状的顶边恒贴在 IslandLayout 的上边距处（见 ApplyVisuals 里
@@ -951,11 +955,7 @@ public partial class IslandWindow
         // 兜底防裁切：无论何种卡片或弹簧过冲把工具栏推到更低位置，窗口高度都必须完整包住工具栏、弹入过冲与硬阴影
         if (_toolbarOpen && Toolbar.Height > 0)
         {
-            var minWindowHeight = Math.Ceiling(ToolbarShift.Y + (Toolbar.Height * 1.12) + 8);
-            if (Height < minWindowHeight - 0.5)
-            {
-                Height = minWindowHeight;
-            }
+            RequestMinWindowHeight(ToolbarHeightSource, Math.Ceiling(ToolbarShift.Y + (Toolbar.Height * 1.12) + 8));
         }
     }
 }

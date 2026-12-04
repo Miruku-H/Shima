@@ -1,5 +1,7 @@
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
 using IslandX.Core;
 using IslandX.Interop;
 using WinForms = System.Windows.Forms;
@@ -27,6 +29,7 @@ public sealed class TrayIconHost : IDisposable
     private TrayMenuWindow? _popup;
 
     private IntPtr _iconHandle;
+    private int _iconSizePx;
     private long _lastDeactivatedCloseTick;
     private bool _disposed;
 
@@ -36,7 +39,8 @@ public sealed class TrayIconHost : IDisposable
 
         try
         {
-            _trayIcon = CreateIcon(out _iconHandle);
+            _iconSizePx = GetTraySmallIconSize();
+            _trayIcon = CreateIcon(_iconSizePx, out _iconHandle);
             _notifyIcon = new WinForms.NotifyIcon
             {
                 Icon = _trayIcon,
@@ -45,6 +49,7 @@ public sealed class TrayIconHost : IDisposable
             };
 
             Loc.Changed += OnLanguageChanged;
+            SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
             // 左键单击直接切换展开态
             _notifyIcon.MouseClick += (_, e) =>
@@ -152,16 +157,93 @@ public sealed class TrayIconHost : IDisposable
 
     // ===== 图标 =====
 
+    private const int SM_CXSMICON = 49;
+    private const uint MONITOR_DEFAULTTOPRIMARY = 1;
+    private const int MDT_EFFECTIVE_DPI = 0;
+
+    [DllImport("user32.dll")]
+    private static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForSystem();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr MonitorFromPoint(System.Drawing.Point pt, uint dwFlags);
+
+    [DllImport("shcore.dll")]
+    private static extern int GetDpiForMonitor(IntPtr hmonitor, int dpiType, out uint dpiX, out uint dpiY);
+
+    /// <summary>
+    /// 托盘所在（主）显示器当前 DPI 下的系统小图标尺寸（100% 为 16px，150% 为 24px …），
+    /// 按实际像素绘制，避免 32px 位图被系统缩放后发糊。
+    /// </summary>
+    private static int GetTraySmallIconSize()
+    {
+        uint dpi = 0;
+        try
+        {
+            // 主显示器有效 DPI 会随缩放设置实时变化；GetDpiForSystem 在进程生命周期内固定，仅作兜底
+            var monitor = MonitorFromPoint(new System.Drawing.Point(0, 0), MONITOR_DEFAULTTOPRIMARY);
+            if (monitor == IntPtr.Zero || GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, out dpi, out _) != 0)
+                dpi = 0;
+        }
+        catch
+        {
+            dpi = 0;
+        }
+
+        try
+        {
+            if (dpi == 0) dpi = GetDpiForSystem();
+            if (dpi == 0) dpi = 96;
+            var size = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+            if (size > 0) return Math.Clamp(size, 16, 256);
+            return Math.Clamp((int)Math.Round(16.0 * dpi / 96.0), 16, 256);
+        }
+        catch
+        {
+            return 16;
+        }
+    }
+
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        // SystemEvents 可能在其专用线程上回调，统一回到 UI 线程重建图标
+        InvokeOnUiThread(RegenerateIconIfNeeded);
+    }
+
+    private void RegenerateIconIfNeeded()
+    {
+        if (_disposed || _notifyIcon is null) return;
+
+        var size = GetTraySmallIconSize();
+        if (size == _iconSizePx) return;
+
+        var oldIcon = _trayIcon;
+        var oldHandle = _iconHandle;
+
+        _trayIcon = CreateIcon(size, out _iconHandle);
+        _iconSizePx = size;
+        _notifyIcon.Icon = _trayIcon;
+
+        oldIcon?.Dispose();
+        if (oldHandle != IntPtr.Zero)
+            NativeMethods.DestroyIcon(oldHandle);
+    }
+
     /// <summary>
     /// 画一个和岛体同形的托盘图标：深色胶囊 + 一点高光。
     /// 不用外部 .ico 资源，省掉一个构建产物，也保证与岛体外观一致。
+    /// 几何按 32 单位设计，再按实际像素尺寸等比缩放绘制。
     /// </summary>
-    private static Icon CreateIcon(out IntPtr handle)
+    private static Icon CreateIcon(int sizePx, out IntPtr handle)
     {
-        using var bitmap = new Bitmap(32, 32);
+        using var bitmap = new Bitmap(sizePx, sizePx);
         using (var g = Graphics.FromImage(bitmap))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.ScaleTransform(sizePx / 32f, sizePx / 32f);
 
             using var path = new GraphicsPath();
             var rect = new Rectangle(3, 10, 26, 12);
@@ -185,6 +267,7 @@ public sealed class TrayIconHost : IDisposable
         if (_disposed) return;
         _disposed = true;
         Loc.Changed -= OnLanguageChanged;
+        SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
 
         var popup = _popup;
         _popup = null;

@@ -18,6 +18,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     internal const long StopDebounceMs = 4_000L;
     internal static readonly TimeSpan FastProbeInterval = TimeSpan.FromMilliseconds(1_500);
+    // Antigravity 宿主进程未运行时退避的探测间隔；冷启动由 WAL FileSystemWatcher（绕过宿主缓存）即时唤醒
+    internal static readonly TimeSpan IdleProbeInterval = TimeSpan.FromSeconds(10);
 
     private const string Glyph = "\uE9D9";
     private const double RefillCompleteThreshold = 0.999;
@@ -85,6 +87,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private bool _refreshRunning;
     private bool _refreshPending;
     private bool _fastProbeRunning;
+    private bool _fastProbeIdleCadence;
     private bool _fastProbePending;
     private bool _fastProbeBypassHostCache;
     private long _lastFastProbeCommitTicks;
@@ -422,8 +425,12 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         try { _pollTimer.Change(PollInterval, PollInterval); }
         catch (ObjectDisposedException) { }
 
-        try { _fastProbeTimer.Change(FastProbeInterval, FastProbeInterval); }
-        catch (ObjectDisposedException) { }
+        lock (_stateGate)
+        {
+            _fastProbeIdleCadence = false;
+            try { _fastProbeTimer.Change(FastProbeInterval, FastProbeInterval); }
+            catch (ObjectDisposedException) { }
+        }
 
         RequestRefresh();
         return Task.CompletedTask;
@@ -1352,7 +1359,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
             try
             {
-                _ = ExecuteFastProbe(bypass, requireStarted: true);
+                var probe = ExecuteFastProbe(bypass, requireStarted: true);
+                AdjustFastProbeCadence(probe.HostAlive);
             }
             catch (Exception ex)
             {
@@ -1370,6 +1378,21 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 }
                 _fastProbePending = false;
             }
+        }
+    }
+
+    /// <summary>宿主未运行时把定时探测退避到 IdleProbeInterval，宿主恢复后回到 FastProbeInterval（仅在切换时改动定时器）。</summary>
+    private void AdjustFastProbeCadence(bool hostAlive)
+    {
+        lock (_stateGate)
+        {
+            if (_disposed || !_started) return;
+            var wantIdle = !hostAlive;
+            if (wantIdle == _fastProbeIdleCadence) return;
+            _fastProbeIdleCadence = wantIdle;
+            var interval = wantIdle ? IdleProbeInterval : FastProbeInterval;
+            try { _fastProbeTimer.Change(interval, interval); }
+            catch (ObjectDisposedException) { }
         }
     }
 

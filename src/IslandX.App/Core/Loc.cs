@@ -351,7 +351,11 @@ public static class Loc
             "内含 config.json；页面上的改动都会自动保存到这里。");
 
         // Page 6: 关于
-        public static string AboutVersion => Pick("Shima  v1.0.0", "Shima  版本 1.0.0");
+        public static string AboutVersion => Pick($"Shima  v{AppVersion}", $"Shima  版本 {AppVersion}");
+        // 版本号从程序集读取（csproj <Version>），避免与发布版本脱节
+        private static readonly string AppVersion =
+            System.Reflection.Assembly.GetExecutingAssembly().GetName().Version is { } v
+                ? $"{v.Major}.{v.Minor}.{v.Build}" : "?";
         public static string AboutAuthorCopyright => Pick(
             "© 2026 Miruku-H — Additions & modifications in this edition",
             "© 2026 Miruku-H — 本版本的新增功能与修改部分");

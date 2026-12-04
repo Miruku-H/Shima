@@ -2,13 +2,12 @@
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>0.1.1</Version>
+    <Version>1.0.1</Version>
     <!-- 19041 版本号是为了拿到 CsWinRT 投影，可直接调用 WinRT 媒体会话 API -->
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
     <SupportedOSPlatformVersion>10.0.17763.0</SupportedOSPlatformVersion>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <Platforms>x64</Platforms>
-    <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
     <!-- 托盘图标使用 WinForms 的 NotifyIcon，避免引入第三方依赖 -->
@@ -25,8 +24,9 @@
     <SelfContained>false</SelfContained>
     <!-- 单文件发布时强制把 WPF 原生 DLL 打包进自解压列表，防止漏参数触发 DllNotFoundException -->
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
-    <!-- Release 单文件发布时将 IL 预编译为原生 x64 代码，压降 WPF/WinRT 冷启动 JIT 延迟 -->
-    <PublishReadyToRun>true</PublishReadyToRun>
+    <!-- 不做 ReadyToRun：tools/pack.ps1 实测体积 +17MB、常驻内存 +120MB、启动反而慢 0.2s，三项全输。
+         与 pack.ps1 / 发布工作流保持一致，显式关掉，避免直接 dotnet publish 时悄悄打开 -->
+    <PublishReadyToRun>false</PublishReadyToRun>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <!-- LibraryImport 源生成器产出的 P/Invoke 封送代码需要 unsafe -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>

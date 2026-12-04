@@ -46,6 +46,13 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
     private const ulong MaxThumbnailBytes = 16 * 1024 * 1024;
 
+    /// <summary>
+    /// 持有 <see cref="_refreshGate"/> 期间每个 WinRT 调用的超时上限。
+    /// 卡死的播放器/浏览器会话会让 IAsyncOperation 永不完成，闸门随之永不释放，
+    /// 之后所有刷新只会置 pending 标志 —— 超时后放弃本轮刷新，保证闸门总能释放。
+    /// </summary>
+    private static readonly TimeSpan WinRtCallTimeout = TimeSpan.FromSeconds(2);
+
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
 
     /// <summary>
@@ -619,20 +626,39 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 return;
             }
 
-            var picked = await PickSessionAsync(manager).ConfigureAwait(false);
-
-            bool disposedAfterPick;
-            lock (_stateLock)
+            // 启动选会话与事件触发的 AttachBestAsync 共用 _pickGate：上面已订阅事件，
+            // 若不加闸两条路径可能并发选中同一会话并各挂一次 handler（事件重复触发）。
+            // 这里阻塞等待而不是 WaitAsync(0)，保证启动选择一定执行。
+            await _pickGate.WaitAsync().ConfigureAwait(false);
+            try
             {
-                disposedAfterPick = _disposed;
-            }
-            if (disposedAfterPick)
-            {
-                RollbackDisposedStartup(manager);
-                return;
-            }
+                // 启动这次会完整复选，事件路径此前留下的 pending 已被覆盖
+                Interlocked.Exchange(ref _repickPending, 0);
 
-            AttachSession(picked);
+                var picked = await PickSessionAsync(manager).ConfigureAwait(false);
+
+                bool disposedAfterPick;
+                lock (_stateLock)
+                {
+                    disposedAfterPick = _disposed;
+                }
+                if (disposedAfterPick)
+                {
+                    RollbackDisposedStartup(manager);
+                    return;
+                }
+
+                AttachSession(picked);
+            }
+            finally
+            {
+                _pickGate.Release();
+                // 持闸期间到达的会话事件只置了 pending，由这里接手补选
+                if (!IsDisposed && Volatile.Read(ref _repickPending) == 1)
+                {
+                    _ = AttachBestAsync(manager);
+                }
+            }
 
             bool disposedAfterAttach;
             lock (_stateLock)
@@ -691,6 +717,28 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         DetachSession();
         _recentStore.Changed -= OnRecentStoreChanged;
         lyricsToDispose?.Dispose();
+        FlushRecentWritesOnStop();
+    }
+
+    /// <summary>
+    /// 退出时有界等待最近播放的排队落盘（最多 2s），避免最后一首/封面更新丢失。
+    /// 写入链跑在线程池（TaskScheduler.Default），UI 线程同步等待不会死锁。
+    /// </summary>
+    private void FlushRecentWritesOnStop()
+    {
+        Task tail;
+        lock (_recentWriteLock) tail = _recentWriteTail;
+        if (tail.IsCompleted) return;
+
+        try
+        {
+            if (!tail.Wait(TimeSpan.FromSeconds(2)))
+                System.Diagnostics.Debug.WriteLine("[media] 退出时最近播放落盘超时，放弃等待");
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine($"[media] 退出时等待最近播放落盘失败: {ex.Message}");
+        }
     }
 
     public async Task SkipPreviousAsync()
@@ -1143,12 +1191,19 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         var appPathLookup = lookupAppPath ?? LookupAppPathRegistry;
         var shortcutLookup = lookupStartMenuShortcut ?? LookupStartMenuShortcut;
 
+        // SourceAppId 来自任意进程的 SMTC 会话：所有 exe 方案都必须是本地盘符绝对路径，
+        // 拒绝 UNC/网络路径（\\host\share、//host、\\?\UNC\…），避免点击时触发 SMB/NTLM 认证与远程启动
+        static LaunchPlan? ExePlan(string path)
+            => IsSafeLocalExePath(path)
+                ? new LaunchPlan(path, null, Path.GetDirectoryName(path), UseShellExecute: true)
+                : null;
+
         // 1. 直接绝对 exe 路径（如 D:\Apps\VLC\vlc.exe）
         if (Path.IsPathRooted(raw))
         {
             if (raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && exists(raw))
             {
-                return new LaunchPlan(raw, null, Path.GetDirectoryName(raw), UseShellExecute: true);
+                return ExePlan(raw);
             }
             return null;
         }
@@ -1161,7 +1216,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 && resolved.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
                 && exists(resolved))
             {
-                return new LaunchPlan(resolved, null, Path.GetDirectoryName(resolved), UseShellExecute: true);
+                return ExePlan(resolved);
             }
 
             // 路径对应文件被移走时，尝试按文件名走后续查找（如重装到别的盘）
@@ -1170,7 +1225,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             {
                 var found = TryLocateExeByName(fallbackFile, exists, appPathLookup, shortcutLookup);
                 if (found is not null)
-                    return new LaunchPlan(found, null, Path.GetDirectoryName(found), UseShellExecute: true);
+                    return ExePlan(found);
             }
             return null;
         }
@@ -1189,7 +1244,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             var found = TryLocateExeByName(candidateExe, exists, appPathLookup, shortcutLookup);
             if (found is not null)
             {
-                return new LaunchPlan(found, null, Path.GetDirectoryName(found), UseShellExecute: true);
+                return ExePlan(found);
             }
         }
 
@@ -1202,10 +1257,50 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         return null;
     }
 
+    /// <summary>
+    /// 纯字符串校验：仅接受 <c>X:\...\*.exe</c> 形式的本地盘符绝对路径。
+    /// 拒绝 UNC（<c>\\</c>、<c>//</c>）、设备/长路径前缀（<c>\\?\</c>、<c>\\.\</c>，含 <c>\\?\UNC\</c>）、相对路径与非 exe。
+    /// </summary>
+    internal static bool IsSafeLocalExePath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        if (path.Length < 4 || path.IndexOfAny(['\r', '\n', '\0', '"']) >= 0) return false;
+        if (!char.IsAsciiLetter(path[0]) || path[1] != ':' || (path[2] != '\\' && path[2] != '/')) return false;
+        // 盘符之后不应再出现 UNC/设备前缀或备用数据流（如 C:\x.exe:ads）
+        if (path.IndexOf(':', 2) >= 0) return false;
+        return path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>运行时再确认：本地固定盘上真实存在的 exe（可移动盘/网络映射盘/光驱一律拒绝）。</summary>
+    private static bool IsLaunchableLocalExe(string path)
+    {
+        if (!IsSafeLocalExePath(path)) return false;
+        try
+        {
+            var full = Path.GetFullPath(path);
+            if (!IsSafeLocalExePath(full)) return false;
+            var root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root)) return false;
+            if (new DriveInfo(root).DriveType != DriveType.Fixed) return false;
+            return File.Exists(full);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     private static bool TryLaunchSourceApp(string sourceAppId)
     {
         var plan = ResolveLaunchPlan(sourceAppId);
         if (plan is null) return false;
+
+        // exe 方案在 Process.Start 前再校验一次（explorer.exe + AppsFolder AUMID 方案不受影响）
+        if (plan.Value.UseShellExecute && !IsLaunchableLocalExe(plan.Value.FileName))
+        {
+            System.Diagnostics.Debug.WriteLine($"[media] 拒绝启动非本地 exe: {plan.Value.FileName}");
+            return false;
+        }
 
         try
         {
@@ -1873,6 +1968,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             return;
         }
 
+        // 幂等挂接：先摘再挂，即使同一会话被重复 AttachSession 也只保留一份 handler
+        DetachAndUnsubscribeSession(session);
         session.MediaPropertiesChanged += OnMediaPropertiesChanged;
         session.PlaybackInfoChanged += OnPlaybackInfoChanged;
         session.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
@@ -2020,6 +2117,20 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     }
 
+    /// <summary>补跑挂起的刷新（fire-and-forget），异常只记日志。</summary>
+    private void RunPendingRefresh()
+    {
+        _ = RefreshAsync().ContinueWith(
+            static t =>
+            {
+                var ex = t.Exception?.GetBaseException();
+                System.Diagnostics.Debug.WriteLine($"[media] 补跑刷新失败: {ex?.Message}");
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+    }
+
     private async Task RefreshOnceCoreAsync()
     {
         var session = GetSession();
@@ -2042,10 +2153,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         GlobalSystemMediaTransportControlsSessionMediaProperties? props;
         try
         {
-            props = await session.TryGetMediaPropertiesAsync().AsTask().ConfigureAwait(false);
+            props = await session.TryGetMediaPropertiesAsync().AsTask()
+                .WaitAsync(WinRtCallTimeout).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
+            // 超时（TimeoutException）同样放弃本轮刷新，闸门由 RefreshAsync 的 finally 释放。
             // 播放器瞬时退出可能抛出 COMException，节流记入 Diag 后安全退出本轮
             LogDiagRateLimited("props", $"TryGetMediaPropertiesAsync 失败 ({ex.GetType().Name}): {ex.Message}");
             return null;
@@ -2453,12 +2566,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     {
         try
         {
-            using var stream = await thumbnail.OpenReadAsync();
+            // 两步 WinRT 调用都带超时：超时抛 TimeoutException，由下方 catch 返回 null 放弃本次读取
+            using var stream = await thumbnail.OpenReadAsync().AsTask()
+                .WaitAsync(WinRtCallTimeout).ConfigureAwait(false);
             if (stream.Size == 0 || stream.Size > MaxThumbnailBytes) return null;
 
             var requested = (uint)stream.Size;
             using var reader = new DataReader(stream);
-            var loaded = await reader.LoadAsync(requested);
+            var loaded = await reader.LoadAsync(requested).AsTask()
+                .WaitAsync(WinRtCallTimeout).ConfigureAwait(false);
             if (loaded == 0) return null;
 
             var bytes = new byte[loaded];
@@ -2546,7 +2662,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             {
                 if (IsDisposed || ct.IsCancellationRequested || !ReferenceEquals(session, GetSession())) return;
 
-                var props = await session.TryGetMediaPropertiesAsync();
+                var props = await session.TryGetMediaPropertiesAsync().AsTask()
+                    .WaitAsync(WinRtCallTimeout).ConfigureAwait(false);
                 if (props is null) continue;
 
                 string snapHash, snapTitle, snapArtist, snapGenre;
@@ -2597,11 +2714,18 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             }
             catch (Exception ex)
             {
+                // 含 TimeoutException：放弃这一步，闸门在 finally 中释放
                 System.Diagnostics.Debug.WriteLine($"[media] 追查缩略图失败: {ex.Message}");
             }
             finally
             {
                 _refreshGate.Release();
+                // RefreshAsync 抢闸失败时只置 pending、依赖持闸者补跑；追查也持闸，
+                // 释放后必须接手，否则追查期间到达的 MediaPropertiesChanged 会被吞掉
+                if (!IsDisposed && Volatile.Read(ref _refreshPending) == 1)
+                {
+                    RunPendingRefresh();
+                }
             }
         }
 

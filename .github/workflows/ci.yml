@@ -6,19 +6,34 @@ on:
   pull_request:
     branches: [ main, master ]
 
+# 最小权限：CI 只需读代码
+permissions:
+  contents: read
+
+# 同一分支 / PR 的新推送取消还在跑的旧任务
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     runs-on: windows-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Setup .NET 10 SDK
-        uses: actions/setup-dotnet@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
-          dotnet-version: '10.0.x'
+          persist-credentials: false
 
+      # SDK 版本由仓库根的 global.json 决定，本地与 CI 用同一个
+      - name: Setup .NET SDK (global.json)
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4.3.1
+        with:
+          global-json-file: global.json
+
+      # 各项目在 csproj 里已固定 RuntimeIdentifier=win-x64，输出落在
+      # bin/Release/<tfm>/win-x64/；下面 dotnet run 同样按该 RID 求值，--no-build 找得到产物
       - name: Build solution (Release)
         run: dotnet build IslandX.slnx -c Release --nologo
 

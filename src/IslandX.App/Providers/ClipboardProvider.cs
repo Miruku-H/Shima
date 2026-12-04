@@ -34,6 +34,51 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
     [LibraryImport("user32.dll")]
     private static partial uint GetClipboardSequenceNumber();
 
+    // ===== 隐私：密码管理器等设置的"别监视我"标记格式 =====
+    // KeePass / 1Password / Bitwarden / 浏览器复制密码时会附带这些注册格式。
+    // 带标记的更新一律不入历史、不弹横幅预览。
+    // https://learn.microsoft.com/windows/win32/dataxchg/clipboard-formats#cloud-clipboard-and-clipboard-history-formats
+
+    [LibraryImport("user32.dll", EntryPoint = "RegisterClipboardFormatW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial uint RegisterClipboardFormat(string lpszFormat);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsClipboardFormatAvailable(uint format);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool OpenClipboard(IntPtr hWndNewOwner);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseClipboard();
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr GetClipboardData(uint uFormat);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial IntPtr GlobalLock(IntPtr hMem);
+
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GlobalUnlock(IntPtr hMem);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial nuint GlobalSize(IntPtr hMem);
+
+    /// <summary>只要出现就跳过：明确要求剪贴板监视器忽略。</summary>
+    private static readonly uint CfExcludeFromMonitor = RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing");
+
+    /// <summary>只要出现就跳过：老式"剪贴板查看器请忽略"约定。</summary>
+    private static readonly uint CfViewerIgnore = RegisterClipboardFormat("Clipboard Viewer Ignore");
+
+    /// <summary>DWORD == 0 时跳过：不允许进入剪贴板历史。</summary>
+    private static readonly uint CfCanIncludeInHistory = RegisterClipboardFormat("CanIncludeInClipboardHistory");
+
+    /// <summary>DWORD == 0 时跳过：不允许上传云剪贴板（密码管理器通常与上一项一起设置）。</summary>
+    private static readonly uint CfCanUploadToCloud = RegisterClipboardFormat("CanUploadToCloudClipboard");
+
     // 下面几个诊断量刻意**不加** #if DEBUG：一共三个 int 加一个字符串，
     // 开销可忽略，而"剪贴板读失败"恰恰是那种线上看不见、出问题又必须能解释的现象。
     // 之前包在 DEBUG 里，还让 Release 编译出"ex 声明了但未使用"的警告。
@@ -108,6 +153,14 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
     {
         try
         {
+            // 隐私优先：带"排除监视"标记的内容（多为密码）既不入库也不显示预览
+            if (IsExcludedFromMonitoring())
+            {
+                _lastSequenceNumber = seq;
+                DebugLastError = "excluded";
+                return;
+            }
+
             // 剪贴板可能正被别的进程占用，读失败是常态，不是错误
             if (Clipboard.ContainsImage())
             {
@@ -157,6 +210,53 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
             // 剪贴板被占用 / 格式异常 —— 静默跳过这一次，不更新 _lastSequenceNumber 以便后续重试
             DebugReadFailCount++;
             DebugLastError = ex.GetType().Name;
+        }
+    }
+
+    /// <summary>
+    /// 当前剪贴板内容是否声明了不希望被监视 / 记录。
+    /// IsClipboardFormatAvailable 无需打开剪贴板；只有 DWORD 型标记才需要打开读取值。
+    /// 读值失败（剪贴板被占用等）时按"排除"处理 —— 宁可漏记一条，也不把密码写进历史。
+    /// </summary>
+    private bool IsExcludedFromMonitoring()
+    {
+        if (CfExcludeFromMonitor != 0 && IsClipboardFormatAvailable(CfExcludeFromMonitor)) return true;
+        if (CfViewerIgnore != 0 && IsClipboardFormatAvailable(CfViewerIgnore)) return true;
+
+        var hasHistoryFlag = CfCanIncludeInHistory != 0 && IsClipboardFormatAvailable(CfCanIncludeInHistory);
+        var hasCloudFlag = CfCanUploadToCloud != 0 && IsClipboardFormatAvailable(CfCanUploadToCloud);
+        if (!hasHistoryFlag && !hasCloudFlag) return false;
+
+        if (!OpenClipboard(_source?.Handle ?? IntPtr.Zero)) return true;
+        try
+        {
+            // 读不到值（null）与值为 0 一样按排除处理
+            if (hasHistoryFlag && ReadDword(CfCanIncludeInHistory) is null or 0) return true;
+            if (hasCloudFlag && ReadDword(CfCanUploadToCloud) is null or 0) return true;
+            return false;
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
+    /// <summary>读取一个 DWORD 型剪贴板格式的值；须已 OpenClipboard。读不到返回 null。</summary>
+    private static uint? ReadDword(uint format)
+    {
+        var handle = GetClipboardData(format);
+        if (handle == IntPtr.Zero) return null;
+        if (GlobalSize(handle) < sizeof(uint)) return null;
+
+        var ptr = GlobalLock(handle);
+        if (ptr == IntPtr.Zero) return null;
+        try
+        {
+            return unchecked((uint)Marshal.ReadInt32(ptr));
+        }
+        finally
+        {
+            GlobalUnlock(handle);
         }
     }
 

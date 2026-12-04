@@ -285,11 +285,7 @@ public partial class IslandWindow
         }
         else if (_toolbarOpen)
         {
-            var need = ComputeRequiredWindowHeight(_canvasHeight);
-            if (need > Height + 0.5)
-                Height = need;
-            else if (Height > need + 0.5)
-                ScheduleDeferredWindowHeightUpdate();
+            ApplyRequiredWindowHeight(ComputeRequiredWindowHeight(_canvasHeight));
         }
     }
 

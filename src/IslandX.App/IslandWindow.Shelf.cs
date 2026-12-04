@@ -405,15 +405,7 @@ public partial class IslandWindow
 
         if (target > _canvasHeight)
         {
-            var need = ComputeRequiredWindowHeight(target);
-            if (need > Height + 0.5)
-            {
-                Height = need;
-            }
-            else if (Height > need + 0.5)
-            {
-                ScheduleDeferredWindowHeightUpdate();
-            }
+            ApplyRequiredWindowHeight(ComputeRequiredWindowHeight(target));
 
             _canvasHeight = target;
             IslandBody.Height = target;
@@ -436,7 +428,38 @@ public partial class IslandWindow
             var popH = Math.Max(48.0, AgyTasksPopover.DesiredSize.Height);
             need = Math.Max(need, Math.Ceiling(AgyTasksPopoverShift.Y + popH + 12.0));
         }
+        foreach (var min in _minWindowHeights.Values)
+            need = Math.Max(need, min);
         return need;
+    }
+
+    /// <summary>各来源（工具栏弹入过冲、AGY 任务浮层等）登记的窗口最小高度，参与 <see cref="ComputeRequiredWindowHeight"/>。</summary>
+    private readonly Dictionary<string, double> _minWindowHeights = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 统一登记某来源要求的窗口最小高度：比当前窗口高则立即撑高（防裁切）；
+    /// 变小或清除（h &lt;= 0）不在此处收缩，由调用方随后的 <see cref="UpdateWindowHeight"/> / 延后同步统一回收。
+    /// </summary>
+    internal void RequestMinWindowHeight(string source, double h)
+    {
+        if (!double.IsFinite(h) || h <= 0.0)
+        {
+            _minWindowHeights.Remove(source);
+            return;
+        }
+
+        _minWindowHeights[source] = h;
+        if (Height < h - 0.5)
+            Height = h;
+    }
+
+    /// <summary>窗口高度"立即撑高、延后收缩"的统一出口。</summary>
+    private void ApplyRequiredWindowHeight(double need)
+    {
+        if (need > Height + 0.5)
+            Height = need;
+        else if (Height > need + 0.5)
+            ScheduleDeferredWindowHeightUpdate();
     }
 
     /// <summary>
@@ -697,11 +720,7 @@ public partial class IslandWindow
         }
         else
         {
-            var need = ComputeRequiredWindowHeight(_canvasHeight);
-            if (need > Height + 0.5)
-                Height = need;
-            else if (Height > need + 0.5)
-                ScheduleDeferredWindowHeightUpdate();
+            ApplyRequiredWindowHeight(ComputeRequiredWindowHeight(_canvasHeight));
         }
 
         // 行数变了，岛体目标高度也要跟着走；若高度不变但触发了交叉淡化，ApplyState 内会按 AnyAnimationActive 挂接渲染循环

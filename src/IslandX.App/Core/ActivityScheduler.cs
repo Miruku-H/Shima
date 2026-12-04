@@ -16,6 +16,14 @@ public sealed class ActivityScheduler : IDisposable
     /// <summary>瞬时活动的自动撤下计时器，每个 Provider 至多一个。</summary>
     private readonly Dictionary<string, Timer> _dismissTimers = [];
 
+    /// <summary>
+    /// 每个 Provider 当前有效的撤下"代号"。Timer.Change / Dispose 都取消不了**已经在跑**的回调，
+    /// 所以回调在锁内核对代号：不是最新那一代就说明期间又发过新活动（或已取消），直接作废。
+    /// 代号取自全局递增序列，条目被移除后再建也不会和旧回调撞号。
+    /// </summary>
+    private readonly Dictionary<string, long> _dismissGeneration = [];
+    private long _dismissGenerationSeq;
+
     private long _sequence;
 
     private volatile ActivitySet _winner = ActivitySet.Empty;
@@ -81,6 +89,7 @@ public sealed class ActivityScheduler : IDisposable
                 _updateOrder.Remove(providerId);
                 if (_dismissTimers.Remove(providerId, out var stale))
                     stale.Dispose();
+                _dismissGeneration.Remove(providerId);
 
                 if (_pinnedProvider == providerId)
                 {
@@ -158,6 +167,7 @@ public sealed class ActivityScheduler : IDisposable
             _stopped = true;
             foreach (var timer in _dismissTimers.Values) timer.Dispose();
             _dismissTimers.Clear();
+            _dismissGeneration.Clear();
             subsSnapshot = [.. _subscriptions];
             providersSnapshot = [.. _providers];
             _subscriptions.Clear();
@@ -186,7 +196,11 @@ public sealed class ActivityScheduler : IDisposable
     private void OnProviderActivity(string providerId, IslandActivity? activity)
         => UpdateActivity(providerId, activity, unpinIfMatched: false);
 
-    private void UpdateActivity(string providerId, IslandActivity? activity, bool unpinIfMatched)
+    /// <summary>自动撤下计时器到期。<paramref name="generation"/> 不是当前代号时作废。</summary>
+    private void OnDismissTimer(string providerId, long generation)
+        => UpdateActivity(providerId, null, unpinIfMatched: false, dismissGeneration: generation);
+
+    private void UpdateActivity(string providerId, IslandActivity? activity, bool unpinIfMatched, long? dismissGeneration = null)
     {
         // 只在**明显等了**才记。媒体开着歌词每 110ms 推一次，
         // 每次都记会把日志刷成噪音，而锁竞争恰恰是卡死最经典的诱因 ——
@@ -200,6 +214,13 @@ public sealed class ActivityScheduler : IDisposable
 
             if (wait.ElapsedMilliseconds >= 40)
                 Diag.Log($"sched: {providerId} 等 _current 锁 {wait.ElapsedMilliseconds}ms");
+
+            // 过期的撤下回调：等锁期间该 Provider 又发了新活动（续期 / 取消），不能把新活动清掉
+            if (dismissGeneration is { } gen
+                && (!_dismissGeneration.TryGetValue(providerId, out var currentGen) || currentGen != gen))
+            {
+                return;
+            }
 
             if (activity is null)
             {
@@ -248,25 +269,26 @@ public sealed class ActivityScheduler : IDisposable
     /// <summary>
     /// 安排（或续期、或取消）某个 Provider 的自动撤下。调用方必须已持有 _current 锁。
     ///
-    /// 续期而非另起一个：连续调音量会连着发好几次活动，
-    /// 每次都新建定时器的话，第一个到期时就会把还在显示的活动撤掉。
+    /// 续期语义：连续调音量会连着发好几次活动，只有最后一次的计时器有效 ——
+    /// 旧计时器被释放，即便它的回调已经在跑，也会因代号不符被作废，不会撤掉还在显示的活动。
     /// </summary>
     private void ScheduleDismiss(string providerId, TimeSpan? ttl)
     {
+        // 无论续期、新建还是取消，都换一代：已在途的旧回调一律作废
+        if (_dismissTimers.Remove(providerId, out var stale)) stale.Dispose();
+
         if (ttl is not { } delay)
         {
-            if (_dismissTimers.Remove(providerId, out var stale)) stale.Dispose();
+            _dismissGeneration.Remove(providerId);
             return;
         }
 
-        if (_dismissTimers.TryGetValue(providerId, out var timer))
-        {
-            timer.Change(delay, Timeout.InfiniteTimeSpan);
-            return;
-        }
-
+        // 每一代一个新计时器，回调捕获自己的代号。
+        // （原来复用同一个 Timer 再 Change，回调无法区分自己属于哪一次续期）
+        var generation = ++_dismissGenerationSeq;
+        _dismissGeneration[providerId] = generation;
         _dismissTimers[providerId] = new Timer(
-            _ => OnProviderActivity(providerId, null),
+            _ => OnDismissTimer(providerId, generation),
             null,
             delay,
             Timeout.InfiniteTimeSpan);

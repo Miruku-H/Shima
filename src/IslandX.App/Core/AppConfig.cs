@@ -1,5 +1,8 @@
+using System.Collections.Frozen;
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -185,11 +188,41 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         }
     }
 
+    private Dictionary<string, string> _agyAccountAliases = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 只读快照：AgyQuotaProvider 的后台线程通过 <see cref="TryGetAgyAccountAlias"/> 读它，
+    /// UI 线程每次改动别名后整体替换，读写两侧永远不碰同一个可变字典。
+    /// </summary>
+    private volatile FrozenDictionary<string, string> _agyAliasSnapshot = FrozenDictionary<string, string>.Empty;
+
     /// <summary>
     /// AGY 账号本地短别名映射，键为不透明账号键哈希（绝不存储邮箱）。
     /// 经过归一化清理：禁止含 '@'、裁剪并限制最多 6 个字符。
+    /// 运行时改动请走 <see cref="SetAgyAccountAlias"/>，不要直接改这个字典 —— 否则后台快照不会刷新。
     /// </summary>
-    public Dictionary<string, string> AgyAccountAliases { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> AgyAccountAliases
+    {
+        get => _agyAccountAliases;
+        set
+        {
+            _agyAccountAliases = value ?? new Dictionary<string, string>(StringComparer.Ordinal);
+            RefreshAgyAliasSnapshot();
+        }
+    }
+
+    /// <summary>
+    /// AGY 账号键 HMAC 的本机随机盐（Base64，32 字节）。缺失时自动生成。
+    /// 有了它，配置文件里的账号键就无法通过对常见邮箱做 SHA-256 字典比对反推出来。
+    /// </summary>
+    public string? AgyAccountKeySalt { get; set; }
+
+    /// <summary>
+    /// 本次会话是否以只读方式加载（config.json 存在但被占用 / 无权限读取）。
+    /// 只读时 <see cref="Save"/> 不落盘，避免用默认值覆盖用户真实配置。
+    /// </summary>
+    [JsonIgnore]
+    public bool IsReadOnly { get; private set; }
 
     /// <summary>
     /// 展开/收起热键，形如 "Ctrl+Alt+I"。为空表示用内置候选列表自动挑一个。
@@ -202,6 +235,17 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     public string? DotHotkey { get; set; }
 
     private readonly Lock _gate = new();
+
+    /// <summary>串行化"序列化 + 写盘"：后序列化的一定后落盘，磁盘上永远是最新状态。</summary>
+    private readonly Lock _writeGate = new();
+
+    // ===== 防抖保存 =====
+    private const int SaveDebounceMs = 400;
+    private readonly Lock _saveTimerGate = new();
+    private Timer? _saveTimer;
+    private int _saveDirty;
+    private bool _flushed;
+    private bool _readOnlyLogged;
 
     public bool IsProviderEnabled(string id) => IsProviderEnabled(id, defaultEnabled: true);
 
@@ -231,8 +275,9 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         WriteIndented = true,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         // 枚举存成字符串。存数字的话配置文件里是个 0/1/2，用户没法手改，
-        // 而这个项目的配置本来就指望人直接编辑
-        Converters = { new JsonStringEnumConverter() },
+        // 而这个项目的配置本来就指望人直接编辑。
+        // 读取是宽松的：新版本写入的未知枚举值只把那一项回落默认，不会让整份配置被判损坏
+        Converters = { new LenientEnumConverterFactory() },
     };
 
     private static string Directory => Path.Combine(
@@ -247,54 +292,173 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         return cfg;
     }
 
+    private const int LoadIoAttempts = 3;
+    private const int LoadIoRetryDelayMs = 50;
+
     internal static AppConfig LoadFromFile(string path)
     {
+        if (!File.Exists(path))
+            return CreateDefault(readOnly: false);
+
+        // 杀毒软件 / OneDrive 同步可能短暂锁住文件：重试几次。
+        // 仍然读不到时**不能**当成损坏 —— 回落默认值并标记只读，否则下一次 Save 会把真实配置覆盖掉
+        string? json = null;
+        for (var attempt = 1; attempt <= LoadIoAttempts; attempt++)
+        {
+            try
+            {
+                json = File.ReadAllText(path);
+                break;
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // 检查与读取之间文件被删掉了：等同于首次启动
+                return CreateDefault(readOnly: false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Diag.Log($"[config] 读取 config.json 失败（第 {attempt}/{LoadIoAttempts} 次）: {ex.GetType().Name}: {ex.Message}");
+                if (attempt < LoadIoAttempts) Thread.Sleep(LoadIoRetryDelayMs);
+            }
+        }
+
+        if (json is null)
+        {
+            Diag.Log("[config] config.json 持续无法读取，本次会话使用默认值且不写回（只读）");
+            return CreateDefault(readOnly: true);
+        }
+
         try
         {
-            if (!File.Exists(path))
-            {
-                var empty = new AppConfig();
-                empty.Normalize();
-                return empty;
-            }
-
-            var json = File.ReadAllText(path);
             var cfg = JsonSerializer.Deserialize<AppConfig>(json, Options) ?? new AppConfig();
             cfg.Normalize();
             return cfg;
         }
-        catch
+        catch (JsonException ex)
         {
+            // 只有 JSON 本身坏了才算损坏：备份后回落默认值，允许写回
+            Diag.Log($"[config] config.json 解析失败，已备份为 .corrupt 并回落默认: {ex.Message}");
             _ = AtomicFile.BackupCorrupt(path);
-
-            var fallback = new AppConfig();
-            fallback.Normalize();
-            return fallback;
+            return CreateDefault(readOnly: false);
+        }
+        catch (Exception ex)
+        {
+            // 意料之外的异常不能断定文件损坏：保守起见只读，绝不覆盖
+            Diag.Log($"[config] 加载 config.json 异常，本次会话只读: {ex}");
+            return CreateDefault(readOnly: true);
         }
     }
 
-    public void Save() => SaveToFile(FilePath);
-
-    internal void SaveToFile(string path)
+    private static AppConfig CreateDefault(bool readOnly)
     {
+        var cfg = new AppConfig { IsReadOnly = readOnly };
+        cfg.Normalize();
+        return cfg;
+    }
+
+    /// <summary>立即同步保存。用于一次性的关键路径（开关、重置等）；高频改动请用 <see cref="RequestSave"/>。</summary>
+    public void Save()
+    {
+        // 这次写入覆盖了所有待写改动，挂起的防抖保存可以作废
+        Interlocked.Exchange(ref _saveDirty, 0);
+        SaveToFile(FilePath);
+    }
+
+    /// <summary>
+    /// 请求一次防抖保存：约 400ms 内没有新的改动才在线程池上真正落盘。
+    /// 给滑块拖动这类高频改动用，避免每一帧都在 UI 线程上写盘。
+    /// </summary>
+    public void RequestSave()
+    {
+        if (IsReadOnly)
+        {
+            LogReadOnlySkip();
+            return;
+        }
+
+        lock (_saveTimerGate)
+        {
+            if (_flushed)
+            {
+                // 已经进入退出流程：不再挂定时器，直接同步写，保证不会在单实例锁释放后才落盘
+                Save();
+                return;
+            }
+
+            Volatile.Write(ref _saveDirty, 1);
+            _saveTimer ??= new Timer(_ => OnSaveTimer(), null, Timeout.Infinite, Timeout.Infinite);
+            _saveTimer.Change(SaveDebounceMs, Timeout.Infinite);
+        }
+    }
+
+    /// <summary>退出时调用：取消防抖定时器，若有未落盘的改动立即同步写入。</summary>
+    public void Flush()
+    {
+        lock (_saveTimerGate)
+        {
+            _flushed = true;
+            _saveTimer?.Dispose();
+            _saveTimer = null;
+        }
+
+        if (Interlocked.Exchange(ref _saveDirty, 0) != 0)
+            SaveToFile(FilePath);
+    }
+
+    private void OnSaveTimer()
+    {
+        if (Interlocked.Exchange(ref _saveDirty, 0) == 0) return;
+
+        // 后台线程不做 Normalize：它会改写字段，可能和 UI 线程正在进行的多字段赋值交错
+        // （比如经纬度刚写了一半就被判成"不成对"清空）。加载时总会再规范化一次
+        SaveToFile(FilePath, normalize: false);
+    }
+
+    internal void SaveToFile(string path) => SaveToFile(path, normalize: true);
+
+    private void SaveToFile(string path, bool normalize)
+    {
+        if (IsReadOnly)
+        {
+            LogReadOnlySkip();
+            return;
+        }
+
         try
         {
-            lock (_gate)
+            lock (_writeGate)
             {
-                Normalize();
-                AtomicFile.WriteJson(path, this, Options);
+                string json;
+                lock (_gate)
+                {
+                    if (normalize) Normalize();
+                    json = JsonSerializer.Serialize(this, Options);
+                }
+
+                // 写盘（WriteThrough）放在 _gate 外：UI 线程查询开关时不必等磁盘
+                AtomicFile.WriteText(path, json);
             }
         }
-        catch
+        catch (Exception ex)
         {
             // 磁盘满 / 权限不足 —— 配置丢了不影响本次运行
+            Diag.Log($"[config] 保存 config.json 失败: {ex.GetType().Name}: {ex.Message}");
         }
+    }
+
+    private void LogReadOnlySkip()
+    {
+        if (_readOnlyLogged) return;
+        _readOnlyLogged = true;
+        Diag.Log("[config] 配置处于只读会话，跳过保存");
     }
 
     internal void Normalize()
     {
         Providers ??= [];
         AgyAccountAliases = SanitizeAliases(AgyAccountAliases);
+        if (!IsValidSalt(AgyAccountKeySalt))
+            AgyAccountKeySalt = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         LyricOffsetMs = Math.Clamp(LyricOffsetMs, -1000, 1000);
 
         var latValid = Latitude is { } lat && double.IsFinite(lat) && lat is >= -90 and <= 90;
@@ -345,8 +509,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 {
                     Providers ??= [];
                     Providers.Clear();
-                    AgyAccountAliases ??= new Dictionary<string, string>(StringComparer.Ordinal);
                     AgyAccountAliases.Clear();
+                    RefreshAgyAliasSnapshot();
                 }
                 break;
 
@@ -381,6 +545,81 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         ResetSection(SettingsSection.Weather);
         ResetSection(SettingsSection.Hotkeys);
     }
+
+    // ===== AGY 账号别名（线程安全访问） =====
+
+    /// <summary>后台线程安全：从不可变快照里查别名。</summary>
+    public bool TryGetAgyAccountAlias(string? accountKey, [NotNullWhen(true)] out string? alias)
+    {
+        alias = null;
+        if (string.IsNullOrEmpty(accountKey)) return false;
+        return _agyAliasSnapshot.TryGetValue(accountKey, out alias);
+    }
+
+    /// <summary>
+    /// 设置或清除（别名为空）某个账号键的短别名，并刷新快照。
+    /// <paramref name="legacyAccountKey"/> 是同一账号的旧版无盐哈希键，一并移除以完成迁移。
+    /// </summary>
+    public void SetAgyAccountAlias(string accountKey, string? rawAlias, string? legacyAccountKey = null)
+    {
+        if (string.IsNullOrWhiteSpace(accountKey)) return;
+
+        var clean = SanitizeAgyAlias(rawAlias);
+        lock (_gate)
+        {
+            if (string.IsNullOrEmpty(clean))
+                AgyAccountAliases.Remove(accountKey);
+            else
+                AgyAccountAliases[accountKey] = clean;
+
+            if (!string.IsNullOrEmpty(legacyAccountKey)
+                && !string.Equals(legacyAccountKey, accountKey, StringComparison.Ordinal))
+            {
+                AgyAccountAliases.Remove(legacyAccountKey);
+            }
+
+            RefreshAgyAliasSnapshot();
+        }
+    }
+
+    /// <summary>把旧版无盐哈希键下的别名迁移到新的 HMAC 键下。返回是否发生了迁移。</summary>
+    public bool MigrateAgyAccountAlias(string legacyAccountKey, string accountKey)
+    {
+        if (string.IsNullOrEmpty(legacyAccountKey) || string.IsNullOrEmpty(accountKey)
+            || string.Equals(legacyAccountKey, accountKey, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (!AgyAccountAliases.Remove(legacyAccountKey, out var alias)) return false;
+            AgyAccountAliases.TryAdd(accountKey, alias);
+            RefreshAgyAliasSnapshot();
+            return true;
+        }
+    }
+
+    /// <summary>账号键 HMAC 盐（已保证存在：Normalize 会补生成）。</summary>
+    public byte[] GetAgyAccountKeySaltBytes()
+    {
+        lock (_gate)
+        {
+            if (!IsValidSalt(AgyAccountKeySalt))
+                AgyAccountKeySalt = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+            return Convert.FromBase64String(AgyAccountKeySalt!);
+        }
+    }
+
+    private static bool IsValidSalt(string? salt)
+    {
+        if (string.IsNullOrWhiteSpace(salt)) return false;
+        Span<byte> buffer = stackalloc byte[64];
+        return Convert.TryFromBase64String(salt, buffer, out var written) && written >= 16;
+    }
+
+    private void RefreshAgyAliasSnapshot()
+        => _agyAliasSnapshot = _agyAccountAliases.ToFrozenDictionary(StringComparer.Ordinal);
 
     /// <summary>
     /// 清理 AGY 账号短别名：去除首尾空白、拒绝任何含 '@' 的输入、按字素簇截断至最多 6 个字符。
@@ -422,4 +661,58 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
     private static string? NormalizeString(string? value)
         => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+}
+
+/// <summary>
+/// 宽松的字符串枚举转换器：写出成员名；读取时认不出的值（新版本新增的枚举成员、手改写错）
+/// 回落到该枚举的默认值（第一个成员），而不是抛异常让整份配置被判为损坏。
+/// </summary>
+internal sealed class LenientEnumConverterFactory : JsonConverterFactory
+{
+    public override bool CanConvert(Type typeToConvert) => typeToConvert.IsEnum;
+
+    public override JsonConverter? CreateConverter(Type typeToConvert, JsonSerializerOptions options)
+        => (JsonConverter?)Activator.CreateInstance(typeof(LenientEnumConverter<>).MakeGenericType(typeToConvert));
+
+    private sealed class LenientEnumConverter<T> : JsonConverter<T> where T : struct, Enum
+    {
+        public override T Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            switch (reader.TokenType)
+            {
+                case JsonTokenType.String:
+                    {
+                        var text = reader.GetString();
+                        if (!string.IsNullOrWhiteSpace(text)
+                            && Enum.TryParse<T>(text.Trim(), ignoreCase: true, out var parsed)
+                            && Enum.IsDefined(parsed))
+                        {
+                            return parsed;
+                        }
+                        return default;
+                    }
+
+                case JsonTokenType.Number:
+                    {
+                        if (reader.TryGetInt64(out var number))
+                        {
+                            var value = (T)Enum.ToObject(typeof(T), number);
+                            if (Enum.IsDefined(value)) return value;
+                        }
+                        return default;
+                    }
+
+                case JsonTokenType.StartObject:
+                case JsonTokenType.StartArray:
+                    reader.Skip();
+                    return default;
+
+                default:
+                    return default;
+            }
+        }
+
+        public override void Write(Utf8JsonWriter writer, T value, JsonSerializerOptions options)
+            => writer.WriteStringValue(value.ToString());
+    }
 }

@@ -42,6 +42,8 @@ internal sealed class SpectrumBars : FrameworkElement
 
     internal void SetValues(float[] values)
     {
+        // 采集线程每次产出新快照数组；同一引用说明没有新数据，跳过重绘
+        if (ReferenceEquals(_values, values)) return;
         _values = values ?? [];
         InvalidateVisual();
     }

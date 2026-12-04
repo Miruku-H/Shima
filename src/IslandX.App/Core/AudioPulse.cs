@@ -50,6 +50,15 @@ public sealed class AudioPulse : IDisposable
     private volatile float _level;
     private long _lastSignalTicks;
 
+    /// <summary>有声时的轮询间隔（ms）。</summary>
+    private const int ActivePollMs = 10;
+
+    /// <summary>持续静音超过该时长（ms）后进入低频轮询。</summary>
+    private const long SilentBackoffAfterMs = 2000;
+
+    /// <summary>静音时的轮询间隔（ms），需短于 100ms 的环回缓冲以免溢出。</summary>
+    private const int SilentPollMs = 80;
+
     /// <summary>整数组原子替换，读侧拿到的永远是一致的一帧。</summary>
     private volatile float[] _spectrum = new float[BandCount];
 
@@ -463,7 +472,13 @@ public sealed class AudioPulse : IDisposable
                 {
                     // 没有新数据：可能是静音，让平滑值自然衰减
                     Decay();
-                    if (!SleepUnlessStopped(10)) break;
+
+                    // 静音超过 2 秒就退避轮询：没人放歌时不必每秒醒 100 次。
+                    // 80ms 仍短于 100ms 的环回缓冲，声音恢复时最多丢几帧频谱、律动立刻跟上；
+                    // 一旦重新采到信号（_lastSignalTicks 刷新）就回到 10ms 快轮询
+                    var silentMs = Environment.TickCount64 - Interlocked.Read(ref _lastSignalTicks);
+                    var waitMs = silentMs > SilentBackoffAfterMs ? SilentPollMs : ActivePollMs;
+                    if (!SleepUnlessStopped(waitMs)) break;
                     continue;
                 }
 

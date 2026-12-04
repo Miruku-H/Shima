@@ -116,13 +116,15 @@ public static class GeoLocation
     {
         try
         {
+            // 无论调用方是否已降精度，发给第三方前一律降到 2 位小数（约 1km），zoom=10 只需城市级精度
+            var rounded = at.Rounded();
             var url =
-                $"https://nominatim.openstreetmap.org/reverse?lat={Fmt(at.Latitude)}"
-                + $"&lon={Fmt(at.Longitude)}&format=json&zoom=10&accept-language=zh-CN";
+                $"https://nominatim.openstreetmap.org/reverse?lat={Fmt(rounded.Latitude)}"
+                + $"&lon={Fmt(rounded.Longitude)}&format=json&zoom=10&accept-language=zh-CN";
 
             using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            // Nominatim 明确要求可识别的 UA，用默认值会被封
-            request.Headers.TryAddWithoutValidation("User-Agent", "IslandX/1.0 (weather alerts)");
+            // Nominatim 明确要求可识别的 UA（含应用名与联系方式），用默认值会被封
+            request.Headers.TryAddWithoutValidation("User-Agent", FastHttp.UserAgent);
 
             using var response = await http.SendAsync(request, ct);
             response.EnsureSuccessStatusCode();
@@ -240,5 +242,5 @@ public static class GeoLocation
         };
     }
 
-    private static string Fmt(double value) => value.ToString("F4", CultureInfo.InvariantCulture);
+    private static string Fmt(double value) => value.ToString("F2", CultureInfo.InvariantCulture);
 }

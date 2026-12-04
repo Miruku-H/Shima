@@ -49,11 +49,32 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
 
     public Task StartAsync()
     {
+        long generation;
         lock (_gate)
         {
             StopCore();
             _active = true;
-            var generation = ++_generation;
+            generation = ++_generation;
+        }
+
+        // CoreAudio 对象统一在 MTA 上创建（与 AudioDeviceService 一致）：
+        // StartAsync 通常由 UI（STA）线程调用，而默认设备切换后的重绑在线程池（MTA）上使用这些对象；
+        // 若在 STA 创建且对象不是 agile 的，跨套间调用会被封送回 UI 线程，存在卡顿 / 死锁风险。
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA)
+        {
+            StartOnMta(generation);
+            return Task.CompletedTask;
+        }
+
+        return Task.Run(() => StartOnMta(generation));
+    }
+
+    private void StartOnMta(long generation)
+    {
+        lock (_gate)
+        {
+            // Start 之后、真正绑定之前若已 Stop / 再次 Start，则放弃本轮
+            if (!_active || _generation != generation) return;
 
             try
             {
@@ -75,8 +96,6 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
                 StopCore();
             }
         }
-
-        return Task.CompletedTask;
     }
 
     public void Stop()
