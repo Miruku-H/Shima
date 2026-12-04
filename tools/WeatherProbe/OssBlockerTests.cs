@@ -454,7 +454,6 @@ internal static class OssBlockerTests
                         cfg.Longitude = lo;
                         cfg.WeatherRegion = reg;
                     },
-                    SetPhira = _ => { },
                     HotkeyLabel = _ => "Ctrl+Alt+I",
                     SetHotkey = (_, h) => h,
                     SubscribeHotkeyFired = _ => { },

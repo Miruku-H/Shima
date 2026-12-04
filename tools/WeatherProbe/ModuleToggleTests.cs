@@ -184,7 +184,6 @@ public static class ModuleToggleTests
                     SetLyricOffset = _ => { },
                     SetWeather = _ => { },
                     SetLocation = (_, _, _) => { },
-                    SetPhira = _ => { },
                     HotkeyLabel = _ => null,
                     SetHotkey = (_, _) => null,
                     SubscribeHotkeyFired = _ => { },

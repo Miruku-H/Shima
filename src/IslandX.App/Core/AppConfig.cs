@@ -127,16 +127,6 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// </summary>
     public int LyricOffsetMs { get; set; } = 0;
 
-    /// <summary>
-    /// Phira 成绩提醒。**默认关闭**，理由和歌词/天气不同 ——
-    /// 它全程本地、不联网，但要**读另一个程序的存档文件**，
-    /// 而且绝大多数人没装 Phira，开着只是白白轮询进程。
-    ///
-    /// 解析器只取 charts[]，存档里的 me.email / tokens 一律不读（见 PhiraRecords）。
-    /// </summary>
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
-    public bool PhiraEnabled { get; set; }
-
     /// <summary>灵动点模式。</summary>
     public bool DotMode { get; set; }
 

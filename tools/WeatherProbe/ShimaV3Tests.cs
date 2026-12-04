@@ -1008,7 +1008,6 @@ internal static class ShimaV3Tests
             SetLyricOffset = v => cfg.LyricOffsetMs = v,
             SetWeather = v => cfg.WeatherEnabled = v,
             SetLocation = (lat, lon, reg) => { cfg.Latitude = lat; cfg.Longitude = lon; cfg.WeatherRegion = reg; },
-            SetPhira = _ => { },
             GetSurfaceTheme = () => cfg.SurfaceTheme,
             SetSurfaceTheme = m => cfg.SurfaceTheme = m,
             GetAgyQuotaConnected = () => agyConnected,

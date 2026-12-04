@@ -356,7 +356,6 @@ public static class LocalizationTests
                         SetLyricOffset = v => cfg.LyricOffsetMs = v,
                         SetWeather = _ => { },
                         SetLocation = (_, _, _) => { },
-                        SetPhira = _ => { },
                         SetLanguage = lang =>
                         {
                             cfg.Language = lang;

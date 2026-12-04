@@ -331,7 +331,6 @@ internal static class RenderV2Tests
                     SetLyricOffset = _ => { },
                     SetWeather = _ => { },
                     SetLocation = (_, _, _) => { },
-                    SetPhira = _ => { },
                     HotkeyLabel = _ => "Ctrl+Alt+I",
                     SetHotkey = (_, c) => c,
                     SubscribeHotkeyFired = _ => { },

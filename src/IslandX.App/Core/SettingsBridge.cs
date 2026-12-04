@@ -49,9 +49,6 @@ public sealed class SettingsBridge
     /// <summary>手填坐标与行政区。传 null 表示"清空，回到自动定位"。</summary>
     public required Action<double?, double?, string?> SetLocation { get; init; }
 
-    /// <summary>Phira 成绩提醒。全程本地，但要读另一个程序的存档。</summary>
-    public required Action<bool> SetPhira { get; init; }
-
     // ===== 自适应亮面与 AGY 账号短别名 =====
 
     public Func<bool>? GetAdaptiveLightSurface { get; set; }

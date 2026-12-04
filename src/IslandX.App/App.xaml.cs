@@ -450,10 +450,6 @@ public partial class App : Application
                 _bridge?.NotifyChanged();
             },
 
-            // Phira（游戏成绩提醒）已移除：工具栏入口、Provider 注册、设置项一并删掉。
-            // 这里留个空实现，只是为了不改 SettingsBridge 的接口形状。
-            SetPhira = _ => { },
-
             GetSurfaceTheme = () => _config?.SurfaceTheme ?? SurfaceThemeMode.Auto,
             SetSurfaceTheme = SetSurfaceTheme,
             GetAdaptiveLightSurface = () => _config?.AdaptiveLightSurface ?? true,

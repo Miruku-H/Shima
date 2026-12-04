@@ -113,7 +113,6 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
 |---|---|---|
 | [IslandX](https://github.com/fttawa/IslandX) | MIT | 上游核心框架、弹簧引擎、G3 圆角与基础 Provider |
 | [WinIsland](https://github.com/WinIslandProject/WinIsland) | GPL-3.0 | 视觉风格启发与工具栏外观尺寸常量参照（独立实现，非源码引入） |
-| [Phira / prpr](https://github.com/TeamFlos/phira) | GPL-3.0 | 评级阈值互操作常量参照（只读本地存档） |
 
 ## 许可
 

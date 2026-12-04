@@ -5908,9 +5908,6 @@ public partial class IslandWindow : Window
             // 在界面上全都表现为什么都没发生，肉眼零区分度
             + $"|wx{Providers.WeatherProvider.DebugState}"
             + $"|al{Providers.WeatherProvider.DebugAlertState}"
-            // Phira 联动。"打完没反应"有四种原因（功能关、没找到进程、
-            // 存档路径不对、这局没刷新纪录），肉眼零区分度
-            + $"|phi{Providers.PhiraProvider.DebugState}"
             + $"|clip{Providers.ClipboardProvider.DebugMessageCount}"
             + $"/f{Providers.ClipboardProvider.DebugReadFailCount}"
             + $"/p{Providers.ClipboardProvider.DebugPublishCount}"

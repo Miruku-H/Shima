@@ -1131,7 +1131,6 @@ internal static class V2IslandTests
                 SetLyricOffset = v => cfg.LyricOffsetMs = v,
                 SetWeather = v => cfg.WeatherEnabled = v,
                 SetLocation = (lat, lon, region) => { cfg.Latitude = lat; cfg.Longitude = lon; cfg.WeatherRegion = region; },
-                SetPhira = _ => { },
                 SetMedia = v => cfg.MediaEnabled = v,
                 SetShelfEnabled = v => cfg.ShelfEnabled = v,
                 SetAirPodsEnabled = v => cfg.AirPodsEnabled = v,

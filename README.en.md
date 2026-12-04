@@ -113,7 +113,6 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
 |---|---|---|
 | [IslandX](https://github.com/fttawa/IslandX) | MIT | Upstream core framework, spring engine, G3 corners, base providers |
 | [WinIsland](https://github.com/WinIslandProject/WinIsland) | GPL-3.0 | Visual style inspiration & toolbar sizing constants reference (independent implementation, no source included) |
-| [Phira / prpr](https://github.com/TeamFlos/phira) | GPL-3.0 | Rating threshold interop constants reference (read-only local save access) |
 
 ## License
 

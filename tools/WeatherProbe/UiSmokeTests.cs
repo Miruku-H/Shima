@@ -515,7 +515,6 @@ public static class UiSmokeTests
             SetLyricOffset = v => cfg.LyricOffsetMs = v,
             SetWeather = v => cfg.WeatherEnabled = v,
             SetLocation = (lat, lon, reg) => { cfg.Latitude = lat; cfg.Longitude = lon; cfg.WeatherRegion = reg; },
-            SetPhira = _ => { },
             HotkeyLabel = k => k == HotkeyKind.Expand ? "Ctrl+Shift+Space" : "Ctrl+Shift+D",
             SetHotkey = (_, spec) => spec,
             SubscribeHotkeyFired = _ => { },

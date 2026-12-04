@@ -49,11 +49,6 @@ if (args.Contains("--sessions"))
     return SessionSelfTest() ? 0 : 2;
 }
 
-if (args.Contains("--phira"))
-{
-    return PhiraSelfTest() ? 0 : 2;
-}
-
 if (args.Contains("--pause") || args.Contains("--dwell"))
 {
     return WeatherProbe.PauseDwellTests.Run() ? 0 : 2;
@@ -188,11 +183,6 @@ if (args.Contains("--shima-shots"))
     return WeatherProbe.ShimaV3Tests.RenderShimaShots(outDir) ? 0 : 2;
 }
 
-// 判据自检管不到的那一半（Phira）：拿**真存档**过一遍解析器。
-// 自检喂的是我手写的样本，而样本编码的是我以为的格式 —— 这一环在歌词上已经栽过一次
-// （tlyric 格式判断错，自检全绿而线上一行译文都没有）。
-//
-// 只打印曲名与成绩。存档里的 me / tokens 一概不读 —— 解析器本身就只看 charts[]。
 if (args.Contains("--startmenu"))
 {
     // IShellLink 的 vtable 顺序写错了会**静默失败**（调用跑到相邻的槽上），
@@ -266,60 +256,6 @@ if (args.Contains("--zh"))
     return 0;
 }
 
-if (args.Contains("--phiraread"))
-{
-    var i = Array.IndexOf(args, "--phiraread");
-    var path = i + 1 < args.Length ? args[i + 1] : null;
-
-    if (path is null)
-    {
-        var proc = System.Diagnostics.Process.GetProcessesByName("phira-main").FirstOrDefault();
-        var root = proc?.MainModule?.FileName is { } exe
-            ? System.IO.Path.GetDirectoryName(exe) : null;
-        path = root is null ? null : System.IO.Path.Combine(root, "data", "data.json");
-    }
-
-    if (path is null || !System.IO.File.Exists(path))
-    {
-        Console.WriteLine("找不到存档。Phira 没在运行的话，把 data.json 的路径当参数传进来。");
-        return 2;
-    }
-
-    Console.WriteLine($"=== 真存档：{path} ===");
-
-    var text = System.IO.File.ReadAllText(path);
-    var records = PhiraRecords.Read(text);
-
-    Console.WriteLine($"解析出 {records.Count} 条成绩\n");
-
-    foreach (var r in records.Values.OrderByDescending(r => r.Score).Take(8))
-    {
-        Console.WriteLine($"  {r.Name}");
-        Console.WriteLine($"    {PhiraRecords.Describe(r)}   [key={r.Key}]");
-    }
-
-    // 这一条是真正的判据：解析器如果把 charts[] 的形状看错了，
-    // 上面会打印 "0 条" 而不是报错 —— 静默为零正是最难归因的那种失败
-    if (records.Count == 0)
-    {
-        Console.WriteLine("\n✗ 一条都没解析出来。存档里有 charts[] 却读不到，说明形状判断错了。");
-        return 2;
-    }
-
-    // 顺带验一下 Diff：把最高分那条改低，再 Diff 回去应当报出它
-    var top = records.Values.OrderByDescending(r => r.Score).First();
-    var lowered = new Dictionary<string, PhiraRecord>(records)
-    {
-        [top.Key] = top with { Score = top.Score - 1000, FullCombo = false },
-    };
-
-    var back = PhiraRecords.Diff(lowered, records);
-    Console.WriteLine($"\n模拟刷新最高分那条 → Diff 报出 {back.Length} 条"
-        + (back.Length == 1 ? $"：{back[0].Name} {PhiraRecords.Describe(back[0])}" : ""));
-
-    return back.Length == 1 ? 0 : 2;
-}
-
 // 判据自检管不到的那一半：真的去网易云拉一首，看 tlyric 有没有一路带到 LyricLine。
 // 自检喂的是我手写的样本，而样本编码的是我以为的格式 —— 格式判断错的话，
 // 自检全绿而线上一行译文都没有，这个坑本轮已经踩过（详见 PLAN.md 的教训）。
@@ -381,9 +317,6 @@ if (args.Contains("--selftest") || args.Length == 0)
     Console.WriteLine();
 
     if (!SessionSelfTest()) return 2;
-    Console.WriteLine();
-
-    if (!PhiraSelfTest()) return 2;
     Console.WriteLine();
 
     if (!WeatherProbe.PauseDwellTests.Run()) return 2;
@@ -1533,155 +1466,6 @@ static bool SessionSelfTest()
     Check("异源应用不被混淆",
         !MediaSessionPick.IsSameSource("cloudmusic.exe", "spotify.exe"),
         "错误地把 spotify 判定为同源");
-
-    Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
-    return fail == 0;
-}
-
-// ===== Phira 成绩自检 =====
-//
-// 这一组的每种错法在界面上分别是"什么都没发生"和"莫名弹了一屏"，
-// 两种都不是事后能归因的现象 —— 尤其后者，弹出来了撤不回，只能等它一条条走完。
-static bool PhiraSelfTest()
-{
-    Console.WriteLine("=== Phira 成绩自检（PhiraRecords，不读真存档）===");
-
-    var pass = 0;
-    var fail = 0;
-
-    void Check(string name, bool ok, string detail)
-    {
-        if (ok) { pass++; Console.WriteLine($"  ✓ {name}"); }
-        else { fail++; Console.WriteLine($"  ✗ {name} —— {detail}"); }
-    }
-
-    // 造一份存档。**故意带上 me / tokens** —— 解析器绝不能碰它们。
-    // 不用原始字符串字面量：JSON 里全是花括号，和插值语法互相打架，
-    // 嵌一层就编译不过（试过）。老老实实拼接反而清楚。
-    static string Save(params string[] charts) =>
-        "{ \"me\": { \"id\": 1, \"name\": \"someone\", \"email\": \"secret@example.com\" },"
-        + " \"tokens\": [\"ACCESS_SECRET\", \"REFRESH_SECRET\"],"
-        + " \"config\": { \"aggressive\": true },"
-        + " \"charts\": [" + string.Join(",", charts) + "] }";
-
-    static string Chart(string path, string name, string level,
-        int? score = null, double acc = 0, bool fc = false)
-    {
-        var head = "{ \"local_path\": \"" + path + "\", \"name\": \"" + name
-            + "\", \"level\": \"" + level + "\", ";
-
-        if (score is null) return head + "\"record\": null }";
-
-        return head + "\"record\": { \"score\": " + score
-            + ", \"accuracy\": " + acc.ToString(CultureInfo.InvariantCulture)
-            + ", \"fullCombo\": " + (fc ? "true" : "false") + " } }";
-    }
-
-    // ---- 1. 只解析 charts，不碰凭据 ----
-    // 这一条不是功能正确性，是**隐私边界**。解析器多读一个字段，
-    // 那个字段就可能出现在探针、日志或活动标题里
-    var withSecrets = PhiraRecords.Read(Save(Chart("a", "曲一", "IN Lv.14", 900000, 0.95)));
-    Check("只取 charts[]，凭据字段不进结果",
-        withSecrets.Count == 1
-        && !withSecrets.Values.Any(r =>
-            r.Name.Contains("secret", StringComparison.OrdinalIgnoreCase)
-            || r.Key.Contains("SECRET", StringComparison.Ordinal)),
-        "解析结果里混进了 charts 以外的东西");
-
-    // ---- 2. 没打过的谱面不算成绩 ----
-    var mixed = PhiraRecords.Read(Save(
-        Chart("a", "曲一", "IN Lv.14", 900000, 0.95),
-        Chart("b", "曲二", "AT Lv.16")));
-    Check("record 为 null 的不计入", mixed.Count == 1 && mixed.ContainsKey("a"),
-        $"取到 {mixed.Count} 条");
-
-    // ---- 3. 启动基线：一样的存档 diff 不出东西 ----
-    // 错了就是每次存档一写、把全部历史成绩重弹一遍
-    Check("相同快照无变化", PhiraRecords.Diff(mixed, mixed).Length == 0, "凭空报出了变化");
-
-    // ---- 4. 第一次打某首 ----
-    var after = PhiraRecords.Read(Save(
-        Chart("a", "曲一", "IN Lv.14", 900000, 0.95),
-        Chart("b", "曲二", "AT Lv.16", 800000, 0.88)));
-    var first = PhiraRecords.Diff(mixed, after);
-    Check("首次游玩报一条", first.Length == 1 && first[0].Key == "b", $"报了 {first.Length} 条");
-
-    // ---- 5. 刷新分数 ----
-    var better = PhiraRecords.Read(Save(Chart("a", "曲一", "IN Lv.14", 960000, 0.98)));
-    Check("分数提高要报", PhiraRecords.Diff(mixed, better).Length == 1, "没报");
-
-    // ---- 6. 分数变低不报 ----
-    // Phira 自己只在更优时才写，但存档可能被还原或替换 —— 那不是一次游玩
-    var worse = PhiraRecords.Read(Save(Chart("a", "曲一", "IN Lv.14", 500000, 0.60)));
-    Check("分数变低不报", PhiraRecords.Diff(mixed, worse).Length == 0, "把回退当成了刷新");
-
-    // ---- 7. 分数没变但拿到了 FC ----
-    // 三个量各自独立提高，只看分数会漏掉"同分但 FC 了"这种真实进步
-    var gotFc = PhiraRecords.Read(Save(Chart("a", "曲一", "IN Lv.14", 900000, 0.95, fc: true)));
-    Check("同分拿到 FC 也要报", PhiraRecords.Diff(mixed, gotFc).Length == 1, "漏了 FC");
-
-    // ---- 8. 一次变太多不报 ----
-    // 打一局只会改一首。一次变十几首是导入谱面 / 换账号 / 恢复存档，
-    // 那时连弹十几条比不弹更糟 —— 而且撤不回来
-    var many = PhiraRecords.Read(Save(
-        Chart("a", "曲一", "IN Lv.14", 990000, 0.99),
-        Chart("b", "曲二", "AT Lv.16", 990000, 0.99),
-        Chart("c", "曲三", "IN Lv.12", 990000, 0.99),
-        Chart("d", "曲四", "IN Lv.13", 990000, 0.99)));
-    var burst = PhiraRecords.Diff(mixed, many);
-    Check($"一次变 4 首（>{PhiraRecords.MaxBurst}）一条都不报", burst.Length == 0,
-        $"报了 {burst.Length} 条");
-
-    // ---- 9. 评级阈值参考 Phira 的 icon_index（独立实现） ----
-    // 自己发明一套评级会和游戏结算画面对不上，而那比不显示评级更糟
-    (int Score, bool Fc, string Rank)[] ranks =
-    [
-        (699999, false, "F"), (700000, false, "C"), (819999, false, "C"),
-        (820000, false, "B"), (879999, false, "B"),
-        (880000, false, "A"), (919999, false, "A"),
-        (920000, false, "S"), (959999, false, "S"),
-        (960000, false, "V"), (999999, false, "V"),
-        (960000, true, "FC"), (999999, true, "FC"),
-        (1000000, true, "φ"), (1000000, false, "φ"),
-    ];
-
-    var bad = ranks.Where(x => PhiraRecords.Rank(x.Score, x.Fc) != x.Rank).ToArray();
-    Check("评级阈值与 prpr/judge.rs::icon_index 一致", bad.Length == 0,
-        string.Join(", ", bad.Select(x => $"{x.Score}/{x.Fc}→{PhiraRecords.Rank(x.Score, x.Fc)}")));
-
-    // ---- 10. 副标题 ----
-    var line = PhiraRecords.Describe(new PhiraRecord("a", "曲一", "IN Lv.14", 886636, 0.9463, false));
-    // 886636 落在 [880000, 920000) → A。第一版这里写的是 V，被自检抓了出来 ——
-    // V 是 ≥960000 才有的。样本写错和代码写错在这里长得一模一样，
-    // 所以阈值那一条（上面第 9 项）必须独立于这一条存在
-    Check("副标题格式", line == "IN Lv.14 · 886,636 · 94.63% · A", $"得到「{line}」");
-
-    // ---- 10b. 难度标签是上传者手打的自由文本 ----
-    // 真存档里就有 "IN  Lv.14"（两个空格）。它原样进副标题，多出来的空隙在岛上看得见
-    var messy = new PhiraRecord("k", "曲", "  IN   Lv.14 ", 886636, 0.9463, false);
-    Check("难度标签压掉多余空白",
-        PhiraRecords.Describe(messy) == "IN Lv.14 · 886,636 · 94.63% · A",
-        $"得到「{PhiraRecords.Describe(messy)}」");
-
-    // 但不改写内容 —— 真存档里还有 "LV.13"、"HD"、"BT+CBD Lv.?"，
-    // 把它们"规范"成 IN Lv.13 就是在猜，而猜错的难度标签比原样照搬更糟
-    var odd = new PhiraRecord("k", "曲", "BT+CBD Lv.?", 990550, 0.9895, true);
-    Check("怪难度标签原样保留",
-        PhiraRecords.Describe(odd) == "BT+CBD Lv.? · 990,550 · 98.95% · FC",
-        $"得到「{PhiraRecords.Describe(odd)}」");
-
-    // ---- 11. 畸形 JSON 不该整个失灵 ----
-    // 存档里混进一条坏数据，不该让整个功能哑掉
-    var broken = PhiraRecords.Read(
-        "{ \"charts\": [ {\"local_path\":\"a\"}, \"不是对象\","
-        + " {\"local_path\":\"b\",\"name\":\"好的\",\"level\":\"IN\","
-        + "\"record\":{\"score\":900000,\"accuracy\":0.9,\"fullCombo\":false}} ] }");
-    Check("跳过坏条目、保留好条目", broken.Count == 1 && broken.ContainsKey("b"),
-        $"取到 {broken.Count} 条");
-
-    // ---- 12. 没有 charts 字段 ----
-    Check("缺 charts 返回空而不是抛",
-        PhiraRecords.Read("{\"me\":{\"id\":1}}").Count == 0, "没有优雅退化");
 
     Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
     return fail == 0;
