@@ -39,7 +39,7 @@
 ### 工程化
 
 - CI 加固：最小权限、同分支并发取消、Actions 固定到提交 SHA、SDK 由 `global.json` 锁定；新增 `Directory.Build.props`（确定性构建）。
-- 新增标签触发的发布工作流：构建前跑全部自检，产出单文件 `IslandX.exe`、`SHA256SUMS.txt`，并附带 GitHub 构建来源证明（build provenance attestation）。
+- 新增标签触发的发布工作流：构建前跑全部自检，产出单文件 `Shima.exe`、`SHA256SUMS.txt`，并附带 GitHub 构建来源证明（build provenance attestation）。
 - `WeatherProbe` 自检改为跑完全部套件再汇总，任一失败即返回非零退出码。
 - `tools/patch-agy-powertools-quota.mjs`：备份与原文件哈希绑定，恢复前校验；20 秒强制轮询改为 `--force-poll` 显式开启。
 - 官网改用系统字体栈，不再请求 Google Fonts。

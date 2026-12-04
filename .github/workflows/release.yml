@@ -61,14 +61,21 @@ jobs:
         run: dotnet run --project tools/AirPodsProbe/AirPodsProbe.csproj -c Release --no-build
 
       # 直接调用 tools/pack.ps1：与本地打包同一条路径（自包含单文件、不压缩、无 ReadyToRun）
-      - name: Pack single-file IslandX.exe
+      - name: Pack single-file exe
         shell: pwsh
         run: ./tools/pack.ps1 -Output dist
+
+      # 程序集名仍为 IslandX（保持 %APPDATA% / 注册表兼容），对外发布产物统一叫 Shima.exe
+      - name: Rename artifact to Shima.exe
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist/IslandX.exe)) { throw "pack.ps1 未产出 dist/IslandX.exe" }
+          Move-Item -LiteralPath dist/IslandX.exe -Destination dist/Shima.exe -Force
 
       # 可选：Authenticode 签名。仓库目前没有签名证书，保持注释。
       # 配好 secrets.SIGN_CERT_PFX（base64 编码的 .pfx）与 secrets.SIGN_CERT_PASSWORD 后取消注释。
       # 签名必须在计算 SHA256 与生成来源证明之前完成。
-      # - name: Sign IslandX.exe
+      # - name: Sign Shima.exe
       #   shell: pwsh
       #   env:
       #     SIGN_CERT_PFX: ${{ secrets.SIGN_CERT_PFX }}
@@ -80,7 +87,7 @@ jobs:
       #       $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
       #         Sort-Object FullName -Descending | Select-Object -First 1
       #       & $signtool.FullName sign /f $pfx /p $env:SIGN_CERT_PASSWORD /fd SHA256 `
-      #         /tr http://timestamp.digicert.com /td SHA256 dist/IslandX.exe
+      #         /tr http://timestamp.digicert.com /td SHA256 dist/Shima.exe
       #       if ($LASTEXITCODE -ne 0) { throw "signtool 失败（$LASTEXITCODE）" }
       #     } finally { Remove-Item $pfx -Force -ErrorAction SilentlyContinue }
 
@@ -88,8 +95,8 @@ jobs:
         shell: pwsh
         run: |
           $files = @(Get-ChildItem dist -File)
-          if ($files.Count -ne 1 -or $files[0].Name -ne 'IslandX.exe') {
-            throw "dist 里应当只有 IslandX.exe，实际：$($files.Name -join ', ')"
+          if ($files.Count -ne 1 -or $files[0].Name -ne 'Shima.exe') {
+            throw "dist 里应当只有 Shima.exe，实际：$($files.Name -join ', ')"
           }
           # sha256sum 兼容格式：<小写哈希><两个空格><文件名>，LF 换行
           $lines = $files | ForEach-Object {
@@ -101,7 +108,7 @@ jobs:
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: dist/IslandX.exe
+          subject-path: dist/Shima.exe
 
       # 发布说明取自 docs/CHANGELOG.md 中「## vX.Y.Z」开头的那一节
       - name: Extract release notes
@@ -119,8 +126,9 @@ jobs:
             if ($lines[$j] -match '^##\s') { $end = $j; break }
           }
           $body = ($lines[($start + 1)..($end - 1)] -join "`n").Trim()
-          $body += "`n`n---`n校验：下载后对照附件 ``SHA256SUMS.txt``（PowerShell：``Get-FileHash IslandX.exe``）。" +
-                   "`n来源证明：``gh attestation verify IslandX.exe --repo $env:GITHUB_REPOSITORY``"
+          $body = $body -replace 'IslandX\.exe', 'Shima.exe'
+          $body += "`n`n---`n校验：下载后对照附件 ``SHA256SUMS.txt``（PowerShell：``Get-FileHash Shima.exe``）。" +
+                   "`n来源证明：``gh attestation verify Shima.exe --repo $env:GITHUB_REPOSITORY``"
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'notes.md'), $body + "`n")
           Get-Content (Join-Path $env:RUNNER_TEMP 'notes.md')
 
@@ -131,11 +139,14 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $notes = Join-Path $env:RUNNER_TEMP 'notes.md'
-          $assets = @('dist/IslandX.exe', 'dist/SHA256SUMS.txt')
+          $assets = @('dist/Shima.exe', 'dist/SHA256SUMS.txt')
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release edit $tag --repo $env:GITHUB_REPOSITORY --title "Shima $tag" --notes-file $notes
             if ($LASTEXITCODE -ne 0) { throw "gh release edit 失败" }
+            # 清理旧命名的附件（v1.0.1 首发时曾叫 IslandX.exe）
+            try { gh release delete-asset $tag IslandX.exe --repo $env:GITHUB_REPOSITORY --yes 2>$null } catch { }
+            $global:LASTEXITCODE = 0
             gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload 失败" }
           } else {
