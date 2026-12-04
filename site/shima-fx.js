@@ -667,7 +667,11 @@
       for (let j = 0; j <= ny; j++) ys[j] = Math.min(H, j * cs);
       const G = new Float32Array((nx + 1) * (ny + 1)), f = SC.field;
       for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) G[j * (nx + 1) + i] = f(xs[i], ys[j]);
-      Object.assign(VT, { G, nx, ny, xs, ys });
+      /* remap to 0..1 over the grid, so every scene starts cutting on the first frame and ends on the last */
+      let lo = Infinity, hi = -Infinity;
+      for (let k = 0; k < G.length; k++) { const g = G[k]; if (g < lo) lo = g; if (g > hi) hi = g; }
+      if (hi - lo > 1e-6) { const s = 1 / (hi - lo); for (let k = 0; k < G.length; k++) G[k] = (G[k] - lo) * s; }
+      Object.assign(VT, { G, nx, ny, xs, ys, lo, hi });
     }
     /* marching squares: the still-old region as row runs of whole cells plus the partial cells along
        the contour (all clockwise, so they union under nonzero); the seam is the contour itself */
@@ -723,7 +727,50 @@
       else if (VT.u >= 1) o = { clip: "", seam: "" };
       else { const sg = VT.newNight ? 1 : -1; o = F.scene === 2 && SC.panes ? panesPath(q, sg) : contour(q, sg); }
       VT.style.textContent = o ? `html.x-vt::view-transition-old(root){clip-path:${o.clip ? `path("${o.clip}")` : "inset(0 0 100% 0)"}}` : "";
-      VT.seam.firstChild.setAttribute("d", o ? o.seam : "");
+      VT.line.setAttribute("d", o ? o.seam : "");
+      const u = VT.u, env = u > 0 && u < 1 ? 0.9 * clamp(Math.min(u / 0.15, (1 - u) / 0.15)) : 0;
+      /* V INCENSUM: a soft blurred stroke under the seam, the edge as smoke */
+      if (VT.smoke) {
+        const a = F.scene === 5 ? env : 0;
+        VT.smoke.style.opacity = String(a / 0.9 * 0.25);
+        VT.smoke.setAttribute("d", a > 0 && o ? o.seam : "");
+      }
+      if (VT.nav) {
+        const a = F.scene === 4 ? env : 0;
+        VT.nav.style.opacity = String(a);
+        VT.nav.setAttribute("d", a > 0 ? navFrames() : "");
+      }
+      /* VI ECLIPSIS: the sun at C, the moon sliding from M0 onto it over the first half */
+      if (VT.ecl) {
+        const a = F.scene === 6 && SC.C ? env : 0;
+        VT.ecl.style.opacity = String(a);
+        if (a > 0) {
+          const k = clamp(u / 0.5), mx = SC.M0.x + (SC.C.x - SC.M0.x) * k, my = SC.M0.y + (SC.C.y - SC.M0.y) * k;
+          VT.sun.setAttribute("d", circ(SC.C.x, SC.C.y, SC.Rs));
+          VT.moon.setAttribute("d", circ(mx, my, SC.Rs));
+        } else { VT.sun.setAttribute("d", ""); VT.moon.setAttribute("d", ""); }
+      }
+      /* I CAMPANA: two rings trailing just inside the contour, a struck bell */
+      if (VT.bell) {
+        const a = F.scene === 1 && SC.O ? env : 0, R = (VT.lo + q * (VT.hi - VT.lo)) * SC.Rmax * 1.02;
+        VT.bell.forEach((p, i) => {
+          p.style.opacity = String(a * (i ? 0.3 : 0.55));
+          p.setAttribute("d", a > 0 ? circ(SC.O.x, SC.O.y, R - (i ? 14 : 6)) : "");
+        });
+      }
+    }
+    const circ = (x, y, r) => r > 0 ? `M${r1(x - r)} ${r1(y)}a${r1(r)} ${r1(r)} 0 1 0 ${r1(2 * r)} 0a${r1(r)} ${r1(r)} 0 1 0 ${r1(-2 * r)} 0Z` : "";
+    /* each bay: a pointed arch (two arcs meeting at the apex) with its column edges to the floor,
+       and the oculus under the apex */
+    function navFrames() {
+      if (VT.navD) return VT.navD;
+      const { cols, CW, HW, YA, AH, YO, RO } = SC.nav, hw = HW * CW * 0.5, YS = YA + AH, R = (hw * hw + AH * AH) / (2 * hw), d = [];
+      for (let c = 0; c < cols; c++) {
+        const xc = (c + 0.5) * CW, xl = xc - hw, xr = xc + hw;
+        d.push(`M${r1(xl)} ${r1(H)}L${r1(xl)} ${r1(YS)}A${r1(R)} ${r1(R)} 0 0 1 ${r1(xc)} ${r1(YA)}A${r1(R)} ${r1(R)} 0 0 1 ${r1(xr)} ${r1(YS)}L${r1(xr)} ${r1(H)}`);
+        d.push(`M${r1(xc - RO)} ${r1(YO)}a${r1(RO)} ${r1(RO)} 0 1 0 ${r1(2 * RO)} 0a${r1(RO)} ${r1(RO)} 0 1 0 ${r1(-2 * RO)} 0`);
+      }
+      return (VT.navD = d.join(""));
     }
     const METB = new Float32Array(56);
 
@@ -852,13 +899,30 @@
       }
       try { vt.skipTransition(); } catch (e) { cleanVT(); }
     }
+    /* no scrolling while a switch runs: the cut is drawn in viewport space over a fixed snapshot */
+    const LOCK = { on: false, y: 0, ov: "", ta: "" };
+    function lockScroll() {
+      if (LOCK.on) return;
+      LOCK.on = true; LOCK.y = window.scrollY; LOCK.ov = root.style.overflow; LOCK.ta = document.body.style.touchAction;
+      root.style.overflow = "hidden"; document.body.style.touchAction = "none";
+    }
+    function unlockScroll() {
+      if (!LOCK.on) return;
+      LOCK.on = false; root.style.overflow = LOCK.ov; document.body.style.touchAction = LOCK.ta;
+      if (Math.abs(window.scrollY - LOCK.y) > 1) window.scrollTo(0, LOCK.y);
+    }
     function cleanVT() {
       clearTimeout(VT.safety);
+      unlockScroll();
       VT.vt = null; VT.hold = null; F.active = false;
       root.classList.remove("x-vt");
       F.v = root.classList.contains("x-night") ? 1 : 0;
       if (VT.style) VT.style.textContent = "";
-      if (VT.seam) VT.seam.firstChild.setAttribute("d", "");
+      if (VT.line) VT.line.setAttribute("d", "");
+      if (VT.smoke) { VT.smoke.setAttribute("d", ""); VT.smoke.style.opacity = "0"; }
+      if (VT.nav) { VT.nav.setAttribute("d", ""); VT.nav.style.opacity = "0"; }
+      if (VT.ecl) { VT.sun.setAttribute("d", ""); VT.moon.setAttribute("d", ""); VT.ecl.style.opacity = "0"; }
+      if (VT.bell) VT.bell.forEach((p) => { p.setAttribute("d", ""); p.style.opacity = "0"; });
       const th = TH(); if (th && th.sync) th.sync(F.v >= 0.5 ? 1 : 0);
       dirty = fxDirty = true; kick();
     }
@@ -878,9 +942,10 @@
       try {
         setupScene(F.scene); grid();
         VT.newNight = !!night; VT.u = 0; VT.u0 = 0; VT.ut = 1; VT.hold = hold == null ? null : clamp(hold);
-        VT.style.textContent = ""; VT.seam.firstChild.setAttribute("d", "");
+        VT.style.textContent = ""; VT.line.setAttribute("d", ""); VT.navD = "";
         F.v = cur; parts = []; meteors = [];
         root.classList.add("x-vt");
+        lockScroll();
         const vt = document.startViewTransition(() => {
           th.apply(to); if (th.sync) th.sync(to);
           if (F.scene !== 3) drawSingle(to, to);
@@ -898,6 +963,7 @@
         vt.finished.then(() => { if (VT.vt === vt) cleanVT(); }, () => { if (VT.vt === vt) cleanVT(); });
         return true;
       } catch (e) {
+        unlockScroll();
         root.classList.remove("x-vt"); VT.vt = null; VT.hold = null;
         F.v = to; dirty = true; kick();
         return false;
@@ -943,7 +1009,26 @@
       VT.style = document.createElement("style"); VT.style.id = "vtclip"; document.head.appendChild(VT.style);
       const NS = "http://www.w3.org/2000/svg";
       VT.seam = document.createElementNS(NS, "svg"); VT.seam.id = "x-seam"; VT.seam.setAttribute("aria-hidden", "true");
-      VT.seam.appendChild(document.createElementNS(NS, "path"));
+      /* V INCENSUM: the blur, and the smoke path first so it sits under the seam */
+      const defs = document.createElementNS(NS, "defs"), flt = document.createElementNS(NS, "filter"), blur = document.createElementNS(NS, "feGaussianBlur");
+      flt.id = "x-smoke"; flt.setAttribute("x", "-20%"); flt.setAttribute("y", "-20%"); flt.setAttribute("width", "140%"); flt.setAttribute("height", "140%");
+      blur.setAttribute("stdDeviation", "4"); flt.appendChild(blur); defs.appendChild(flt); VT.seam.appendChild(defs);
+      VT.smoke = document.createElementNS(NS, "path");
+      VT.smoke.style.cssText = "stroke:#e0b25a;stroke-width:10px;opacity:0;filter:url(#x-smoke)";
+      VT.seam.appendChild(VT.smoke);
+      VT.line = document.createElementNS(NS, "path"); VT.seam.appendChild(VT.line);
+      /* IV NAVIS: the lancet frames, drawn over the cut while Navis runs */
+      VT.nav = document.createElementNS(NS, "path");
+      VT.nav.style.cssText = "stroke:#e0b25a;stroke-width:1.5px;opacity:0";
+      VT.seam.appendChild(VT.nav);
+      /* VI ECLIPSIS: sun ring and dark moon disc with a gold rim */
+      VT.ecl = document.createElementNS(NS, "g"); VT.ecl.style.opacity = "0";
+      VT.sun = document.createElementNS(NS, "path"); VT.sun.style.cssText = "stroke:#e0b25a;stroke-width:1.5px";
+      VT.moon = document.createElementNS(NS, "path"); VT.moon.style.cssText = "fill:#14120f;fill-opacity:.85;stroke:#e0b25a;stroke-width:1.5px";
+      VT.ecl.appendChild(VT.sun); VT.ecl.appendChild(VT.moon);
+      VT.seam.appendChild(VT.ecl);
+      /* I CAMPANA: two thin concentric rings behind the edge */
+      VT.bell = [6, 14].map(() => { const p = document.createElementNS(NS, "path"); p.style.cssText = "stroke:#e0b25a;stroke-width:1px;opacity:0"; VT.seam.appendChild(p); return p; });
       document.body.appendChild(VT.seam);
       imgN.loading = "eager";
       Promise.all([imgD, imgN].map(loaded)).then(() => {
