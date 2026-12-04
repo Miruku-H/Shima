@@ -1006,6 +1006,24 @@
       html:not(.x-night):not(.x-fading) .x-stars i::after { animation-play-state: paused; }
       @keyframes x-tw { from { opacity: .4; } to { opacity: 1; } }
       @media (prefers-reduced-motion: reduce) { .x-stars { display: none !important; } }
+
+      /* ===== Six crossfades (shima-fx.js, from Cathedral v189): the day and night photos on a fixed #gl behind the page,
+         the hand's ray and dust on #glfx above it. Shown only once WebGL is running (html.x-fx); otherwise the plain fade stays. ===== */
+      #gl, #glfx { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; pointer-events: none; display: none; }
+      #gl { z-index: -1; }
+      #glfx { z-index: 70; }
+      html.x-fx #gl, html.x-fx #glfx { display: block; }
+      html.x-fx .x-nightbg { display: none; }
+      /* while a fade runs, each block carries its own day or night tokens and turns (.nt) when the night reaches it */
+      html.x-xf :is(.x-fu, .x-fw) { --x-vm: 0; --x-tv: 0; --x-st: 0; --x-m: 0; --x-t: 0; --cream: #f6f4ec; --cream-2: #faf9f5; --hair: #e8e6dc; --x-line: #1414131f; --x-well: #edece2; --x-paper: #ffffff; --x-rim: #ffffff00; --x-card: #f7f3e6; --x-card-ic: #ffffff; --ink: #141413; --gray: #5e5d59; --x-gold: #a87a26; --x-card-sub: #6b5f48; --x-card-acc: #b8553a; }
+      html.x-xf :is(.x-fu, .x-fw).nt { --x-vm: 1; --x-tv: 1; --x-st: 1; --x-m: 1; --x-t: 1; --cream: #14120f; --cream-2: #1d1a16; --hair: #f3ede21f; --x-line: #f3ede229; --x-well: #24201b; --x-paper: #342e27; --x-rim: #ffffff14; --x-card: #2b2621; --x-card-ic: #3a332b; --ink: #f3ede2; --gray: #a69d8f; --x-gold: #e0b25a; --x-card-sub: #b8ab93; --x-card-acc: #e48f70; }
+      :where(html.x-xf [data-xc="ink"]) { color: var(--ink); }
+      :where(html.x-xf [data-xc="gray"]) { color: var(--gray); }
+      :where(html.x-xf [data-xc="x-gold"]) { color: var(--x-gold); }
+      :where(html.x-xf [data-xc="x-card-sub"]) { color: var(--x-card-sub); }
+      :where(html.x-xf [data-xc="x-card-acc"]) { color: var(--x-card-acc); }
+      :where(html.x-xf [data-xc="cream"]) { color: var(--cream); }
+      :where(html.x-xf [data-xc="cream-2"]) { color: var(--cream-2); }
     </style>
   </head>
   <body>
@@ -1400,6 +1418,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         </div>
       </footer>
     </div>
+    <canvas id="gl" aria-hidden="true"></canvas><canvas id="glfx" aria-hidden="true"></canvas>
     <div class="x-nightbg" aria-hidden="true"></div>
     <div class="x-glow x-glow--sun" id="glowSun" aria-hidden="true"></div>
     <div class="x-glow x-glow--moon" id="glowMoon" aria-hidden="true"></div>
@@ -1423,6 +1442,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
     </div>
     <dialog class="x-lb" id="lb" aria-label="Real screenshot"><button type="button" class="x-lb__x" id="lb-x" aria-label="Close"><span><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 2.5l9 9M11.5 2.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></span></button><div id="lb-fig"></div></dialog>
     <script src="hark.js"></script>
+    <script src="shima-fx.js" defer></script>
     <script>
       /* reload always starts at the top, so the hero intro replays */
       (function () {
@@ -3979,6 +3999,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           var night = btn.getAttribute("aria-checked") !== "true";
           btn.setAttribute("aria-checked", String(night));
           try { localStorage.setItem("shima-theme", night ? "night" : "day"); } catch (e) { /* storage blocked: the choice lasts this visit */ }
+          if (window.ShimaFX && window.ShimaFX.go(night)) return; /* the six crossfades, when WebGL runs */
           setMode(night ? "night" : "day");
           kickTheme();
         });
@@ -3989,6 +4010,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           var s = null; try { s = localStorage.getItem("shima-theme"); } catch (x) { /* storage blocked */ }
           if (s) return;
           btn.setAttribute("aria-checked", e.matches ? "true" : "false");
+          if (window.ShimaFX && window.ShimaFX.go(e.matches)) return;
           setMode(e.matches ? "night" : "day"); kickTheme();
         };
         if (sys.addEventListener) sys.addEventListener("change", onSys); else if (sys.addListener) sys.addListener(onSys);
@@ -3998,6 +4020,18 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           kickTheme();
         });
         if (reduceMQ.addEventListener) reduceMQ.addEventListener("change", kickTheme);
+
+        /* shared with shima-fx.js: it writes the page tokens through applyTheme while its own fade runs,
+           and hands the mix back here so a later plain fade starts from where it ended */
+        window.ShimaTheme = {
+          apply: applyTheme,
+          mix: function () { return themeRaf ? visualState().vm : visualMix; },
+          sync: function (v) {
+            if (themeRaf) cancelAnimationFrame(themeRaf);
+            themeRaf = 0; root.classList.remove("x-fading");
+            fade = { from: v, to: v, t0: 0, dur: 0 }; vis = { fade: fade, from: v, to: v }; visualMix = v;
+          }
+        };
 
         applyTheme(init);
       })();
