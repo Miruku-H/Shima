@@ -1,9 +1,12 @@
 <!doctype html>
-<html lang="zh">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Shima 島 — Windows 桌面上的极简流体灵动岛</title>
+    <title>Shima 島 — a minimal, fluid Dynamic Island for Windows</title>
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -308,8 +311,8 @@
             <a href="#download" data-i="nav4">下载</a>
           </nav>
           <div class="x-lang" role="group" aria-label="Language">
-            <button type="button" id="lang-zh" aria-pressed="true">中</button>
-            <button type="button" id="lang-en" aria-pressed="false">EN</button>
+            <button type="button" id="lang-zh" aria-pressed="false">中</button>
+            <button type="button" id="lang-en" aria-pressed="true">EN</button>
           </div>
           <a class="x-pill-btn" href="https://github.com/Miruku-H/Shima/releases/download/v1.0.0/IslandX.exe" data-i="navdl">下载</a>
         </div>
@@ -572,6 +575,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             <div class="x-credits">
               <div class="x-credit"><a class="x-ul" href="https://github.com/fttawa/IslandX" target="_blank" rel="noopener">fttawa/IslandX</a><span class="x-mono" data-i="cr1">基于此项目（MIT）：上游核心框架、弹簧引擎、G3 圆角与基础 Provider</span></div>
               <div class="x-credit"><a class="x-ul" href="https://github.com/WinIslandProject/WinIsland" target="_blank" rel="noopener">WinIsland</a><span class="x-mono" data-i="cr2">GPL-3.0 · 视觉风格启发，独立实现</span></div>
+              <div class="x-credit"><a class="x-ul" href="https://github.com/TeamFlos/phira" target="_blank" rel="noopener">Phira / prpr</a><span class="x-mono" data-i="cr3">GPL-3.0 · 评级阈值互操作常量参照</span></div>
             </div>
           </div>
         </section>
@@ -596,7 +600,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         var RM = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         var $ = function (s, r) { return (r || document).querySelector(s); };
         var $$ = function (s, r) { return [].slice.call((r || document).querySelectorAll(s)); };
-        var lang = "zh";
+        var lang = "en";
 
         /* ---------- i18n ---------- */
         var EN = {
@@ -643,6 +647,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           crEy: "Credits",
           cr1: "Built on it (MIT): upstream core framework, spring engine, G3 corners and base Providers",
           cr2: "GPL-3.0 · visual style inspiration, independent implementation",
+          cr3: "GPL-3.0 · reference for rating-threshold interop constants",
           lic: "License MIT — upstream core code © 2026 fttawa; additions and changes in this version © 2026 Miruku-H."
         };
         var ZH = {};
@@ -664,6 +669,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         }
         function setLang(l) {
           lang = l;
+          try { localStorage.setItem("shima-lang", l); } catch (e) { /* storage blocked: the choice lasts this visit */ }
           document.documentElement.lang = l === "zh" ? "zh-CN" : "en";
           $$("[data-i]").forEach(function (el) {
             var k = el.dataset.i;
@@ -794,13 +800,14 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         function next() { idx = (idx + 1) % ORDER.length; go(ORDER[idx]); }
         function startCycle() { clearInterval(cycle); cycle = setInterval(next, 3500); }
         var introT = [];
-        function endIntro() { introT.forEach(clearTimeout); introT = []; introDone = true; idx = 0; go("pill"); startCycle(); }
+        function endIntro() { introT.forEach(clearTimeout); introT = []; introDone = true; try { sessionStorage.setItem("shima-intro", "1"); } catch (e) { /* storage blocked: the intro replays next visit */ } idx = 0; go("pill"); startCycle(); }
         $("#island-hit").addEventListener("click", function () {
           if (!introDone) { endIntro(); return; }
           next(); startCycle();
         });
 
         function intro() {
+          try { sessionStorage.setItem("shima-intro", "1"); } catch (e) { /* storage blocked: the intro replays next visit */ }
           var hello = $(".x-intro-hello", isl), nihao = $(".x-intro-nihao", isl), wm = $(".x-wordmark", isl);
           go("intro");
           var at = function (ms, fn) { introT.push(setTimeout(fn, ms)); };
@@ -811,7 +818,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           at(2600, function () { wm.classList.add("is-on"); });
           at(4100, endIntro);
         }
-        if (RM) { introDone = true; go("pill"); startCycle(); } else setTimeout(intro, 350);
+        var introSeen = false;
+        try { introSeen = sessionStorage.getItem("shima-intro") === "1"; } catch (e) { /* storage blocked: play the intro */ }
+        if (RM || introSeen) { introDone = true; go("pill"); startCycle(); } else setTimeout(intro, 350);
         window.addEventListener("resize", function () { if (cur) { var d = dims(cur); M.to(d[0], d[1], d[2]); } });
 
         /* ---------- mini island replay ---------- */
@@ -908,7 +917,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         }
         if (tilt) tilt.style.transition = "none";
         window.addEventListener("scroll", function () { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });
-        splitWords();
+        var savedLang = null;
+        try { savedLang = localStorage.getItem("shima-lang"); } catch (e) { /* storage blocked: default below */ }
+        setLang(savedLang === "zh" || savedLang === "en" ? savedLang : "en");
 
         /* ---------- copy ---------- */
         $("#copy").addEventListener("click", function () {
