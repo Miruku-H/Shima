@@ -1,0 +1,435 @@
+using System.Globalization;
+using System.IO;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace IslandX.Core;
+
+/// <summary>界面显示语言。</summary>
+public enum UiLanguage
+{
+    /// <summary>English（默认）。</summary>
+    En,
+
+    /// <summary>简体中文。</summary>
+    Zh,
+}
+
+/// <summary>外语歌词的翻译显示方式。</summary>
+public enum LyricTranslationMode
+{
+    /// <summary>原文 + 译文双行。</summary>
+    Both,
+
+    /// <summary>只显示译文。没有译文时回落到原文 —— 否则中文歌会整个空掉。</summary>
+    TranslationOnly,
+
+    /// <summary>只显示原文，不显示译文。</summary>
+    OriginalOnly,
+}
+
+/// <summary>岛体表面外观模式。</summary>
+public enum SurfaceThemeMode
+{
+    /// <summary>自动：深色桌面背景下切换为浅色岛体。</summary>
+    Auto,
+
+    /// <summary>始终深色岛体。</summary>
+    Dark,
+
+    /// <summary>始终浅色岛体。</summary>
+    Light,
+}
+
+/// <summary>设置窗口可恢复默认的分页。</summary>
+public enum SettingsSection
+{
+    General,
+    Modules,
+    Music,
+    Weather,
+    Hotkeys,
+}
+
+/// <summary>
+/// 用户配置，存在 %APPDATA%\IslandX\config.json。
+///
+/// 读失败一律回落到默认值而不是报错退出 —— 配置文件损坏不该让岛体起不来。
+/// 写失败也只是静默放弃：下次启动回到默认，比弹一个用户无从处理的错误框好。
+/// </summary>
+public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
+{
+    /// <summary>各 Provider 的开关。键是 Provider 的 Id，缺省视为启用。</summary>
+    public Dictionary<string, bool> Providers { get; set; } = [];
+
+    /// <summary>界面显示语言（全应用统一：设置页、托盘菜单、岛体卡片与提示）。默认英文。</summary>
+    public UiLanguage Language { get; set; } = UiLanguage.En;
+
+    /// <summary>音乐与媒体模块（播放控制、逐句歌词与频谱）。默认启用，不听歌的用户可关闭。</summary>
+    public bool MediaEnabled { get; set; } = true;
+
+    /// <summary>AirPods 蓝牙交互模块（开盖弹窗、电量联动与摘耳自动暂停）。默认启用。</summary>
+    public bool AirPodsEnabled { get; set; } = true;
+
+    /// <summary>剪贴板与文件中转站模块。默认启用，关闭后隐藏工具栏入口并停止剪贴板监听。</summary>
+    public bool ShelfEnabled { get; set; } = true;
+
+    /// <summary>频谱随音乐律动。</summary>
+    public bool PulseEnabled { get; set; } = true;
+
+    /// <summary>摘下 AirPods 时自动暂停媒体播放，60 秒内重新佩戴自动恢复（全程本地蓝牙检测）。</summary>
+    public bool AirPodsEarDetection { get; set; } = true;
+
+    /// <summary>
+    /// 收起态显示歌词。**默认关闭**：它需要联网，会把当前播放的曲目名
+    /// 发到 music.163.com 去换歌词。这属于用户该主动同意的事，不该默认替他决定。
+    /// </summary>
+    public bool LyricsEnabled { get; set; }
+
+    /// <summary>
+    /// 降水提醒与气象预警。**默认关闭**：它要用系统定位，并把坐标发到天气服务商。
+    /// 位置比曲目名敏感得多，更该由用户主动点头。
+    /// </summary>
+    public bool WeatherEnabled { get; set; }
+
+    /// <summary>
+    /// 手填的坐标，填了就**不再调用系统定位**。
+    /// 用于两种情况：系统定位权限拿不到，或者不愿意让程序读真实位置而想给个大概的地点。
+    /// </summary>
+    public double? Latitude { get; set; }
+    public double? Longitude { get; set; }
+
+    /// <summary>
+    /// 手填的行政区，形如「辽宁省沈阳市」。填了就**跳过反向地理编码**。
+    ///
+    /// 气象预警是按行政区组织的，而系统定位只给坐标（实测 CivicAddress 是空的），
+    /// 中间要一次反查。填了这一项就不必让坐标经过第三方地理服务，
+    /// 反查结果不准时也能手动纠正。
+    /// </summary>
+    public string? WeatherRegion { get; set; }
+
+    /// <summary>
+    /// 外语歌词的翻译显示方式。
+    ///
+    /// <c>Both</c>（默认）= 原文 + 译文双行，<c>TranslationOnly</c> = 只显示译文，
+    /// <c>OriginalOnly</c> = 只显示原文（等于关掉翻译）。
+    ///
+    /// 中文歌不受影响 —— 数据源只对外语歌提供译文，中文歌的译文字段直接是空的，
+    /// 所以"非简体中文才翻译"是自动的，不需要在这里配。
+    /// </summary>
+    public LyricTranslationMode LyricTranslation { get; set; } = LyricTranslationMode.Both;
+
+    /// <summary>
+    /// 歌词偏移（毫秒）。**正数 = 歌词延后**，负数 = 提前。
+    /// 默认 0：保持内置的 170ms 换句前瞻（MediaSessionProvider.LyricLeadMs），
+    /// 让换句过渡动画在人声发音前提前起跑，唱出的瞬间新句正好清晰就位。
+    /// 觉得早可往右加（正数延后），觉得慢可往左拉（负数更提前）。
+    /// </summary>
+    public int LyricOffsetMs { get; set; } = 0;
+
+    /// <summary>
+    /// Phira 成绩提醒。**默认关闭**，理由和歌词/天气不同 ——
+    /// 它全程本地、不联网，但要**读另一个程序的存档文件**，
+    /// 而且绝大多数人没装 Phira，开着只是白白轮询进程。
+    ///
+    /// 解析器只取 charts[]，存档里的 me.email / tokens 一律不读（见 PhiraRecords）。
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PhiraEnabled { get; set; }
+
+    /// <summary>灵动点模式。</summary>
+    public bool DotMode { get; set; }
+
+    private SurfaceThemeMode _surfaceTheme = SurfaceThemeMode.Auto;
+    private bool _isDeserializing;
+    private SurfaceThemeMode? _deserializedSurfaceTheme;
+    private bool? _deserializedAdaptiveLightSurface;
+
+    /// <summary>岛体表面主题模式（Auto / Dark / Light）。默认 Auto。</summary>
+    public SurfaceThemeMode SurfaceTheme
+    {
+        get => _surfaceTheme;
+        set
+        {
+            if (_isDeserializing) _deserializedSurfaceTheme = value;
+            _surfaceTheme = value;
+        }
+    }
+
+    /// <summary>是否已看过首次启动欢迎引导。</summary>
+    public bool HasSeenWelcome { get; set; } = false;
+
+    /// <summary>深色桌面背景下自动平滑切换为白色亮面岛体，保持清晰可见。默认开启，与 SurfaceTheme 保持同步。</summary>
+    public bool AdaptiveLightSurface
+    {
+        get => _surfaceTheme == SurfaceThemeMode.Auto;
+        set
+        {
+            if (_isDeserializing)
+            {
+                _deserializedAdaptiveLightSurface = value;
+                return;
+            }
+
+            _surfaceTheme = value ? SurfaceThemeMode.Auto : SurfaceThemeMode.Dark;
+        }
+    }
+
+    void IJsonOnDeserializing.OnDeserializing()
+    {
+        _isDeserializing = true;
+        _deserializedSurfaceTheme = null;
+        _deserializedAdaptiveLightSurface = null;
+    }
+
+    void IJsonOnDeserialized.OnDeserialized()
+    {
+        _isDeserializing = false;
+        if (_deserializedSurfaceTheme is { } st)
+        {
+            _surfaceTheme = st;
+        }
+        else if (_deserializedAdaptiveLightSurface is { } adaptive)
+        {
+            _surfaceTheme = adaptive ? SurfaceThemeMode.Auto : SurfaceThemeMode.Dark;
+        }
+    }
+
+    /// <summary>
+    /// AGY 账号本地短别名映射，键为不透明账号键哈希（绝不存储邮箱）。
+    /// 经过归一化清理：禁止含 '@'、裁剪并限制最多 6 个字符。
+    /// </summary>
+    public Dictionary<string, string> AgyAccountAliases { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 展开/收起热键，形如 "Ctrl+Alt+I"。为空表示用内置候选列表自动挑一个。
+    /// 之所以可配：本机 Ctrl+Alt+D 与备选 Ctrl+Alt+J 都被别的程序用低级键盘钩子截了，
+    /// RegisterHotKey 报成功但按下去没反应，只能让用户自己换。
+    /// </summary>
+    public string? ExpandHotkey { get; set; }
+
+    /// <summary>灵动点模式热键。</summary>
+    public string? DotHotkey { get; set; }
+
+    private readonly Lock _gate = new();
+
+    public bool IsProviderEnabled(string id) => IsProviderEnabled(id, defaultEnabled: true);
+
+    public bool IsProviderEnabled(string id, bool defaultEnabled)
+    {
+        if (string.IsNullOrEmpty(id)) return defaultEnabled;
+        lock (_gate)
+        {
+            return Providers is null || !Providers.TryGetValue(id, out var on) ? defaultEnabled : on;
+        }
+    }
+
+    public void SetProviderEnabled(string id, bool enabled)
+    {
+        lock (_gate)
+        {
+            Providers ??= [];
+            Providers[id] = enabled;
+        }
+        Save();
+    }
+
+    // ===== 持久化 =====
+
+    private static readonly JsonSerializerOptions Options = new()
+    {
+        WriteIndented = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        // 枚举存成字符串。存数字的话配置文件里是个 0/1/2，用户没法手改，
+        // 而这个项目的配置本来就指望人直接编辑
+        Converters = { new JsonStringEnumConverter() },
+    };
+
+    private static string Directory => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandX");
+
+    private static string FilePath => Path.Combine(Directory, "config.json");
+
+    public static AppConfig Load()
+    {
+        var cfg = LoadFromFile(FilePath);
+        Loc.SetLanguage(cfg.Language, notify: false);
+        return cfg;
+    }
+
+    internal static AppConfig LoadFromFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                var empty = new AppConfig();
+                empty.Normalize();
+                return empty;
+            }
+
+            var json = File.ReadAllText(path);
+            var cfg = JsonSerializer.Deserialize<AppConfig>(json, Options) ?? new AppConfig();
+            cfg.Normalize();
+            return cfg;
+        }
+        catch
+        {
+            _ = AtomicFile.BackupCorrupt(path);
+
+            var fallback = new AppConfig();
+            fallback.Normalize();
+            return fallback;
+        }
+    }
+
+    public void Save() => SaveToFile(FilePath);
+
+    internal void SaveToFile(string path)
+    {
+        try
+        {
+            lock (_gate)
+            {
+                Normalize();
+                AtomicFile.WriteJson(path, this, Options);
+            }
+        }
+        catch
+        {
+            // 磁盘满 / 权限不足 —— 配置丢了不影响本次运行
+        }
+    }
+
+    internal void Normalize()
+    {
+        Providers ??= [];
+        AgyAccountAliases = SanitizeAliases(AgyAccountAliases);
+        LyricOffsetMs = Math.Clamp(LyricOffsetMs, -1000, 1000);
+
+        var latValid = Latitude is { } lat && double.IsFinite(lat) && lat is >= -90 and <= 90;
+        var lonValid = Longitude is { } lon && double.IsFinite(lon) && lon is >= -180 and <= 180;
+        if (!latValid || !lonValid)
+        {
+            Latitude = null;
+            Longitude = null;
+        }
+
+        WeatherRegion = NormalizeString(WeatherRegion);
+        ExpandHotkey = NormalizeString(ExpandHotkey);
+        DotHotkey = NormalizeString(DotHotkey);
+
+        if (!Enum.IsDefined(LyricTranslation))
+        {
+            LyricTranslation = LyricTranslationMode.Both;
+        }
+
+        if (!Enum.IsDefined(Language))
+        {
+            Language = UiLanguage.En;
+        }
+
+        if (!Enum.IsDefined(_surfaceTheme))
+        {
+            _surfaceTheme = SurfaceThemeMode.Auto;
+        }
+    }
+
+    /// <summary>按页面分组恢复默认设置（保留 HasSeenWelcome）。</summary>
+    public void ResetSection(SettingsSection section)
+    {
+        switch (section)
+        {
+            case SettingsSection.General:
+                Language = UiLanguage.En;
+                SurfaceTheme = SurfaceThemeMode.Auto;
+                DotMode = false;
+                break;
+
+            case SettingsSection.Modules:
+                MediaEnabled = true;
+                AirPodsEnabled = true;
+                ShelfEnabled = true;
+                WeatherEnabled = false;
+                lock (_gate)
+                {
+                    Providers ??= [];
+                    Providers.Clear();
+                    AgyAccountAliases ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                    AgyAccountAliases.Clear();
+                }
+                break;
+
+            case SettingsSection.Music:
+                PulseEnabled = true;
+                AirPodsEarDetection = true;
+                LyricsEnabled = false;
+                LyricTranslation = LyricTranslationMode.Both;
+                LyricOffsetMs = 0;
+                break;
+
+            case SettingsSection.Weather:
+                WeatherEnabled = false;
+                Latitude = null;
+                Longitude = null;
+                WeatherRegion = null;
+                break;
+
+            case SettingsSection.Hotkeys:
+                ExpandHotkey = null;
+                DotHotkey = null;
+                break;
+        }
+    }
+
+    /// <summary>恢复全部设置页为默认值（保留 HasSeenWelcome）。</summary>
+    public void ResetAll()
+    {
+        ResetSection(SettingsSection.General);
+        ResetSection(SettingsSection.Modules);
+        ResetSection(SettingsSection.Music);
+        ResetSection(SettingsSection.Weather);
+        ResetSection(SettingsSection.Hotkeys);
+    }
+
+    /// <summary>
+    /// 清理 AGY 账号短别名：去除首尾空白、拒绝任何含 '@' 的输入、按字素簇截断至最多 6 个字符。
+    /// </summary>
+    public static string SanitizeAgyAlias(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+
+        var trimmed = raw.Trim();
+        if (trimmed.Contains('@', StringComparison.Ordinal))
+            return string.Empty;
+
+        var info = new StringInfo(trimmed);
+        if (info.LengthInTextElements <= 6)
+            return trimmed;
+
+        return info.SubstringByTextElements(0, 6).TrimEnd();
+    }
+
+    private static Dictionary<string, string> SanitizeAliases(Dictionary<string, string>? source)
+    {
+        var clean = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (source is null || source.Count == 0) return clean;
+
+        foreach (var (rawKey, rawValue) in source)
+        {
+            if (string.IsNullOrWhiteSpace(rawKey)) continue;
+            var key = rawKey.Trim();
+            if (key.Contains('@', StringComparison.Ordinal)) continue;
+
+            var alias = SanitizeAgyAlias(rawValue);
+            if (string.IsNullOrEmpty(alias)) continue;
+
+            clean[key] = alias;
+        }
+
+        return clean;
+    }
+
+    private static string? NormalizeString(string? value)
+        => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+}

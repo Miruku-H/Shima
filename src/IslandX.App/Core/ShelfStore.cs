@@ -1,0 +1,1298 @@
+using System.Buffers.Binary;
+using System.Collections.ObjectModel;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using Timer = System.Threading.Timer;
+
+namespace IslandX.Core;
+
+/// <summary>岛内要显示哪个标签页。</summary>
+public enum ShelfMode
+{
+    Clipboard,
+    Files,
+}
+
+/// <summary>一条中转内容：剪贴板文字 / 剪贴板图片 / 文件路径。</summary>
+public enum ShelfKind
+{
+    Text,
+    Image,
+    File,
+}
+
+/// <summary>
+/// 剪贴板历史与文件中转站的条目。
+///
+/// 全部只存在本机：文字与文件路径落在 <c>%APPDATA%\IslandX\shelf.json</c>，
+/// 图片只在内存里（不落盘 —— 截图往往含敏感内容，用户没要求保存）。
+/// </summary>
+public sealed class ShelfEntry
+{
+    public static readonly TimeSpan Ttl = TimeSpan.FromHours(5);
+
+    public required ShelfKind Kind { get; init; }
+
+    /// <summary>文字内容；文件条目为完整路径。</summary>
+    public string Text { get; init; } = "";
+
+    /// <summary>图片条目的位图（仅内存）。</summary>
+    public BitmapSource? Image { get; init; }
+
+    /// <summary>标准化 RGB 像素指纹（忽略 DPI 与透明通道差异），用于图片去重与自复制识别。</summary>
+    public string? ImageFingerprint { get; internal set; }
+
+    /// <summary>懒生成的拖拽临时 PNG 文件路径（位于 Temp 目录，淘汰或移除时物理删除）。</summary>
+    public string? DragTempPath { get; internal set; }
+
+    public DateTime At { get; init; } = DateTime.Now;
+
+    /// <summary>是否为暂存的临时物理文件（淘汰时需物理删除）。</summary>
+    public bool IsTemporary { get; init; } = false;
+
+    public bool IsExpired(DateTime? now = null)
+    {
+        var current = now ?? DateTime.Now;
+        var entryAt = At.Kind == DateTimeKind.Utc ? At.ToLocalTime() : At;
+        var comp = current.Kind == DateTimeKind.Utc ? current.ToLocalTime() : current;
+        return comp - entryAt >= Ttl;
+    }
+
+    public string Title => Kind switch
+    {
+        ShelfKind.File => Path.GetFileName(Text),
+        ShelfKind.Image => Image is { } bmp ? $"{bmp.PixelWidth} × {bmp.PixelHeight}" : Loc.Island.ShelfImageTitleFallback,
+        _ => Text.ReplaceLineEndings(" ").Trim(),
+    };
+
+    public string Detail => Kind switch
+    {
+        ShelfKind.File => DescribeSize(),
+        ShelfKind.Image => Loc.Island.ShelfImageDetail,
+        _ => Loc.Island.ShelfTextDetail(Text.Length, At),
+    };
+
+    private string DescribeSize()
+    {
+        try
+        {
+            var info = new FileInfo(Text);
+            if (!info.Exists) return Loc.Island.ShelfFileMissing;
+            var kb = info.Length / 1024.0;
+            return kb >= 1024 ? $"{kb / 1024:0.#} MB · {At:HH:mm}" : $"{kb:0.#} KB · {At:HH:mm}";
+        }
+        catch
+        {
+            return At.ToString("HH:mm");
+        }
+    }
+}
+
+/// <summary>
+/// 剪贴板历史 + 文件中转站的内存状态与落盘。
+///
+/// <para><b>UI 线程契约</b>：<see cref="Clipboard"/> 与 <see cref="Files"/> 是供 WPF 绑定/渲染使用的
+/// <see cref="ObservableCollection{T}"/>，所有修改集合的公开方法（<see cref="AddText"/>、<see cref="AddImage"/>、
+/// <see cref="AddClipboardFiles"/>、<see cref="AddFiles"/>、<see cref="Remove"/>、<see cref="ClearClipboard"/>、
+/// <see cref="ClearFiles"/>、<see cref="EvictExpired"/>、<see cref="Load"/>）都应在 UI Dispatcher 线程
+/// （或无 <see cref="Application.Current"/> 时的单线程测试宿主）上调用；<see cref="_gate"/> 负责同步内部状态与自复制标记，
+/// 后台定时器则始终安全派发回 UI Dispatcher。</para>
+///
+/// 明确不做的事：**不联网**。这里没有任何 HttpClient，条目只在本机的
+/// <c>shelf.json</c> 与内存之间流动 —— 用户要的就是"别传云端"。
+/// </summary>
+public sealed class ShelfStore : IDisposable
+{
+    public static readonly TimeSpan Ttl = ShelfEntry.Ttl;
+
+    private const int MaxClipboardText = 30;
+    private const int MaxClipboardImages = 10;
+    private const int MaxFiles = 100;
+    private static readonly TimeSpan SelfCopyCooldown = TimeSpan.FromSeconds(2.5);
+
+    private readonly string _dataDir;
+    private readonly string _dataPath;
+    private readonly string _tempDir;
+    private readonly Func<DateTime> _clock;
+    private readonly Timer _cleanupTimer;
+    private readonly Lock _gate = new();
+    private volatile bool _isDisposed;
+
+    public string DataDir => _dataDir;
+    public string DataPath => _dataPath;
+    public string TempDir => _tempDir;
+
+    /// <summary>内容变化时触发，面板据此重画。</summary>
+    public event Action? Changed;
+
+    public ObservableCollection<ShelfEntry> Clipboard { get; } = [];
+
+    public ObservableCollection<ShelfEntry> Files { get; } = [];
+
+    // 岛内点一行"复制"时，自己写进剪贴板的那一份。ClipboardProvider 随后会收到
+    // WM_CLIPBOARDUPDATE 并调 AddText/AddImage —— 不认出来的话会再记一条重复的，
+    // 列表还会在指针底下重排。短冷却窗内同指纹/同内容的重复回声都会被吸收；
+    // 一旦期间出现不同内容则立刻放行。全部读写受 _gate 保护。
+    private ShelfKind? _selfCopyKind;
+    private string? _selfCopyText;
+    private bool _selfCopyImage;
+    private string? _selfCopyImageFingerprint;
+    private string[]? _selfCopyFiles;
+    private DateTime _selfCopyAt;
+
+    public ShelfStore(string? customDataDir = null, Func<DateTime>? clock = null)
+    {
+        _dataDir = customDataDir ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandX");
+        _dataPath = Path.Combine(_dataDir, "shelf.json");
+        _tempDir = Path.Combine(_dataDir, "Temp");
+        _clock = clock ?? (static () => DateTime.Now);
+
+        // 定时清理：每 2 分钟执行一次超时淘汰
+        _cleanupTimer = new Timer(OnTimerTick, null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+    }
+
+    private DateTime Now() => _clock();
+
+    private DateTime UtcNow()
+    {
+        var current = _clock();
+        return current.Kind == DateTimeKind.Utc ? current : current.ToUniversalTime();
+    }
+
+    private void OnTimerTick(object? state)
+    {
+        if (_isDisposed) return;
+        try
+        {
+            var app = System.Windows.Application.Current;
+            if (app?.Dispatcher is not { } dispatcher
+                || dispatcher.HasShutdownStarted
+                || dispatcher.HasShutdownFinished
+                || !dispatcher.Thread.IsAlive)
+            {
+                // 无可用 UI Dispatcher 时跳过定时器回调：绝不在线程池上直接修改 ObservableCollection
+                return;
+            }
+
+            if (dispatcher.CheckAccess())
+            {
+                if (!_isDisposed) EvictExpired();
+            }
+            else
+            {
+                dispatcher.InvokeAsync(() =>
+                {
+                    if (!_isDisposed) EvictExpired();
+                });
+            }
+        }
+        catch
+        {
+            // 忽略后台定时器异常
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_isDisposed) return;
+            _isDisposed = true;
+
+            foreach (var entry in Clipboard)
+            {
+                TryDeleteDragTempFile(entry);
+            }
+            SweepStaleClipTempFilesLocked(Now());
+        }
+        _cleanupTimer.Dispose();
+    }
+
+    private void RaiseChanged()
+    {
+        if (_isDisposed) return;
+        var app = System.Windows.Application.Current;
+        if (app?.Dispatcher is { } dispatcher
+            && !dispatcher.HasShutdownStarted
+            && !dispatcher.HasShutdownFinished
+            && dispatcher.Thread.IsAlive
+            && !dispatcher.CheckAccess())
+        {
+            dispatcher.InvokeAsync(() =>
+            {
+                if (!_isDisposed) Changed?.Invoke();
+            });
+        }
+        else
+        {
+            Changed?.Invoke();
+        }
+    }
+
+    /// <summary>
+    /// 计算位图标准化后的确定性像素指纹（SHA-256 hex，含像素宽高与 RGB 字节，忽略 DPI 与透明通道差异）。
+    /// 用于解决 WPF Clipboard.SetImage/GetImage 往返后格式从 Pbgra32 变为 Bgr32/InteropBitmap 导致的比对失效。
+    /// </summary>
+    internal static string? ComputeImageFingerprint(BitmapSource? image)
+    {
+        if (image is null) return null;
+        var width = image.PixelWidth;
+        var height = image.PixelHeight;
+        if (width <= 0 || height <= 0) return null;
+
+        try
+        {
+            BitmapSource normalized = image;
+            if (image.Format != PixelFormats.Bgra32 && image.Format != PixelFormats.Bgr32)
+            {
+                var converted = new FormatConvertedBitmap();
+                converted.BeginInit();
+                converted.Source = image;
+                converted.DestinationFormat = PixelFormats.Bgra32;
+                converted.EndInit();
+                if (converted.CanFreeze) converted.Freeze();
+                normalized = converted;
+            }
+
+            const int stripMaxRows = 64;
+            var stride = checked(width * 4);
+            var stripRows = Math.Min(stripMaxRows, height);
+            var buffer = new byte[checked(stride * stripRows)];
+
+            using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            Span<byte> dims = stackalloc byte[8];
+            BinaryPrimitives.WriteInt32LittleEndian(dims[..4], width);
+            BinaryPrimitives.WriteInt32LittleEndian(dims[4..], height);
+            hasher.AppendData(dims);
+
+            for (var y = 0; y < height; y += stripMaxRows)
+            {
+                var rows = Math.Min(stripMaxRows, height - y);
+                var byteCount = rows * stride;
+                normalized.CopyPixels(new Int32Rect(0, y, width, rows), buffer, stride, 0);
+
+                // 抹去 Alpha / 填充字节（每 4 字节的第 4 字节），屏蔽 CF_DIB 往返对透明通道的改写
+                for (var i = 3; i < byteCount; i += 4)
+                {
+                    buffer[i] = 0;
+                }
+
+                hasher.AppendData(buffer.AsSpan(0, byteCount));
+            }
+
+            return Convert.ToHexString(hasher.GetHashAndReset());
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// 岛内即将把这条写回剪贴板：在冷却窗内吸收对应的回声变化而不重复入库。
+    /// 线程安全（受 <see cref="_gate"/> 保护）。
+    /// </summary>
+    public void MarkSelfCopy(ShelfEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+
+        string? imgFingerprint = null;
+        if (entry.Kind == ShelfKind.Image && entry.Image is not null)
+        {
+            imgFingerprint = entry.ImageFingerprint ?? ComputeImageFingerprint(entry.Image);
+            entry.ImageFingerprint ??= imgFingerprint;
+        }
+
+        lock (_gate)
+        {
+            _selfCopyKind = entry.Kind;
+            _selfCopyText = entry.Kind == ShelfKind.Text ? entry.Text : null;
+            _selfCopyImage = entry.Kind == ShelfKind.Image;
+            _selfCopyImageFingerprint = entry.Kind == ShelfKind.Image ? imgFingerprint : null;
+            // 文件条目：记下完整路径集合，剪贴板回读时按集合比对（顺序无关）
+            _selfCopyFiles = entry.Kind == ShelfKind.File && !string.IsNullOrWhiteSpace(entry.Text)
+                ? [entry.Text]
+                : null;
+            _selfCopyAt = UtcNow();
+        }
+    }
+
+    private void ClearSelfCopyLocked()
+    {
+        _selfCopyKind = null;
+        _selfCopyText = null;
+        _selfCopyImage = false;
+        _selfCopyImageFingerprint = null;
+        _selfCopyFiles = null;
+    }
+
+    internal bool ConsumeSelfCopy(string? text, bool image, string[]? files = null, string? imageFingerprint = null)
+    {
+        lock (_gate)
+        {
+            return ConsumeSelfCopyLocked(text, image, files, imageFingerprint);
+        }
+    }
+
+    private bool ConsumeSelfCopyLocked(string? text, bool image, string[]? files = null, string? imageFingerprint = null)
+    {
+        if (_selfCopyKind is null) return false;
+        if (UtcNow() - _selfCopyAt > SelfCopyCooldown)
+        {
+            ClearSelfCopyLocked();
+            return false;
+        }
+
+        // 文件优先：剪贴板里同时带 FileDrop 和文本时不能被当成文字那一条消费掉
+        if (files is { Length: > 0 })
+        {
+            if (_selfCopyKind == ShelfKind.File
+                && _selfCopyFiles is { Length: > 0 }
+                && files.OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                        .SequenceEqual(_selfCopyFiles.OrderBy(p => p, StringComparer.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            ClearSelfCopyLocked();
+            return false;
+        }
+
+        if (image)
+        {
+            if (_selfCopyKind == ShelfKind.Image && _selfCopyImage)
+            {
+                if (_selfCopyImageFingerprint is not null && imageFingerprint is not null)
+                {
+                    if (string.Equals(_selfCopyImageFingerprint, imageFingerprint, StringComparison.Ordinal))
+                    {
+                        // 保持指纹标记至冷却窗过期或捕获到不同图片，吸收同一张图的多次 WM_CLIPBOARDUPDATE 回声
+                        return true;
+                    }
+
+                    ClearSelfCopyLocked();
+                    return false;
+                }
+
+                ClearSelfCopyLocked();
+                return true;
+            }
+
+            ClearSelfCopyLocked();
+            return false;
+        }
+
+        if (_selfCopyKind == ShelfKind.Text && _selfCopyText is not null && text is not null)
+        {
+            if (string.Equals(_selfCopyText, text, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        ClearSelfCopyLocked();
+        return false;
+    }
+
+    // ===== 剪贴板 =====
+
+    /// <summary>
+    /// 记一条文字。和最新一条相同就忽略（连续复制同一段不该刷屏）；
+    /// 与更早的某条相同，就把那条挪到最前面，而不是再存一份。
+    /// 须在 UI 线程调用。
+    /// </summary>
+    public void AddText(string text) => _ = TryAddText(text);
+
+    internal bool TryAddText(string text)
+    {
+        bool changed;
+        var absorbedAsSelfCopy = false;
+
+        lock (_gate)
+        {
+            var now = Now();
+            changed = EvictExpiredLocked(now) > 0;
+
+            if (string.IsNullOrWhiteSpace(text))
+            {
+                if (changed) SaveLocked();
+                absorbedAsSelfCopy = true;
+            }
+            else if (ConsumeSelfCopyLocked(text, image: false))
+            {
+                if (changed) SaveLocked();
+                absorbedAsSelfCopy = true;
+            }
+            else if (Clipboard.Count > 0 && Clipboard[0].Kind == ShelfKind.Text && Clipboard[0].Text == text)
+            {
+                if (changed) SaveLocked();
+            }
+            else
+            {
+                for (var i = Clipboard.Count - 1; i > 0; i--)
+                {
+                    if (Clipboard[i].Kind == ShelfKind.Text && Clipboard[i].Text == text) Clipboard.RemoveAt(i);
+                }
+
+                Clipboard.Insert(0, new ShelfEntry { Kind = ShelfKind.Text, Text = text, At = now });
+                Trim(Clipboard, MaxClipboardText);
+                SaveLocked();
+                changed = true;
+            }
+        }
+
+        if (changed) RaiseChanged();
+        return !absorbedAsSelfCopy;
+    }
+
+    /// <summary>
+    /// 记一张图片（只在内存，不落盘）。按标准化像素指纹去重：
+    /// 栈顶相同跳过；更早条目相同则刷新置顶；自复制冷却窗内同指纹回声全部吸收。
+    /// 须在 UI 线程调用。
+    /// </summary>
+    public void AddImage(BitmapSource image) => _ = TryAddImage(image);
+
+    internal bool TryAddImage(BitmapSource image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+
+        var fingerprint = ComputeImageFingerprint(image);
+        bool evicted;
+        var addedOrPromoted = false;
+        var absorbedAsSelfCopy = false;
+
+        lock (_gate)
+        {
+            var now = Now();
+            evicted = EvictExpiredLocked(now) > 0;
+            if (evicted) SaveLocked();
+
+            if (ConsumeSelfCopyLocked(null, image: true, imageFingerprint: fingerprint))
+            {
+                absorbedAsSelfCopy = true;
+            }
+            else if (fingerprint is not null
+                && Clipboard.Count > 0
+                && Clipboard[0].Kind == ShelfKind.Image
+                && string.Equals(Clipboard[0].ImageFingerprint, fingerprint, StringComparison.Ordinal))
+            {
+                // 最新一条已是同一张图片，不重复插入
+            }
+            else
+            {
+                string? reusedTempPath = null;
+                if (fingerprint is not null)
+                {
+                    for (var i = Clipboard.Count - 1; i > 0; i--)
+                    {
+                        var existing = Clipboard[i];
+                        if (existing.Kind == ShelfKind.Image
+                            && string.Equals(existing.ImageFingerprint, fingerprint, StringComparison.Ordinal))
+                        {
+                            if (reusedTempPath is null
+                                && !string.IsNullOrWhiteSpace(existing.DragTempPath)
+                                && File.Exists(existing.DragTempPath))
+                            {
+                                reusedTempPath = existing.DragTempPath;
+                            }
+                            else
+                            {
+                                TryDeleteDragTempFile(existing);
+                            }
+
+                            Clipboard.RemoveAt(i);
+                        }
+                    }
+                }
+
+                Clipboard.Insert(0, new ShelfEntry
+                {
+                    Kind = ShelfKind.Image,
+                    Image = image,
+                    ImageFingerprint = fingerprint,
+                    DragTempPath = reusedTempPath,
+                    At = now,
+                });
+                Trim(Clipboard, MaxClipboardImages);
+                addedOrPromoted = true;
+            }
+        }
+
+        if (evicted || addedOrPromoted) RaiseChanged();
+        return !absorbedAsSelfCopy;
+    }
+
+    /// <summary>
+    /// 记一组从系统剪贴板复制的文件（剪贴板历史页也能拖出来用）。
+    /// 与 Files 页相互独立：这里记的是"用户复制过什么"，Files 页记的是"用户拖进来什么"。
+    /// 须在 UI 线程调用。
+    /// </summary>
+    public void AddClipboardFiles(IEnumerable<string> paths) => _ = TryAddClipboardFiles(paths);
+
+    internal bool TryAddClipboardFiles(IEnumerable<string> paths)
+    {
+        bool evicted;
+        var added = 0;
+        var absorbedAsSelfCopy = false;
+
+        var validPaths = paths
+            .Where(p => !string.IsNullOrWhiteSpace(p) && (File.Exists(p) || Directory.Exists(p)))
+            .ToArray();
+
+        lock (_gate)
+        {
+            var now = Now();
+            evicted = EvictExpiredLocked(now) > 0;
+
+            if (validPaths.Length == 0)
+            {
+                if (evicted) SaveLocked();
+                absorbedAsSelfCopy = true;
+            }
+            else if (ConsumeSelfCopyLocked(null, image: false, files: validPaths))
+            {
+                if (evicted) SaveLocked();
+                absorbedAsSelfCopy = true;
+            }
+            else
+            {
+                foreach (var path in validPaths)
+                {
+                    // 和最新一条相同就忽略；与更早的某条相同则挪到最前面
+                    if (Clipboard.Count > 0
+                        && Clipboard[0].Kind == ShelfKind.File
+                        && string.Equals(Clipboard[0].Text, path, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    for (var i = Clipboard.Count - 1; i > 0; i--)
+                    {
+                        if (Clipboard[i].Kind == ShelfKind.File
+                            && string.Equals(Clipboard[i].Text, path, StringComparison.OrdinalIgnoreCase))
+                        {
+                            Clipboard.RemoveAt(i);
+                        }
+                    }
+
+                    Clipboard.Insert(0, new ShelfEntry
+                    {
+                        Kind = ShelfKind.File,
+                        Text = path,
+                        IsTemporary = IsTemporaryPath(path),
+                        At = now,
+                    });
+                    added++;
+                }
+
+                if (added > 0)
+                {
+                    Trim(Clipboard, MaxClipboardText);
+                    SaveLocked();
+                }
+                else if (evicted)
+                {
+                    SaveLocked();
+                }
+            }
+        }
+
+        if (evicted || added > 0) RaiseChanged();
+        return !absorbedAsSelfCopy;
+    }
+
+    /// <summary>清空剪贴板历史并删除相关临时文件。须在 UI 线程调用。</summary>
+    public void ClearClipboard()
+    {
+        lock (_gate)
+        {
+            foreach (var entry in Clipboard)
+            {
+                TryDeletePhysicalFile(entry);
+            }
+            Clipboard.Clear();
+            SaveLocked();
+        }
+        RaiseChanged();
+    }
+
+    // ===== 文件 =====
+
+    /// <summary>向文件中转页添加文件条目。须在 UI 线程调用。</summary>
+    public void AddFiles(IEnumerable<string> paths, bool? isTemporary = null)
+    {
+        bool evicted;
+        var added = 0;
+
+        lock (_gate)
+        {
+            var now = Now();
+            evicted = EvictExpiredLocked(now) > 0;
+
+            foreach (var path in paths)
+            {
+                if (string.IsNullOrWhiteSpace(path)) continue;
+                if (Files.Any(f => string.Equals(f.Text, path, StringComparison.OrdinalIgnoreCase))) continue;
+
+                var temp = isTemporary ?? IsTemporaryPath(path);
+                Files.Insert(0, new ShelfEntry
+                {
+                    Kind = ShelfKind.File,
+                    Text = path,
+                    IsTemporary = temp,
+                    At = now
+                });
+                added++;
+            }
+
+            if (added > 0)
+            {
+                Trim(Files, MaxFiles);
+                SaveLocked();
+            }
+            else if (evicted)
+            {
+                SaveLocked();
+            }
+        }
+
+        if (evicted || added > 0) RaiseChanged();
+    }
+
+    /// <summary>移除指定条目并清理关联临时文件（含图片拖拽 PNG）。须在 UI 线程调用。</summary>
+    public void Remove(ShelfEntry entry)
+    {
+        bool evicted;
+        bool removed;
+
+        lock (_gate)
+        {
+            evicted = EvictExpiredLocked(Now()) > 0;
+            removed = Clipboard.Remove(entry) | Files.Remove(entry);
+            if (removed)
+            {
+                TryDeletePhysicalFile(entry);
+                SaveLocked();
+            }
+            else if (evicted)
+            {
+                SaveLocked();
+            }
+        }
+
+        if (evicted || removed) RaiseChanged();
+    }
+
+    /// <summary>清空文件中转页并清理关联临时文件（绝不删除磁盘上的用户真实文件）。须在 UI 线程调用。</summary>
+    public int ClearFiles()
+    {
+        int count;
+        lock (_gate)
+        {
+            count = Files.Count;
+            foreach (var entry in Files)
+            {
+                TryDeletePhysicalFile(entry);
+            }
+            Files.Clear();
+            SaveLocked();
+        }
+        RaiseChanged();
+        return count;
+    }
+
+    // ===== 拖出支持 =====
+
+    /// <summary>
+    /// 为内存图片条目懒生成位于 <see cref="TempDir"/> 的 PNG 文件（<c>clip-&lt;short-id&gt;.png</c>），
+    /// 供外部拖拽（<c>DataFormats.FileDrop</c>）使用。若磁盘上已有缓存则直接复用；
+    /// 淘汰、移除、清空或释放时均会物理删除。
+    /// </summary>
+    public string? PrepareImageForDrag(ShelfEntry item)
+    {
+        if (item is null || item.Kind != ShelfKind.Image || item.Image is null) return null;
+
+        lock (_gate)
+        {
+            if (!string.IsNullOrWhiteSpace(item.DragTempPath) && File.Exists(item.DragTempPath))
+            {
+                return item.DragTempPath;
+            }
+
+            var shortId = !string.IsNullOrWhiteSpace(item.ImageFingerprint) && item.ImageFingerprint.Length >= 8
+                ? item.ImageFingerprint[..8].ToLowerInvariant()
+                : Guid.NewGuid().ToString("N")[..8];
+            var targetPath = Path.Combine(_tempDir, $"clip-{shortId}-{Guid.NewGuid().ToString("N")[..4]}.png");
+            var tmpPath = targetPath + ".tmp";
+
+            try
+            {
+                Directory.CreateDirectory(_tempDir);
+
+                var encoder = new PngBitmapEncoder();
+                encoder.Frames.Add(BitmapFrame.Create(item.Image));
+                using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                {
+                    encoder.Save(fs);
+                }
+
+                File.Move(tmpPath, targetPath, overwrite: true);
+                item.DragTempPath = targetPath;
+                return targetPath;
+            }
+            catch
+            {
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                try { if (File.Exists(targetPath)) File.Delete(targetPath); } catch { }
+                return null;
+            }
+        }
+    }
+
+    /// <summary>获取条目用于拖拽的文本负载；非文本条目返回 <c>null</c>。</summary>
+    public string? GetDragText(ShelfEntry item)
+    {
+        if (item is null || item.Kind != ShelfKind.Text || string.IsNullOrEmpty(item.Text))
+            return null;
+        return item.Text;
+    }
+
+    /// <summary>
+    /// 获取条目用于 <c>DataFormats.FileDrop</c> 拖拽的文件路径数组：
+    /// 文件条目返回原路径（若本地路径已失效则返回 <c>null</c>）；
+    /// 图片条目通过 <see cref="PrepareImageForDrag"/> 懒生成临时 PNG 并返回单元素数组。
+    /// </summary>
+    public string[]? GetDragFiles(ShelfEntry item)
+    {
+        if (item is null) return null;
+
+        switch (item.Kind)
+        {
+            case ShelfKind.File:
+                if (string.IsNullOrWhiteSpace(item.Text)) return null;
+                if (!item.Text.StartsWith(@"\\", StringComparison.Ordinal)
+                    && !File.Exists(item.Text)
+                    && !Directory.Exists(item.Text))
+                {
+                    return null;
+                }
+                return [item.Text];
+
+            case ShelfKind.Image:
+                var pngPath = PrepareImageForDrag(item);
+                return string.IsNullOrEmpty(pngPath) ? null : [pngPath];
+
+            default:
+                return null;
+        }
+    }
+
+    /// <summary>测试辅助：在受锁保护下注入精确时间戳条目，并补齐图片指纹。</summary>
+    internal void AddTestEntry(ShelfMode tab, ShelfEntry entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        if (entry.Kind == ShelfKind.Image && entry.Image is not null && entry.ImageFingerprint is null)
+        {
+            entry.ImageFingerprint = ComputeImageFingerprint(entry.Image);
+        }
+
+        lock (_gate)
+        {
+            var list = tab == ShelfMode.Files ? Files : Clipboard;
+            list.Insert(0, entry);
+        }
+    }
+
+    // ===== 淘汰与暂存物理文件清理 =====
+
+    /// <summary>
+    /// 主动淘汰超过 5 小时的剪贴板和文件中转条目，并物理清理暂存文件。须在 UI 线程调用。
+    /// </summary>
+    public int EvictExpired(DateTime? currentTime = null)
+    {
+        int removed;
+        lock (_gate)
+        {
+            removed = EvictExpiredLocked(currentTime ?? Now());
+            if (removed > 0)
+            {
+                SaveLocked();
+            }
+        }
+
+        if (removed > 0)
+        {
+            RaiseChanged();
+        }
+
+        return removed;
+    }
+
+    private int EvictExpiredLocked(DateTime now)
+    {
+        var removed = 0;
+
+        for (var i = Clipboard.Count - 1; i >= 0; i--)
+        {
+            var entry = Clipboard[i];
+            if (entry.IsExpired(now))
+            {
+                Clipboard.RemoveAt(i);
+                TryDeletePhysicalFile(entry);
+                removed++;
+            }
+        }
+
+        for (var i = Files.Count - 1; i >= 0; i--)
+        {
+            var entry = Files[i];
+            if (entry.IsExpired(now))
+            {
+                Files.RemoveAt(i);
+                TryDeletePhysicalFile(entry);
+                removed++;
+            }
+        }
+
+        SweepStaleClipTempFilesLocked(now);
+        return removed;
+    }
+
+    private void SweepStaleClipTempFilesLocked(DateTime now)
+    {
+        try
+        {
+            if (!Directory.Exists(_tempDir)) return;
+
+            var active = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in Clipboard)
+            {
+                if (!string.IsNullOrWhiteSpace(entry.DragTempPath))
+                    active.Add(Path.GetFullPath(entry.DragTempPath));
+            }
+
+            var nowUtc = now.Kind == DateTimeKind.Utc ? now : now.ToUniversalTime();
+            foreach (var file in Directory.EnumerateFiles(_tempDir, "clip-*.png"))
+            {
+                try
+                {
+                    var full = Path.GetFullPath(file);
+                    if (active.Contains(full)) continue;
+                    if (nowUtc - File.GetLastWriteTimeUtc(full) >= Ttl)
+                    {
+                        File.Delete(full);
+                    }
+                }
+                catch
+                {
+                    // 忽略单个临时文件清理异常
+                }
+            }
+        }
+        catch
+        {
+            // 忽略临时目录枚举异常
+        }
+    }
+
+    private void TryDeleteDragTempFile(ShelfEntry entry)
+    {
+        var path = entry.DragTempPath;
+        entry.DragTempPath = null;
+        if (string.IsNullOrWhiteSpace(path) || !IsTemporaryPath(path)) return;
+
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // 静默忽略删除异常，避免阻塞 UI
+        }
+    }
+
+    public void TryDeletePhysicalFile(ShelfEntry entry)
+    {
+        if (entry is null) return;
+
+        if (entry.Kind == ShelfKind.Image)
+        {
+            TryDeleteDragTempFile(entry);
+            return;
+        }
+
+        if (entry.Kind != ShelfKind.File || string.IsNullOrWhiteSpace(entry.Text)) return;
+
+        if (entry.IsTemporary || IsTemporaryPath(entry.Text))
+        {
+            try
+            {
+                if (File.Exists(entry.Text))
+                {
+                    File.Delete(entry.Text);
+                }
+                else if (Directory.Exists(entry.Text))
+                {
+                    Directory.Delete(entry.Text, recursive: true);
+                }
+            }
+            catch
+            {
+                // 静默忽略删除异常，避免阻塞 UI
+            }
+        }
+    }
+
+    public bool IsTemporaryPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            if (IsSubPathOf(path, Path.Combine(_dataDir, "Temp"))) return true;
+            if (IsSubPathOf(path, Path.Combine(_dataDir, "Staging"))) return true;
+
+            var defaultAppData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandX");
+            if (!string.Equals(_dataDir, defaultAppData, StringComparison.OrdinalIgnoreCase))
+            {
+                if (IsSubPathOf(path, Path.Combine(defaultAppData, "Temp"))) return true;
+                if (IsSubPathOf(path, Path.Combine(defaultAppData, "Staging"))) return true;
+            }
+        }
+        catch { }
+        return false;
+    }
+
+    private static bool IsSubPathOf(string path, string parentDir)
+    {
+        try
+        {
+            var fullPath = Path.GetFullPath(path);
+            var fullParent = Path.GetFullPath(parentDir);
+            if (!fullParent.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal))
+            {
+                fullParent += Path.DirectorySeparatorChar;
+            }
+            return fullPath.StartsWith(fullParent, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void Trim(ObservableCollection<ShelfEntry> list, int max)
+    {
+        while (list.Count > max)
+        {
+            var entry = list[list.Count - 1];
+            list.RemoveAt(list.Count - 1);
+            TryDeletePhysicalFile(entry);
+        }
+    }
+
+    // ===== 落盘 =====
+
+    public void Save()
+    {
+        lock (_gate)
+        {
+            SaveLocked();
+        }
+    }
+
+    private void SaveLocked()
+    {
+        try
+        {
+            var payload = new Persisted
+            {
+                // 文字与文件分开存：旧版本 shelf.json 没有 ClipboardFiles 字段，
+                // 反序列化时会得到空列表，完全兼容
+                Clipboard = Clipboard
+                    .Where(e => e.Kind == ShelfKind.Text)
+                    .Select(e => new PersistedItem
+                    {
+                        Text = e.Text,
+                        At = e.At,
+                        IsTemporary = e.IsTemporary
+                    })
+                    .ToList(),
+                ClipboardFiles = Clipboard
+                    .Where(e => e.Kind == ShelfKind.File)
+                    .Select(e => new PersistedItem
+                    {
+                        Text = e.Text,
+                        At = e.At,
+                        IsTemporary = e.IsTemporary
+                    })
+                    .ToList(),
+                Files = Files
+                    .Select(e => new PersistedItem
+                    {
+                        Text = e.Text,
+                        At = e.At,
+                        IsTemporary = e.IsTemporary
+                    })
+                    .ToList(),
+            };
+
+            AtomicFile.WriteJson(_dataPath, payload, JsonOptions);
+        }
+        catch
+        {
+            // 存不下来不该让面板崩掉：这一份历史丢了就丢了
+        }
+    }
+
+    /// <summary>从本地 <c>shelf.json</c> 加载历史条目并立即淘汰超期项。须在 UI 线程调用。</summary>
+    public void Load()
+    {
+        var evicted = 0;
+        lock (_gate)
+        {
+            try
+            {
+                if (!File.Exists(_dataPath)) return;
+
+                var payload = JsonSerializer.Deserialize<Persisted>(File.ReadAllText(_dataPath), JsonOptions);
+                if (payload is null) return;
+
+                var now = Now();
+                var dirty = false;
+
+                foreach (var item in payload.Clipboard ?? [])
+                {
+                    if (item is null || string.IsNullOrWhiteSpace(item.Text))
+                    {
+                        dirty = true;
+                        continue;
+                    }
+
+                    var entry = new ShelfEntry
+                    {
+                        Kind = ShelfKind.Text,
+                        Text = item.Text,
+                        At = item.At,
+                        IsTemporary = item.IsTemporary,
+                    };
+
+                    if (entry.IsExpired(now))
+                    {
+                        dirty = true;
+                        continue;
+                    }
+
+                    Clipboard.Add(entry);
+                }
+
+                // ClipboardFiles 存的是用户曾经复制过的系统文件路径，本质上是瞬时剪贴板历史：
+                // 重启时若本地路径已失效则直接剪枝（UNC \\ 路径跳过探测避免启动阻塞网络）。
+                foreach (var item in payload.ClipboardFiles ?? [])
+                {
+                    if (item is null || string.IsNullOrWhiteSpace(item.Text))
+                    {
+                        dirty = true;
+                        continue;
+                    }
+
+                    var entry = new ShelfEntry
+                    {
+                        Kind = ShelfKind.File,
+                        Text = item.Text,
+                        At = item.At,
+                        IsTemporary = item.IsTemporary,
+                    };
+
+                    if (entry.IsExpired(now))
+                    {
+                        dirty = true;
+                        TryDeletePhysicalFile(entry);
+                        continue;
+                    }
+
+                    if (item.Text.StartsWith(@"\\", StringComparison.Ordinal)
+                        || File.Exists(item.Text)
+                        || Directory.Exists(item.Text))
+                    {
+                        Clipboard.Add(entry);
+                    }
+                    else
+                    {
+                        dirty = true;
+                    }
+                }
+
+                // Files 页是用户显式拖入的中转站：故意保留本地已缺失的文件条目，
+                // 让列表继续显示 "missing / 文件已不在"，提醒用户文件已被移动或删除而非静默消失。
+                foreach (var item in payload.Files ?? [])
+                {
+                    if (item is null || string.IsNullOrWhiteSpace(item.Text))
+                    {
+                        dirty = true;
+                        continue;
+                    }
+
+                    var entry = new ShelfEntry
+                    {
+                        Kind = ShelfKind.File,
+                        Text = item.Text,
+                        At = item.At,
+                        IsTemporary = item.IsTemporary,
+                    };
+
+                    if (entry.IsExpired(now))
+                    {
+                        dirty = true;
+                        TryDeletePhysicalFile(entry);
+                        continue;
+                    }
+
+                    Files.Add(entry);
+                }
+
+                evicted = EvictExpiredLocked(now);
+                if (dirty || evicted > 0)
+                {
+                    SaveLocked();
+                }
+            }
+            catch
+            {
+                // 文件损坏先备份为 .corrupt 再回落为空历史，不阻塞启动
+                AtomicFile.BackupCorrupt(_dataPath);
+            }
+        }
+
+        if (evicted > 0)
+        {
+            RaiseChanged();
+        }
+    }
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        Converters = { new PersistedItemConverter() },
+    };
+
+    [JsonConverter(typeof(PersistedItemConverter))]
+    public sealed class PersistedItem
+    {
+        public string Text { get; set; } = "";
+        public DateTime At { get; set; } = DateTime.Now;
+        public bool IsTemporary { get; set; }
+    }
+
+    public sealed class PersistedItemConverter : JsonConverter<PersistedItem>
+    {
+        public override PersistedItem? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            if (reader.TokenType == JsonTokenType.Null)
+            {
+                return null;
+            }
+
+            if (reader.TokenType == JsonTokenType.String)
+            {
+                // 向下兼容旧版数据：纯字符串数组，赋予当前时间
+                return new PersistedItem
+                {
+                    Text = reader.GetString() ?? "",
+                    At = DateTime.Now,
+                    IsTemporary = false,
+                };
+            }
+
+            if (reader.TokenType == JsonTokenType.StartObject)
+            {
+                string text = "";
+                DateTime at = DateTime.Now;
+                bool isTemporary = false;
+
+                while (reader.Read())
+                {
+                    if (reader.TokenType == JsonTokenType.EndObject)
+                    {
+                        break;
+                    }
+
+                    if (reader.TokenType == JsonTokenType.PropertyName)
+                    {
+                        var prop = reader.GetString();
+                        if (!reader.Read()) break;
+
+                        if (string.Equals(prop, "Text", StringComparison.OrdinalIgnoreCase))
+                        {
+                            text = reader.GetString() ?? "";
+                        }
+                        else if (string.Equals(prop, "At", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (reader.TokenType == JsonTokenType.String)
+                            {
+                                if (reader.TryGetDateTime(out var dt))
+                                {
+                                    at = dt.Kind == DateTimeKind.Utc ? dt.ToLocalTime() : dt;
+                                }
+                                else if (DateTime.TryParse(reader.GetString(), out var parsedDt))
+                                {
+                                    at = parsedDt.Kind == DateTimeKind.Utc ? parsedDt.ToLocalTime() : parsedDt;
+                                }
+                            }
+                        }
+                        else if (string.Equals(prop, "IsTemporary", StringComparison.OrdinalIgnoreCase))
+                        {
+                            if (reader.TokenType is JsonTokenType.True or JsonTokenType.False)
+                            {
+                                isTemporary = reader.GetBoolean();
+                            }
+                        }
+                        else
+                        {
+                            reader.Skip();
+                        }
+                    }
+                }
+
+                return new PersistedItem
+                {
+                    Text = text,
+                    At = at,
+                    IsTemporary = isTemporary,
+                };
+            }
+
+            return null;
+        }
+
+        public override void Write(Utf8JsonWriter writer, PersistedItem value, JsonSerializerOptions options)
+        {
+            if (value is null)
+            {
+                writer.WriteNullValue();
+                return;
+            }
+
+            writer.WriteStartObject();
+            writer.WriteString("Text", value.Text ?? "");
+            writer.WriteString("At", value.At.ToString("o"));
+            writer.WriteBoolean("IsTemporary", value.IsTemporary);
+            writer.WriteEndObject();
+        }
+    }
+
+    private sealed class Persisted
+    {
+        public List<PersistedItem> Clipboard { get; set; } = [];
+        public List<PersistedItem> ClipboardFiles { get; set; } = [];
+        public List<PersistedItem> Files { get; set; } = [];
+    }
+}

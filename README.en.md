@@ -1,0 +1,120 @@
+<div align="center">
+
+# Shima 島
+
+**A minimal, fluid dynamic island for the Windows desktop**
+
+*画面の上に、静かに浮かぶ小さな島。 — a small island, floating quietly on your screen.*
+
+[中文](README.md) · [English](README.en.md)
+
+A personal evolution of [fttawa/IslandX](https://github.com/fttawa/IslandX) (MIT) · by Miruku
+
+`Windows 10 / 11 (x64)` · `.NET 10` · `Light / dark adaptive` · `Chinese / English UI` · `100% local-first`
+
+<br/>
+
+<img src="docs/images/shima/capsule-white-dock.png" width="560" alt="Shima island with the bottom view toolbar" />
+
+</div>
+
+---
+
+Shima lives at the top center of your screen as a quiet capsule. When music plays, your AirPods case opens, or a file is dragged near, it springs open with fluid physics-based motion. When idle, it detaches from rendering entirely — CPU usage sits at ~0%.
+
+## Highlights
+
+- **Fluid form** — G3 continuous-curvature corners (squircle), staggered spring morphing, rolling-digit clock, seamless marquee
+- **Light / dark adaptive** — senses the brightness behind the top of the screen in real time: black island on light backgrounds, white island on dark ones
+- **Music** — playback controls, click & drag seek on the progress bar, line-by-line lyrics with translation, WASAPI 6-band spectrum animation
+- **AirPods** — native BLE open-case popup, three-part battery levels, in-ear detection
+- **Productivity** — clipboard history (left-click to paste back, right-click to copy, drag out to drop), a temporary file shelf
+- **System awareness** — separate camera / microphone privacy dots, one-click power saver, USB and network event toasts
+- **Antigravity quota** — dual-pool quota with run-out estimates, parsed entirely on-device; shows only custom short aliases, never an email address
+- **Reliable** — single instance with cross-process wake-up, atomic config persistence, automatic yield in fullscreen games
+
+## Gallery
+
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/music-dark.png" width="420" alt="Music, dark island" /><br/>
+      <sub>Music · dark island</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/music-white.png" width="420" alt="Music, light island" /><br/>
+      <sub>Music · light island</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/airpods-dark.png" width="420" alt="AirPods open-case card" /><br/>
+      <sub>AirPods battery</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/clipboard-white.png" width="420" alt="Clipboard history" /><br/>
+      <sub>Clipboard history</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/agy-quota-dark.png" width="420" alt="Antigravity quota" /><br/>
+      <sub>AGY dual-pool quota</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/settings-general-zh.png" width="420" alt="Settings center" /><br/>
+      <sub>Settings · live Chinese / English switch</sub>
+    </td>
+  </tr>
+</table>
+
+## Getting started
+
+Download the single-file build from [Releases](../../releases) and run it — no .NET runtime installation needed (Windows 10 1809+ / Windows 11 x64).
+
+To build from source you need the **.NET 10 SDK (x64)**:
+
+```powershell
+dotnet build IslandX.slnx -c Release
+
+# Self-test
+dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --selftest
+
+# Pack a single-file build
+.\tools\pack.ps1
+```
+
+## Interactions
+
+| Action | Behavior |
+|---|---|
+| Hover | The capsule breathes — a subtle scale-up |
+| Left-click | Expand / collapse the detail card |
+| Right-click | Bottom view toolbar: switch between music / weather / clock / battery / AGY / clipboard / file shelf |
+| Drag a file in | Opens the file shelf to stash it; drag out to drop it anywhere |
+| `Ctrl+Alt+I` | Toggle expand / collapse globally (customizable) |
+| `Ctrl+Alt+D` | Toggle dot mode (a slim bar at the top) |
+
+## Privacy
+
+- **Core processing stays local · zero telemetry** — no personal info is collected or uploaded; config, clipboard, and file shelf records stay on your device
+- **Network features off by default** — live lyrics, rain forecasts, and weather alerts are all opt-in
+- **No credentials** — the AGY module only parses local usage and never displays an account email
+
+## Documentation
+
+- Architecture & performance notes: [docs/DESIGN.md](docs/DESIGN.md)
+- Evolution & implementation log: [docs/PLAN.md](docs/PLAN.md)
+- Version changelog: [docs/CHANGELOG.md](docs/CHANGELOG.md)
+
+## Credits
+
+| Project | License | Role |
+|---|---|---|
+| [IslandX](https://github.com/fttawa/IslandX) | MIT | Upstream core framework, spring engine, G3 corners, base providers |
+| [WinIsland](https://github.com/WinIslandProject/WinIsland) | GPL-3.0 | Visual style inspiration & toolbar sizing constants reference (independent implementation, no source included) |
+| [Phira / prpr](https://github.com/TeamFlos/phira) | GPL-3.0 | Rating threshold interop constants reference (read-only local save access) |
+
+## License
+
+[MIT](LICENSE) — upstream core © 2026 fttawa; additions and modifications in this version © 2026 Miruku-H

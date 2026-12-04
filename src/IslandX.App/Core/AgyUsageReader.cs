@@ -1,0 +1,1937 @@
+using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Enumeration;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Text;
+
+namespace IslandX.Core;
+
+public sealed record AgyUsageSummary(
+    string? ActiveModelName,
+    string? ActiveModelShortName,
+    IReadOnlyList<AgyModelUsage> TopModels,
+    int ScannedDatabases,
+    int CacheHits,
+    long ElapsedMs,
+    IReadOnlyList<AgyRunningConversation>? RunningConversations = null,
+    IReadOnlyList<AgyRunningTaskInfo>? RunningTasks = null)
+{
+    public IReadOnlyList<AgyRunningConversation> RunningConversations { get; init; } = RunningConversations ?? [];
+
+    public IReadOnlyList<AgyRunningTaskInfo> RunningTasks { get; init; } = RunningTasks ?? [];
+}
+
+public sealed record AgyFastProbeResult(
+    IReadOnlyList<AgyRunningConversation> RunningConversations,
+    int ActiveWalFiles,
+    int ProbedDatabases,
+    int CacheHits,
+    long ElapsedMs,
+    bool HostAlive,
+    IReadOnlyList<AgyRunningTaskInfo>? RunningTasks = null)
+{
+    public IReadOnlyList<AgyRunningTaskInfo> RunningTasks { get; init; } = RunningTasks ?? [];
+}
+
+/// <summary>
+/// Strictly read-only, zero-NuGet SQLite + protobuf wire reader for local Antigravity
+/// <c>conversations/*.db</c> files via built-in <c>winsqlite3.dll</c>.
+/// </summary>
+public sealed partial class AgyUsageReader
+{
+    private const long SevenDaysMs = 7L * 24 * 60 * 60 * 1000;
+    private const int MaxFilesToScan = 80;
+    private const int FallbackRecentFiles = 5;
+    private const int MaxTopModels = 6;
+    private const int MaxCacheEntries = 160;
+    private const int MaxWalHintEntries = 16;
+    private const long WalHintTtlMs = 15_000L;
+    private const long HostAliveCacheTtlMs = 2_500L;
+
+    internal const long WalFreshnessWindowMs = 90_000L;
+    internal const string FallbackRunningModelName = "AGY";
+    private const long WalFutureSkewAllowanceMs = 5_000L;
+
+    private static readonly DbReadResult EmptyDbResult = new([], null, null);
+    private static readonly DbReadResult TransientBusyDbResult = new([], null, null, TransientBusy: true);
+    private static readonly FastProbeDbState EmptyFastProbeState = new(null, null, Cacheable: true);
+
+    private readonly Func<bool> _isHostProcessAlive;
+    private readonly bool _useDefaultHostAliveCheck;
+    private readonly Lock _cacheGate = new();
+    private readonly Dictionary<string, CachedDb> _cache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, CachedFastProbe> _fastProbeCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ObservedShmState> _shmObserved = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, long> _walHints = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ActiveRunTiming> _activeRuns = new(StringComparer.Ordinal);
+    private string? _lastKnownModelName;
+    private bool _cachedHostAlive;
+    private long _cachedHostAliveTickMs = long.MinValue;
+
+    internal readonly record struct ShmStamp(
+        bool Present,
+        uint Version,
+        uint ChangeCounter,
+        uint MaxFrame,
+        uint PageCount,
+        ulong FrameCksum,
+        ulong Salt,
+        ulong HeaderCksum)
+    {
+        public static readonly ShmStamp Empty = default;
+    }
+
+    internal readonly record struct FileStamp(
+        long DbWriteTicks,
+        long DbLength,
+        long WalWriteTicks,
+        long WalLength,
+        ShmStamp Shm = default);
+
+    internal readonly record struct FastProbeStamp(
+        long WalLength,
+        long WalWriteTicks,
+        ShmStamp Shm);
+
+    internal sealed record DbReadResult(
+        IReadOnlyList<UsageEvent> Events,
+        int? LastStepStatus,
+        string? LatestModelName,
+        bool TransientBusy = false);
+
+    internal sealed record FastProbeDbState(
+        int? LastStepStatus,
+        string? LatestModelName,
+        bool Cacheable = true);
+
+    private sealed record CachedDb(FileStamp Stamp, DbReadResult Result);
+
+    private sealed record CachedFastProbe(FastProbeStamp Stamp, FastProbeDbState State);
+
+    private sealed record ObservedShmState(ShmStamp LastStamp, long LastChangeMs);
+
+    private sealed record ActiveRunTiming(string TaskKey, long StartedAtMs, long LastSeenMs);
+
+    private readonly record struct DiscoveredDbFile(string FullPath, string Name, DateTime WriteUtc, long Length);
+
+    private readonly record struct DiscoveredWalFile(string FullPath, DateTime WriteUtc, long Length);
+
+    private readonly record struct CandidateDb(string Path, DateTime EffectiveWriteUtc, long EffectiveWalMs, long ShmChangeMs, FileStamp Stamp);
+
+    internal sealed record UsageEvent(
+        string DedupeKey,
+        string ModelName,
+        long TimestampMs,
+        long TotalTokens);
+
+    internal sealed record DecodedGeneration(
+        int Index,
+        string ExecutionId,
+        string ModelName,
+        string RequestId,
+        long InputTokens,
+        long CacheReadTokens,
+        long OutputTokens,
+        int[] StepIndices);
+
+    public AgyUsageReader(Func<bool>? isHostProcessAlive = null)
+    {
+        _useDefaultHostAliveCheck = isHostProcessAlive is null;
+        _isHostProcessAlive = isHostProcessAlive ?? DefaultIsHostProcessAlive;
+    }
+
+    /// <summary>
+    /// Records a short-lived WAL filename hint from <see cref="FileSystemWatcher"/> so the fast probe
+    /// refreshes exact <see cref="FileInfo"/> metadata even if NTFS <c>FindFirstFile</c> briefly lags at 0 bytes.
+    /// </summary>
+    internal void NotifyWalHint(string? fullPathOrName)
+    {
+        if (string.IsNullOrWhiteSpace(fullPathOrName)) return;
+
+        var fileName = Path.GetFileName(fullPathOrName);
+        if (string.IsNullOrWhiteSpace(fileName)
+            || !fileName.EndsWith(".db-wal", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        var nowTick = Environment.TickCount64;
+        lock (_cacheGate)
+        {
+            _walHints[fileName] = nowTick;
+            if (_walHints.Count > MaxWalHintEntries)
+            {
+                string? oldestKey = null;
+                var oldestTick = long.MaxValue;
+                foreach (var kv in _walHints)
+                {
+                    if (kv.Value < oldestTick)
+                    {
+                        oldestTick = kv.Value;
+                        oldestKey = kv.Key;
+                    }
+                }
+                if (oldestKey is not null)
+                    _walHints.Remove(oldestKey);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Reads the first 48 bytes of SQLite's <c>.db-shm</c> WAL-index header directly from Windows cache
+    /// with full sharing (<c>ReadWrite | Delete</c>). Returns <see cref="ShmStamp.Empty"/> gracefully if
+    /// absent, zeroed, or inaccessible.
+    /// </summary>
+    internal static ShmStamp ReadShmStamp(string dbPath)
+    {
+        if (string.IsNullOrWhiteSpace(dbPath))
+            return ShmStamp.Empty;
+
+        var shmPath = dbPath + "-shm";
+        if (!File.Exists(shmPath))
+            return ShmStamp.Empty;
+
+        try
+        {
+            using var handle = File.OpenHandle(
+                shmPath,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete);
+
+            Span<byte> buf = stackalloc byte[48];
+            buf.Clear();
+            var totalRead = 0;
+            while (totalRead < buf.Length)
+            {
+                var read = RandomAccess.Read(handle, buf[totalRead..], totalRead);
+                if (read <= 0) break;
+                totalRead += read;
+            }
+
+            if (totalRead < 24)
+                return ShmStamp.Empty;
+
+            var version = BinaryPrimitives.ReadUInt32LittleEndian(buf[0..4]);
+            var changeCounter = BinaryPrimitives.ReadUInt32LittleEndian(buf[8..12]);
+            var maxFrame = BinaryPrimitives.ReadUInt32LittleEndian(buf[16..20]);
+            var pageCount = BinaryPrimitives.ReadUInt32LittleEndian(buf[20..24]);
+            var frameCksum = BinaryPrimitives.ReadUInt64LittleEndian(buf[24..32]);
+            var salt = BinaryPrimitives.ReadUInt64LittleEndian(buf[32..40]);
+            var headerCksum = BinaryPrimitives.ReadUInt64LittleEndian(buf[40..48]);
+
+            if (version == 0
+                && changeCounter == 0
+                && maxFrame == 0
+                && pageCount == 0
+                && frameCksum == 0
+                && salt == 0
+                && headerCksum == 0)
+            {
+                return ShmStamp.Empty;
+            }
+
+            return new ShmStamp(
+                Present: true,
+                Version: version,
+                ChangeCounter: changeCounter,
+                MaxFrame: maxFrame,
+                PageCount: pageCount,
+                FrameCksum: frameCksum,
+                Salt: salt,
+                HeaderCksum: headerCksum);
+        }
+        catch
+        {
+            return ShmStamp.Empty;
+        }
+    }
+
+    /// <summary>
+    /// Lightweight sub-10ms fast probe for live running conversations:
+    /// short-circuits when Antigravity host processes are absent, inspects only active <c>*.db-wal</c> files
+    /// using exact <see cref="FileInfo"/> + 48-byte <c>.db-shm</c> WAL-index stamps, and executes at most
+    /// two O(log N) primary-key queries on cache miss.
+    /// </summary>
+    public AgyFastProbeResult ProbeRunningConversations(
+        string conversationsDir,
+        long nowMs,
+        string? fallbackModelName = null,
+        Func<bool>? isHostProcessAlive = null,
+        bool bypassHostAliveCache = false)
+    {
+        var sw = Stopwatch.StartNew();
+
+        if (string.IsNullOrWhiteSpace(conversationsDir) || !Directory.Exists(conversationsDir))
+        {
+            ClearActiveRuns();
+            return new AgyFastProbeResult([], 0, 0, 0, sw.ElapsedMilliseconds, HostAlive: false, RunningTasks: []);
+        }
+
+        if (!CheckHostProcessAlive(isHostProcessAlive, bypassHostAliveCache))
+        {
+            ClearActiveRuns();
+            return new AgyFastProbeResult([], 0, 0, 0, sw.ElapsedMilliseconds, HostAlive: false, RunningTasks: []);
+        }
+
+        var walHints = SnapshotActiveWalHints();
+        var minRecentUtc = DateTimeOffset.FromUnixTimeMilliseconds(Math.Max(0L, nowMs - WalFreshnessWindowMs - 10_000L)).UtcDateTime;
+        var candidateWals = EnumerateCandidateWals(conversationsDir, minRecentUtc, walHints);
+        if (candidateWals is null)
+            return new AgyFastProbeResult([], 0, 0, 0, sw.ElapsedMilliseconds, HostAlive: true, RunningTasks: []);
+
+        var activeWalFiles = 0;
+        var probedDatabases = 0;
+        var cacheHits = 0;
+        var activeDbPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var activeOpaqueKeys = new HashSet<string>(StringComparer.Ordinal);
+        var runningCandidates = new List<(long EffectiveWalMs, AgyRunningConversation Conversation)>();
+        var taskCandidates = new List<(long EffectiveWalMs, string OpaqueKey, AgyRunningTaskInfo Task)>();
+
+        foreach (var walFullPath in candidateWals)
+        {
+            if (!TryGetActiveWalMeta(walFullPath, out var walLen, out var walWriteTicks))
+                continue;
+
+            activeWalFiles++;
+            var dbPath = walFullPath[..^4];
+            activeDbPaths.Add(dbPath);
+
+            var walWriteMs = new DateTimeOffset(walWriteTicks, TimeSpan.Zero).ToUnixTimeMilliseconds();
+            var shmStamp = ReadShmStamp(dbPath);
+            var shmChangeMs = ObserveShmAndGetChangeMs(dbPath, shmStamp, nowMs);
+            var effectiveWalMs = Math.Max(walWriteMs, shmChangeMs);
+
+            var walAgeMs = nowMs - effectiveWalMs;
+            if (walAgeMs < -WalFutureSkewAllowanceMs || walAgeMs > WalFreshnessWindowMs)
+                continue;
+
+            var stamp = new FastProbeStamp(walLen, walWriteTicks, shmStamp);
+            var state = ResolveFastProbeState(dbPath, stamp, ref probedDatabases, ref cacheHits);
+
+            var hasStepPhase = TryMapRunningPhase(state.LastStepStatus, out var convPhase);
+            var hasShmFallback = !hasStepPhase
+                && state.LastStepStatus is null
+                && !state.Cacheable
+                && shmChangeMs > 0
+                && (nowMs - shmChangeMs) <= WalFreshnessWindowMs;
+
+            if (!hasStepPhase && !hasShmFallback)
+                continue;
+
+            string? concreteModelName = null;
+            if (!string.IsNullOrWhiteSpace(state.LatestModelName))
+            {
+                concreteModelName = state.LatestModelName;
+                RememberConcreteModelName(concreteModelName);
+            }
+
+            var opaqueKey = HashOpaqueConversationKey(dbPath);
+            activeOpaqueKeys.Add(opaqueKey);
+            var (taskKey, elapsed) = RecordActiveRunElapsed(opaqueKey, nowMs);
+
+            var taskModel = ToSafeShortTaskModelName(concreteModelName ?? ResolveKnownFallbackModel(fallbackModelName));
+            var taskPhase = hasStepPhase ? MapTaskPhase(state.LastStepStatus) : "Running";
+            taskCandidates.Add((
+                effectiveWalMs,
+                opaqueKey,
+                new AgyRunningTaskInfo(taskKey, taskPhase, elapsed, taskModel)));
+
+            if (hasStepPhase)
+            {
+                var convModel = concreteModelName ?? ResolveFallbackModelName(fallbackModelName);
+                var safeConvId = SanitizeConversationId(dbPath, opaqueKey);
+                runningCandidates.Add((
+                    effectiveWalMs,
+                    new AgyRunningConversation(
+                        ConversationId: safeConvId,
+                        ModelName: convModel,
+                        ShortName: AgyQuotaFormat.ShortenModelName(convModel),
+                        PoolKey: AgyQuotaFormat.ClassifyModelPool(convModel),
+                        Phase: convPhase)));
+            }
+        }
+
+        PruneFastProbeCache(activeDbPaths);
+        PruneActiveRuns(activeOpaqueKeys);
+
+        var runningConversations = SortRunningConversations(runningCandidates);
+        var runningTasks = SortRunningTasks(taskCandidates);
+
+        return new AgyFastProbeResult(
+            RunningConversations: runningConversations,
+            ActiveWalFiles: activeWalFiles,
+            ProbedDatabases: probedDatabases,
+            CacheHits: cacheHits,
+            ElapsedMs: sw.ElapsedMilliseconds,
+            HostAlive: true,
+            RunningTasks: runningTasks);
+    }
+
+    public AgyUsageSummary ReadUsage(string conversationsDir, long nowMs) =>
+        ReadUsage(conversationsDir, nowMs, isHostProcessAlive: null);
+
+    public AgyUsageSummary ReadUsage(string conversationsDir, long nowMs, Func<bool>? isHostProcessAlive)
+    {
+        var sw = Stopwatch.StartNew();
+
+        if (string.IsNullOrWhiteSpace(conversationsDir) || !Directory.Exists(conversationsDir))
+        {
+            ClearActiveRuns();
+            return new AgyUsageSummary(null, null, [], 0, 0, sw.ElapsedMilliseconds, [], []);
+        }
+
+        var cutoffMs = nowMs - SevenDaysMs;
+        var cutoffUtc = DateTimeOffset.FromUnixTimeMilliseconds(Math.Max(0L, cutoffMs)).UtcDateTime.AddHours(-1);
+        var minRecentWalUtc = DateTimeOffset.FromUnixTimeMilliseconds(Math.Max(0L, nowMs - WalFreshnessWindowMs - 10_000L)).UtcDateTime;
+        var walHints = SnapshotActiveWalHints();
+
+        if (!TryDiscoverConversationFiles(
+                conversationsDir,
+                minRecentWalUtc,
+                walHints,
+                out var dbFiles,
+                out var walByDbName,
+                out var shmDbNames)
+            || dbFiles.Count == 0)
+        {
+            ClearActiveRuns();
+            return new AgyUsageSummary(null, null, [], 0, 0, sw.ElapsedMilliseconds, [], []);
+        }
+
+        var selected = SelectCandidateDatabases(dbFiles, walByDbName, shmDbNames, nowMs, cutoffUtc);
+        var resolvedResults = LoadConversationResults(selected, out var scanned, out var cacheHits);
+        var (activeModelName, topModels) = AggregateUsageWindow(resolvedResults, cutoffMs);
+
+        if (!string.IsNullOrWhiteSpace(activeModelName))
+            RememberConcreteModelName(activeModelName);
+
+        var (runningConversations, runningTasks) = CollectRunningConversationsAndTasks(
+            selected,
+            resolvedResults,
+            nowMs,
+            activeModelName,
+            isHostProcessAlive);
+
+        var activeShort = string.IsNullOrWhiteSpace(activeModelName)
+            ? null
+            : AgyQuotaFormat.ShortenModelName(activeModelName);
+
+        return new AgyUsageSummary(
+            ActiveModelName: activeModelName,
+            ActiveModelShortName: activeShort,
+            TopModels: topModels,
+            ScannedDatabases: scanned,
+            CacheHits: cacheHits,
+            ElapsedMs: sw.ElapsedMilliseconds,
+            RunningConversations: runningConversations,
+            RunningTasks: runningTasks);
+    }
+
+    internal IReadOnlyList<AgyRunningTaskInfo> RefreshLiveTaskElapsed(
+        IReadOnlyList<AgyRunningTaskInfo> tasks,
+        long nowMs)
+    {
+        if (tasks.Count == 0) return tasks;
+
+        lock (_cacheGate)
+        {
+            if (_activeRuns.Count == 0) return tasks;
+
+            var updated = new AgyRunningTaskInfo[tasks.Count];
+            for (var i = 0; i < tasks.Count; i++)
+            {
+                var task = tasks[i];
+                ActiveRunTiming? matched = null;
+                foreach (var timing in _activeRuns.Values)
+                {
+                    if (string.Equals(timing.TaskKey, task.TaskKey, StringComparison.Ordinal))
+                    {
+                        matched = timing;
+                        break;
+                    }
+                }
+
+                updated[i] = matched is not null
+                    ? task with { Elapsed = TimeSpan.FromMilliseconds(Math.Max(0L, nowMs - matched.StartedAtMs)) }
+                    : task;
+            }
+            return updated;
+        }
+    }
+
+    private static List<string>? EnumerateCandidateWals(
+        string conversationsDir,
+        DateTime minRecentUtc,
+        HashSet<string>? walHints)
+    {
+        var candidateWals = new List<string>();
+        try
+        {
+            var enumerable = new FileSystemEnumerable<string>(
+                conversationsDir,
+                (ref FileSystemEntry entry) => entry.ToFullPath(),
+                new EnumerationOptions
+                {
+                    IgnoreInaccessible = true,
+                    RecurseSubdirectories = false,
+                    ReturnSpecialDirectories = false,
+                    MatchCasing = MatchCasing.CaseInsensitive,
+                })
+            {
+                ShouldIncludePredicate = (ref FileSystemEntry entry) =>
+                {
+                    if (entry.IsDirectory) return false;
+                    if (!entry.FileName.EndsWith(".db-wal", StringComparison.OrdinalIgnoreCase)) return false;
+                    if (entry.Length > 0) return true;
+                    if (entry.LastWriteTimeUtc >= minRecentUtc) return true;
+                    return walHints is { Count: > 0 } && walHints.Contains(entry.FileName.ToString());
+                },
+            };
+
+            foreach (var walPath in enumerable)
+                candidateWals.Add(walPath);
+
+            return candidateWals;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool TryGetActiveWalMeta(string walFullPath, out long walLen, out long walWriteTicks)
+    {
+        walLen = 0;
+        walWriteTicks = 0;
+        try
+        {
+            var walInfo = new FileInfo(walFullPath);
+            if (!walInfo.Exists) return false;
+            walLen = walInfo.Length;
+            if (walLen <= 0) return false;
+            walWriteTicks = walInfo.LastWriteTimeUtc.Ticks;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private FastProbeDbState ResolveFastProbeState(
+        string dbPath,
+        FastProbeStamp stamp,
+        ref int probedDatabases,
+        ref int cacheHits)
+    {
+        lock (_cacheGate)
+        {
+            if (_fastProbeCache.TryGetValue(dbPath, out var cached) && cached.Stamp == stamp)
+            {
+                cacheHits++;
+                return cached.State;
+            }
+        }
+
+        probedDatabases++;
+        var state = ReadFastProbeState(dbPath);
+        if (state.Cacheable)
+        {
+            lock (_cacheGate)
+            {
+                _fastProbeCache[dbPath] = new CachedFastProbe(stamp, state);
+            }
+        }
+        return state;
+    }
+
+    private static bool TryDiscoverConversationFiles(
+        string conversationsDir,
+        DateTime minRecentWalUtc,
+        HashSet<string>? walHints,
+        out List<DiscoveredDbFile> dbFiles,
+        out Dictionary<string, DiscoveredWalFile> walByDbName,
+        out HashSet<string> shmDbNames)
+    {
+        // Single directory enumeration for *.db, *.db-wal, and *.db-shm avoids thousands of per-file Win32 stat syscalls.
+        dbFiles = [];
+        walByDbName = new Dictionary<string, DiscoveredWalFile>(StringComparer.OrdinalIgnoreCase);
+        shmDbNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        try
+        {
+            var dirInfo = new DirectoryInfo(conversationsDir);
+            foreach (var fi in dirInfo.EnumerateFiles("*.db*"))
+            {
+                var name = fi.Name;
+                if (name.EndsWith(".db", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (fi.Length > 0)
+                        dbFiles.Add(new DiscoveredDbFile(fi.FullName, name, fi.LastWriteTimeUtc, fi.Length));
+                }
+                else if (name.EndsWith(".db-wal", StringComparison.OrdinalIgnoreCase))
+                {
+                    var baseDbName = name[..^4];
+                    var walWriteUtc = fi.LastWriteTimeUtc;
+                    var walLen = fi.Length;
+
+                    // Bypass stale FindFirstFile metadata for active/recent WAL files via exact GetFileAttributesEx.
+                    if (walLen > 0
+                        || walWriteUtc >= minRecentWalUtc
+                        || (walHints is { Count: > 0 } && walHints.Contains(name)))
+                    {
+                        try
+                        {
+                            var exactInfo = new FileInfo(fi.FullName);
+                            if (exactInfo.Exists)
+                            {
+                                walLen = exactInfo.Length;
+                                walWriteUtc = exactInfo.LastWriteTimeUtc;
+                            }
+                        }
+                        catch
+                        {
+                            // Keep enumerated fallback metadata.
+                        }
+                    }
+
+                    walByDbName[baseDbName] = new DiscoveredWalFile(fi.FullName, walWriteUtc, walLen);
+                }
+                else if (name.EndsWith(".db-shm", StringComparison.OrdinalIgnoreCase))
+                {
+                    shmDbNames.Add(name[..^4]);
+                }
+            }
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private List<CandidateDb> SelectCandidateDatabases(
+        List<DiscoveredDbFile> dbFiles,
+        Dictionary<string, DiscoveredWalFile> walByDbName,
+        HashSet<string> shmDbNames,
+        long nowMs,
+        DateTime cutoffUtc)
+    {
+        var candidates = new List<CandidateDb>(dbFiles.Count);
+        foreach (var db in dbFiles)
+        {
+            var effectiveWrite = db.WriteUtc;
+            long walTicks = 0;
+            long walLen = -1;
+            long effectiveWalMs = 0;
+            long shmChangeMs = 0;
+            var shmStamp = ShmStamp.Empty;
+
+            if (walByDbName.TryGetValue(db.Name, out var wal))
+            {
+                walTicks = wal.WriteUtc.Ticks;
+                walLen = wal.Length;
+                if (wal.WriteUtc > effectiveWrite)
+                    effectiveWrite = wal.WriteUtc;
+
+                if (walLen > 0)
+                {
+                    var walWriteMs = new DateTimeOffset(walTicks, TimeSpan.Zero).ToUnixTimeMilliseconds();
+                    if (shmDbNames.Contains(db.Name))
+                        shmStamp = ReadShmStamp(db.FullPath);
+
+                    shmChangeMs = ObserveShmAndGetChangeMs(db.FullPath, shmStamp, nowMs);
+                    effectiveWalMs = Math.Max(walWriteMs, shmChangeMs);
+                    if (shmChangeMs > 0)
+                    {
+                        var shmUtc = DateTimeOffset.FromUnixTimeMilliseconds(shmChangeMs).UtcDateTime;
+                        if (shmUtc > effectiveWrite)
+                            effectiveWrite = shmUtc;
+                    }
+                }
+            }
+
+            candidates.Add(new CandidateDb(
+                db.FullPath,
+                effectiveWrite,
+                effectiveWalMs,
+                shmChangeMs,
+                new FileStamp(db.WriteUtc.Ticks, db.Length, walTicks, walLen, shmStamp)));
+        }
+
+        candidates.Sort((a, b) => b.EffectiveWriteUtc.CompareTo(a.EffectiveWriteUtc));
+
+        var selected = new List<CandidateDb>(Math.Min(candidates.Count, MaxFilesToScan));
+        foreach (var c in candidates)
+        {
+            if (selected.Count >= MaxFilesToScan) break;
+            if (c.EffectiveWriteUtc >= cutoffUtc)
+                selected.Add(c);
+        }
+
+        // If no DB was touched in the last 7 days (e.g. idle user or synthetic future test clock),
+        // still scan a few most recent DBs to discover active model cleanly.
+        if (selected.Count == 0)
+        {
+            var fallbackCount = Math.Min(candidates.Count, FallbackRecentFiles);
+            for (var i = 0; i < fallbackCount; i++)
+                selected.Add(candidates[i]);
+        }
+
+        return selected;
+    }
+
+    private DbReadResult?[] LoadConversationResults(
+        List<CandidateDb> selected,
+        out int scanned,
+        out int cacheHits)
+    {
+        cacheHits = 0;
+        var selectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var resolvedResults = new DbReadResult?[selected.Count];
+        var toScan = new List<(int Slot, string Path, FileStamp Stamp)>();
+
+        lock (_cacheGate)
+        {
+            for (var i = 0; i < selected.Count; i++)
+            {
+                var cand = selected[i];
+                selectedPaths.Add(cand.Path);
+                if (_cache.TryGetValue(cand.Path, out var cached) && cached.Stamp == cand.Stamp)
+                {
+                    resolvedResults[i] = cached.Result;
+                    cacheHits++;
+                }
+                else
+                {
+                    toScan.Add((i, cand.Path, cand.Stamp));
+                }
+            }
+        }
+
+        scanned = toScan.Count;
+        if (scanned == 1)
+        {
+            var item = toScan[0];
+            var res = ReadSingleDatabaseWithState(item.Path);
+            resolvedResults[item.Slot] = res;
+            if (!res.TransientBusy)
+            {
+                lock (_cacheGate)
+                {
+                    _cache[item.Path] = new CachedDb(item.Stamp, res);
+                }
+            }
+        }
+        else if (scanned > 1)
+        {
+            var fresh = new ConcurrentBag<(int Slot, string Path, FileStamp Stamp, DbReadResult Result)>();
+            var dop = Math.Clamp(Environment.ProcessorCount, 1, 4);
+            Parallel.ForEach(
+                toScan,
+                new ParallelOptions { MaxDegreeOfParallelism = dop },
+                item =>
+                {
+                    var res = ReadSingleDatabaseWithState(item.Path);
+                    fresh.Add((item.Slot, item.Path, item.Stamp, res));
+                });
+
+            lock (_cacheGate)
+            {
+                foreach (var item in fresh)
+                {
+                    resolvedResults[item.Slot] = item.Result;
+                    if (!item.Result.TransientBusy)
+                        _cache[item.Path] = new CachedDb(item.Stamp, item.Result);
+                }
+            }
+        }
+
+        PruneCache(selectedPaths);
+        return resolvedResults;
+    }
+
+    private static (string? ActiveModelName, AgyModelUsage[] TopModels) AggregateUsageWindow(
+        DbReadResult?[] resolvedResults,
+        long cutoffMs)
+    {
+        var uniqueEvents = new Dictionary<string, UsageEvent>(StringComparer.Ordinal);
+        for (var i = 0; i < resolvedResults.Length; i++)
+        {
+            var res = resolvedResults[i];
+            if (res is null) continue;
+            foreach (var ev in res.Events)
+            {
+                if (!uniqueEvents.ContainsKey(ev.DedupeKey))
+                    uniqueEvents[ev.DedupeKey] = ev;
+            }
+        }
+
+        string? activeModelName = null;
+        long activeModelTs = long.MinValue;
+        var aggregates = new Dictionary<string, (int Requests, long TotalTokens, long LastUsedMs)>(StringComparer.Ordinal);
+
+        foreach (var ev in uniqueEvents.Values)
+        {
+            if (string.IsNullOrWhiteSpace(ev.ModelName)) continue;
+
+            if (ev.TimestampMs > 0 && ev.TimestampMs > activeModelTs)
+            {
+                activeModelTs = ev.TimestampMs;
+                activeModelName = ev.ModelName;
+            }
+            else if (activeModelName is null && ev.TimestampMs == 0)
+            {
+                activeModelName = ev.ModelName;
+            }
+
+            if (ev.TimestampMs < cutoffMs) continue;
+
+            if (!aggregates.TryGetValue(ev.ModelName, out var agg))
+                agg = (0, 0L, 0L);
+
+            aggregates[ev.ModelName] = (
+                agg.Requests + 1,
+                agg.TotalTokens + ev.TotalTokens,
+                Math.Max(agg.LastUsedMs, ev.TimestampMs));
+        }
+
+        var topModels = aggregates
+            .OrderByDescending(kv => kv.Value.TotalTokens)
+            .ThenByDescending(kv => kv.Value.Requests)
+            .ThenByDescending(kv => kv.Value.LastUsedMs)
+            .ThenBy(kv => kv.Key, StringComparer.Ordinal)
+            .Take(MaxTopModels)
+            .Select(kv => new AgyModelUsage(
+                ModelName: kv.Key,
+                ShortName: AgyQuotaFormat.ShortenModelName(kv.Key),
+                PoolKey: AgyQuotaFormat.ClassifyModelPool(kv.Key),
+                Requests: kv.Value.Requests,
+                TotalTokens: kv.Value.TotalTokens,
+                LastUsedMs: kv.Value.LastUsedMs,
+                IsActive: string.Equals(kv.Key, activeModelName, StringComparison.Ordinal)))
+            .ToArray();
+
+        return (activeModelName, topModels);
+    }
+
+    private (AgyRunningConversation[] Conversations, AgyRunningTaskInfo[] Tasks) CollectRunningConversationsAndTasks(
+        List<CandidateDb> selected,
+        DbReadResult?[] resolvedResults,
+        long nowMs,
+        string? activeModelName,
+        Func<bool>? isHostProcessAlive)
+    {
+        // Detect live running conversations only when ALL 4 conditions hold:
+        // (1) Antigravity host process alive, (2) .db-wal exists & size > 0,
+        // (3) effective .db-wal / observed .db-shm freshness within <= 90s of nowMs,
+        // (4) last step status in {1, 2, 8} (or transient lock with live .db-shm mutation -> "Running" task).
+        var runningCandidates = new List<(long EffectiveWalMs, AgyRunningConversation Conversation)>();
+        var taskEntries = new List<(long EffectiveWalMs, string OpaqueKey, string Phase, string? ModelName)>();
+
+        for (var i = 0; i < selected.Count; i++)
+        {
+            var cand = selected[i];
+            var result = resolvedResults[i];
+            if (result is null) continue;
+            if (cand.Stamp.WalLength <= 0 || cand.EffectiveWalMs <= 0) continue;
+
+            var walAgeMs = nowMs - cand.EffectiveWalMs;
+            if (walAgeMs < -WalFutureSkewAllowanceMs || walAgeMs > WalFreshnessWindowMs)
+                continue;
+
+            var hasStepPhase = TryMapRunningPhase(result.LastStepStatus, out var convPhase);
+            var hasShmFallback = !hasStepPhase
+                && result.LastStepStatus is null
+                && result.TransientBusy
+                && cand.ShmChangeMs > 0
+                && (nowMs - cand.ShmChangeMs) <= WalFreshnessWindowMs;
+
+            if (!hasStepPhase && !hasShmFallback)
+                continue;
+
+            var opaqueKey = HashOpaqueConversationKey(cand.Path);
+            var concreteOrFallback = !string.IsNullOrWhiteSpace(result.LatestModelName)
+                ? result.LatestModelName
+                : ResolveKnownFallbackModel(activeModelName);
+
+            var taskPhase = hasStepPhase ? MapTaskPhase(result.LastStepStatus) : "Running";
+            taskEntries.Add((cand.EffectiveWalMs, opaqueKey, taskPhase, ToSafeShortTaskModelName(concreteOrFallback)));
+
+            if (hasStepPhase)
+            {
+                var convModel = !string.IsNullOrWhiteSpace(result.LatestModelName)
+                    ? result.LatestModelName
+                    : ResolveFallbackModelName(activeModelName);
+                var safeConvId = SanitizeConversationId(cand.Path, opaqueKey);
+
+                runningCandidates.Add((
+                    cand.EffectiveWalMs,
+                    new AgyRunningConversation(
+                        ConversationId: safeConvId,
+                        ModelName: convModel,
+                        ShortName: AgyQuotaFormat.ShortenModelName(convModel),
+                        PoolKey: AgyQuotaFormat.ClassifyModelPool(convModel),
+                        Phase: convPhase)));
+            }
+        }
+
+        if (taskEntries.Count == 0 || !CheckHostProcessAlive(isHostProcessAlive, bypassCache: false))
+        {
+            ClearActiveRuns();
+            return ([], []);
+        }
+
+        var activeOpaqueKeys = new HashSet<string>(StringComparer.Ordinal);
+        var taskCandidates = new List<(long EffectiveWalMs, string OpaqueKey, AgyRunningTaskInfo Task)>(taskEntries.Count);
+        foreach (var entry in taskEntries)
+        {
+            activeOpaqueKeys.Add(entry.OpaqueKey);
+            var (taskKey, elapsed) = RecordActiveRunElapsed(entry.OpaqueKey, nowMs);
+            taskCandidates.Add((
+                entry.EffectiveWalMs,
+                entry.OpaqueKey,
+                new AgyRunningTaskInfo(taskKey, entry.Phase, elapsed, entry.ModelName)));
+        }
+
+        PruneActiveRuns(activeOpaqueKeys);
+        return (SortRunningConversations(runningCandidates), SortRunningTasks(taskCandidates));
+    }
+
+    private static AgyRunningConversation[] SortRunningConversations(
+        List<(long EffectiveWalMs, AgyRunningConversation Conversation)> candidates) =>
+        candidates.Count == 0
+            ? []
+            : candidates
+                .OrderByDescending(c => c.EffectiveWalMs)
+                .ThenBy(c => c.Conversation.ConversationId, StringComparer.Ordinal)
+                .Select(c => c.Conversation)
+                .ToArray();
+
+    private static AgyRunningTaskInfo[] SortRunningTasks(
+        List<(long EffectiveWalMs, string OpaqueKey, AgyRunningTaskInfo Task)> candidates) =>
+        candidates.Count == 0
+            ? []
+            : candidates
+                .OrderByDescending(c => c.EffectiveWalMs)
+                .ThenBy(c => c.OpaqueKey, StringComparer.Ordinal)
+                .Select(c => c.Task)
+                .ToArray();
+
+    private (string TaskKey, TimeSpan Elapsed) RecordActiveRunElapsed(string opaqueKey, long nowMs)
+    {
+        lock (_cacheGate)
+        {
+            if (_activeRuns.TryGetValue(opaqueKey, out var existing))
+            {
+                var startedAt = existing.StartedAtMs;
+                if (nowMs < startedAt)
+                {
+                    startedAt = nowMs;
+                }
+                _activeRuns[opaqueKey] = existing with { StartedAtMs = startedAt, LastSeenMs = nowMs };
+                return (existing.TaskKey, TimeSpan.FromMilliseconds(Math.Max(0L, nowMs - startedAt)));
+            }
+
+            var taskKey = $"#{opaqueKey[..6]}";
+            _activeRuns[opaqueKey] = new ActiveRunTiming(taskKey, nowMs, nowMs);
+            return (taskKey, TimeSpan.Zero);
+        }
+    }
+
+    private void PruneActiveRuns(HashSet<string> activeOpaqueKeys)
+    {
+        lock (_cacheGate)
+        {
+            if (_activeRuns.Count == 0) return;
+
+            List<string>? toRemove = null;
+            foreach (var key in _activeRuns.Keys)
+            {
+                if (!activeOpaqueKeys.Contains(key))
+                {
+                    toRemove ??= [];
+                    toRemove.Add(key);
+                }
+            }
+
+            if (toRemove is not null)
+            {
+                foreach (var key in toRemove)
+                    _activeRuns.Remove(key);
+            }
+        }
+    }
+
+    private void ClearActiveRuns()
+    {
+        lock (_cacheGate)
+        {
+            _activeRuns.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Computes an opaque 64-bit truncated SHA-256 key from the DB filename without extension
+    /// so in-memory task tracking never stores filesystem paths, conversation titles, or emails.
+    /// </summary>
+    internal static string HashOpaqueConversationKey(string dbPath)
+    {
+        var name = Path.GetFileNameWithoutExtension(dbPath);
+        if (string.IsNullOrWhiteSpace(name)) name = "unknown";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(name.Trim().ToLowerInvariant()));
+        return Convert.ToHexString(hash, 0, 8);
+    }
+
+    private static string SanitizeConversationId(string dbPath, string opaqueKey)
+    {
+        var convId = Path.GetFileNameWithoutExtension(dbPath);
+        if (string.IsNullOrWhiteSpace(convId) || convId.Contains('@'))
+            return opaqueKey;
+        return convId;
+    }
+
+    private string? ResolveKnownFallbackModel(string? explicitFallback)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitFallback)
+            && !string.Equals(explicitFallback, FallbackRunningModelName, StringComparison.OrdinalIgnoreCase))
+        {
+            return explicitFallback;
+        }
+
+        lock (_cacheGate)
+        {
+            if (!string.IsNullOrWhiteSpace(_lastKnownModelName))
+                return _lastKnownModelName;
+        }
+
+        return null;
+    }
+
+    private static string? ToSafeShortTaskModelName(string? modelName)
+    {
+        if (string.IsNullOrWhiteSpace(modelName)
+            || string.Equals(modelName, FallbackRunningModelName, StringComparison.OrdinalIgnoreCase)
+            || modelName.Contains('@')
+            || modelName.Contains('/')
+            || modelName.Contains('\\'))
+        {
+            return null;
+        }
+
+        var shortened = AgyQuotaFormat.ShortenModelName(modelName);
+        if (string.IsNullOrWhiteSpace(shortened)
+            || shortened.Contains('@')
+            || shortened.Contains('/')
+            || shortened.Contains('\\'))
+        {
+            return null;
+        }
+
+        return shortened;
+    }
+
+    internal static string MapTaskPhase(int? lastStepStatus) => lastStepStatus switch
+    {
+        1 => "Thinking",
+        2 => "Tool",
+        8 => "Generating",
+        _ => "Running",
+    };
+
+    internal static bool TryMapRunningPhase(int? lastStepStatus, out string phase)
+    {
+        switch (lastStepStatus)
+        {
+            case 8:
+            case 1:
+                phase = "generating";
+                return true;
+            case 2:
+                phase = "tool";
+                return true;
+            default:
+                phase = string.Empty;
+                return false;
+        }
+    }
+
+    internal static bool DefaultIsHostProcessAlive() =>
+        HasNamedProcess("Antigravity") || HasNamedProcess("language_server");
+
+    private bool CheckHostProcessAlive(Func<bool>? overrideCheck, bool bypassCache)
+    {
+        if (overrideCheck is not null)
+            return overrideCheck();
+
+        if (!_useDefaultHostAliveCheck)
+            return _isHostProcessAlive();
+
+        var nowTick = Environment.TickCount64;
+        if (!bypassCache)
+        {
+            lock (_cacheGate)
+            {
+                if (_cachedHostAliveTickMs != long.MinValue
+                    && (nowTick - _cachedHostAliveTickMs) < HostAliveCacheTtlMs)
+                {
+                    return _cachedHostAlive;
+                }
+            }
+        }
+
+        var alive = _isHostProcessAlive();
+        lock (_cacheGate)
+        {
+            _cachedHostAlive = alive;
+            _cachedHostAliveTickMs = nowTick;
+        }
+        return alive;
+    }
+
+    private long ObserveShmAndGetChangeMs(string dbPath, ShmStamp shm, long nowMs)
+    {
+        if (!shm.Present)
+            return 0L;
+
+        lock (_cacheGate)
+        {
+            if (_shmObserved.TryGetValue(dbPath, out var prev))
+            {
+                if (prev.LastStamp != shm)
+                {
+                    _shmObserved[dbPath] = new ObservedShmState(shm, nowMs);
+                    return nowMs;
+                }
+
+                if (prev.LastChangeMs > 0 && prev.LastChangeMs <= nowMs + WalFutureSkewAllowanceMs)
+                    return prev.LastChangeMs;
+
+                return 0L;
+            }
+
+            // First sighting: establish baseline without synthesizing a mutation timestamp,
+            // preserving WalFreshnessWindowMs for crashed/stale WALs on cold startup.
+            _shmObserved[dbPath] = new ObservedShmState(shm, 0L);
+            return 0L;
+        }
+    }
+
+    private void RememberConcreteModelName(string modelName)
+    {
+        if (string.IsNullOrWhiteSpace(modelName)
+            || string.Equals(modelName, FallbackRunningModelName, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        lock (_cacheGate)
+        {
+            _lastKnownModelName = modelName;
+        }
+    }
+
+    private string ResolveFallbackModelName(string? explicitFallback)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitFallback))
+            return explicitFallback;
+
+        lock (_cacheGate)
+        {
+            if (!string.IsNullOrWhiteSpace(_lastKnownModelName))
+                return _lastKnownModelName;
+        }
+
+        return FallbackRunningModelName;
+    }
+
+    private HashSet<string>? SnapshotActiveWalHints()
+    {
+        var nowTick = Environment.TickCount64;
+        lock (_cacheGate)
+        {
+            if (_walHints.Count == 0) return null;
+
+            HashSet<string>? active = null;
+            List<string>? expired = null;
+
+            foreach (var kv in _walHints)
+            {
+                if ((nowTick - kv.Value) <= WalHintTtlMs)
+                {
+                    active ??= new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    active.Add(kv.Key);
+                }
+                else
+                {
+                    expired ??= [];
+                    expired.Add(kv.Key);
+                }
+            }
+
+            if (expired is not null)
+            {
+                foreach (var key in expired)
+                    _walHints.Remove(key);
+            }
+
+            return active;
+        }
+    }
+
+    private static bool HasNamedProcess(string processName)
+    {
+        Process[]? procs = null;
+        try
+        {
+            procs = Process.GetProcessesByName(processName);
+            return procs.Length > 0;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (procs is not null)
+            {
+                foreach (var p in procs)
+                {
+                    try { p.Dispose(); }
+                    catch { }
+                }
+            }
+        }
+    }
+
+    private void PruneCache(HashSet<string> keepPaths)
+    {
+        lock (_cacheGate)
+        {
+            if (_cache.Count > MaxCacheEntries)
+            {
+                var toRemove = new List<string>();
+                foreach (var key in _cache.Keys)
+                {
+                    if (!keepPaths.Contains(key))
+                        toRemove.Add(key);
+                }
+
+                foreach (var key in toRemove)
+                    _cache.Remove(key);
+            }
+
+            if (_shmObserved.Count > MaxCacheEntries)
+            {
+                var toRemove = new List<string>();
+                foreach (var key in _shmObserved.Keys)
+                {
+                    if (!keepPaths.Contains(key))
+                        toRemove.Add(key);
+                }
+
+                foreach (var key in toRemove)
+                    _shmObserved.Remove(key);
+            }
+        }
+    }
+
+    private void PruneFastProbeCache(HashSet<string> activeDbPaths)
+    {
+        lock (_cacheGate)
+        {
+            if (_fastProbeCache.Count > 0)
+            {
+                List<string>? toRemove = null;
+                foreach (var key in _fastProbeCache.Keys)
+                {
+                    if (!activeDbPaths.Contains(key))
+                    {
+                        toRemove ??= [];
+                        toRemove.Add(key);
+                    }
+                }
+
+                if (toRemove is not null)
+                {
+                    foreach (var key in toRemove)
+                        _fastProbeCache.Remove(key);
+                }
+            }
+
+            if (_shmObserved.Count > MaxCacheEntries)
+            {
+                var toRemove = new List<string>();
+                foreach (var key in _shmObserved.Keys)
+                {
+                    if (!activeDbPaths.Contains(key) && !_cache.ContainsKey(key))
+                        toRemove.Add(key);
+                }
+
+                foreach (var key in toRemove)
+                    _shmObserved.Remove(key);
+            }
+        }
+    }
+
+    private static int? QueryLastStepStatus(nint db, out bool transientError)
+    {
+        transientError = false;
+        nint tailStmt = 0;
+        try
+        {
+            var prepRc = NativeSqlite.PrepareV2(
+                db,
+                "SELECT status FROM steps ORDER BY idx DESC LIMIT 1",
+                -1,
+                out tailStmt,
+                out _);
+
+            if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return null;
+            }
+
+            if (prepRc != NativeSqlite.SQLITE_OK || tailStmt == 0)
+                return null;
+
+            var stepRc = NativeSqlite.Step(tailStmt);
+            if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return null;
+            }
+
+            if (stepRc == NativeSqlite.SQLITE_ROW
+                && NativeSqlite.ColumnType(tailStmt, 0) != NativeSqlite.SQLITE_NULL)
+            {
+                return NativeSqlite.ColumnInt(tailStmt, 0);
+            }
+        }
+        finally
+        {
+            if (tailStmt != 0) _ = NativeSqlite.Finalize(tailStmt);
+        }
+
+        return null;
+    }
+
+    internal static unsafe FastProbeDbState ReadFastProbeState(string dbPath)
+    {
+        if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath))
+            return EmptyFastProbeState;
+
+        nint db = 0;
+        try
+        {
+            var openRc = NativeSqlite.OpenV2(dbPath, out db, NativeSqlite.SQLITE_OPEN_READONLY, null);
+            if (openRc == NativeSqlite.SQLITE_BUSY || openRc == NativeSqlite.SQLITE_LOCKED)
+                return new FastProbeDbState(null, null, Cacheable: false);
+            if (openRc != NativeSqlite.SQLITE_OK || db == 0)
+                return EmptyFastProbeState;
+
+            if (NativeSqlite.Exec(db, "PRAGMA query_only=ON; PRAGMA busy_timeout=150;", 0, 0, out var errPtr) != NativeSqlite.SQLITE_OK
+                && errPtr != 0)
+            {
+                NativeSqlite.Free(errPtr);
+            }
+            else if (errPtr != 0)
+            {
+                NativeSqlite.Free(errPtr);
+            }
+
+            var lastStepStatus = QueryLastStepStatus(db, out var transientStepErr);
+            if (transientStepErr)
+                return new FastProbeDbState(null, null, Cacheable: false);
+
+            if (!TryMapRunningPhase(lastStepStatus, out _))
+                return new FastProbeDbState(lastStepStatus, null, Cacheable: true);
+
+            string? latestModelName = null;
+            var cacheable = true;
+            nint genStmt = 0;
+            try
+            {
+                var prepRc = NativeSqlite.PrepareV2(
+                    db,
+                    "SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 1",
+                    -1,
+                    out genStmt,
+                    out _);
+
+                if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+                {
+                    cacheable = false;
+                }
+                else if (prepRc == NativeSqlite.SQLITE_OK && genStmt != 0)
+                {
+                    var stepRc = NativeSqlite.Step(genStmt);
+                    if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
+                    {
+                        cacheable = false;
+                    }
+                    else if (stepRc == NativeSqlite.SQLITE_ROW)
+                    {
+                        var rowIdx = NativeSqlite.ColumnInt(genStmt, 0);
+                        var blobPtr = NativeSqlite.ColumnBlob(genStmt, 1);
+                        var blobLen = NativeSqlite.ColumnBytes(genStmt, 1);
+                        if (blobPtr != 0 && blobLen > 0)
+                        {
+                            var span = new ReadOnlySpan<byte>((void*)blobPtr, blobLen);
+                            var decoded = DecodeGeneration(span, rowIdx);
+                            if (decoded is not null && !string.IsNullOrWhiteSpace(decoded.ModelName))
+                                latestModelName = decoded.ModelName;
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (genStmt != 0) _ = NativeSqlite.Finalize(genStmt);
+            }
+
+            return new FastProbeDbState(lastStepStatus, latestModelName, Cacheable: cacheable);
+        }
+        catch
+        {
+            return EmptyFastProbeState;
+        }
+        finally
+        {
+            if (db != 0) _ = NativeSqlite.CloseV2(db);
+        }
+    }
+
+    internal static IReadOnlyList<UsageEvent> ReadSingleDatabase(string dbPath) =>
+        ReadSingleDatabaseWithState(dbPath).Events;
+
+    internal static unsafe DbReadResult ReadSingleDatabaseWithState(string dbPath)
+    {
+        if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath))
+            return EmptyDbResult;
+
+        nint db = 0;
+        try
+        {
+            var openRc = NativeSqlite.OpenV2(dbPath, out db, NativeSqlite.SQLITE_OPEN_READONLY, null);
+            if (openRc == NativeSqlite.SQLITE_BUSY || openRc == NativeSqlite.SQLITE_LOCKED)
+                return TransientBusyDbResult;
+            if (openRc != NativeSqlite.SQLITE_OK || db == 0)
+                return EmptyDbResult;
+
+            if (NativeSqlite.Exec(db, "PRAGMA query_only=ON; PRAGMA busy_timeout=500;", 0, 0, out var errPtr) != NativeSqlite.SQLITE_OK
+                && errPtr != 0)
+            {
+                NativeSqlite.Free(errPtr);
+            }
+            else if (errPtr != 0)
+            {
+                NativeSqlite.Free(errPtr);
+            }
+
+            var generations = new List<DecodedGeneration>();
+            var neededStepIndices = new HashSet<int>();
+            var latestGenIdx = int.MinValue;
+            string? latestModelName = null;
+
+            nint genStmt = 0;
+            try
+            {
+                var prepRc = NativeSqlite.PrepareV2(
+                    db,
+                    "SELECT idx, data FROM gen_metadata ORDER BY idx",
+                    -1,
+                    out genStmt,
+                    out _);
+
+                if (prepRc == NativeSqlite.SQLITE_OK && genStmt != 0)
+                {
+                    while (NativeSqlite.Step(genStmt) == NativeSqlite.SQLITE_ROW)
+                    {
+                        var rowIdx = NativeSqlite.ColumnInt(genStmt, 0);
+                        var blobPtr = NativeSqlite.ColumnBlob(genStmt, 1);
+                        var blobLen = NativeSqlite.ColumnBytes(genStmt, 1);
+                        if (blobPtr == 0 || blobLen <= 0) continue;
+
+                        var span = new ReadOnlySpan<byte>((void*)blobPtr, blobLen);
+                        var decoded = DecodeGeneration(span, rowIdx);
+                        if (decoded is not null && !string.IsNullOrWhiteSpace(decoded.ModelName))
+                        {
+                            generations.Add(decoded);
+                            if (decoded.Index >= latestGenIdx)
+                            {
+                                latestGenIdx = decoded.Index;
+                                latestModelName = decoded.ModelName;
+                            }
+                            foreach (var si in decoded.StepIndices)
+                                neededStepIndices.Add(si);
+                        }
+                    }
+                }
+            }
+            finally
+            {
+                if (genStmt != 0) _ = NativeSqlite.Finalize(genStmt);
+            }
+
+            // Even on Turn 1 before the first gen_metadata row is written, check tail step status via PK index.
+            if (generations.Count == 0)
+            {
+                var turn1Status = QueryLastStepStatus(db, out var turn1Busy);
+                if (turn1Busy)
+                    return TransientBusyDbResult;
+                return turn1Status is null
+                    ? EmptyDbResult
+                    : new DbReadResult([], turn1Status, null);
+            }
+
+            var stepTimes = new Dictionary<int, long>(neededStepIndices.Count);
+            var maxStepIdx = int.MinValue;
+            int? lastStepStatus = null;
+
+            if (neededStepIndices.Count > 0)
+            {
+                nint stepStmt = 0;
+                try
+                {
+                    var hasStatusColumn = true;
+                    var prepRc = NativeSqlite.PrepareV2(
+                        db,
+                        "SELECT idx, metadata, status FROM steps",
+                        -1,
+                        out stepStmt,
+                        out _);
+
+                    // Graceful fallback for minimal test schemas without a status column.
+                    if (prepRc != NativeSqlite.SQLITE_OK || stepStmt == 0)
+                    {
+                        hasStatusColumn = false;
+                        if (stepStmt != 0)
+                        {
+                            _ = NativeSqlite.Finalize(stepStmt);
+                            stepStmt = 0;
+                        }
+
+                        prepRc = NativeSqlite.PrepareV2(
+                            db,
+                            "SELECT idx, metadata FROM steps",
+                            -1,
+                            out stepStmt,
+                            out _);
+                    }
+
+                    if (prepRc == NativeSqlite.SQLITE_OK && stepStmt != 0)
+                    {
+                        while (NativeSqlite.Step(stepStmt) == NativeSqlite.SQLITE_ROW)
+                        {
+                            var stepIdx = NativeSqlite.ColumnInt(stepStmt, 0);
+                            if (hasStatusColumn && stepIdx >= maxStepIdx)
+                            {
+                                maxStepIdx = stepIdx;
+                                lastStepStatus = NativeSqlite.ColumnType(stepStmt, 2) == NativeSqlite.SQLITE_NULL
+                                    ? null
+                                    : NativeSqlite.ColumnInt(stepStmt, 2);
+                            }
+
+                            if (!neededStepIndices.Contains(stepIdx)) continue;
+
+                            var metaPtr = NativeSqlite.ColumnBlob(stepStmt, 1);
+                            var metaLen = NativeSqlite.ColumnBytes(stepStmt, 1);
+                            if (metaPtr == 0 || metaLen <= 0) continue;
+
+                            var span = new ReadOnlySpan<byte>((void*)metaPtr, metaLen);
+                            var createdMs = DecodeStepCreatedMs(span);
+                            if (createdMs is { } ts && ts > 0)
+                                stepTimes[stepIdx] = ts;
+                        }
+                    }
+                }
+                finally
+                {
+                    if (stepStmt != 0) _ = NativeSqlite.Finalize(stepStmt);
+                }
+            }
+            else
+            {
+                // Even when no step metadata blobs are needed, check the tail step status via PK index.
+                lastStepStatus = QueryLastStepStatus(db, out _);
+            }
+
+            var events = new List<UsageEvent>(generations.Count);
+            foreach (var g in generations)
+            {
+                long minTs = 0;
+                foreach (var stepIdx in g.StepIndices)
+                {
+                    if (stepTimes.TryGetValue(stepIdx, out var ts) && ts > 0)
+                    {
+                        if (minTs == 0 || ts < minTs)
+                            minTs = ts;
+                    }
+                }
+
+                var dedupeKey = !string.IsNullOrEmpty(g.RequestId)
+                    ? g.RequestId
+                    : $"{g.ExecutionId}:{g.Index}:{minTs}:{g.ModelName}";
+
+                var totalTokens = Math.Max(0L, g.InputTokens)
+                    + Math.Max(0L, g.CacheReadTokens)
+                    + Math.Max(0L, g.OutputTokens);
+
+                events.Add(new UsageEvent(dedupeKey, g.ModelName, minTs, totalTokens));
+            }
+
+            return new DbReadResult(events, lastStepStatus, latestModelName);
+        }
+        catch
+        {
+            return EmptyDbResult;
+        }
+        finally
+        {
+            if (db != 0) _ = NativeSqlite.CloseV2(db);
+        }
+    }
+
+    // ===== Minimal zero-allocation protobuf wire decoder =====
+
+    internal static DecodedGeneration? DecodeGeneration(ReadOnlySpan<byte> data, int rowIdx)
+    {
+        var offset = 0;
+        var executionId = string.Empty;
+        var modelName21 = string.Empty;
+        var modelName19 = string.Empty;
+        var requestId = string.Empty;
+        long inputTokens = 0;
+        long cacheReadTokens = 0;
+        long outputTokens = 0;
+        List<int>? stepIndices = null;
+
+        while (offset < data.Length)
+        {
+            if (!TryReadVarint(data, ref offset, out var tag)) return null;
+            var fieldNumber = (int)(tag >> 3);
+            var wireType = (int)(tag & 7);
+            if (fieldNumber <= 0) return null;
+
+            if (fieldNumber == 1 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var chatBytes)) return null;
+                if (!DecodeChatModel(chatBytes, ref modelName21, ref modelName19, ref inputTokens, ref cacheReadTokens, ref outputTokens, ref requestId))
+                    return null;
+            }
+            else if (fieldNumber == 2 && wireType == 0)
+            {
+                if (!TryReadVarint(data, ref offset, out var idxVal)) return null;
+                stepIndices ??= [];
+                stepIndices.Add((int)(long)idxVal);
+            }
+            else if (fieldNumber == 2 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var packed)) return null;
+                stepIndices ??= [];
+                var pOff = 0;
+                while (pOff < packed.Length)
+                {
+                    if (!TryReadVarint(packed, ref pOff, out var idxVal)) return null;
+                    stepIndices.Add((int)(long)idxVal);
+                }
+            }
+            else if (fieldNumber == 4 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var strBytes)) return null;
+                if (string.IsNullOrEmpty(executionId))
+                    executionId = Encoding.UTF8.GetString(strBytes);
+            }
+            else
+            {
+                if (!SkipField(data, ref offset, wireType)) return null;
+            }
+        }
+
+        var modelName = !string.IsNullOrEmpty(modelName21) ? modelName21 : modelName19;
+        return new DecodedGeneration(
+            Index: rowIdx,
+            ExecutionId: executionId,
+            ModelName: modelName,
+            RequestId: requestId,
+            InputTokens: inputTokens,
+            CacheReadTokens: cacheReadTokens,
+            OutputTokens: outputTokens,
+            StepIndices: stepIndices is null ? [] : [.. stepIndices]);
+    }
+
+    private static bool DecodeChatModel(
+        ReadOnlySpan<byte> data,
+        ref string modelName21,
+        ref string modelName19,
+        ref long inputTokens,
+        ref long cacheReadTokens,
+        ref long outputTokens,
+        ref string requestId)
+    {
+        var offset = 0;
+        while (offset < data.Length)
+        {
+            if (!TryReadVarint(data, ref offset, out var tag)) return false;
+            var fieldNumber = (int)(tag >> 3);
+            var wireType = (int)(tag & 7);
+            if (fieldNumber <= 0) return false;
+
+            if (fieldNumber == 21 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var bytes)) return false;
+                if (string.IsNullOrEmpty(modelName21))
+                    modelName21 = Encoding.UTF8.GetString(bytes);
+            }
+            else if (fieldNumber == 19 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var bytes)) return false;
+                if (string.IsNullOrEmpty(modelName19))
+                    modelName19 = Encoding.UTF8.GetString(bytes);
+            }
+            else if (fieldNumber == 4 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var usageBytes)) return false;
+                if (!DecodeUsage(usageBytes, ref inputTokens, ref cacheReadTokens, ref outputTokens))
+                    return false;
+            }
+            else if (fieldNumber == 20 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var entryBytes)) return false;
+                if (string.IsNullOrEmpty(requestId) && TryDecodeRequestIdMapEntry(entryBytes, out var foundReqId))
+                    requestId = foundReqId;
+            }
+            else
+            {
+                if (!SkipField(data, ref offset, wireType)) return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool DecodeUsage(
+        ReadOnlySpan<byte> data,
+        ref long inputTokens,
+        ref long cacheReadTokens,
+        ref long outputTokens)
+    {
+        var offset = 0;
+        while (offset < data.Length)
+        {
+            if (!TryReadVarint(data, ref offset, out var tag)) return false;
+            var fieldNumber = (int)(tag >> 3);
+            var wireType = (int)(tag & 7);
+            if (fieldNumber <= 0) return false;
+
+            if (wireType == 0 && (fieldNumber is 2 or 3 or 5))
+            {
+                if (!TryReadVarint(data, ref offset, out var raw)) return false;
+                var val = (long)raw;
+                if (fieldNumber == 2 && inputTokens == 0) inputTokens = val;
+                else if (fieldNumber == 3 && outputTokens == 0) outputTokens = val;
+                else if (fieldNumber == 5 && cacheReadTokens == 0) cacheReadTokens = val;
+            }
+            else
+            {
+                if (!SkipField(data, ref offset, wireType)) return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryDecodeRequestIdMapEntry(ReadOnlySpan<byte> data, out string requestId)
+    {
+        requestId = string.Empty;
+        var offset = 0;
+        var key = string.Empty;
+        var val = string.Empty;
+
+        while (offset < data.Length)
+        {
+            if (!TryReadVarint(data, ref offset, out var tag)) return false;
+            var fieldNumber = (int)(tag >> 3);
+            var wireType = (int)(tag & 7);
+            if (fieldNumber <= 0) return false;
+
+            if (fieldNumber == 1 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var bytes)) return false;
+                if (string.IsNullOrEmpty(key)) key = Encoding.UTF8.GetString(bytes);
+            }
+            else if (fieldNumber == 2 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var bytes)) return false;
+                if (string.IsNullOrEmpty(val)) val = Encoding.UTF8.GetString(bytes);
+            }
+            else
+            {
+                if (!SkipField(data, ref offset, wireType)) return false;
+            }
+        }
+
+        if (key == "request_id" && !string.IsNullOrEmpty(val))
+        {
+            requestId = val;
+            return true;
+        }
+
+        return false;
+    }
+
+    internal static long? DecodeStepCreatedMs(ReadOnlySpan<byte> metadata)
+    {
+        var offset = 0;
+        while (offset < metadata.Length)
+        {
+            if (!TryReadVarint(metadata, ref offset, out var tag)) return null;
+            var fieldNumber = (int)(tag >> 3);
+            var wireType = (int)(tag & 7);
+            if (fieldNumber <= 0) return null;
+
+            if (fieldNumber == 1 && wireType == 2)
+            {
+                if (!TryReadBytes(metadata, ref offset, out var tsBytes)) return null;
+                return DecodeTimestampMs(tsBytes);
+            }
+
+            if (!SkipField(metadata, ref offset, wireType)) return null;
+        }
+
+        return null;
+    }
+
+    private static long? DecodeTimestampMs(ReadOnlySpan<byte> tsBytes)
+    {
+        var offset = 0;
+        long seconds = 0;
+        long nanos = 0;
+        var hasSeconds = false;
+
+        while (offset < tsBytes.Length)
+        {
+            if (!TryReadVarint(tsBytes, ref offset, out var tag)) return null;
+            var fieldNumber = (int)(tag >> 3);
+            var wireType = (int)(tag & 7);
+            if (fieldNumber <= 0) return null;
+
+            if (fieldNumber == 1 && wireType == 0)
+            {
+                if (!TryReadVarint(tsBytes, ref offset, out var raw)) return null;
+                if (!hasSeconds)
+                {
+                    seconds = (long)raw;
+                    hasSeconds = true;
+                }
+            }
+            else if (fieldNumber == 2 && wireType == 0)
+            {
+                if (!TryReadVarint(tsBytes, ref offset, out var raw)) return null;
+                if (nanos == 0) nanos = (long)raw;
+            }
+            else
+            {
+                if (!SkipField(tsBytes, ref offset, wireType)) return null;
+            }
+        }
+
+        if (!hasSeconds && nanos == 0) return null;
+        return (seconds * 1000L) + (nanos / 1_000_000L);
+    }
+
+    private static bool TryReadVarint(ReadOnlySpan<byte> data, ref int offset, out ulong value)
+    {
+        value = 0;
+        for (var shift = 0; shift < 70 && offset < data.Length; shift += 7)
+        {
+            var b = data[offset++];
+            value |= (ulong)(b & 0x7F) << shift;
+            if ((b & 0x80) == 0) return true;
+        }
+        return false;
+    }
+
+    private static bool TryReadBytes(ReadOnlySpan<byte> data, ref int offset, out ReadOnlySpan<byte> slice)
+    {
+        slice = default;
+        if (!TryReadVarint(data, ref offset, out var lenU64)) return false;
+        if (lenU64 > (ulong)(data.Length - offset)) return false;
+        var len = (int)lenU64;
+        slice = data.Slice(offset, len);
+        offset += len;
+        return true;
+    }
+
+    private static bool SkipField(ReadOnlySpan<byte> data, ref int offset, int wireType)
+    {
+        switch (wireType)
+        {
+            case 0:
+                return TryReadVarint(data, ref offset, out _);
+            case 1:
+                if (offset + 8 > data.Length) return false;
+                offset += 8;
+                return true;
+            case 2:
+                return TryReadBytes(data, ref offset, out _);
+            case 5:
+                if (offset + 4 > data.Length) return false;
+                offset += 4;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    // ===== Built-in Windows winsqlite3.dll strictly read-only P/Invoke =====
+
+    private static partial class NativeSqlite
+    {
+        internal const int SQLITE_OK = 0;
+        internal const int SQLITE_BUSY = 5;
+        internal const int SQLITE_LOCKED = 6;
+        internal const int SQLITE_ROW = 100;
+        internal const int SQLITE_NULL = 5;
+        internal const int SQLITE_OPEN_READONLY = 0x00000001;
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_open_v2", StringMarshalling = StringMarshalling.Utf8)]
+        internal static partial int OpenV2(string filename, out nint db, int flags, string? zVfs);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_close_v2")]
+        internal static partial int CloseV2(nint db);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_exec", StringMarshalling = StringMarshalling.Utf8)]
+        internal static partial int Exec(nint db, string sql, nint callback, nint arg, out nint errMsg);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_free")]
+        internal static partial void Free(nint ptr);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_prepare_v2", StringMarshalling = StringMarshalling.Utf8)]
+        internal static partial int PrepareV2(nint db, string sql, int nByte, out nint stmt, out nint tail);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_step")]
+        internal static partial int Step(nint stmt);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_finalize")]
+        internal static partial int Finalize(nint stmt);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_int")]
+        internal static partial int ColumnInt(nint stmt, int iCol);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_type")]
+        internal static partial int ColumnType(nint stmt, int iCol);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_blob")]
+        internal static partial nint ColumnBlob(nint stmt, int iCol);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_bytes")]
+        internal static partial int ColumnBytes(nint stmt, int iCol);
+    }
+}

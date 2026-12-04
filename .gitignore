@@ -1,0 +1,81 @@
+# 构建产物
+bin/
+obj/
+dist/
+out/
+*_wpftmp.csproj
+
+# 开发期的连拍与临时截图。docs/images 里是文档要用的那些，那些**要**入库
+shots/
+ui-shots/
+island-ui-shots/
+qa-shots/
+shima-shots/
+v2-shots/
+.scratch/
+*.tmp
+*.corrupt
+*.corrupt.*
+*.bak
+*.orig-backup
+*.backup-*
+
+# 诊断与崩溃日志（防手滑拷入仓库）
+*.log
+diag.log
+crash.log*
+
+# 本地运行时配置、缓存与 AGY 配额快照（严禁提交任何个人账号/额度/本地路径数据）
+config.json
+shelf.json
+recent-media.json
+weather_alerts.json
+quota-samples*.json
+account-timeline*.json
+airpods_icons.json
+
+# 散落构建产物与调试符号（防误拷入仓库根目录或 tools/）
+*.pdb
+*.exe
+*.dll
+
+# 本地调试数据库（SQLite / WAL / SHM）
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# 本地凭据与私钥；仅放行明确命名的示例环境文件
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+credentials*.json
+service-account*.json
+*.pem
+*.key
+*.pfx
+*.p12
+*.keystore
+secrets.json
+*secret*.json
+appsettings*.local.json
+appsettings.Development.json
+*.snk
+cookies*.txt
+
+# 测试输出与操作系统杂项
+TestResults/
+*.trx
+Thumbs.db
+.DS_Store
+Desktop.ini
+
+# 编辑器
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache

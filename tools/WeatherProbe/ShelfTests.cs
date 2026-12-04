@@ -1,0 +1,699 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using System.Threading.Tasks;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using IslandX.Core;
+
+namespace WeatherProbe;
+
+/// <summary>
+/// 中转站剪贴板与临时物理文件 5 小时 TTL 自动销毁单元测试套件（R3 / R4 / v2-shelf）。
+/// 覆盖：5h 精确边界 TTL、ISO-8601 持久化、旧版数据向下兼容、损坏备份(.corrupt)、
+/// 图片自复制双回声去重、拖拽 PNG 懒物化与物理清理、Files vs ClipboardFiles 加载语义、多线程自复制并发安全。
+/// </summary>
+public static class ShelfTests
+{
+    public static bool Run()
+    {
+        Console.WriteLine("=== 中转站 5 小时 TTL、图片去重、拖出与物理清理自检（ShelfStore，离线隔离）===");
+
+        var pass = 0;
+        var fail = 0;
+
+        void Check(string name, bool ok, string detail)
+        {
+            if (ok)
+            {
+                pass++;
+                Console.WriteLine($"  ✓ {name}");
+            }
+            else
+            {
+                fail++;
+                Console.WriteLine($"  ✗ {name} —— {detail}");
+            }
+        }
+
+        void RunCase(string name, Action body)
+        {
+            try
+            {
+                body();
+            }
+            catch (Exception ex)
+            {
+                fail++;
+                Console.WriteLine($"  ✗ {name} —— 未预期异常: {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        var jsonOptions = new JsonSerializerOptions
+        {
+            Converters = { new ShelfStore.PersistedItemConverter() },
+        };
+
+        // 1. TTL 常量定义等于 5 小时
+        RunCase("TTL 常量定义等于 5 小时", () =>
+        {
+            bool ttlOk = ShelfEntry.Ttl == TimeSpan.FromHours(5) && ShelfStore.Ttl == TimeSpan.FromHours(5);
+            Check("TTL 常量定义等于 5 小时", ttlOk,
+                $"ShelfEntry.Ttl={ShelfEntry.Ttl}, ShelfStore.Ttl={ShelfStore.Ttl}");
+        });
+
+        // 2. IsTemporary 默认值与 IsExpired 时间戳判定
+        RunCase("IsTemporary 默认值与 IsExpired 时间戳判定", () =>
+        {
+            var freshEntry = new ShelfEntry { Kind = ShelfKind.Text, Text = "fresh", At = DateTime.Now - TimeSpan.FromHours(4.9) };
+            var expiredEntry = new ShelfEntry { Kind = ShelfKind.Text, Text = "expired", At = DateTime.Now - TimeSpan.FromHours(5.1) };
+            var utcExpiredEntry = new ShelfEntry { Kind = ShelfKind.Text, Text = "utc_expired", At = DateTime.UtcNow - TimeSpan.FromHours(5.5) };
+            var tempFileEntry = new ShelfEntry { Kind = ShelfKind.File, Text = "C:\\test.tmp", IsTemporary = true };
+
+            bool expOk = !freshEntry.IsExpired()
+                      && expiredEntry.IsExpired()
+                      && utcExpiredEntry.IsExpired()
+                      && !freshEntry.IsTemporary
+                      && tempFileEntry.IsTemporary;
+            Check("IsTemporary 默认值与 IsExpired 时间戳判定", expOk,
+                $"FreshExp={freshEntry.IsExpired()}, ExpiredExp={expiredEntry.IsExpired()}, UtcExp={utcExpiredEntry.IsExpired()}, FreshIsTemp={freshEntry.IsTemporary}, TempIsTemp={tempFileEntry.IsTemporary}");
+        });
+
+        // 3. PersistedItem ISO-8601 往返序列化
+        RunCase("PersistedItem ISO-8601 往返序列化", () =>
+        {
+            var originalItem = new ShelfStore.PersistedItem
+            {
+                Text = "roundtrip payload",
+                At = new DateTime(2026, 11, 24, 9, 30, 0, DateTimeKind.Local),
+                IsTemporary = true,
+            };
+            var serializedJson = JsonSerializer.Serialize(originalItem, jsonOptions);
+            var deserializedItem = JsonSerializer.Deserialize<ShelfStore.PersistedItem>(serializedJson, jsonOptions);
+
+            bool roundtripOk = deserializedItem is not null
+                            && deserializedItem.Text == "roundtrip payload"
+                            && deserializedItem.IsTemporary
+                            && Math.Abs((deserializedItem.At - originalItem.At).TotalSeconds) < 2
+                            && serializedJson.Contains("roundtrip payload")
+                            && serializedJson.Contains("IsTemporary");
+            Check("PersistedItem ISO-8601 往返序列化", roundtripOk,
+                $"Json={serializedJson}, DeserializedText={deserializedItem?.Text}, DeserializedTemp={deserializedItem?.IsTemporary}");
+        });
+
+        // 4. 旧版纯字符串数组向下兼容解析
+        RunCase("旧版纯字符串数组向下兼容解析", () =>
+        {
+            const string legacyItemJson = "\"legacy string item\"";
+            var legacyItem = JsonSerializer.Deserialize<ShelfStore.PersistedItem>(legacyItemJson, jsonOptions);
+            bool legacyOk = legacyItem is not null
+                         && legacyItem.Text == "legacy string item"
+                         && !legacyItem.IsTemporary
+                         && Math.Abs((DateTime.Now - legacyItem.At).TotalSeconds) < 10;
+            Check("旧版纯字符串数组向下兼容解析", legacyOk,
+                $"Text={legacyItem?.Text}, IsTemporary={legacyItem?.IsTemporary}, At={legacyItem?.At}");
+        });
+
+        // 5. ShelfStore.Load() 读取旧版 shelf.json
+        RunCase("ShelfStore.Load() 读取旧版 shelf.json", () =>
+        {
+            var testDir5 = CreateTempDir("5");
+            try
+            {
+                var legacyStoreJson = """
+                {
+                  "Clipboard": ["old clip text 1", "old clip text 2"],
+                  "ClipboardFiles": [],
+                  "Files": []
+                }
+                """;
+                File.WriteAllText(Path.Combine(testDir5, "shelf.json"), legacyStoreJson);
+
+                using var store5 = new ShelfStore(testDir5);
+                store5.Load();
+
+                bool loadLegacyOk = store5.Clipboard.Count == 2
+                                 && store5.Clipboard[0].Text == "old clip text 1"
+                                 && store5.Clipboard[1].Text == "old clip text 2";
+                Check("ShelfStore.Load() 读取旧版 shelf.json", loadLegacyOk,
+                    $"Count={store5.Clipboard.Count}, Item0={store5.Clipboard.FirstOrDefault()?.Text}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir5);
+            }
+        });
+
+        // 6. EvictExpired() 文本条目淘汰与 Changed 事件触发
+        RunCase("EvictExpired() 文本条目淘汰与 Changed 事件触发", () =>
+        {
+            var testDir6 = CreateTempDir("6");
+            try
+            {
+                using var store6 = new ShelfStore(testDir6);
+                store6.AddText("active clip");
+                store6.Clipboard.Add(new ShelfEntry
+                {
+                    Kind = ShelfKind.Text,
+                    Text = "expired clip",
+                    At = DateTime.Now - TimeSpan.FromHours(6),
+                });
+
+                bool changedFired = false;
+                store6.Changed += () => changedFired = true;
+
+                int evicted = store6.EvictExpired();
+                bool evictOk = evicted == 1
+                            && store6.Clipboard.Count == 1
+                            && store6.Clipboard[0].Text == "active clip"
+                            && changedFired;
+                Check("EvictExpired() 文本条目淘汰与 Changed 事件触发", evictOk,
+                    $"Evicted={evicted}, Remaining={store6.Clipboard.Count}, ChangedFired={changedFired}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir6);
+            }
+        });
+
+        // 7. IsTemporary = true 的临时物理文件超期删除
+        RunCase("IsTemporary = true 的临时物理文件超期删除", () =>
+        {
+            var testDir7 = CreateTempDir("7");
+            try
+            {
+                using var store7 = new ShelfStore(testDir7);
+                var tempFile = Path.Combine(testDir7, "temp_upload.tmp");
+                File.WriteAllText(tempFile, "temporary staged data");
+
+                store7.Files.Add(new ShelfEntry
+                {
+                    Kind = ShelfKind.File,
+                    Text = tempFile,
+                    At = DateTime.Now - TimeSpan.FromHours(6),
+                    IsTemporary = true,
+                });
+
+                store7.EvictExpired();
+
+                bool tempDeleted = !File.Exists(tempFile) && store7.Files.Count == 0;
+                Check("IsTemporary = true 的临时物理文件超期删除", tempDeleted,
+                    $"FileExists={File.Exists(tempFile)}, FilesCount={store7.Files.Count}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir7);
+            }
+        });
+
+        // 8. 非临时用户文档超期仅淘汰列表，保留磁盘物理文件
+        RunCase("非临时用户文档超期仅淘汰列表，保留磁盘物理文件", () =>
+        {
+            var testDir8 = CreateTempDir("8");
+            var userDocDir = Path.Combine(AppContext.BaseDirectory, "user_docs_test_" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(userDocDir);
+                using var store8 = new ShelfStore(testDir8);
+                var userDoc = Path.Combine(userDocDir, "important_user_doc.txt");
+                File.WriteAllText(userDoc, "irreplaceable user content");
+
+                store8.Files.Add(new ShelfEntry
+                {
+                    Kind = ShelfKind.File,
+                    Text = userDoc,
+                    At = DateTime.Now - TimeSpan.FromHours(6),
+                    IsTemporary = false,
+                });
+
+                store8.EvictExpired();
+
+                bool userPreserved = File.Exists(userDoc) && store8.Files.Count == 0;
+                Check("非临时用户文档超期仅淘汰列表，保留磁盘物理文件", userPreserved,
+                    $"FileExists={File.Exists(userDoc)}, FilesCount={store8.Files.Count}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir8);
+                CleanupTempDir(userDocDir);
+            }
+        });
+
+        // 9. 暂存目录 (Staging) 内文件即便未标 IsTemporary 也自动物理清理
+        RunCase("暂存目录 (Staging) 内文件即便未标 IsTemporary 也自动物理清理", () =>
+        {
+            var testDir9 = CreateTempDir("9");
+            try
+            {
+                using var store9 = new ShelfStore(testDir9);
+                var stagingDir = Path.Combine(testDir9, "Staging");
+                Directory.CreateDirectory(stagingDir);
+                var stagedFile = Path.Combine(stagingDir, "cached_capture.png");
+                File.WriteAllText(stagedFile, "image binary");
+
+                store9.Files.Add(new ShelfEntry
+                {
+                    Kind = ShelfKind.File,
+                    Text = stagedFile,
+                    At = DateTime.Now - TimeSpan.FromHours(6),
+                    IsTemporary = false,
+                });
+
+                store9.EvictExpired();
+
+                bool stagedDeleted = !File.Exists(stagedFile) && store9.Files.Count == 0;
+                Check("暂存目录 (Staging) 内文件即便未标 IsTemporary 也自动物理清理", stagedDeleted,
+                    $"FileExists={File.Exists(stagedFile)}, FilesCount={store9.Files.Count}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir9);
+            }
+        });
+
+        // 10. AddText() 写入新内容时主动触发超期淘汰
+        RunCase("AddText() 写入新内容时主动触发超期淘汰", () =>
+        {
+            var testDir10 = CreateTempDir("10");
+            try
+            {
+                using var store10 = new ShelfStore(testDir10);
+                store10.Clipboard.Add(new ShelfEntry
+                {
+                    Kind = ShelfKind.Text,
+                    Text = "old expired before add",
+                    At = DateTime.Now - TimeSpan.FromHours(6),
+                });
+
+                store10.AddText("fresh newly copied text");
+
+                bool addEvictOk = store10.Clipboard.Count == 1 && store10.Clipboard[0].Text == "fresh newly copied text";
+                Check("AddText() 写入新内容时主动触发超期淘汰", addEvictOk,
+                    $"Count={store10.Clipboard.Count}, First={store10.Clipboard.FirstOrDefault()?.Text}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir10);
+            }
+        });
+
+        // 11. 手动 Remove(entry) 同步清理临时物理文件
+        RunCase("手动 Remove(entry) 同步清理临时物理文件", () =>
+        {
+            var testDir11 = CreateTempDir("11");
+            try
+            {
+                using var store11 = new ShelfStore(testDir11);
+                var tempFile = Path.Combine(testDir11, "manual_drop.tmp");
+                File.WriteAllText(tempFile, "manual drag-drop scratch");
+
+                var entry = new ShelfEntry
+                {
+                    Kind = ShelfKind.File,
+                    Text = tempFile,
+                    At = DateTime.Now,
+                    IsTemporary = true,
+                };
+                store11.Files.Add(entry);
+
+                store11.Remove(entry);
+
+                bool manualDeleted = !File.Exists(tempFile) && store11.Files.Count == 0;
+                Check("手动 Remove(entry) 同步清理临时物理文件", manualDeleted,
+                    $"FileExists={File.Exists(tempFile)}, FilesCount={store11.Files.Count}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir11);
+            }
+        });
+
+        // 12. Load() 主动清理超期条目并重写磁盘 shelf.json
+        RunCase("Load() 主动清理超期条目并重写磁盘 shelf.json", () =>
+        {
+            var testDir12 = CreateTempDir("12");
+            try
+            {
+                var shelfPath12 = Path.Combine(testDir12, "shelf.json");
+                var diskJson = $$"""
+                {
+                  "Clipboard": [
+                    { "Text": "still active item", "At": "{{DateTime.Now:o}}", "IsTemporary": false },
+                    { "Text": "stale expired item", "At": "{{(DateTime.Now - TimeSpan.FromHours(7)):o}}", "IsTemporary": false }
+                  ],
+                  "ClipboardFiles": [],
+                  "Files": []
+                }
+                """;
+                File.WriteAllText(shelfPath12, diskJson);
+
+                using var store12 = new ShelfStore(testDir12);
+                store12.Load();
+
+                var rewrittenJson = File.ReadAllText(shelfPath12);
+
+                bool loadEvictOk = store12.Clipboard.Count == 1
+                                && store12.Clipboard[0].Text == "still active item"
+                                && rewrittenJson.Contains("still active item")
+                                && !rewrittenJson.Contains("stale expired item");
+                Check("Load() 主动清理超期条目并重写磁盘 shelf.json", loadEvictOk,
+                    $"Count={store12.Clipboard.Count}, HasActive={rewrittenJson.Contains("still active item")}, HasStale={rewrittenJson.Contains("stale expired item")}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir12);
+            }
+        });
+
+        // 13. 注入确定性时钟验证 5h 精确边界（4h59m59s 保留 vs 5h00m00s 淘汰）
+        RunCase("确定性时钟 5h 精确边界（4h59m59s 保留 vs 5h00m00s 淘汰）", () =>
+        {
+            var testDir13 = CreateTempDir("13");
+            try
+            {
+                var now = new DateTime(2026, 12, 2, 10, 0, 0, DateTimeKind.Local);
+                using var store13 = new ShelfStore(testDir13, () => now);
+                store13.AddText("boundary clip");
+
+                now = now.AddHours(4).AddMinutes(59).AddSeconds(59);
+                var evictedJustBefore = store13.EvictExpired();
+                var keptAt45959 = store13.Clipboard.Count == 1 && evictedJustBefore == 0;
+
+                now = now.AddSeconds(1); // 恰好 5h 00m 00s
+                var evictedAtExact5h = store13.EvictExpired();
+                var removedAt50000 = store13.Clipboard.Count == 0 && evictedAtExact5h == 1;
+
+                Check("确定性时钟 5h 精确边界（4h59m59s 保留 vs 5h00m00s 淘汰）",
+                    keptAt45959 && removedAt50000,
+                    $"Kept45959={keptAt45959} (evicted={evictedJustBefore}), Removed50000={removedAt50000} (evicted={evictedAtExact5h})");
+            }
+            finally
+            {
+                CleanupTempDir(testDir13);
+            }
+        });
+
+        // 14. 图片复制自复制与指纹去重：CF_DIB 格式/DPI/Alpha 变化 + 双次 WM_CLIPBOARDUPDATE 回声零重复行
+        RunCase("图片复制自复制双回声与跨格式指纹去重", () =>
+        {
+            var testDir14 = CreateTempDir("14");
+            try
+            {
+                var now = new DateTime(2026, 12, 2, 11, 0, 0, DateTimeKind.Local);
+                using var store14 = new ShelfStore(testDir14, () => now);
+
+                // 原图 A（Pbgra32，96 DPI），后入一张图 B（处于索引 0，原图 A 处于索引 1）
+                var imgAOriginal = CreateSolidBitmap(16, 16, 20, 120, 220, 255, PixelFormats.Pbgra32, 96);
+                var imgB = CreateSolidBitmap(16, 16, 200, 40, 60, 255, PixelFormats.Pbgra32, 96);
+
+                store14.AddImage(imgAOriginal);
+                store14.AddImage(imgB);
+                var entryA = store14.Clipboard[1];
+
+                // 点击复制历史里的图片 A：模拟 Windows 剪贴板往返为 Bgr32 / 144 DPI 且触发两次 WM_CLIPBOARDUPDATE
+                store14.MarkSelfCopy(entryA);
+                var imgAEcho1 = CreateSolidBitmap(16, 16, 20, 120, 220, 0, PixelFormats.Bgr32, 144);
+                var imgAEcho2 = CreateSolidBitmap(16, 16, 20, 120, 220, 255, PixelFormats.Bgra32, 120);
+
+                var echo1Added = store14.TryAddImage(imgAEcho1);
+                var echo2Added = store14.TryAddImage(imgAEcho2);
+
+                bool noDupAfterEcho = !echo1Added
+                                   && !echo2Added
+                                   && store14.Clipboard.Count == 2
+                                   && ReferenceEquals(store14.Clipboard[1], entryA);
+
+                // 冷却窗内用户紧接着截了一张完全不同的图 C：必须正常放行入库
+                var imgC = CreateSolidBitmap(16, 16, 10, 200, 90, 255, PixelFormats.Pbgra32, 96);
+                var cAdded = store14.TryAddImage(imgC);
+                bool differentCaptureAccepted = cAdded && store14.Clipboard.Count == 3;
+
+                // 冷却窗外外部再次复制同图 A：置顶刷新而不新增重复行
+                now = now.AddSeconds(5);
+                var imgAExternal = CreateSolidBitmap(16, 16, 20, 120, 220, 255, PixelFormats.Bgra32, 96);
+                var extAdded = store14.TryAddImage(imgAExternal);
+                bool promotedWithoutDup = extAdded
+                                       && store14.Clipboard.Count == 3
+                                       && store14.Clipboard[0].ImageFingerprint == entryA.ImageFingerprint;
+
+                Check("图片复制自复制双回声与跨格式指纹去重",
+                    noDupAfterEcho && differentCaptureAccepted && promotedWithoutDup,
+                    $"NoDupEcho={noDupAfterEcho}, DiffAccepted={differentCaptureAccepted}, Promoted={promotedWithoutDup}, Count={store14.Clipboard.Count}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir14);
+            }
+        });
+
+        // 15. 剪贴板图片/文本/文件拖出支撑（PrepareImageForDrag 复用 + 淘汰/移除/Dispose 物理清理）
+        RunCase("PrepareImageForDrag PNG 复用与移除/5h淘汰/Dispose 物理清理", () =>
+        {
+            var testDir15 = CreateTempDir("15");
+            try
+            {
+                var now = new DateTime(2026, 12, 2, 12, 0, 0, DateTimeKind.Local);
+                using var store15 = new ShelfStore(testDir15, () => now);
+
+                store15.AddText("drag text payload");
+                var textEntry = store15.Clipboard[0];
+                var dragText = store15.GetDragText(textEntry);
+
+                var bmp = CreateSolidBitmap(24, 18, 30, 140, 240, 255, PixelFormats.Pbgra32, 96);
+                store15.AddImage(bmp);
+                var imgEntry = store15.Clipboard[0];
+
+                var pngPath1 = store15.PrepareImageForDrag(imgEntry);
+                var pngPath2 = store15.PrepareImageForDrag(imgEntry);
+                var dragFiles = store15.GetDragFiles(imgEntry);
+
+                bool validPng = !string.IsNullOrEmpty(pngPath1)
+                             && pngPath1 == pngPath2
+                             && File.Exists(pngPath1)
+                             && pngPath1.StartsWith(store15.TempDir, StringComparison.OrdinalIgnoreCase)
+                             && dragFiles is { Length: 1 }
+                             && dragFiles[0] == pngPath1;
+
+                if (validPng && pngPath1 is not null)
+                {
+                    using var fs = File.OpenRead(pngPath1);
+                    var decoder = new PngBitmapDecoder(fs, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                    validPng = decoder.Frames.Count == 1
+                            && decoder.Frames[0].PixelWidth == 24
+                            && decoder.Frames[0].PixelHeight == 18;
+                }
+
+                // 5h 淘汰物理删除
+                now = now.AddHours(5);
+                var evicted = store15.EvictExpired();
+                bool deletedOnTtl = evicted == 2 && pngPath1 is not null && !File.Exists(pngPath1);
+
+                // 手动 Remove 物理删除
+                var bmp2 = CreateSolidBitmap(12, 12, 90, 90, 90, 255, PixelFormats.Bgra32, 96);
+                store15.AddImage(bmp2);
+                var imgEntry2 = store15.Clipboard[0];
+                var pngPathRemove = store15.PrepareImageForDrag(imgEntry2);
+                store15.Remove(imgEntry2);
+                bool deletedOnRemove = pngPathRemove is not null && !File.Exists(pngPathRemove);
+
+                // Dispose 清理当前会话残余拖拽 PNG 与超期孤儿 clip-*.png
+                var bmp3 = CreateSolidBitmap(10, 10, 50, 60, 70, 255, PixelFormats.Bgra32, 96);
+                store15.AddImage(bmp3);
+                var pngPathDispose = store15.PrepareImageForDrag(store15.Clipboard[0]);
+                var orphanStalePng = Path.Combine(store15.TempDir, "clip-staleorphan.png");
+                File.WriteAllBytes(orphanStalePng, [1, 2, 3, 4]);
+                File.SetLastWriteTimeUtc(orphanStalePng, now.ToUniversalTime().AddHours(-6));
+                store15.Dispose();
+
+                bool deletedOnDispose = pngPathDispose is not null
+                                     && !File.Exists(pngPathDispose)
+                                     && !File.Exists(orphanStalePng);
+
+                Check("PrepareImageForDrag PNG 复用与移除/5h淘汰/Dispose 物理清理",
+                    dragText == "drag text payload" && validPng && deletedOnTtl && deletedOnRemove && deletedOnDispose,
+                    $"DragText={dragText}, ValidPng={validPng}, DeletedTtl={deletedOnTtl}, DeletedRemove={deletedOnRemove}, DeletedDispose={deletedOnDispose}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir15);
+            }
+        });
+
+        // 16. 损坏 shelf.json 在 Load() 时自动备份为 .corrupt 并平滑回落
+        RunCase("损坏 shelf.json 在 Load() 时创建 .corrupt 备份并回落", () =>
+        {
+            var testDir16 = CreateTempDir("16");
+            try
+            {
+                var shelfPath = Path.Combine(testDir16, "shelf.json");
+                File.WriteAllText(shelfPath, "{ broken json ::: not valid");
+
+                using var store16 = new ShelfStore(testDir16);
+                store16.Load();
+
+                var corruptBackup = Path.Combine(testDir16, "shelf.json.corrupt");
+                bool ok = File.Exists(corruptBackup)
+                       && store16.Clipboard.Count == 0
+                       && store16.Files.Count == 0;
+                Check("损坏 shelf.json 在 Load() 时创建 .corrupt 备份并回落", ok,
+                    $"BackupExists={File.Exists(corruptBackup)}, ClipCount={store16.Clipboard.Count}, FilesCount={store16.Files.Count}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir16);
+            }
+        });
+
+        // 17. Load() 对 ClipboardFiles（失踪剪枝、UNC 保留）与 Files（失踪保留并提示 missing）的设计语义验证
+        RunCase("Load() 对 ClipboardFiles 与 Files 的存在性检查语义", () =>
+        {
+            var testDir17 = CreateTempDir("17");
+            try
+            {
+                var existingClipFile = Path.Combine(testDir17, "clip-exists.txt");
+                File.WriteAllText(existingClipFile, "ok");
+                var missingClipFile = Path.Combine(testDir17, "clip-gone.txt");
+                const string uncClipFile = @"\\server\share\remote.txt";
+                var missingDropFile = Path.Combine(testDir17, "drop-gone.txt");
+
+                var nowStr = DateTime.Now.ToString("o");
+                var json = JsonSerializer.Serialize(new
+                {
+                    Clipboard = Array.Empty<object>(),
+                    ClipboardFiles = new[]
+                    {
+                        new { Text = existingClipFile, At = nowStr, IsTemporary = false },
+                        new { Text = missingClipFile, At = nowStr, IsTemporary = false },
+                        new { Text = uncClipFile, At = nowStr, IsTemporary = false },
+                    },
+                    Files = new[]
+                    {
+                        new { Text = missingDropFile, At = nowStr, IsTemporary = false },
+                    }
+                });
+                File.WriteAllText(Path.Combine(testDir17, "shelf.json"), json);
+
+                using var store17 = new ShelfStore(testDir17);
+                store17.Load();
+
+                bool clipFilesOk = store17.Clipboard.Count == 2
+                                && store17.Clipboard.Any(e => e.Text == existingClipFile)
+                                && store17.Clipboard.Any(e => e.Text == uncClipFile)
+                                && !store17.Clipboard.Any(e => e.Text == missingClipFile);
+                bool dropFilesOk = store17.Files.Count == 1
+                                && store17.Files[0].Text == missingDropFile
+                                && store17.Files[0].Detail == Loc.Island.ShelfFileMissing;
+
+                Check("Load() 对 ClipboardFiles 与 Files 的存在性检查语义",
+                    clipFilesOk && dropFilesOk,
+                    $"ClipFilesOk={clipFilesOk} (count={store17.Clipboard.Count}), DropFilesOk={dropFilesOk} (detail={store17.Files.FirstOrDefault()?.Detail})");
+            }
+            finally
+            {
+                CleanupTempDir(testDir17);
+            }
+        });
+
+        // 18. MarkSelfCopy / ConsumeSelfCopy 多线程压力测试（零撕裂、零异常）
+        RunCase("MarkSelfCopy / ConsumeSelfCopy 多线程压力测试", () =>
+        {
+            var testDir18 = CreateTempDir("18");
+            try
+            {
+                var baseNow = new DateTime(2026, 12, 2, 13, 0, 0, DateTimeKind.Local);
+                using var store18 = new ShelfStore(testDir18, () => baseNow);
+
+                var bmpA = CreateSolidBitmap(8, 8, 10, 20, 30, 255, PixelFormats.Pbgra32, 96);
+                var fpA = ShelfStore.ComputeImageFingerprint(bmpA)!;
+                var textEntry = new ShelfEntry { Kind = ShelfKind.Text, Text = "SAFE_TEXT" };
+                var imgEntry = new ShelfEntry { Kind = ShelfKind.Image, Image = bmpA, ImageFingerprint = fpA };
+                var fileEntry = new ShelfEntry { Kind = ShelfKind.File, Text = @"C:\safe\file.bin" };
+
+                var tornOrError = 0;
+
+                var writer = Task.Run(() =>
+                {
+                    for (var i = 0; i < 1500; i++)
+                    {
+                        switch (i % 3)
+                        {
+                            case 0: store18.MarkSelfCopy(textEntry); break;
+                            case 1: store18.MarkSelfCopy(imgEntry); break;
+                            default: store18.MarkSelfCopy(fileEntry); break;
+                        }
+                    }
+                });
+
+                var readers = Enumerable.Range(0, 3).Select(r => Task.Run(() =>
+                {
+                    for (var i = 0; i < 1500; i++)
+                    {
+                        // 这些“错误值”在原子读写下绝不能被误判为自复制命中
+                        if (store18.ConsumeSelfCopy("WRONG_TEXT", image: false))
+                            System.Threading.Interlocked.Increment(ref tornOrError);
+                        if (store18.ConsumeSelfCopy(null, image: true, imageFingerprint: "WRONG_FINGERPRINT"))
+                            System.Threading.Interlocked.Increment(ref tornOrError);
+                        if (store18.ConsumeSelfCopy(null, image: false, files: [@"C:\wrong\file.bin"]))
+                            System.Threading.Interlocked.Increment(ref tornOrError);
+                    }
+                })).ToArray();
+
+                Task.WaitAll([writer, .. readers]);
+
+                Check("MarkSelfCopy / ConsumeSelfCopy 多线程压力测试",
+                    tornOrError == 0,
+                    $"TornOrError={tornOrError}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir18);
+            }
+        });
+
+        Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
+        return fail == 0;
+    }
+
+    private static BitmapSource CreateSolidBitmap(
+        int width,
+        int height,
+        byte b,
+        byte g,
+        byte r,
+        byte a,
+        PixelFormat format,
+        double dpi)
+    {
+        var bpp = format.BitsPerPixel / 8;
+        var stride = width * bpp;
+        var pixels = new byte[stride * height];
+        for (var i = 0; i < pixels.Length; i += bpp)
+        {
+            pixels[i] = b;
+            pixels[i + 1] = g;
+            pixels[i + 2] = r;
+            if (bpp == 4) pixels[i + 3] = a;
+        }
+
+        var bmp = BitmapSource.Create(width, height, dpi, dpi, format, null, pixels, stride);
+        bmp.Freeze();
+        return bmp;
+    }
+
+    private static string CreateTempDir(string tag)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"IslandX_ShelfTest_{tag}_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void CleanupTempDir(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+        catch { }
+    }
+}

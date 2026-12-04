@@ -1,0 +1,2083 @@
+using System.Diagnostics;
+using System.Globalization;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Threading;
+using IslandX.Core;
+
+namespace IslandX.Settings;
+
+/// <summary>
+/// 设置窗口。
+///
+/// 采用左侧导航栏 + 右侧卡片内容的双栏结构，与岛体共享 G3 Squircle 轮廓和即时生效语义：
+/// 每一项改动立刻作用在岛体并写回 config.json，同时与托盘弹出菜单通过 <see cref="SettingsBridge"/> 双向同步。
+/// </summary>
+public partial class SettingsWindow : Window
+{
+    private const string AgyQuotaProviderId = "agy-quota";
+    private const string ClipboardProviderId = "clipboard";
+
+    private const int TabGeneral = 0;
+    private const int TabModules = 1;
+    private const int TabMusic = 2;
+    private const int TabWeather = 3;
+    private const int TabHotkeys = 4;
+    private const int TabAbout = 5;
+
+    private readonly SettingsBridge _bridge;
+    private readonly RadioButton[] _navButtons;
+    private readonly FrameworkElement[] _pages;
+
+    /// <summary>正在初始化或同步 UI —— 此期间的 Checked 事件不该回写配置。</summary>
+    private bool _loading = true;
+    private bool _syncingOffset;
+    private bool _syncingAliases;
+    private bool _syncingFromBridge;
+    private bool _switchingTab;
+    private bool _showingResetAllFeedback;
+    private bool _isClosed;
+    private int _activeTab = TabGeneral;
+
+    /// <summary>正在等哪个热键被按到（"按一下试试"）；null 表示没在等。</summary>
+    private HotkeyKind? _awaitingTest;
+
+    private readonly DispatcherTimer _testTimeout;
+    private readonly DispatcherTimer _resetPageFeedbackTimer;
+    private readonly DispatcherTimer _resetAllFeedbackTimer;
+    private readonly Action<HotkeyKind> _hotkeyFiredHandler;
+    private readonly Action _bridgeChangedHandler;
+    private readonly Action<UiLanguage> _languageChangedHandler;
+    private readonly CancellationTokenSource _closeCts = new();
+    private readonly List<(string Id, string FallbackLabel, CheckBox Box, TextBlock LabelText)> _providerBoxes = [];
+    private readonly List<(string Key, int Index, TextBlock PrefixLabel, TextBox Box, TextBlock Placeholder)> _agyAliasInputs = [];
+    private string _agyAliasesSignature = string.Empty;
+
+    /// <summary>
+    /// 反查行政区用。按需创建、随窗口释放 —— 每次点按钮新建一个是经典的
+    /// socket 耗尽反模式，而这里是个手点的按钮，一个实例足够。
+    /// </summary>
+    private System.Net.Http.HttpClient? _http;
+
+    public SettingsWindow(SettingsBridge bridge)
+    {
+        _bridge = bridge;
+
+        // 允许在没有 App.xaml 资源的独立 STA 测试宿主里直接实例化并渲染
+        if (Application.Current?.TryFindResource("UiFont") is null)
+            Resources["UiFont"] = new FontFamily("Microsoft YaHei UI, Segoe UI");
+        if (Application.Current?.TryFindResource("IconFont") is null)
+            Resources["IconFont"] = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+
+        InitializeComponent();
+
+        _navButtons = [NavGeneral, NavModules, NavMusic, NavWeather, NavHotkeys, NavAbout];
+        _pages = [PageGeneral, PageModules, PageMusic, PageWeather, PageHotkeys, PageAbout];
+
+        // 热键测试的超时。没有它的话"没反应"和"还没按"在界面上是同一个样子，
+        // 而这两件事的含义完全相反 —— 一个是热键坏了，一个是用户还没动手
+        _testTimeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
+        _testTimeout.Tick += (_, _) => FinishTest(fired: false);
+
+        _resetPageFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
+        _resetPageFeedbackTimer.Tick += (_, _) =>
+        {
+            _resetPageFeedbackTimer.Stop();
+            ResetPageFeedbackText.Visibility = Visibility.Collapsed;
+        };
+
+        _resetAllFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
+        _resetAllFeedbackTimer.Tick += (_, _) => ClearResetAllFeedback();
+
+        _hotkeyFiredHandler = OnHotkeyFired;
+        _bridgeChangedHandler = OnBridgeChanged;
+        _languageChangedHandler = OnLanguageChanged;
+        _bridge.SubscribeHotkeyFired(_hotkeyFiredHandler);
+        Loc.Changed += _languageChangedHandler;
+
+        WireUp();
+
+        // 构造阶段先灌入配置与轮廓，确保无 Show() 的离屏布局测试也能立即看到完整状态
+        LoadFromConfig();
+        ApplyLocalization(animateSegments: false);
+        _loading = false;
+        UpdateShape(Width, Height);
+
+        Loaded += OnLoaded;
+        Closed += OnClosed;
+    }
+
+    internal int ActiveTabIndex => _activeTab;
+
+    /// <summary>供离线渲染测试直接抓取的根视觉元素。</summary>
+    internal FrameworkElement RenderRoot => RootGrid;
+
+    /// <summary>
+    /// 供自动化验收测试无动画切换页面并即时完成布局与开关视觉快照
+    /// （0=通用与外观, 1=功能模块, 2=音乐与歌词, 3=天气与位置, 4=全局热键, 5=关于 Shima）。
+    /// </summary>
+    internal void SelectTabForTest(int index)
+    {
+        if (index < 0 || index >= _pages.Length)
+            throw new ArgumentOutOfRangeException(nameof(index));
+
+        SwitchToTab(index, animate: false);
+        UpdateShape();
+
+        if (!IsLoaded)
+        {
+            var size = new Size(Width, Height);
+            RootGrid.Measure(size);
+            RootGrid.Arrange(new Rect(size));
+            RootGrid.UpdateLayout();
+        }
+        else
+        {
+            UpdateLayout();
+        }
+
+        if (index == TabGeneral)
+        {
+            _langSeg?.ApplyCurrent(animate: false);
+            _themeSeg?.ApplyCurrent(animate: false);
+            if (!IsLoaded)
+            {
+                var size = new Size(Width, Height);
+                RootGrid.Measure(size);
+                RootGrid.Arrange(new Rect(size));
+            }
+            RootGrid.UpdateLayout();
+        }
+        else if (index == TabMusic)
+        {
+            _lyricSeg?.ApplyCurrent(animate: false);
+            if (!IsLoaded)
+            {
+                var size = new Size(Width, Height);
+                RootGrid.Measure(size);
+                RootGrid.Arrange(new Rect(size));
+            }
+            RootGrid.UpdateLayout();
+        }
+
+        SnapSwitchesInTab(index);
+    }
+
+    internal void SelectTab(int index)
+    {
+        if (index < 0 || index >= _pages.Length) return;
+        SwitchToTab(index, animate: IsLoaded);
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        FitToWorkArea();
+        UpdateShape();
+        SyncFromBridgeCore();
+
+        Dispatcher.BeginInvoke(
+            DispatcherPriority.Loaded,
+            () =>
+            {
+                if (_isClosed) return;
+                SnapSwitchesInTab(_activeTab);
+                if (_activeTab == TabGeneral)
+                {
+                    _langSeg?.ApplyCurrent(animate: false);
+                    _themeSeg?.ApplyCurrent(animate: false);
+                }
+                else if (_activeTab == TabMusic)
+                {
+                    _lyricSeg?.ApplyCurrent(animate: false);
+                }
+            });
+    }
+
+    private void OnClosed(object? sender, EventArgs e)
+    {
+        _isClosed = true;
+        _closeCts.Cancel();
+        _closeCts.Dispose();
+        _testTimeout.Stop();
+        _resetPageFeedbackTimer.Stop();
+        _resetAllFeedbackTimer.Stop();
+        _bridge.UnsubscribeHotkeyFired(_hotkeyFiredHandler);
+        _bridge.Changed -= _bridgeChangedHandler;
+        Loc.Changed -= _languageChangedHandler;
+        _http?.Dispose();
+        _http = null;
+    }
+
+    // ================= 窗口轮廓（自绘） =================
+
+    /// <summary>
+    /// 用产品里那份 <see cref="Rendering.Squircle"/> 画窗口轮廓与双栏内裁剪区域，
+    /// 保证左侧深色侧栏严丝合缝贴合 G3 圆角、不溢出 1px 描边。
+    /// </summary>
+    private void UpdateShape()
+    {
+        var w = ActualWidth > 1 ? ActualWidth : Width;
+        var h = ActualHeight > 1 ? ActualHeight : Height;
+        UpdateShape(w, h);
+    }
+
+    private void UpdateShape(double w, double h)
+    {
+        if (w < 4 || h < 4) return;
+
+        // 内缩半个描边宽度，否则 1px 的线有一半画在几何之外、被窗口边缘切掉
+        var outer = Rendering.Squircle.Build(new Rect(0.5, 0.5, w - 1, h - 1), 18);
+        Backdrop.Data = outer;
+        BackdropStroke.Data = outer;
+        ContentShell.Clip = Rendering.Squircle.Build(new Rect(0, 0, w - 2, h - 2), 17);
+    }
+
+    /// <summary>
+    /// 标题栏拖动。<see cref="Window.DragMove"/> 必须在按下的那一刻调用 ——
+    /// 它内部靠 WM_NCLBUTTONDOWN 接管，晚一步（比如在 MouseMove 里）会抛异常。
+    /// </summary>
+    private void OnTitleBarDrag(object sender, MouseButtonEventArgs e)
+    {
+        if (e.ChangedButton != MouseButton.Left || e.ButtonState != MouseButtonState.Pressed) return;
+
+        try { DragMove(); }
+        catch (InvalidOperationException) { /* 按键已被释放，忽略 */ }
+    }
+
+    /// <summary>
+    /// 宽高均不超过工作区，避免高 DPI 或小屏竖屏下窗口裁出屏幕外。
+    /// </summary>
+    private void FitToWorkArea()
+    {
+        var workArea = SystemParameters.WorkArea;
+        var maxWidth = workArea.Width - 60;
+        var maxHeight = workArea.Height - 60;
+        var clamped = false;
+
+        if (maxWidth > 520 && Width > maxWidth)
+        {
+            Width = maxWidth;
+            clamped = true;
+        }
+
+        if (maxHeight > 360 && Height > maxHeight)
+        {
+            Height = maxHeight;
+            clamped = true;
+        }
+
+        if (clamped)
+        {
+            Left = Math.Max(workArea.Left, workArea.Left + ((workArea.Width - Width) / 2));
+            Top = Math.Max(workArea.Top, workArea.Top + ((workArea.Height - Height) / 2));
+        }
+    }
+
+    // ================= 导航与页面切换 =================
+
+    private void SwitchToTab(int index, bool animate)
+    {
+        if (index < 0 || index >= _pages.Length) return;
+
+        var changed = _activeTab != index;
+        _activeTab = index;
+
+        for (var i = 0; i < _pages.Length; i++)
+        {
+            _pages[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        if (_navButtons[index].IsChecked != true)
+        {
+            var prev = _switchingTab;
+            _switchingTab = true;
+            _navButtons[index].IsChecked = true;
+            _switchingTab = prev;
+        }
+
+        var (title, subtitle) = Loc.Settings.PageMeta(index);
+        PageTitle.Text = title;
+        PageSubtitle.Text = subtitle;
+
+        ResetPageButton.Visibility = index == TabAbout ? Visibility.Collapsed : Visibility.Visible;
+        if (changed)
+        {
+            _resetPageFeedbackTimer.Stop();
+            ResetPageFeedbackText.Visibility = Visibility.Collapsed;
+        }
+
+        ContentScroll.ScrollToTop();
+
+        if (animate && changed)
+        {
+            var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            var slide = new DoubleAnimation(6, 0, TimeSpan.FromMilliseconds(140))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            PagesHost.BeginAnimation(OpacityProperty, fade);
+            PageShift.BeginAnimation(TranslateTransform.YProperty, slide);
+        }
+        else
+        {
+            PagesHost.BeginAnimation(OpacityProperty, null);
+            PageShift.BeginAnimation(TranslateTransform.YProperty, null);
+            PagesHost.Opacity = 1;
+            PageShift.Y = 0;
+        }
+
+        // 分段选择器在初始 Collapsed 页首次切入时 ActualWidth 刚产生，必须重新定位滑动白胶囊
+        if (index == TabGeneral)
+        {
+            _langSeg?.Select(Loc.Current, animate: false, Dispatcher, () => _isClosed);
+            _themeSeg?.Select(_bridge.SurfaceTheme, animate: false, Dispatcher, () => _isClosed);
+        }
+        else if (index == TabMusic)
+        {
+            _lyricSeg?.Select(_bridge.Config.LyricTranslation, animate: false, Dispatcher, () => _isClosed);
+        }
+
+        if (animate && IsLoaded)
+        {
+            Dispatcher.BeginInvoke(
+                DispatcherPriority.Loaded,
+                () =>
+                {
+                    if (!_isClosed) SnapSwitchesInTab(index);
+                });
+        }
+    }
+
+    // ================= 读取与双向同步配置 =================
+
+    private void LoadFromConfig()
+    {
+        var c = _bridge.Config;
+
+        DotModeBox.IsChecked = c.DotMode;
+        MediaEnabledBox.IsChecked = c.MediaEnabled;
+        AgyQuotaBox.IsChecked = _bridge.IsProviderEnabled(AgyQuotaProviderId);
+        WeatherModuleBox.IsChecked = c.WeatherEnabled;
+        AirPodsModuleBox.IsChecked = c.AirPodsEnabled;
+        ShelfModuleBox.IsChecked = c.ShelfEnabled;
+
+        PulseBox.IsChecked = c.PulseEnabled;
+        EarDetectionBox.IsChecked = c.AirPodsEarDetection;
+        LyricsBox.IsChecked = c.LyricsEnabled;
+        WeatherBox.IsChecked = c.WeatherEnabled;
+
+        var clampedOffset = Math.Clamp(c.LyricOffsetMs, -1000, 1000);
+        _syncingOffset = true;
+        LyricOffsetSlider.Value = clampedOffset;
+        LyricOffsetBox.Text = clampedOffset.ToString();
+        _syncingOffset = false;
+
+        BuildSegmentStrips();
+        _langSeg?.Select(Loc.Current, animate: false, Dispatcher, () => _isClosed);
+        _themeSeg?.Select(_bridge.SurfaceTheme, animate: false, Dispatcher, () => _isClosed);
+        _lyricSeg?.Select(c.LyricTranslation, animate: false, Dispatcher, () => _isClosed);
+
+        LatBox.Text = Fmt(c.Latitude);
+        LonBox.Text = Fmt(c.Longitude);
+        RegionBox.Text = c.WeatherRegion ?? "";
+
+        AutoStartBox.IsChecked = _bridge.AutoStartEnabled();
+        StartMenuBox.IsChecked = _bridge.StartMenuRegistered();
+
+        ShowHotkey(HotkeyKind.Expand);
+        ShowHotkey(HotkeyKind.Dot);
+
+        SyncAgyAliases();
+        SyncAgySyncRow();
+        BuildProviderList();
+        UpdateDependentStates();
+    }
+
+    private void OnBridgeChanged()
+    {
+        if (_isClosed) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(OnBridgeChanged);
+            return;
+        }
+
+        if (_isClosed || _loading || _syncingFromBridge) return;
+        SyncFromBridgeCore();
+    }
+
+    private void SyncFromBridgeCore(bool forceFields = false)
+    {
+        if (_isClosed || _syncingFromBridge) return;
+
+        _syncingFromBridge = true;
+        _loading = true;
+        _syncingOffset = true;
+        try
+        {
+            var c = _bridge.Config;
+            DotModeBox.IsChecked = c.DotMode;
+            MediaEnabledBox.IsChecked = c.MediaEnabled;
+            AgyQuotaBox.IsChecked = _bridge.IsProviderEnabled(AgyQuotaProviderId);
+            WeatherModuleBox.IsChecked = c.WeatherEnabled;
+            AirPodsModuleBox.IsChecked = c.AirPodsEnabled;
+            ShelfModuleBox.IsChecked = c.ShelfEnabled;
+
+            PulseBox.IsChecked = c.PulseEnabled;
+            EarDetectionBox.IsChecked = c.AirPodsEarDetection;
+            LyricsBox.IsChecked = c.LyricsEnabled;
+            WeatherBox.IsChecked = c.WeatherEnabled;
+
+            var clampedOffset = Math.Clamp(c.LyricOffsetMs, -1000, 1000);
+            if (forceFields || !LyricOffsetBox.IsKeyboardFocusWithin)
+            {
+                LyricOffsetSlider.Value = clampedOffset;
+                LyricOffsetBox.Text = clampedOffset.ToString();
+            }
+
+            if (_langSeg is not null && _langSeg.Current != Loc.Current)
+            {
+                _langSeg.Select(Loc.Current, animate: _activeTab == TabGeneral && IsLoaded, Dispatcher, () => _isClosed);
+            }
+
+            var surfaceTheme = _bridge.SurfaceTheme;
+            if (_themeSeg is not null && _themeSeg.Current != surfaceTheme)
+            {
+                _themeSeg.Select(surfaceTheme, animate: _activeTab == TabGeneral && IsLoaded, Dispatcher, () => _isClosed);
+            }
+
+            if (_lyricSeg is not null && _lyricSeg.Current != c.LyricTranslation)
+            {
+                _lyricSeg.Select(c.LyricTranslation, animate: _activeTab == TabMusic && IsLoaded, Dispatcher, () => _isClosed);
+            }
+
+            var preserveCoordDraft = !forceFields
+                && (LatBox.IsKeyboardFocusWithin
+                    || LonBox.IsKeyboardFocusWithin
+                    || HasPendingCoordinateDraft(LatBox.Text, LonBox.Text));
+            if (!preserveCoordDraft)
+            {
+                LatBox.Text = Fmt(c.Latitude);
+                LonBox.Text = Fmt(c.Longitude);
+            }
+            if (forceFields || !RegionBox.IsKeyboardFocusWithin) RegionBox.Text = c.WeatherRegion ?? "";
+
+            AutoStartBox.IsChecked = _bridge.AutoStartEnabled();
+            StartMenuBox.IsChecked = _bridge.StartMenuRegistered();
+
+            RefreshHotkeyIfIdle(HotkeyKind.Expand);
+            RefreshHotkeyIfIdle(HotkeyKind.Dot);
+
+            foreach (var (id, _, box, _) in _providerBoxes)
+            {
+                box.IsChecked = _bridge.IsProviderEnabled(id);
+            }
+
+            SyncAgyAliases();
+            SyncAgySyncRow();
+            UpdateDependentStates();
+        }
+        finally
+        {
+            _syncingOffset = false;
+            _loading = false;
+            _syncingFromBridge = false;
+        }
+    }
+
+    private void OnLanguageChanged(UiLanguage _)
+    {
+        if (_isClosed) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (!_isClosed) ApplyLocalization(animateSegments: true);
+            });
+            return;
+        }
+
+        ApplyLocalization(animateSegments: true);
+    }
+
+    /// <summary>即时刷新窗口全部文案与全部分段选择器白胶囊尺寸/位置（无重启、无闪烁）。</summary>
+    internal void ApplyLocalization(bool animateSegments = false)
+    {
+        if (_isClosed) return;
+
+        Title = Loc.Settings.WindowTitle;
+        BrandSubtitleText.Text = Loc.Settings.BrandSubtitle;
+        NavGeneral.Content = Loc.Settings.NavGeneral;
+        NavModules.Content = Loc.Settings.NavModules;
+        NavMusic.Content = Loc.Settings.NavMusic;
+        NavWeather.Content = Loc.Settings.NavWeather;
+        NavHotkeys.Content = Loc.Settings.NavHotkeys;
+        NavAbout.Content = Loc.Settings.NavAbout;
+
+        ResetAllButtonText.Text = Loc.Settings.ResetAllButton;
+        ResetAllConfirmButton.Content = Loc.Settings.ResetAllConfirm;
+        ResetAllCancelButton.Content = Loc.Settings.ResetAllCancel;
+        FooterLiveText.Text = _showingResetAllFeedback
+            ? Loc.Settings.ResetAllDone
+            : Loc.Settings.FooterLiveBadge;
+        ResetPageButtonText.Text = Loc.Settings.ResetPageButton;
+        if (ResetPageFeedbackText.Visibility == Visibility.Visible)
+        {
+            ResetPageFeedbackText.Text = Loc.Settings.ResetPageDone;
+        }
+        CloseButton.ToolTip = Loc.Settings.CloseTooltipWithKey;
+
+        var (pageTitle, pageSubtitle) = Loc.Settings.PageMeta(_activeTab);
+        PageTitle.Text = pageTitle;
+        PageSubtitle.Text = pageSubtitle;
+
+        // Page 1: 通用与外观
+        SectionGeneralAppearance.Text = Loc.Settings.SectionShapePosition;
+        LanguageLabelText.Text = Loc.Settings.LanguageLabel;
+        LanguageHintText.Text = Loc.Settings.LanguageHint;
+        SurfaceThemeLabelText.Text = Loc.Settings.SurfaceThemeLabel;
+        SurfaceThemeHintText.Text = Loc.Settings.SurfaceThemeHint;
+        DotModeBox.Content = Loc.Settings.DotModeLabel;
+        DotModeHintText.Text = Loc.Settings.DotModeCardHint;
+        ResetPositionLabelText.Text = Loc.Settings.ResetPositionLabel;
+        ResetPositionHintText.Text = Loc.Settings.ResetPositionHint;
+        ResetPositionButtonText.Text = Loc.Settings.ResetPositionButton;
+        SectionGeneralSystem.Text = Loc.Settings.SectionSystemIntegration;
+        AutoStartBox.Content = Loc.Settings.AutoStartLabel;
+        AutoStartHintText.Text = Loc.Settings.AutoStartCardHint;
+        StartMenuBox.Content = Loc.Settings.StartMenuLabel;
+        StartMenuHintText.Text = Loc.Settings.StartMenuCardHint;
+
+        // Page 2: 功能模块
+        SectionCoreModulesText.Text = Loc.Settings.SectionCoreModules;
+        ModuleMediaLabelText.Text = Loc.Settings.ModuleMediaLabel;
+        ModuleMediaHintText.Text = Loc.Settings.ModuleMediaHint;
+        ModuleAgyQuotaLabelText.Text = Loc.Settings.ModuleAgyQuotaLabel;
+        ModuleAgyQuotaHintText.Text = Loc.Settings.ModuleAgyQuotaHint;
+        AgyAliasesTitleText.Text = Loc.Settings.AgyAliasesTitle;
+        AgyAliasesHintText.Text = Loc.Settings.AgyAliasesHint;
+        foreach (var (_, index, prefixLabel, _, placeholder) in _agyAliasInputs)
+        {
+            prefixLabel.Text = Loc.Island.AgyAccountShort(index);
+            placeholder.Text = Loc.Settings.AgyAliasesPlaceholder;
+        }
+        SyncAgySyncRow();
+        ModuleWeatherLabelText.Text = Loc.Settings.ModuleWeatherLabel;
+        ModuleWeatherBadgeText.Text = Loc.Settings.BadgeLocationNetwork;
+        ModuleWeatherHintText.Text = Loc.Settings.ModuleWeatherHint;
+        ModuleAirPodsLabelText.Text = Loc.Settings.ModuleAirPodsLabel;
+        ModuleAirPodsHintText.Text = Loc.Settings.ModuleAirPodsHint;
+        ModuleShelfLabelText.Text = Loc.Settings.ModuleShelfLabel;
+        ModuleShelfHintText.Text = Loc.Settings.ModuleShelfHint;
+        SystemEventsSection.Text = Loc.Settings.SectionSystemEvents;
+        foreach (var (id, fallback, _, labelText) in _providerBoxes)
+        {
+            labelText.Text = Loc.ProviderLabel(id, fallback);
+        }
+
+        // Page 3: 音乐与歌词
+        MediaDisabledBannerText.Text = Loc.Settings.MediaDisabledBannerText;
+        EnableMediaQuickButton.Content = Loc.Settings.EnableNowButton;
+        SectionPlaybackText.Text = Loc.Settings.SectionPlaybackHeadphones;
+        PulseBox.Content = Loc.Settings.PulseLabel;
+        PulseHintText.Text = Loc.Settings.PulseCardHint;
+        EarDetectionBox.Content = Loc.Settings.EarDetectionShortLabel;
+        SectionLyricsText.Text = Loc.Settings.SectionLyricsDisplay;
+        LyricsLabelText.Text = Loc.Settings.LyricsLabel;
+        LyricsBadgeText.Text = Loc.Settings.BadgeNetwork;
+        LyricsHintText.Text = Loc.Settings.LyricsCardHint;
+        LyricTranslationLabelText.Text = Loc.Settings.LyricTranslationShortLabel;
+        LyricTranslationHintText.Text = Loc.Settings.LyricTranslationCardHint;
+        LyricOffsetLabelText.Text = Loc.Settings.LyricOffsetShortLabel;
+        LyricOffsetHintText.Text = Loc.Settings.LyricOffsetCardHint;
+
+        // Page 4: 天气与位置
+        SectionWeatherServiceText.Text = Loc.Settings.SectionWeatherService;
+        WeatherLabelText.Text = Loc.Settings.WeatherLabel;
+        WeatherBadgeText.Text = Loc.Settings.BadgeLocationNetwork;
+        WeatherHintText.Text = Loc.Settings.WeatherCardHint;
+        SectionManualLocationText.Text = Loc.Settings.SectionManualLocation;
+        ManualLocationHintText.Text = Loc.Settings.ManualLocationHint;
+        LatLabelText.Text = Loc.Settings.LatitudeLabel;
+        LonLabelText.Text = Loc.Settings.LongitudeLabel;
+        DetectButton.Content = Loc.Settings.DetectCurrentButton;
+        RegionLabelText.Text = Loc.Settings.RegionLabel;
+        RegionCardHintText.Text = Loc.Settings.RegionCardHint;
+
+        // Page 5: 全局热键
+        SectionHotkeysText.Text = Loc.Settings.SectionHotkeyBindings;
+        HotkeysCardHintText.Text = Loc.Settings.HotkeysCardHint;
+        ExpandHotkeyLabelText.Text = Loc.Settings.HotkeyExpandLabel;
+        ExpandHotkeyBox.ToolTip = Loc.Settings.HotkeyBoxTooltip;
+        DotHotkeyLabelText.Text = Loc.Settings.HotkeyDotLabel;
+        DotHotkeyBox.ToolTip = Loc.Settings.HotkeyBoxTooltip;
+
+        if (_awaitingTest != HotkeyKind.Expand) ShowHotkey(HotkeyKind.Expand);
+        if (_awaitingTest != HotkeyKind.Dot) ShowHotkey(HotkeyKind.Dot);
+
+        // Page 6: 关于 Shima
+        AboutVersionText.Text = Loc.Settings.AboutVersion;
+        AboutHeroSubtitleText.Text = Loc.Settings.BrandSubtitle;
+        AboutAuthorCopyrightText.Text = Loc.Settings.AboutAuthorCopyright;
+        AboutUpstreamCreditText.Text = Loc.Settings.AboutUpstreamCredit;
+        AboutWinIslandCreditText.Text = Loc.Settings.AboutWinIslandCredit;
+        AboutPrivacyPromiseText.Text = Loc.Settings.AboutPrivacyPromise;
+        AboutUpstreamButtonText.Text = Loc.Settings.AboutLinkUpstream;
+        AboutMyRepoButtonText.Text = Loc.Settings.AboutLinkMyRepo;
+        AboutWebsiteButtonText.Text = Loc.Settings.AboutLinkWebsite;
+        AboutLicenseButtonText.Text = Loc.Settings.AboutLinkLicense;
+
+        UpdateDependentStates();
+        RefreshSegmentLabelsAndPosition(animateSegments);
+    }
+
+    private void UpdateDependentStates()
+    {
+        var mediaOn = _bridge.Config.MediaEnabled;
+        var airPodsOn = _bridge.Config.AirPodsEnabled;
+
+        MediaDisabledBanner.Visibility = mediaOn ? Visibility.Collapsed : Visibility.Visible;
+        MusicControlsPanel.IsEnabled = mediaOn;
+        MusicControlsPanel.Opacity = mediaOn ? 1.0 : 0.45;
+
+        EarDetectionBox.IsEnabled = mediaOn && airPodsOn;
+        EarDetectionHint.Text = !airPodsOn
+            ? Loc.Settings.EarDetectionNeedAirPodsHint
+            : Loc.Settings.EarDetectionCardHint;
+    }
+
+    private void RefreshHotkeyIfIdle(HotkeyKind kind)
+    {
+        if (_awaitingTest == kind) return;
+        var label = _bridge.HotkeyLabel(kind) ?? Loc.Settings.HotkeyNone;
+        if (BoxOf(kind).Text != label)
+        {
+            ShowHotkey(kind);
+        }
+    }
+
+    /// <summary>坐标用不变文化格式化。跟着系统区域走会写出 "45,80" 这种用逗号做小数点的值。</summary>
+    private static string Fmt(double? value)
+        => value is { } v ? v.ToString("0.####", CultureInfo.InvariantCulture) : "";
+
+    private static bool IsCoreModuleProvider(string id)
+        => string.Equals(id, AgyQuotaProviderId, StringComparison.OrdinalIgnoreCase)
+            || string.Equals(id, ClipboardProviderId, StringComparison.OrdinalIgnoreCase);
+
+    private static string SystemProviderGlyph(string id) => id.ToLowerInvariant() switch
+    {
+        "power" => "\uE83E",
+        "volume" => "\uE995",
+        "usb" => "\uE88E",
+        "network" => "\uE701",
+        _ => "\uE946",
+    };
+
+    private void BuildProviderList()
+    {
+        ProviderList.Children.Clear();
+        _providerBoxes.Clear();
+
+        var uiFont = ResolveUiFont();
+        var iconFont = ResolveIconFont();
+        var cellBg = Frozen(0x0D, 0xFF, 0xFF, 0xFF);
+        var cellBorder = Frozen(0x10, 0xFF, 0xFF, 0xFF);
+        var glyphBrush = Frozen(0xB8, 0xFF, 0xFF, 0xFF);
+        var labelBrush = Frozen(0xED, 0xFF, 0xFF, 0xFF);
+
+        foreach (var provider in _bridge.Providers)
+        {
+            if (IsCoreModuleProvider(provider.Id)) continue;
+
+            var labelPanel = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            labelPanel.Children.Add(new TextBlock
+            {
+                Text = SystemProviderGlyph(provider.Id),
+                FontFamily = iconFont,
+                FontSize = 13,
+                Foreground = glyphBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 8, 0),
+            });
+            var labelText = new TextBlock
+            {
+                Text = Loc.ProviderLabel(provider.Id, provider.Label),
+                FontFamily = uiFont,
+                FontSize = 13,
+                Foreground = labelBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            labelPanel.Children.Add(labelText);
+
+            var box = new CheckBox
+            {
+                Content = labelPanel,
+                IsChecked = _bridge.IsProviderEnabled(provider.Id),
+            };
+
+            var set = provider.Set;
+            box.Checked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: true); set(true); } };
+            box.Unchecked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: false); set(false); } };
+
+            var cell = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = cellBg,
+                BorderBrush = cellBorder,
+                BorderThickness = new Thickness(1),
+                Padding = new Thickness(10, 6, 10, 6),
+                Margin = new Thickness(3),
+                Child = box,
+            };
+
+            _providerBoxes.Add((provider.Id, provider.Label, box, labelText));
+            ProviderList.Children.Add(cell);
+        }
+
+        var hasEvents = _providerBoxes.Count > 0;
+        SystemEventsSection.Visibility = hasEvents ? Visibility.Visible : Visibility.Collapsed;
+        SystemEventsCard.Visibility = hasEvents ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private static readonly (string Key, int Index, string Alias)[] FallbackAliasSlots =
+    [
+        ("acct-1", 1, string.Empty),
+        ("acct-2", 2, string.Empty),
+        ("acct-3", 3, string.Empty),
+    ];
+
+    internal IReadOnlyList<TextBox> GetAgyAliasBoxesForTest()
+    {
+        var list = new TextBox[_agyAliasInputs.Count];
+        for (var i = 0; i < _agyAliasInputs.Count; i++)
+            list[i] = _agyAliasInputs[i].Box;
+        return list;
+    }
+
+    private void SyncAgyAliases()
+    {
+        var bridgeAliases = _bridge.AgyAccountAliases;
+        var agyEnabled = AgyQuotaBox.IsChecked == true;
+        var shouldShow = agyEnabled || bridgeAliases.Count > 0;
+
+        if (!shouldShow)
+        {
+            AgyAliasesPanel.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        AgyAliasesPanel.Visibility = Visibility.Visible;
+        var effective = bridgeAliases.Count > 0 ? bridgeAliases : FallbackAliasSlots;
+        var sig = BuildAliasSignature(effective);
+
+        if (string.Equals(sig, _agyAliasesSignature, StringComparison.Ordinal)
+            && _agyAliasInputs.Count == effective.Count)
+        {
+            _syncingAliases = true;
+            try
+            {
+                for (var i = 0; i < effective.Count; i++)
+                {
+                    var sanitized = SanitizeAliasInput(effective[i].Alias);
+                    var (_, _, _, box, placeholder) = _agyAliasInputs[i];
+                    if (!box.IsKeyboardFocusWithin)
+                    {
+                        box.Text = sanitized;
+                        placeholder.Visibility = string.IsNullOrEmpty(sanitized) ? Visibility.Visible : Visibility.Collapsed;
+                    }
+                }
+            }
+            finally
+            {
+                _syncingAliases = false;
+            }
+            return;
+        }
+
+        _agyAliasesSignature = sig;
+        AgyAliasesRow.Children.Clear();
+        _agyAliasInputs.Clear();
+
+        var uiFont = ResolveUiFont();
+        var compactStyle = TryFindResource("CompactAliasTextBox") as Style;
+        var prefixBrush = Frozen(0x8F, 0xFF, 0xFF, 0xFF);
+        var placeholderBrush = Frozen(0x4D, 0xFF, 0xFF, 0xFF);
+
+        _syncingAliases = true;
+        try
+        {
+            for (var i = 0; i < effective.Count; i++)
+            {
+                var (key, index, rawAlias) = effective[i];
+                var alias = SanitizeAliasInput(rawAlias);
+
+                var itemPanel = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 10, 2),
+                };
+
+                var prefixLabel = new TextBlock
+                {
+                    Text = Loc.Island.AgyAccountShort(index),
+                    FontFamily = uiFont,
+                    FontSize = 11.5,
+                    Foreground = prefixBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 5, 0),
+                };
+
+                var inputHost = new Grid
+                {
+                    Width = 68,
+                    Height = 26,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+
+                var box = new TextBox
+                {
+                    Text = alias,
+                    MaxLength = 6,
+                    Tag = key,
+                    VerticalContentAlignment = VerticalAlignment.Center,
+                };
+                if (compactStyle is not null)
+                    box.Style = compactStyle;
+
+                var placeholder = new TextBlock
+                {
+                    Text = Loc.Settings.AgyAliasesPlaceholder,
+                    FontFamily = uiFont,
+                    FontSize = 11,
+                    Foreground = placeholderBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(8, 0, 6, 0),
+                    IsHitTestVisible = false,
+                    Visibility = string.IsNullOrEmpty(alias) ? Visibility.Visible : Visibility.Collapsed,
+                };
+
+                var capturedKey = key;
+                box.TextChanged += (_, _) =>
+                {
+                    if (_syncingAliases) return;
+                    if (box.Text.Contains('@', StringComparison.Ordinal))
+                    {
+                        var caret = box.CaretIndex;
+                        var stripped = box.Text.Replace("@", string.Empty, StringComparison.Ordinal);
+                        _syncingAliases = true;
+                        try
+                        {
+                            box.Text = stripped;
+                            box.CaretIndex = Math.Min(caret, stripped.Length);
+                        }
+                        finally
+                        {
+                            _syncingAliases = false;
+                        }
+                    }
+                    placeholder.Visibility = string.IsNullOrEmpty(box.Text) ? Visibility.Visible : Visibility.Collapsed;
+                };
+                box.LostFocus += (_, _) => CommitAliasInput(capturedKey, box, placeholder);
+                box.KeyDown += (_, e) =>
+                {
+                    if (e.Key != Key.Enter) return;
+                    CommitAliasInput(capturedKey, box, placeholder);
+                    e.Handled = true;
+                };
+
+                inputHost.Children.Add(box);
+                inputHost.Children.Add(placeholder);
+                itemPanel.Children.Add(prefixLabel);
+                itemPanel.Children.Add(inputHost);
+
+                AgyAliasesRow.Children.Add(itemPanel);
+                _agyAliasInputs.Add((key, index, prefixLabel, box, placeholder));
+            }
+        }
+        finally
+        {
+            _syncingAliases = false;
+        }
+    }
+
+    private void CommitAliasInput(string key, TextBox box, TextBlock placeholder)
+    {
+        if (_loading || _syncingAliases) return;
+
+        var sanitized = SanitizeAliasInput(box.Text);
+        if (!string.Equals(box.Text, sanitized, StringComparison.Ordinal))
+        {
+            _syncingAliases = true;
+            try
+            {
+                box.Text = sanitized;
+            }
+            finally
+            {
+                _syncingAliases = false;
+            }
+        }
+
+        placeholder.Visibility = string.IsNullOrEmpty(sanitized) ? Visibility.Visible : Visibility.Collapsed;
+        _bridge.ApplyAgyAccountAlias(key, sanitized);
+    }
+
+    private void CommitFocusedAliasBox()
+    {
+        foreach (var (key, _, _, box, placeholder) in _agyAliasInputs)
+        {
+            if (box.IsKeyboardFocusWithin)
+            {
+                CommitAliasInput(key, box, placeholder);
+                break;
+            }
+        }
+    }
+
+    private static string BuildAliasSignature(IReadOnlyList<(string Key, int Index, string Alias)> items)
+    {
+        if (items.Count == 0) return string.Empty;
+        var sb = new System.Text.StringBuilder(items.Count * 16);
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (i > 0) sb.Append('|');
+            sb.Append(items[i].Index).Append(':').Append(items[i].Key);
+        }
+        return sb.ToString();
+    }
+
+    internal static string SanitizeAliasInput(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var cleaned = raw.Replace("@", string.Empty, StringComparison.Ordinal).Trim();
+        if (cleaned.Length <= 6) return cleaned;
+        var info = new StringInfo(cleaned);
+        return info.LengthInTextElements <= 6 ? cleaned : info.SubstringByTextElements(0, 6);
+    }
+
+    private static readonly Brush SyncConnectedDotBrush = Frozen(0xFF, 0x34, 0xC7, 0x59);
+    private static readonly Brush SyncLocalOnlyDotBrush = Frozen(0xFF, 0x64, 0x74, 0x8B);
+    private static readonly Brush SyncConnectedTextBrush = Frozen(0xE8, 0xD2, 0xFA, 0xDF);
+    private static readonly Brush SyncLocalOnlyTextBrush = Frozen(0x94, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush FooterIdleDotBrush = Frozen(0x80, 0x34, 0xC7, 0x59);
+    private static readonly Brush FooterIdleTextBrush = Frozen(0x66, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush FeedbackOkBrush = Frozen(0xFF, 0x5C, 0xE0, 0x7B);
+
+    private void SyncAgySyncRow()
+    {
+        var agyEnabled = AgyQuotaBox.IsChecked == true;
+        AgySyncRow.Visibility = agyEnabled ? Visibility.Visible : Visibility.Collapsed;
+        if (!agyEnabled) return;
+
+        var connected = _bridge.IsAgyQuotaConnected;
+        AgySyncStatusDot.Background = connected ? SyncConnectedDotBrush : SyncLocalOnlyDotBrush;
+        AgySyncStatusText.Text = connected ? Loc.Settings.AgySyncConnected : Loc.Settings.AgySyncLocalOnly;
+        AgySyncStatusText.Foreground = connected ? SyncConnectedTextBrush : SyncLocalOnlyTextBrush;
+        AgySyncToolButtonText.Text = Loc.Settings.AgySyncToolButton;
+    }
+
+    // ================= 接线 =================
+
+    private void WireUp()
+    {
+        _bridge.Changed += _bridgeChangedHandler;
+
+        // 左侧 6 个导航标签
+        for (var i = 0; i < _navButtons.Length; i++)
+        {
+            var tabIndex = i;
+            _navButtons[i].Checked += (_, _) =>
+            {
+                if (!_switchingTab) SwitchToTab(tabIndex, animate: IsLoaded);
+            };
+        }
+
+        // Page 1: 通用与外观
+        LangSegRoot.SizeChanged += (_, _) =>
+        {
+            if (PageGeneral.Visibility == Visibility.Visible)
+                _langSeg?.ApplyCurrent(animate: false);
+        };
+        ThemeSegRoot.SizeChanged += (_, _) =>
+        {
+            if (PageGeneral.Visibility == Visibility.Visible)
+                _themeSeg?.ApplyCurrent(animate: false);
+        };
+        Toggle(DotModeBox, _bridge.SetDotMode);
+        ResetPositionButton.Click += (_, _) => _bridge.ResetPosition();
+        AutoStartBox.Checked += (_, _) => CommitAutoStart(true);
+        AutoStartBox.Unchecked += (_, _) => CommitAutoStart(false);
+        StartMenuBox.Checked += (_, _) => CommitStartMenu(true);
+        StartMenuBox.Unchecked += (_, _) => CommitStartMenu(false);
+
+        // Page 2: 功能模块
+        Toggle(MediaEnabledBox, enabled =>
+        {
+            _bridge.SetMedia(enabled);
+            UpdateDependentStates();
+        });
+        Toggle(AgyQuotaBox, enabled =>
+        {
+            _bridge.SetProviderEnabled(AgyQuotaProviderId, enabled);
+            SyncAgyAliases();
+            SyncAgySyncRow();
+        });
+        AgySyncToolButton.Click += (_, _) => _bridge.ApplyOpenAgySyncToolUrl();
+        Toggle(WeatherModuleBox, enabled =>
+        {
+            _bridge.SetWeather(enabled);
+            MirrorCheckBox(WeatherBox, enabled);
+        });
+        Toggle(AirPodsModuleBox, enabled =>
+        {
+            _bridge.SetAirPodsEnabled(enabled);
+            UpdateDependentStates();
+        });
+        Toggle(ShelfModuleBox, _bridge.SetShelfEnabled);
+
+        // Page 3: 音乐与歌词
+        EnableMediaQuickButton.Click += (_, _) =>
+        {
+            _bridge.SetMedia(true);
+            MirrorCheckBox(MediaEnabledBox, true);
+            UpdateDependentStates();
+        };
+        Toggle(PulseBox, _bridge.SetPulse);
+        Toggle(EarDetectionBox, _bridge.SetAirPodsEarDetection);
+        Toggle(LyricsBox, _bridge.SetLyrics);
+
+        SegRoot.SizeChanged += (_, _) =>
+        {
+            if (PageMusic.Visibility == Visibility.Visible)
+                _lyricSeg?.ApplyCurrent(animate: false);
+        };
+
+        LyricOffsetSlider.ValueChanged += (_, _) =>
+        {
+            if (_loading || _syncingOffset) return;
+
+            var ms = (int)Math.Round(LyricOffsetSlider.Value);
+            _syncingOffset = true;
+            LyricOffsetBox.Text = ms.ToString();
+            _syncingOffset = false;
+            _bridge.SetLyricOffset(ms);
+        };
+        LyricOffsetBox.LostFocus += (_, _) => CommitLyricOffset();
+        LyricOffsetBox.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            CommitLyricOffset();
+            e.Handled = true;
+        };
+
+        // Page 4: 天气与位置
+        Toggle(WeatherBox, enabled =>
+        {
+            _bridge.SetWeather(enabled);
+            MirrorCheckBox(WeatherModuleBox, enabled);
+        });
+
+        // 位置三项一起提交：坐标与行政区是一组，分开写会出现
+        // "坐标已换、行政区还是上一个地方"的中间状态，而预警就是按行政区筛的
+        LatBox.LostFocus += (_, _) => CommitLocation();
+        LonBox.LostFocus += (_, _) => CommitLocation();
+        RegionBox.LostFocus += (_, _) => CommitLocation();
+        LatBox.KeyDown += CommitOnEnter;
+        LonBox.KeyDown += CommitOnEnter;
+        RegionBox.KeyDown += CommitOnEnter;
+
+        DetectButton.Click += (_, _) => _ = DetectLocationAsync();
+
+        // Page 5: 全局热键
+        ExpandHotkeyBox.PreviewKeyDown += (_, e) => CaptureHotkey(HotkeyKind.Expand, e);
+        DotHotkeyBox.PreviewKeyDown += (_, e) => CaptureHotkey(HotkeyKind.Dot, e);
+
+        // Page 6: 关于页外链
+        Button[] aboutLinks = [AboutUpstreamButton, AboutMyRepoButton, AboutWebsiteButton, AboutLicenseButton];
+        foreach (var linkButton in aboutLinks)
+        {
+            linkButton.Click += (_, _) =>
+            {
+                if (linkButton.Tag is string url && !string.IsNullOrWhiteSpace(url))
+                    OpenExternalUrl(url);
+            };
+        }
+
+        // 重置与窗口通用动作
+        ResetPageButton.Click += (_, _) => HandleResetCurrentPage();
+        ResetAllButton.Click += (_, _) => ShowResetAllConfirm(show: true);
+        ResetAllCancelButton.Click += (_, _) => ShowResetAllConfirm(show: false);
+        ResetAllConfirmButton.Click += (_, _) => HandleResetAllConfirmed();
+        CloseButton.Click += (_, _) => Close();
+
+        SidebarHeader.MouseLeftButtonDown += OnTitleBarDrag;
+        PageHeader.MouseLeftButtonDown += OnTitleBarDrag;
+        SizeChanged += (_, _) => UpdateShape();
+
+        // Esc 关闭。系统标题栏没了，键盘途径得自己给 ——
+        // 而这个窗口是可激活的（不像岛体），所以收得到键盘事件
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+
+            // 正在录热键时 Esc 该被录入路径吃掉，不该关窗
+            if (ExpandHotkeyBox.IsKeyboardFocusWithin || DotHotkeyBox.IsKeyboardFocusWithin) return;
+
+            if (LyricOffsetBox.IsKeyboardFocusWithin) CommitLyricOffset();
+            else if (LatBox.IsKeyboardFocusWithin || LonBox.IsKeyboardFocusWithin || RegionBox.IsKeyboardFocusWithin) CommitLocation();
+            else CommitFocusedAliasBox();
+
+            Close();
+            e.Handled = true;
+        };
+    }
+
+    private static SettingsSection? SectionForTab(int tabIndex) => tabIndex switch
+    {
+        TabGeneral => SettingsSection.General,
+        TabModules => SettingsSection.Modules,
+        TabMusic => SettingsSection.Music,
+        TabWeather => SettingsSection.Weather,
+        TabHotkeys => SettingsSection.Hotkeys,
+        _ => null,
+    };
+
+    private void HandleResetCurrentPage()
+    {
+        if (SectionForTab(_activeTab) is not { } section) return;
+
+        if (_activeTab == TabHotkeys)
+        {
+            _awaitingTest = null;
+            _testTimeout.Stop();
+        }
+
+        _bridge.ApplyResetSection(section);
+
+        if (Loc.Current != _bridge.Config.Language)
+            Loc.SetLanguage(_bridge.Config.Language);
+
+        if (_activeTab == TabWeather)
+            DetectStatus.Visibility = Visibility.Collapsed;
+
+        SyncFromBridgeCore(forceFields: true);
+        ApplyLocalization(animateSegments: false);
+        SnapSwitchesInTab(_activeTab);
+
+        ResetPageFeedbackText.Text = Loc.Settings.ResetPageDone;
+        ResetPageFeedbackText.Visibility = Visibility.Visible;
+        _resetPageFeedbackTimer.Stop();
+        _resetPageFeedbackTimer.Start();
+    }
+
+    private void ShowResetAllConfirm(bool show)
+    {
+        ResetAllButton.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
+        ResetAllConfirmRow.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void HandleResetAllConfirmed()
+    {
+        _awaitingTest = null;
+        _testTimeout.Stop();
+        DetectStatus.Visibility = Visibility.Collapsed;
+        ShowResetAllConfirm(show: false);
+
+        _bridge.ApplyResetAll();
+
+        if (Loc.Current != _bridge.Config.Language)
+            Loc.SetLanguage(_bridge.Config.Language);
+
+        SyncFromBridgeCore(forceFields: true);
+        ApplyLocalization(animateSegments: false);
+        SnapSwitchesInTab(_activeTab);
+
+        _showingResetAllFeedback = true;
+        FooterLiveDot.Background = FeedbackOkBrush;
+        FooterLiveText.Foreground = FeedbackOkBrush;
+        FooterLiveText.Text = Loc.Settings.ResetAllDone;
+        _resetAllFeedbackTimer.Stop();
+        _resetAllFeedbackTimer.Start();
+    }
+
+    private void ClearResetAllFeedback()
+    {
+        _resetAllFeedbackTimer.Stop();
+        _showingResetAllFeedback = false;
+        FooterLiveDot.Background = FooterIdleDotBrush;
+        FooterLiveText.Foreground = FooterIdleTextBrush;
+        FooterLiveText.Text = Loc.Settings.FooterLiveBadge;
+    }
+
+    private static void OpenExternalUrl(string url)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(url)
+            {
+                UseShellExecute = true,
+            });
+        }
+        catch
+        {
+            // 无默认浏览器或策略阻止时静默忽略，防止界面异常
+        }
+    }
+
+    private void Toggle(CheckBox box, Action<bool> set)
+    {
+        box.Checked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: true); set(true); } };
+        box.Unchecked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: false); set(false); } };
+    }
+
+    /// <summary>
+    /// 实时点击开关时的 FLIP 过冲弹动物理：静态落位已由模板 Trigger 立即定位到真实 ON/OFF，
+    /// 此处从旧端反向偏移 ±18 DIP 滑回 0（开启时保留 +3 DIP 轻柔过冲再回稳）。
+    /// </summary>
+    private void AnimateSwitchKnob(CheckBox box, bool turnedOn)
+    {
+        if (!IsLoaded) return;
+        box.ApplyTemplate();
+        if (box.Template?.FindName("Knob", box) is not Border knob) return;
+
+        if (knob.RenderTransform is not TranslateTransform tt || tt.IsFrozen)
+        {
+            tt = new TranslateTransform();
+            knob.RenderTransform = tt;
+        }
+
+        if (turnedOn)
+        {
+            var anim = new DoubleAnimationUsingKeyFrames();
+            anim.KeyFrames.Add(new DiscreteDoubleKeyFrame(-18.0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            anim.KeyFrames.Add(new EasingDoubleKeyFrame(3.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(130)))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            });
+            anim.KeyFrames.Add(new EasingDoubleKeyFrame(0.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(250)))
+            {
+                EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            });
+            tt.BeginAnimation(TranslateTransform.XProperty, anim);
+        }
+        else
+        {
+            var anim = new DoubleAnimation
+            {
+                From = 18.0,
+                To = 0.0,
+                Duration = TimeSpan.FromMilliseconds(160),
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+            tt.BeginAnimation(TranslateTransform.XProperty, anim);
+        }
+    }
+
+    private void MirrorCheckBox(CheckBox target, bool value)
+    {
+        if (target.IsChecked == value) return;
+        var prev = _loading;
+        _loading = true;
+        target.IsChecked = value;
+        _loading = prev;
+    }
+
+    private void SnapSwitchesInTab(int tabIndex)
+    {
+        switch (tabIndex)
+        {
+            case TabGeneral:
+                SnapSwitch(DotModeBox);
+                SnapSwitch(AutoStartBox);
+                SnapSwitch(StartMenuBox);
+                break;
+
+            case TabModules:
+                SnapSwitch(MediaEnabledBox);
+                SnapSwitch(AgyQuotaBox);
+                SnapSwitch(WeatherModuleBox);
+                SnapSwitch(AirPodsModuleBox);
+                SnapSwitch(ShelfModuleBox);
+                foreach (var (_, _, box, _) in _providerBoxes)
+                {
+                    SnapSwitch(box);
+                }
+                break;
+
+            case TabMusic:
+                SnapSwitch(PulseBox);
+                SnapSwitch(EarDetectionBox);
+                SnapSwitch(LyricsBox);
+                break;
+
+            case TabWeather:
+                SnapSwitch(WeatherBox);
+                break;
+        }
+    }
+
+    /// <summary>
+    /// 让首次显现页面上的胶囊开关直接落到真实 ON/OFF 视觉位，
+    /// 既避免切页时全页开关齐刷刷向右扫，也确保无等待离屏截图准确呈现当前状态。
+    /// </summary>
+    private static void SnapSwitch(CheckBox box)
+    {
+        box.ApplyTemplate();
+        if (box.Template?.FindName("Knob", box) is not Border knob)
+            return;
+
+        if (knob.RenderTransform is TranslateTransform tt && !tt.IsFrozen)
+        {
+            tt.BeginAnimation(TranslateTransform.XProperty, null);
+            tt.X = 0;
+        }
+    }
+
+    private void CommitOnEnter(object sender, KeyEventArgs e)
+    {
+        if (e.Key != Key.Enter) return;
+        CommitLocation();
+        e.Handled = true;
+    }
+
+    private void CommitLyricOffset()
+    {
+        if (_loading) return;
+
+        if (int.TryParse(LyricOffsetBox.Text.Trim(), out var ms))
+        {
+            ms = Math.Clamp(ms, -1000, 1000);
+            _syncingOffset = true;
+            LyricOffsetSlider.Value = ms;
+            LyricOffsetBox.Text = ms.ToString();
+            _syncingOffset = false;
+
+            if (ms != _bridge.Config.LyricOffsetMs)
+                _bridge.SetLyricOffset(ms);
+        }
+        else
+        {
+            var current = Math.Clamp(_bridge.Config.LyricOffsetMs, -1000, 1000);
+            _syncingOffset = true;
+            LyricOffsetSlider.Value = current;
+            LyricOffsetBox.Text = current.ToString();
+            _syncingOffset = false;
+        }
+    }
+
+    // ================= 分段选择器（语言 / 外观模式 / 歌词翻译） =================
+
+    private static readonly UiLanguage[] LangSegmentItems =
+    [
+        UiLanguage.En,
+        UiLanguage.Zh,
+    ];
+
+    private static readonly SurfaceThemeMode[] ThemeSegmentModes =
+    [
+        SurfaceThemeMode.Auto,
+        SurfaceThemeMode.Dark,
+        SurfaceThemeMode.Light,
+    ];
+
+    private static readonly LyricTranslationMode[] SegmentModes =
+    [
+        LyricTranslationMode.Both,
+        LyricTranslationMode.TranslationOnly,
+        LyricTranslationMode.OriginalOnly,
+    ];
+
+    private const double SegFontSize = 12.5;
+    private static readonly Thickness DefaultSegPadding = new(14, 7, 14, 7);
+    private static readonly Thickness CompactSegPadding = new(11, 6, 11, 6);
+
+    private SlidingSegmentStrip<UiLanguage>? _langSeg;
+    private SlidingSegmentStrip<SurfaceThemeMode>? _themeSeg;
+    private SlidingSegmentStrip<LyricTranslationMode>? _lyricSeg;
+
+    private FontFamily ResolveUiFont()
+        => (TryFindResource("UiFont") as FontFamily) ?? new FontFamily("Microsoft YaHei UI, Segoe UI");
+
+    private FontFamily ResolveIconFont()
+        => (TryFindResource("IconFont") as FontFamily) ?? new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+
+    private static string SurfaceThemeOptionLabel(SurfaceThemeMode mode) => mode switch
+    {
+        SurfaceThemeMode.Dark => Loc.Settings.SurfaceDark,
+        SurfaceThemeMode.Light => Loc.Settings.SurfaceLight,
+        _ => Loc.Settings.SurfaceAuto,
+    };
+
+    private void BuildSegmentStrips()
+    {
+        var uiFont = ResolveUiFont();
+
+        _langSeg ??= new SlidingSegmentStrip<UiLanguage>(
+            LangSegRoot,
+            LangSegmentItems,
+            Loc.LanguageOptionLabel,
+            picked => { if (!_loading) _bridge.ApplyLanguage(picked); },
+            uiFont,
+            new Thickness(13, 6.5, 13, 6.5));
+
+        _themeSeg ??= new SlidingSegmentStrip<SurfaceThemeMode>(
+            ThemeSegRoot,
+            ThemeSegmentModes,
+            SurfaceThemeOptionLabel,
+            picked => { if (!_loading) _bridge.ApplySurfaceTheme(picked); },
+            uiFont,
+            CompactSegPadding);
+
+        _lyricSeg ??= new SlidingSegmentStrip<LyricTranslationMode>(
+            SegRoot,
+            SegmentModes,
+            Loc.LyricTranslationLabel,
+            picked => { if (!_loading) _bridge.SetLyricTranslation(picked); },
+            uiFont,
+            DefaultSegPadding);
+    }
+
+    /// <summary>
+    /// 语言切换后立即刷新三组滑动分段条的文案与白胶囊宽度/位置，避免旧尺寸残影或错位。
+    /// </summary>
+    private void RefreshSegmentLabelsAndPosition(bool animate)
+    {
+        var generalVisible = PageGeneral.Visibility == Visibility.Visible;
+        var musicVisible = PageMusic.Visibility == Visibility.Visible;
+
+        _langSeg?.SyncCurrentSilently(Loc.Current);
+        _themeSeg?.SyncCurrentSilently(_bridge.SurfaceTheme);
+
+        _langSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
+        _themeSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
+        _lyricSeg?.RefreshLabelsAndLayout(musicVisible, animate: false, Dispatcher, () => _isClosed, () => PageMusic.Visibility == Visibility.Visible);
+    }
+
+    private static Brush Frozen(byte a, byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    /// <summary>
+    /// 可复用横向滑动分段选择器：底层半透明文案 + 滑动白色实心胶囊 + 顶层透明点击热区，
+    /// 保持 Grid.Children 中唯一 Border 子节点为指示器，兼容所有离线几何与截图测试。
+    /// </summary>
+    private sealed class SlidingSegmentStrip<T> where T : struct, Enum
+    {
+        private readonly Grid _root;
+        private readonly T[] _options;
+        private readonly Func<T, string> _getLabel;
+        private readonly TextBlock[] _lightLabels;
+        private readonly TextBlock[] _hitLabels;
+        private readonly Border _indicator;
+        private readonly TextBlock _indicatorLabel;
+        private readonly TranslateTransform _shift;
+        private readonly StackPanel _hitRow;
+
+        public T Current { get; private set; }
+
+        public SlidingSegmentStrip(
+            Grid root,
+            T[] options,
+            Func<T, string> getLabel,
+            Action<T> onSelected,
+            FontFamily uiFont,
+            Thickness padding)
+        {
+            _root = root;
+            _options = options;
+            _getLabel = getLabel;
+            Current = options[0];
+
+            root.Children.Clear();
+
+            var lightRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                HorizontalAlignment = HorizontalAlignment.Left,
+            };
+            _lightLabels = new TextBlock[options.Length];
+
+            _indicatorLabel = new TextBlock
+            {
+                Foreground = Frozen(0xFF, 0x0F, 0x0F, 0x13),
+                FontFamily = uiFont,
+                FontSize = SegFontSize,
+                FontWeight = FontWeights.Medium,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+
+            _shift = new TranslateTransform();
+            _indicator = new Border
+            {
+                Background = Frozen(0xED, 0xFF, 0xFF, 0xFF),
+                CornerRadius = new CornerRadius(8),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                RenderTransform = _shift,
+                Child = _indicatorLabel,
+            };
+
+            _hitRow = new StackPanel { Orientation = Orientation.Horizontal };
+            _hitLabels = new TextBlock[options.Length];
+
+            var lightBrush = Frozen(0xA6, 0xFF, 0xFF, 0xFF);
+            for (var i = 0; i < options.Length; i++)
+            {
+                var label = getLabel(options[i]);
+                var lightTb = new TextBlock
+                {
+                    Text = label,
+                    Foreground = lightBrush,
+                    FontFamily = uiFont,
+                    FontSize = SegFontSize,
+                    Margin = padding,
+                };
+                _lightLabels[i] = lightTb;
+                lightRow.Children.Add(lightTb);
+
+                var hitTb = new TextBlock
+                {
+                    Text = label,
+                    FontFamily = uiFont,
+                    FontSize = SegFontSize,
+                    Opacity = 0,
+                };
+                _hitLabels[i] = hitTb;
+
+                var picked = options[i];
+                var cell = new Border
+                {
+                    Background = Brushes.Transparent,
+                    Padding = padding,
+                    Cursor = Cursors.Hand,
+                    Child = hitTb,
+                };
+
+                cell.MouseLeftButtonDown += (_, _) =>
+                {
+                    if (EqualityComparer<T>.Default.Equals(Current, picked)) return;
+                    Select(picked, animate: true, cell.Dispatcher, () => false);
+                    onSelected(picked);
+                };
+
+                _hitRow.Children.Add(cell);
+            }
+
+            root.Children.Add(lightRow);
+            root.Children.Add(_indicator);
+            root.Children.Add(_hitRow);
+        }
+
+        public void SyncCurrentSilently(T value)
+        {
+            Current = value;
+        }
+
+        public void Select(T value, bool animate, Dispatcher dispatcher, Func<bool> isClosed)
+        {
+            Current = value;
+            var index = Array.IndexOf(_options, value);
+            if (index < 0) return;
+
+            _indicatorLabel.Text = _getLabel(_options[index]);
+
+            if (animate && _hitRow.Children[index] is FrameworkElement cell && cell.ActualWidth >= 1)
+            {
+                Apply(index, animate: true);
+                return;
+            }
+
+            dispatcher.BeginInvoke(
+                DispatcherPriority.Loaded,
+                () =>
+                {
+                    if (!isClosed()) Apply(index, animate);
+                });
+        }
+
+        public void ApplyCurrent(bool animate)
+        {
+            var index = Array.IndexOf(_options, Current);
+            if (index < 0) return;
+            _indicatorLabel.Text = _getLabel(_options[index]);
+            Apply(index, animate);
+        }
+
+        public void RefreshLabelsAndLayout(
+            bool isVisibleNow,
+            bool animate,
+            Dispatcher dispatcher,
+            Func<bool> isClosed,
+            Func<bool> isPageVisible)
+        {
+            for (var i = 0; i < _options.Length; i++)
+            {
+                var label = _getLabel(_options[i]);
+                _lightLabels[i].Text = label;
+                _hitLabels[i].Text = label;
+            }
+
+            _indicatorLabel.Text = _getLabel(Current);
+            _root.InvalidateMeasure();
+
+            if (isVisibleNow)
+            {
+                _root.UpdateLayout();
+                ApplyCurrent(animate);
+            }
+
+            if (!animate)
+            {
+                dispatcher.BeginInvoke(
+                    DispatcherPriority.Loaded,
+                    () =>
+                    {
+                        if (!isClosed() && isPageVisible())
+                            ApplyCurrent(animate: false);
+                    });
+            }
+        }
+
+        private void Apply(int index, bool animate)
+        {
+            if (index < 0 || index >= _hitRow.Children.Count) return;
+
+            var cell = (FrameworkElement)_hitRow.Children[index];
+            if (cell.ActualWidth < 1) return;
+
+            var left = cell.TranslatePoint(new Point(0, 0), _hitRow).X;
+            var width = cell.ActualWidth;
+
+            _indicator.Height = cell.ActualHeight;
+
+            if (!animate)
+            {
+                _indicator.BeginAnimation(WidthProperty, null);
+                _shift.BeginAnimation(TranslateTransform.XProperty, null);
+
+                _indicator.Width = width;
+                _shift.X = left;
+                return;
+            }
+
+            var slide = new DoubleAnimation
+            {
+                To = left,
+                Duration = TimeSpan.FromMilliseconds(240),
+                EasingFunction = new BackEase { Amplitude = 0.18, EasingMode = EasingMode.EaseOut },
+            };
+
+            var resize = new DoubleAnimation
+            {
+                To = width,
+                Duration = slide.Duration,
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+            };
+
+            _shift.BeginAnimation(TranslateTransform.XProperty, slide);
+            _indicator.BeginAnimation(WidthProperty, resize);
+        }
+    }
+
+    // ================= 位置 =================
+
+    internal readonly record struct LocationCommitDecision(
+        bool ShouldCommitToBridge,
+        double? CommitLatitude,
+        double? CommitLongitude,
+        string? CommitRegion,
+        string FormattedLatitude,
+        string FormattedLongitude,
+        string FormattedRegion);
+
+    internal static bool HasPendingCoordinateDraft(string? latText, string? lonText)
+    {
+        var latValid = ParseValidLatitude(latText).HasValue;
+        var lonValid = ParseValidLongitude(lonText).HasValue;
+        var latBlank = string.IsNullOrWhiteSpace(latText);
+        var lonBlank = string.IsNullOrWhiteSpace(lonText);
+        return (latValid && lonBlank) || (lonValid && latBlank);
+    }
+
+    internal static LocationCommitDecision EvaluateLocationCommit(
+        string? latText,
+        string? lonText,
+        string? regionText,
+        double? currentConfigLat,
+        double? currentConfigLon,
+        string? currentConfigRegion,
+        bool focusWithinCoordPair)
+    {
+        var lat = ParseValidLatitude(latText);
+        var lon = ParseValidLongitude(lonText);
+        var region = string.IsNullOrWhiteSpace(regionText) ? null : regionText.Trim();
+        var regionChanged = !string.Equals(region, currentConfigRegion, StringComparison.Ordinal);
+
+        // 1. 经纬度均有效：成对提交并规范化显示
+        if (lat is not null && lon is not null)
+        {
+            return new LocationCommitDecision(
+                ShouldCommitToBridge: true,
+                CommitLatitude: lat,
+                CommitLongitude: lon,
+                CommitRegion: region,
+                FormattedLatitude: Fmt(lat),
+                FormattedLongitude: Fmt(lon),
+                FormattedRegion: region ?? "");
+        }
+
+        // 2. 两项均为空或均非法：清空手动坐标回到系统定位，并保存行政区
+        if (lat is null && lon is null)
+        {
+            return new LocationCommitDecision(
+                ShouldCommitToBridge: true,
+                CommitLatitude: null,
+                CommitLongitude: null,
+                CommitRegion: region,
+                FormattedLatitude: "",
+                FormattedLongitude: "",
+                FormattedRegion: region ?? "");
+        }
+
+        // 3. 逐框录入中的半填草稿（仅一边有效，另一边尚未填写或输入非法）：
+        //    保留刚填好的有效一侧，防止从纬度切到经度触发 LostFocus 时把纬度抹空；
+        //    绝不向配置写入半个坐标，仅在焦点离开坐标对且行政区有改动时提交行政区。
+        var keptLat = lat is not null ? Fmt(lat) : "";
+        var keptLon = lon is not null ? Fmt(lon) : "";
+        var shouldCommitRegionOnly = !focusWithinCoordPair && regionChanged;
+
+        return new LocationCommitDecision(
+            ShouldCommitToBridge: shouldCommitRegionOnly,
+            CommitLatitude: currentConfigLat,
+            CommitLongitude: currentConfigLon,
+            CommitRegion: region,
+            FormattedLatitude: keptLat,
+            FormattedLongitude: keptLon,
+            FormattedRegion: region ?? "");
+    }
+
+    internal void CommitLocationForTest() => CommitLocation();
+
+    private void CommitLocation()
+    {
+        if (_loading) return;
+
+        var focusWithinCoordPair = LatBox.IsKeyboardFocusWithin || LonBox.IsKeyboardFocusWithin;
+        var decision = EvaluateLocationCommit(
+            LatBox.Text,
+            LonBox.Text,
+            RegionBox.Text,
+            _bridge.Config.Latitude,
+            _bridge.Config.Longitude,
+            _bridge.Config.WeatherRegion,
+            focusWithinCoordPair);
+
+        if (decision.ShouldCommitToBridge)
+            _bridge.SetLocation(decision.CommitLatitude, decision.CommitLongitude, decision.CommitRegion);
+
+        LatBox.Text = decision.FormattedLatitude;
+        LonBox.Text = decision.FormattedLongitude;
+        RegionBox.Text = decision.FormattedRegion;
+    }
+
+    private static double? ParseValidLatitude(string? text)
+        => ParseCoord(text) is { } v && v is >= -90 and <= 90 ? v : null;
+
+    private static double? ParseValidLongitude(string? text)
+        => ParseCoord(text) is { } v && v is >= -180 and <= 180 ? v : null;
+
+    private static double? ParseCoord(string? text)
+        => double.TryParse(
+            (text ?? "").Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v)
+            && double.IsFinite(v)
+            ? v
+            : null;
+
+    /// <summary>
+    /// 立即跑一次定位 + 反查行政区，把结果填进输入框供用户核对后保存。
+    /// </summary>
+    private async Task DetectLocationAsync()
+    {
+        if (_isClosed) return;
+        CancellationToken ct;
+        try { ct = _closeCts.Token; }
+        catch (ObjectDisposedException) { return; }
+        if (ct.IsCancellationRequested) return;
+
+        DetectButton.IsEnabled = false;
+        Status(DetectStatus, Loc.Settings.DetectInProgress, ok: true);
+
+        try
+        {
+            var here = await GeoLocation.TryResolveAsync(null, null);
+            if (_isClosed || ct.IsCancellationRequested) return;
+
+            if (here is not { } coord)
+            {
+                Status(DetectStatus, Loc.Settings.DetectFailed(GeoLocation.LastError), ok: false);
+                return;
+            }
+
+            var rounded = coord.Rounded();
+            LatBox.Text = Fmt(rounded.Latitude);
+            LonBox.Text = Fmt(rounded.Longitude);
+
+            Status(DetectStatus, Loc.Settings.DetectCoordFound(rounded.Latitude, rounded.Longitude, coord.Source), ok: true);
+
+            if (_isClosed || ct.IsCancellationRequested) return;
+            _http ??= FastHttp.CreateClient(TimeSpan.FromSeconds(12));
+            var region = await GeoLocation.TryResolveRegionAsync(_http, rounded, ct);
+            if (_isClosed || ct.IsCancellationRequested) return;
+
+            if (region is { } r)
+            {
+                RegionBox.Text = r.ToConfigText();
+                Status(DetectStatus, Loc.Settings.DetectDone(rounded.Latitude, rounded.Longitude, r.ToString()), ok: true);
+            }
+            else
+            {
+                Status(DetectStatus, Loc.Settings.DetectRegionFailed(GeoLocation.LastError), ok: false);
+            }
+        }
+        catch (OperationCanceledException) when (_isClosed || ct.IsCancellationRequested)
+        {
+            // 窗口已关闭，忽略取消异常
+        }
+        catch (Exception ex)
+        {
+            if (_isClosed || ct.IsCancellationRequested) return;
+            Status(DetectStatus, Loc.Settings.DetectError(ex.GetType().Name), ok: false);
+        }
+        finally
+        {
+            if (!_isClosed && !ct.IsCancellationRequested)
+                DetectButton.IsEnabled = true;
+        }
+    }
+
+    // ================= 热键 =================
+
+    private void ShowHotkey(HotkeyKind kind)
+    {
+        var label = _bridge.HotkeyLabel(kind);
+        var box = kind == HotkeyKind.Expand ? ExpandHotkeyBox : DotHotkeyBox;
+        var status = kind == HotkeyKind.Expand ? ExpandHotkeyStatus : DotHotkeyStatus;
+
+        box.Text = label ?? Loc.Settings.HotkeyNone;
+
+        if (label is null)
+        {
+            Status(status, Loc.Settings.HotkeyAllTaken, ok: false);
+        }
+        else
+        {
+            Status(status, Loc.Settings.HotkeyRegistered, ok: true);
+        }
+    }
+
+    /// <summary>
+    /// 捕获组合键。只在按下"非修饰键"时成组提交 ——
+    /// 边按边提交的话，按 Ctrl 那一下就会先提交一个残缺组合。
+    /// </summary>
+    private void CaptureHotkey(HotkeyKind kind, KeyEventArgs e)
+    {
+        e.Handled = true;   // 别让空格/回车之类跑去触发按钮
+
+        var key = e.Key switch
+        {
+            Key.System => e.SystemKey,
+            Key.ImeProcessed => e.ImeProcessedKey,
+            _ => e.Key,
+        };
+
+        // 修饰键本身不构成组合，继续等
+        if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
+            or Key.LeftShift or Key.RightShift or Key.LWin or Key.RWin or Key.System)
+        {
+            return;
+        }
+
+        var mods = Keyboard.Modifiers;
+
+        // 无修饰键的组合一律拒绝：单个字母做全局热键会把这个键在整个系统里吞掉
+        if (mods == ModifierKeys.None)
+        {
+            Status(StatusOf(kind), Loc.Settings.HotkeyNeedModifier, ok: false);
+            return;
+        }
+
+        var text = Describe(mods, key);
+        if (text is null)
+        {
+            Status(StatusOf(kind), Loc.Settings.HotkeyUnsupportedKey, ok: false);
+            return;
+        }
+
+        var applied = _bridge.SetHotkey(kind, text);
+
+        if (applied is null)
+        {
+            Status(StatusOf(kind), Loc.Settings.HotkeyRegisterFailed(text), ok: false);
+            BoxOf(kind).Text = _bridge.HotkeyLabel(kind) ?? Loc.Settings.HotkeyNone;
+            return;
+        }
+
+        BoxOf(kind).Text = applied;
+        SaveHotkey(kind, applied);
+
+        if (_awaitingTest is { } prev && prev != kind)
+        {
+            _awaitingTest = null;
+            _testTimeout.Stop();
+            ShowHotkey(prev);
+        }
+
+        _awaitingTest = kind;
+        Status(StatusOf(kind), Loc.Settings.HotkeyAwaitingPress(applied), ok: true);
+        _testTimeout.Stop();
+        _testTimeout.Start();
+    }
+
+    private void SaveHotkey(HotkeyKind kind, string label)
+    {
+        if (kind == HotkeyKind.Expand) _bridge.Config.ExpandHotkey = label;
+        else _bridge.Config.DotHotkey = label;
+
+        _bridge.Config.Save();
+    }
+
+    private void OnHotkeyFired(HotkeyKind kind)
+    {
+        // 事件来自岛体窗口的 WndProc，不一定在 UI 线程上
+        Dispatcher.BeginInvoke(() =>
+        {
+            if (_awaitingTest != kind) return;
+            FinishTest(fired: true);
+        });
+    }
+
+    private void FinishTest(bool fired)
+    {
+        _testTimeout.Stop();
+
+        if (_awaitingTest is not { } kind) return;
+        _awaitingTest = null;
+
+        Status(StatusOf(kind),
+            fired
+                ? Loc.Settings.HotkeyTestPassed
+                : Loc.Settings.HotkeyTestTimedOut,
+            ok: fired);
+    }
+
+    private TextBlock StatusOf(HotkeyKind kind)
+        => kind == HotkeyKind.Expand ? ExpandHotkeyStatus : DotHotkeyStatus;
+
+    private TextBox BoxOf(HotkeyKind kind)
+        => kind == HotkeyKind.Expand ? ExpandHotkeyBox : DotHotkeyBox;
+
+    /// <summary>
+    /// 把 WPF 的按键描述成 <see cref="Hotkey"/> 能解析回去的文本。
+    /// 两边必须能来回转 —— 存进配置的是这个文本，重启后由 Hotkey.TryParse 读。
+    /// </summary>
+    private static string? Describe(ModifierKeys mods, Key key)
+    {
+        var name = KeyName(key);
+        if (name is null) return null;
+
+        var parts = new List<string>(4);
+        if (mods.HasFlag(ModifierKeys.Control)) parts.Add("Ctrl");
+        if (mods.HasFlag(ModifierKeys.Alt)) parts.Add("Alt");
+        if (mods.HasFlag(ModifierKeys.Shift)) parts.Add("Shift");
+        if (mods.HasFlag(ModifierKeys.Windows)) parts.Add("Win");
+        parts.Add(name);
+
+        return string.Join("+", parts);
+    }
+
+    private static string? KeyName(Key key) => key switch
+    {
+        >= Key.A and <= Key.Z => key.ToString(),
+        >= Key.D0 and <= Key.D9 => ((int)key - (int)Key.D0).ToString(),
+        >= Key.F1 and <= Key.F24 => key.ToString(),
+        Key.Space => "Space",
+        Key.Enter => "Enter",
+        Key.Tab => "Tab",
+        Key.Escape => "Esc",
+        Key.Back => "Backspace",
+        Key.Insert => "Insert",
+        Key.Delete => "Delete",
+        Key.Home => "Home",
+        Key.End => "End",
+        Key.PageUp => "PageUp",
+        Key.PageDown => "PageDown",
+        Key.Up => "Up",
+        Key.Down => "Down",
+        Key.Left => "Left",
+        Key.Right => "Right",
+        _ => null,
+    };
+
+    // ================= 系统集成 =================
+
+    private void CommitStartMenu(bool enabled)
+    {
+        if (_loading) return;
+
+        if (_bridge.SetStartMenu(enabled))
+        {
+            AnimateSwitchKnob(StartMenuBox, enabled);
+            StartMenuStatus.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _loading = true;
+        StartMenuBox.IsChecked = !enabled;
+        _loading = false;
+
+        Status(StartMenuStatus, Loc.Settings.StartMenuFailed, ok: false);
+    }
+
+    private void CommitAutoStart(bool enabled)
+    {
+        if (_loading) return;
+
+        if (_bridge.SetAutoStart(enabled))
+        {
+            AnimateSwitchKnob(AutoStartBox, enabled);
+            AutoStartStatus.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        _loading = true;
+        AutoStartBox.IsChecked = !enabled;
+        _loading = false;
+
+        Status(AutoStartStatus, Loc.Settings.AutoStartFailed, ok: false);
+    }
+
+    /// <summary>正常状态用近白（与整页同一档），出错才上色。</summary>
+    private static readonly Brush OkBrush = Frozen(0xC4, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush BadBrush = Frozen(0xE8, 0xF2, 0xA0, 0xA0);
+
+    private static void Status(TextBlock target, string text, bool ok)
+    {
+        target.Text = text;
+        target.Foreground = ok ? OkBrush : BadBrush;
+        target.Visibility = Visibility.Visible;
+    }
+}

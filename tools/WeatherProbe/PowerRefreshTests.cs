@@ -1,0 +1,246 @@
+using System.Windows;
+using System.Windows.Threading;
+using IslandX;
+using IslandX.Contracts;
+using IslandX.Core;
+using IslandX.Interop;
+using IslandX.Providers;
+
+namespace WeatherProbe;
+
+public static class PowerRefreshTests
+{
+    public static bool Run()
+    {
+        Console.WriteLine("=== 电量锁定视图自动刷新自检（PowerProvider + IslandWindow）===");
+        var pass = 0;
+        var fail = 0;
+
+        void Check(string name, bool ok, string detail)
+        {
+            if (ok) { pass++; Console.WriteLine($"  ✓ {name}"); }
+            else { fail++; Console.WriteLine($"  ✗ {name} —— {detail}"); }
+        }
+
+        // ---- 1. PowerProvider 状态轮询变化通知 + 去重 + 生命周期 ----
+        {
+            var gate = new object();
+            var rawStatus = new NativeMethods.SYSTEM_POWER_STATUS
+            {
+                ACLineStatus = 1,
+                BatteryFlag = 8,
+                BatteryLifePercent = 74,
+                BatteryLifeTime = -1,
+            };
+
+            int statusEvents = 0;
+            int transientEvents = 0;
+            IslandActivity? lastTransient = null;
+
+            using var power = new PowerProvider(
+                airPods: null,
+                powerStatusReader: () =>
+                {
+                    lock (gate) return (true, rawStatus);
+                },
+                pollInterval: TimeSpan.FromHours(1));
+
+            power.StatusChanged += () => Interlocked.Increment(ref statusEvents);
+            power.ActivityChanged += a =>
+            {
+                Interlocked.Increment(ref transientEvents);
+                lastTransient = a;
+            };
+
+            power.StartAsync().GetAwaiter().GetResult();
+            var initCountsOk = Volatile.Read(ref statusEvents) == 0 && Volatile.Read(ref transientEvents) == 0;
+
+            // 状态未变化时轮询必须完全去重
+            power.PollNowForTest();
+            var dedupOk = Volatile.Read(ref statusEvents) == 0 && Volatile.Read(ref transientEvents) == 0;
+
+            // 充电百分比变化：触发 StatusChanged，不触发瞬时插拔弹窗
+            lock (gate) rawStatus.BatteryLifePercent = 75;
+            power.PollNowForTest();
+            var peekAfterPct = power.BuildPeek();
+            var pctOk = Volatile.Read(ref statusEvents) == 1
+                && Volatile.Read(ref transientEvents) == 0
+                && peekAfterPct?.Title == "Battery 75%"
+                && peekAfterPct?.Subtitle == "Charging";
+
+            // 重复同状态再去重一次
+            power.PollNowForTest();
+            var dedup2Ok = Volatile.Read(ref statusEvents) == 1;
+
+            // 拔掉电源并出现剩余分钟估算：同时触发瞬时事件与 StatusChanged
+            lock (gate)
+            {
+                rawStatus.ACLineStatus = 0;
+                rawStatus.BatteryFlag = 1;
+                rawStatus.BatteryLifeTime = 7200; // 2 h 0 min
+            }
+            power.PollNowForTest();
+            var peekAfterUnplug = power.BuildPeek();
+            var unplugOk = Volatile.Read(ref statusEvents) == 2
+                && Volatile.Read(ref transientEvents) == 1
+                && lastTransient?.Title == "On battery"
+                && peekAfterUnplug?.Title == "Battery 75%"
+                && peekAfterUnplug?.Subtitle == "About 2 h 0 min left";
+
+            // 剩余时间跨过整分钟边界：触发 StatusChanged 更新预估文本
+            lock (gate) rawStatus.BatteryLifeTime = 7140; // 1 h 59 min
+            power.PollNowForTest();
+            var peekAfterMinute = power.BuildPeek();
+            var minuteOk = Volatile.Read(ref statusEvents) == 3
+                && peekAfterMinute?.Subtitle == "About 1 h 59 min left";
+
+            // Stop 后静默不触发
+            power.Stop();
+            lock (gate) rawStatus.BatteryLifePercent = 76;
+            power.PollNowForTest();
+            var stopOk = Volatile.Read(ref statusEvents) == 3 && Volatile.Read(ref transientEvents) == 1;
+
+            Check("PowerProvider 在电量百分比 / 插拔 / 剩余分钟变化时触发 StatusChanged 且同态去重",
+                initCountsOk && dedupOk && pctOk && dedup2Ok && unplugOk && minuteOk && stopOk,
+                $"init={initCountsOk}, dedup1={dedupOk}, pct={pctOk}, dedup2={dedup2Ok}, unplug={unplugOk}, min={minuteOk}, stop={stopOk}, statusEv={statusEvents}, transEv={transientEvents}");
+        }
+
+        // ---- 2. STA WPF：锁定「电量」视图时无需手动刷新即可随后台变化自动更新 UI 与进度 ----
+        {
+            string? staError = null;
+            bool initUiOk = false, pctUiOk = false, unplugUiOk = false, minuteUiOk = false, unpinOk = false;
+            string detail = "";
+
+            var sta = new Thread(() =>
+            {
+                try
+                {
+                    if (Application.Current is null)
+                    {
+                        var app = new Application
+                        {
+                            ShutdownMode = ShutdownMode.OnExplicitShutdown,
+                        };
+                        app.Resources["IconFont"] = new System.Windows.Media.FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+                        app.Resources["UiFont"] = new System.Windows.Media.FontFamily("Microsoft YaHei UI, Segoe UI");
+                    }
+
+                    var gate = new object();
+                    var rawStatus = new NativeMethods.SYSTEM_POWER_STATUS
+                    {
+                        ACLineStatus = 1,
+                        BatteryFlag = 8,
+                        BatteryLifePercent = 74,
+                        BatteryLifeTime = -1,
+                    };
+
+                    using var scheduler = new ActivityScheduler();
+                    var clock = new ClockProvider();
+                    using var power = new PowerProvider(
+                        airPods: null,
+                        powerStatusReader: () =>
+                        {
+                            lock (gate) return (true, rawStatus);
+                        },
+                        pollInterval: TimeSpan.FromHours(1));
+
+                    scheduler.Register(clock);
+                    scheduler.Register(power);
+                    clock.StartAsync().GetAwaiter().GetResult();
+                    power.StartAsync().GetAwaiter().GetResult();
+
+                    var win = new IslandWindow();
+                    try
+                    {
+                        win.BindScheduler(scheduler);
+                        win.BindPower(power);
+
+                        var batteryView = new IslandView("\uE83E", "Battery", power.Id, power.BuildPeek);
+                        win.SetPeekForTest(batteryView);
+                        FlushDispatcher(DispatcherPriority.Background);
+
+                        initUiOk = win.CompactTitle.Text == "Battery 74%"
+                            && win.CompactSubtitle.Text == "Charging"
+                            && win.ExpandedTitle.Text == "Battery 74%"
+                            && win.ExpandedSubtitle.Text == "Charging"
+                            && Math.Abs((scheduler.Peek()?.Progress ?? -1) - 0.74) < 1e-6;
+
+                        // 模拟电量上涨 74% -> 75%（不调用 SetPeekForTest）
+                        lock (gate) rawStatus.BatteryLifePercent = 75;
+                        power.PollNowForTest();
+                        FlushDispatcher(DispatcherPriority.Background);
+
+                        pctUiOk = win.CompactTitle.Text == "Battery 75%"
+                            && win.CompactSubtitle.Text == "Charging"
+                            && win.ExpandedTitle.Text == "Battery 75%"
+                            && win.ExpandedSubtitle.Text == "Charging"
+                            && Math.Abs((scheduler.Peek()?.Progress ?? -1) - 0.75) < 1e-6;
+
+                        // 模拟拔掉充电器（不调用 SetPeekForTest）
+                        lock (gate)
+                        {
+                            rawStatus.ACLineStatus = 0;
+                            rawStatus.BatteryFlag = 1;
+                            rawStatus.BatteryLifeTime = 5400; // 1 h 30 min
+                        }
+                        power.PollNowForTest();
+                        FlushDispatcher(DispatcherPriority.Background);
+
+                        unplugUiOk = win.CompactTitle.Text == "Battery 75%"
+                            && win.CompactSubtitle.Text == "About 1 h 30 min left"
+                            && win.ExpandedTitle.Text == "Battery 75%"
+                            && win.ExpandedSubtitle.Text == "About 1 h 30 min left";
+
+                        // 模拟剩余时间变动（1 h 30 min -> 1 h 29 min）
+                        lock (gate) rawStatus.BatteryLifeTime = 5340;
+                        power.PollNowForTest();
+                        FlushDispatcher(DispatcherPriority.Background);
+
+                        minuteUiOk = win.CompactSubtitle.Text == "About 1 h 29 min left"
+                            && win.ExpandedSubtitle.Text == "About 1 h 29 min left";
+
+                        // 解除锁定后不再抢占主位，且刷新不回跳至电量
+                        win.SetPeekForTest(null);
+                        FlushDispatcher(DispatcherPriority.Background);
+
+                        lock (gate) rawStatus.BatteryLifePercent = 76;
+                        power.PollNowForTest();
+                        FlushDispatcher(DispatcherPriority.Background);
+
+                        unpinOk = !string.Equals(scheduler.Peek()?.ProviderId, power.Id, StringComparison.Ordinal)
+                            && win.CompactTitle.Text != "Battery 76%";
+
+                        detail = $"init={initUiOk}, pct={pctUiOk}({win.CompactTitle.Text}), unplug={unplugUiOk}, min={minuteUiOk}, unpin={unpinOk}";
+                    }
+                    finally
+                    {
+                        win.Close();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    staError = ex.ToString();
+                }
+            });
+
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+            if (!sta.Join(15_000))
+                staError = "STA 线程超时";
+
+            Check("STA UI：锁定电量视图期间电量百分比 / 插拔 / 剩余分钟自动刷新且解锁后互不干扰",
+                staError is null && initUiOk && pctUiOk && unplugUiOk && minuteUiOk && unpinOk,
+                staError ?? detail);
+        }
+
+        Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
+        return fail == 0;
+    }
+
+    private static void FlushDispatcher(DispatcherPriority priority)
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(priority, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+    }
+}

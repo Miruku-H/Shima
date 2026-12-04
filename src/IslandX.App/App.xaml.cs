@@ -1,0 +1,1246 @@
+using System.Diagnostics;
+using System.IO;
+using System.Windows;
+using System.Windows.Threading;
+using IslandX.Contracts;
+using IslandX.Core;
+using IslandX.Providers;
+using IslandX.Tray;
+
+namespace IslandX;
+
+public partial class App : Application
+{
+    private const string MediaProviderId = "media";
+    private const string AgySyncToolRepoUrl = "https://github.com/Miruku-H/islandx-agy-quota-sync";
+
+    private SingleInstanceGuard? _singleInstance;
+    private IslandWindow? _island;
+    private TrayIconHost? _tray;
+    private ActivityScheduler? _scheduler;
+    private ClockProvider? _clock;
+    private MediaSessionProvider? _media;
+    private bool _mediaStarted;
+    private WeatherProvider? _weather;
+    private PowerProvider? _power;
+    private ClipboardProvider? _clipboard;
+    private SideAlertsProvider? _sideAlerts;
+    private AgyQuotaProvider? _agyQuota;
+    private UsbDeviceProvider? _usb;
+    private NetworkStatusProvider? _network;
+    private AirPodsService? _airPods;
+    private AirPodsEarDetectionProvider? _earDetection;
+    private AudioDeviceService? _audioDevice;
+    private PrivacyIndicatorService? _privacy;
+    private AudioPulse? _audio;
+    private ShelfStore? _shelf;
+    private AppConfig? _config;
+    private SettingsBridge? _bridge;
+    private readonly CancellationTokenSource _shutdownCts = new();
+    private volatile bool _isExiting;
+    private long? _firstFrameMs;
+    private long? _fullInitMs;
+    private bool _benchWritten;
+
+    /// <summary>可运行时开关的 Provider，按 Id 索引。常驻的时钟与媒体不在其中。</summary>
+    private readonly Dictionary<string, IIslandProvider> _toggleable = [];
+
+    /// <summary>Provider 在托盘菜单里的显示名。</summary>
+    private readonly Dictionary<string, string> _providerLabels = [];
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        var startupSw = Stopwatch.StartNew();
+        base.OnStartup(e);
+
+        // 诊断日志（ISLANDX_DIAG=1 才开，见 tools/diag.ps1）。
+        // 尽可能早 —— 卡死也可能发生在启动阶段
+        Diag.Start();
+
+        // 卡住时 UI 线程自己写不了日志，只有别的线程能。看门狗补的就是这个缺口
+        Diag.StartWatchdog(Dispatcher);
+
+        DispatcherUnhandledException += (_, args) =>
+        {
+            // 只记录、不吞 —— 吞掉会把"崩溃"变成"莫名其妙的卡住"，
+            // 那比崩溃更难查
+            Diag.Log($"!!! UI 未处理异常: {args.Exception}");
+            Diag.WriteCrash("UI", args.Exception);
+        };
+
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            Diag.Log($"!!! 后台未处理异常: {args.ExceptionObject}");
+            Diag.WriteCrash("AppDomain", args.ExceptionObject);
+        };
+
+        TaskScheduler.UnobservedTaskException += (_, args) =>
+            Diag.Log($"!!! 未观察的 Task 异常: {args.Exception}");
+
+        if (!DesktopSession.ShouldAllowProcessStartup())
+        {
+            Diag.Log($"[startup] 检测到非交互主桌面 ({DesktopSession.GetCurrentDesktopName() ?? "?"})，退出以免后台幽灵锁死单实例。");
+            Shutdown(0);
+            return;
+        }
+
+        try
+        {
+            _singleInstance = SingleInstanceGuard.AcquireOrSignal();
+            if (!_singleInstance.IsPrimaryInstance)
+            {
+                // 已唤醒后台运行中的主实例，本进程直接退出
+                _singleInstance.Dispose();
+                _singleInstance = null;
+                Shutdown();
+                return;
+            }
+
+            _singleInstance.StartListening(() =>
+            {
+                if (_isExiting) return;
+                Dispatcher.BeginInvoke(() =>
+                {
+                    if (_isExiting) return;
+                    _island?.RevealFromActivation();
+                });
+            });
+
+            InitializePrimaryInstance(startupSw, AutoStart.IsAutoStartLaunch(e.Args));
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"!!! 启动失败: {ex}");
+            var crashPath = Diag.WriteCrash("Startup", ex);
+            _singleInstance?.Dispose();
+            _singleInstance = null;
+
+            try
+            {
+                MessageBox.Show(
+                    Loc.App.StartupFailedMessage(ex.Message, crashPath),
+                    Loc.App.StartupFailedTitle,
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            catch { }
+
+            Shutdown(1);
+        }
+    }
+
+    /// <summary>
+    /// 第一阶段（同步极速首帧）：仅加载轻量配置、创建岛体窗口与兜底时钟并立即 Show()，
+    /// 不在首帧前阻塞等待蓝牙 WinRT、WASAPI、WinForms GDI+ 托盘或中转站磁盘 I/O。
+    /// </summary>
+    private void InitializePrimaryInstance(Stopwatch startupSw, bool isAutoStartLaunch)
+    {
+        AutoStart.UpgradeCommandLineIfNeeded();
+
+        var config = AppConfig.Load();
+        _config = config;
+
+        var island = new IslandWindow
+        {
+            // 必须在 SourceInitialized 之前设好 —— 热键就是在那里注册的
+            PreferredExpandHotkey = config.ExpandHotkey,
+            PreferredDotHotkey = config.DotHotkey,
+        };
+        _island = island;
+
+        island.OnPrevious = () => _media?.SkipPreviousAsync() ?? Task.CompletedTask;
+        island.OnTogglePlay = () => _media?.TogglePlayPauseAsync() ?? Task.CompletedTask;
+        island.OnNext = () => _media?.SkipNextAsync() ?? Task.CompletedTask;
+        island.DotModeChanged += enabled =>
+        {
+            if (_config is not null)
+            {
+                _config.DotMode = enabled;
+                _config.Save();
+            }
+            _bridge?.NotifyChanged();
+        };
+
+        var scheduler = new ActivityScheduler();
+        var clock = new ClockProvider();
+        _scheduler = scheduler;
+        _clock = clock;
+        scheduler.Register(clock);
+        island.BindScheduler(scheduler);
+        island.BindClock(clock);
+        island.SetSurfaceThemeMode(config.SurfaceTheme);
+        island.OnOpenWeatherSettings = () =>
+        {
+            if (_bridge is { } b)
+                Settings.SettingsWindowHost.Show(b, 3);
+        };
+
+        // 同步预热兜底时钟，让首帧即具备时间活动数据
+        _ = clock.StartAsync();
+
+        if (config.DotMode) island.SetDotMode(true);
+
+        island.ContentRendered += (_, _) =>
+        {
+            var ms = startupSw.ElapsedMilliseconds;
+            _firstFrameMs ??= ms;
+            Diag.Log($"[startup] 首帧渲染完成: {ms}ms");
+            TryWriteStartupBenchFile();
+        };
+
+        island.Show();
+
+        if (!config.HasSeenWelcome)
+        {
+            config.HasSeenWelcome = true;
+            config.Save();
+            island.PlayFirstLaunchWelcome();
+        }
+        else if (isAutoStartLaunch)
+        {
+            island.PlayBootGreeting(DateTime.Now);
+        }
+
+        _ = Dispatcher.BeginInvoke(
+            DispatcherPriority.Background,
+            () => InitializeDeferredServices(startupSw));
+    }
+
+    /// <summary>
+    /// 第二阶段（首帧渲染让位后后台挂载）：初始化媒体、WASAPI 频谱、AirPods BLE、
+    /// 电源/音量/剪贴板中转站、天气及 WinForms 托盘菜单。
+    /// </summary>
+    private void InitializeDeferredServices(Stopwatch startupSw)
+    {
+        if (_isExiting || _island is not { } island || _scheduler is not { } scheduler || _config is not { } config)
+            return;
+
+        if (config.MediaEnabled)
+        {
+            CreateAndBindMedia(config);
+            _mediaStarted = true;
+        }
+
+        // 音频能量源：让频谱条随音乐律动。采集失败不影响其余功能
+        var audio = new AudioPulse();
+        _audio = audio;
+        if (config.MediaEnabled && config.PulseEnabled) audio.Start();
+        island.BindAudio(audio);
+
+        // AirPods 广播监听与状态管理服务 (原生 WinRT BLE，0 外部依赖)
+        var airPods = new AirPodsService();
+        _airPods = airPods;
+        island.BindAirPodsService(airPods);
+        airPods.LidOpenedOrConnected += status =>
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (!_isExiting && _config?.AirPodsEnabled == true)
+                    _island?.HandleAirPodsStatusUpdate(status, isInitialConnection: true);
+            });
+        airPods.StatusChanged += status =>
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (!_isExiting && _config?.AirPodsEnabled == true)
+                    _island?.HandleAirPodsStatusUpdate(status, isInitialConnection: false);
+            });
+        airPods.Disconnected += () =>
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (!_isExiting) _island?.HandleAirPodsDisconnected();
+            });
+        if (config.AirPodsEnabled) airPods.Start();
+
+        // 音频输出一键切换（扬声器 ↔ AirPods）与实时麦克风占用检测（零 NuGet CoreAudio）
+        var audioDevice = new AudioDeviceService(airPods);
+        _audioDevice = audioDevice;
+        audioDevice.Start();
+        island.BindAudioDevice(audioDevice);
+
+        // 独立右侧 Split 隐私指示气泡（摄像头 / 麦克风 / 位置，零 Stage 1 启动开销）
+        var privacy = new PrivacyIndicatorService(audioDevice);
+        _privacy = privacy;
+        privacy.Start();
+        island.BindPrivacyIndicator(privacy);
+
+        var privacyDemo = PrivacyIndicatorService.ParseDemoOverride(
+            Environment.GetEnvironmentVariable("ISLANDX_PRIVACY_DEMO"));
+        if (privacyDemo is { } demoStatus)
+        {
+            if (demoStatus.AnyActive) island.SetDotMode(false);
+            island.SetPrivacyDemoOverride(demoStatus);
+        }
+
+        // AirPods 入耳检测：摘下自动暂停、60 秒内重戴自动恢复（挂在第二阶段，不影响首帧）
+        var earDetection = new AirPodsEarDetectionProvider(
+            airPods,
+            isPlaying: () => _media?.IsCurrentlyPlaying ?? false,
+            pauseAsync: () => _media?.PauseAsync() ?? Task.FromResult(false),
+            playAsync: () => _media?.PlayAsync() ?? Task.FromResult(false))
+        {
+            Enabled = config.MediaEnabled && config.AirPodsEnabled && config.AirPodsEarDetection,
+        };
+        _earDetection = earDetection;
+        scheduler.Register(earDetection);
+
+        // 瞬时事件 Provider：浮现几秒自动退场，可在托盘里逐个关掉
+        var power = new PowerProvider(airPods);
+        _power = power;
+        RegisterToggleable(power, Loc.ProviderLabel(power.Id, "Power"));
+        island.BindPower(power);
+        island.BindPowerSaver(power);
+        var volume = new VolumeProvider();
+        RegisterToggleable(volume, Loc.ProviderLabel(volume.Id, "Volume"));
+
+        var usb = new UsbDeviceProvider();
+        _usb = usb;
+        RegisterToggleable(usb, Loc.ProviderLabel(usb.Id, "USB Drives"));
+        island.BindUsbDevice(usb);
+
+        var network = new NetworkStatusProvider();
+        _network = network;
+        RegisterToggleable(network, Loc.ProviderLabel(network.Id, "Network"));
+
+        // 剪贴板历史与文件中转站：只在本机，不联网（ShelfStore 里没有任何 HttpClient）
+        var shelf = new ShelfStore();
+        _shelf = shelf;
+        shelf.Load();
+        island.BindShelf(shelf);
+        var clipboard = new ClipboardProvider(shelf);
+        _clipboard = clipboard;
+        RegisterToggleable(clipboard, Loc.ProviderLabel(clipboard.Id, "Clipboard & Screenshots"));
+
+        // 右侧快捷状态轻提示（大写锁定/麦克风静音/屏幕亮度/下载完成/省电与勿扰回执，全事件驱动 0 轮询）
+        var sideAlerts = new SideAlertsProvider(power);
+        _sideAlerts = sideAlerts;
+        RegisterToggleable(sideAlerts, Loc.ProviderLabel(sideAlerts.Id, "Quick Status Popups"));
+        island.BindSideAlerts(sideAlerts);
+
+        // AGY 本地配额监控（纯只读本地缓存，0 网络 / 0 CDP / 0 凭据）
+        var agyQuota = new AgyQuotaProvider();
+        _agyQuota = agyQuota;
+        agyQuota.SetAliasResolver(key =>
+            _config is not null && !string.IsNullOrEmpty(key) && _config.AgyAccountAliases.TryGetValue(key, out var raw)
+                ? raw
+                : null);
+        RegisterToggleable(agyQuota, Loc.ProviderLabel(agyQuota.Id, "AGY Quota"));
+        island.BindAgyQuota(agyQuota);
+
+        // 天气不进 _toggleable：它要定位 + 联网，属于该由用户显式开启的那一类，
+        // 和其余"显示哪些事件"的开关不是一回事（那些默认全开）。
+        // 它的开关是 WeatherEnabled，默认 false，和歌词一样兼作隐私开关。
+        var weather = new WeatherProvider
+        {
+            ManualLatitude = config.Latitude,
+            ManualLongitude = config.Longitude,
+            ManualRegion = config.WeatherRegion,
+        };
+        _weather = weather;
+        scheduler.Register(weather);
+
+        // 托盘与设置窗口共用这一个对象。两处各接一遍的话，加一个开关就得改两处，
+        // 而漏改的那处不会有编译错误 —— 只会表现为"从一处改了、另一处没跟着变"
+        var bridge = new SettingsBridge
+        {
+            Config = config,
+
+            ToggleExpanded = () => _island?.ToggleExpanded(),
+            Exit = Shutdown,
+            ResetPosition = () => _island?.RevealFromActivation(),
+            OpenClipboardShelf = () => { if (IsEffectiveProviderEnabled("clipboard")) _island?.OpenShelf(ShelfMode.Clipboard); },
+            OpenFilesShelf = () => { if (_config?.ShelfEnabled == true) _island?.OpenShelf(ShelfMode.Files); },
+
+            SetMedia = SetMedia,
+            SetAirPodsEnabled = SetAirPodsEnabled,
+            SetShelfEnabled = SetShelfEnabled,
+            SetLanguage = SetLanguage,
+            IsProviderEnabled = IsEffectiveProviderEnabled,
+            SetProviderEnabled = SetProviderEnabled,
+
+            SetDotMode = enabled =>
+            {
+                _island?.SetDotMode(enabled);
+                if (_config is not null)
+                {
+                    _config.DotMode = enabled;
+                    _config.Save();
+                }
+                _bridge?.NotifyChanged();
+            },
+
+            SetPulse = enabled =>
+            {
+                if (_config is not null)
+                {
+                    _config.PulseEnabled = enabled;
+                    _config.Save();
+                }
+                SyncAudioPulse();
+                _bridge?.NotifyChanged();
+            },
+
+            SetAirPodsEarDetection = enabled =>
+            {
+                if (_config is not null)
+                {
+                    _config.AirPodsEarDetection = enabled;
+                    _config.Save();
+                }
+                SyncEarDetection();
+                _bridge?.NotifyChanged();
+            },
+
+            SetLyrics = enabled =>
+            {
+                if (_config is not null)
+                {
+                    _config.LyricsEnabled = enabled;
+                    _config.Save();
+                }
+                if (_config?.MediaEnabled == true)
+                    _media?.SetLyricsEnabled(enabled);
+                _bridge?.NotifyChanged();
+            },
+
+            SetLyricTranslation = mode =>
+            {
+                if (_media is not null) _media.TranslationMode = mode;   // setter 会立刻重发，不用等下一句
+                if (_config is not null)
+                {
+                    _config.LyricTranslation = mode;
+                    _config.Save();
+                }
+                _bridge?.NotifyChanged();
+            },
+
+            SetLyricOffset = ms =>
+            {
+                if (_config is not null)
+                {
+                    _config.LyricOffsetMs = ms;
+                    _config.Save();
+                }
+                if (_media is not null) _media.LyricOffsetMs = ms;   // 立刻生效，不用等下一首
+                _bridge?.NotifyChanged();
+            },
+
+            SetWeather = enabled =>
+            {
+                if (_config is not null)
+                {
+                    _config.WeatherEnabled = enabled;
+                    _config.Save();
+                }
+
+                if (_weather is { } wx)
+                {
+                    if (enabled)
+                    {
+                        _ = wx.StartAsync();
+                    }
+                    else
+                    {
+                        wx.Stop();
+                        // Stop 只是不再发新活动，正在显示的那条要单独撤掉
+                        _scheduler?.Clear(wx.Id);
+                    }
+                }
+
+                RebuildToolbarViews();
+                _island?.RefreshPinnedWeatherPeek();
+                _bridge?.NotifyChanged();
+            },
+
+            // Phira（游戏成绩提醒）已移除：工具栏入口、Provider 注册、设置项一并删掉。
+            // 这里留个空实现，只是为了不改 SettingsBridge 的接口形状。
+            SetPhira = _ => { },
+
+            GetSurfaceTheme = () => _config?.SurfaceTheme ?? SurfaceThemeMode.Auto,
+            SetSurfaceTheme = SetSurfaceTheme,
+            GetAdaptiveLightSurface = () => _config?.AdaptiveLightSurface ?? true,
+            SetAdaptiveLightSurface = enabled => SetSurfaceTheme(enabled ? SurfaceThemeMode.Auto : SurfaceThemeMode.Dark),
+
+            ResetSection = ResetSettingsSection,
+            ResetAll = ResetAllSettings,
+
+            GetAgyQuotaConnected = () => _agyQuota?.CurrentSnapshot?.HasQuotaData == true,
+            OpenAgySyncToolUrl = OpenAgySyncToolUrl,
+
+            GetAgyAccountAliases = () => _agyQuota?.GetAccountAliasList() ?? [],
+            SetAgyAccountAlias = (accountKey, rawAlias) =>
+            {
+                if (_config is not null && !string.IsNullOrWhiteSpace(accountKey))
+                {
+                    var clean = AppConfig.SanitizeAgyAlias(rawAlias);
+                    if (string.IsNullOrEmpty(clean))
+                        _config.AgyAccountAliases.Remove(accountKey);
+                    else
+                        _config.AgyAccountAliases[accountKey] = clean;
+                    _config.Save();
+                }
+
+                _agyQuota?.NotifyAliasesChanged();
+                _bridge?.NotifyChanged();
+            },
+
+            SetLocation = (lat, lon, region) =>
+            {
+                if (_config is not null)
+                {
+                    _config.Latitude = lat;
+                    _config.Longitude = lon;
+                    _config.WeatherRegion = region;
+                    _config.Save();
+                }
+
+                // 位置换了要立刻重新定位，否则得等最长 6 小时的重定位周期
+                if (_weather is { } wx)
+                {
+                    wx.ManualLatitude = lat;
+                    wx.ManualLongitude = lon;
+                    wx.ManualRegion = region;
+                    wx.InvalidateLocation();
+                }
+                _island?.RefreshPinnedWeatherPeek();
+                _bridge?.NotifyChanged();
+            },
+
+            HotkeyLabel = kind => kind == HotkeyKind.Expand
+                ? _island?.ExpandHotkeyLabel
+                : _island?.DotHotkeyLabel,
+
+            SetHotkey = (kind, text) =>
+            {
+                var applied = _island?.TrySetHotkey(kind, text);
+                _bridge?.NotifyChanged();
+                return applied;
+            },
+            SubscribeHotkeyFired = handler => { if (_island is not null) _island.HotkeyFired += handler; },
+            UnsubscribeHotkeyFired = handler => { if (_island is not null) _island.HotkeyFired -= handler; },
+
+            SetAutoStart = AutoStart.Set,
+            AutoStartEnabled = () => AutoStart.IsEnabled,
+
+            SetStartMenu = StartMenu.Set,
+            StartMenuRegistered = () => StartMenu.IsRegistered,
+
+            OpenConfigFolder = OpenConfigFolder,
+            Providers = BuildProviderToggles(),
+        };
+        _bridge = bridge;
+
+        _tray = new TrayIconHost(bridge);
+
+        // 岛体右键工具栏能切换的视图（按已启用模块动态组装，关闭模块立即隐藏入口）。
+        var clockId = _clock?.Id ?? "clock";
+        RebuildToolbarViews();
+
+        // 调试入口：ISLANDX_SHELF=clipboard|files 时直接把面板拉起来，
+        // 省得为了看一眼布局每次都要右键点工具栏（自动化点击打不进 NOACTIVATE 窗口）。
+        var shelfDemo = Environment.GetEnvironmentVariable("ISLANDX_SHELF");
+        if (!string.IsNullOrEmpty(shelfDemo))
+        {
+            try
+            {
+                _island?.OpenShelf(
+                    shelfDemo.Equals("files", StringComparison.OrdinalIgnoreCase)
+                        ? ShelfMode.Files
+                        : ShelfMode.Clipboard);
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"!!! 打开中转面板失败: {ex}");
+            }
+        }
+
+        // 调试入口：ISLANDX_AIRPODS_DEMO=1 时启动 1 秒后注入一次模拟 AirPods 开盖广播
+        var airPodsDemo = Environment.GetEnvironmentVariable("ISLANDX_AIRPODS_DEMO");
+        if (!string.IsNullOrEmpty(airPodsDemo))
+        {
+            var token = _shutdownCts.Token;
+            _ = Task.Delay(1000, token).ContinueWith(t =>
+            {
+                if (t.IsCanceled || token.IsCancellationRequested || _isExiting) return;
+
+                Dispatcher.InvokeAsync(() =>
+                {
+                    if (_isExiting || token.IsCancellationRequested || _airPods is null) return;
+                    var demoBytes = Convert.FromHexString("071901142055887805000000000000000000000000000000000000");
+                    _airPods.InjectAdvertisement(AppleBleParser.AppleCompanyId, demoBytes, -55);
+                });
+            }, TaskScheduler.Default);
+        }
+
+#if DEBUG
+        // 开发用：ISLANDX_SETTINGS=1 时启动就把设置窗口打开。
+        // Win11 的托盘是 XAML 岛，脚本点不到那个菜单项（试过，读不到按钮矩形），
+        // 而设置页的每一次改动都得看图确认 —— 没这个钩子就只能手点。
+        if (Environment.GetEnvironmentVariable("ISLANDX_SETTINGS") == "1")
+        {
+            Settings.SettingsWindowHost.Show(bridge);
+
+            // 顺手置顶。外部脚本用 SetWindowPos(HWND_TOPMOST) 抢不过别的置顶窗口
+            // （QQ、壁纸引擎之类），而每改一处外观都要截图确认 ——
+            // 让它自己置顶比在外面反复争 z-order 可靠得多。仅开发钩子路径生效。
+            foreach (Window w in Windows)
+            {
+                if (w is Settings.SettingsWindow) w.Topmost = true;
+            }
+        }
+#endif
+
+        // Provider 启动可能等待系统服务，不阻塞 UI 线程。
+        // 被用户关掉的模块压根不启动；时钟已在第一阶段预热启动（且自身幂等），此处跳过避免重复调度。
+        _ = scheduler.StartAllAsync(id =>
+            id != clockId && (
+                id == weather.Id ? config.WeatherEnabled
+                : id == MediaProviderId ? config.MediaEnabled
+                : id == earDetection.Id ? (config.MediaEnabled && config.AirPodsEnabled && config.AirPodsEarDetection)
+                : !_toggleable.ContainsKey(id) || IsEffectiveProviderEnabled(id)));
+
+        // 调试/验收入口：ISLANDX_AGY_QUOTA_DEMO=1（演示快照）或 live（实时本机缓存）直接钉住并展开 AGY 额度卡
+        var agyQuotaDemo = Environment.GetEnvironmentVariable("ISLANDX_AGY_QUOTA_DEMO");
+        if (!string.IsNullOrEmpty(agyQuotaDemo) && !agyQuotaDemo.Equals("0", StringComparison.OrdinalIgnoreCase))
+        {
+            var useLive = agyQuotaDemo.Equals("live", StringComparison.OrdinalIgnoreCase);
+            _island?.ShowAgyQuotaDemo(useLive);
+        }
+
+        var fullMs = startupSw.ElapsedMilliseconds;
+        _fullInitMs = fullMs;
+        Diag.Log($"[startup] 后台服务挂载完成: {fullMs}ms");
+        TryWriteStartupBenchFile();
+    }
+
+    private void TryWriteStartupBenchFile()
+    {
+        if (_benchWritten || _firstFrameMs is not { } firstMs || _fullInitMs is not { } fullMs)
+            return;
+
+        _benchWritten = true;
+        var benchPath = Environment.GetEnvironmentVariable("ISLANDX_STARTUP_BENCH_FILE");
+        if (string.IsNullOrWhiteSpace(benchPath)) return;
+
+        try
+        {
+            var dir = Path.GetDirectoryName(benchPath);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            var tmp = benchPath + ".tmp";
+            File.WriteAllText(tmp, $"firstFrameMs={firstMs}\nfullInitMs={fullMs}\n");
+            File.Move(tmp, benchPath, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[startup] 写入启动基准文件失败: {ex.Message}");
+        }
+    }
+
+    private MediaSessionProvider CreateAndBindMedia(AppConfig config)
+    {
+        var media = new MediaSessionProvider
+        {
+            TranslationMode = config.LyricTranslation,
+            LyricOffsetMs = config.LyricOffsetMs,
+        };
+        if (config.LyricsEnabled) media.SetLyricsEnabled(true);
+        media.FreshPlaybackStarted += OnMediaFreshPlaybackStarted;
+        _media = media;
+        _scheduler?.Register(media);
+        _island?.BindMedia(media);
+        _island?.BindRecentMedia(media);
+        return media;
+    }
+
+    private void OnMediaFreshPlaybackStarted()
+    {
+        if (_isExiting) return;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (!_isExiting) _island?.SwitchToMusicOnFreshPlayback();
+        });
+    }
+
+    private bool IsEffectiveProviderEnabled(string id)
+        => _config is { } config && ResolveEffectiveProviderEnabled(config, id, AgyQuotaProvider.HasLocalInstall());
+
+    internal static bool ResolveEffectiveProviderEnabled(AppConfig config, string id, bool hasLocalAgyInstall)
+    {
+        if (string.Equals(id, AgyQuotaProvider.ProviderKey, StringComparison.Ordinal))
+            return config.IsProviderEnabled(id, defaultEnabled: hasLocalAgyInstall);
+
+        if (string.Equals(id, "clipboard", StringComparison.Ordinal))
+            return config.ShelfEnabled && config.IsProviderEnabled(id);
+
+        return config.IsProviderEnabled(id);
+    }
+
+    private void SyncAudioPulse()
+    {
+        if (_config is not { } config || _audio is not { } audio) return;
+        if (config.MediaEnabled && config.PulseEnabled) audio.Start();
+        else audio.Stop();
+    }
+
+    private void SyncEarDetection()
+    {
+        if (_config is not { } config || _earDetection is not { } ear) return;
+        var effective = config.MediaEnabled && config.AirPodsEnabled && config.AirPodsEarDetection;
+        ear.Enabled = effective;
+        if (effective)
+        {
+            _ = ear.StartAsync();
+        }
+        else
+        {
+            ear.Stop();
+            _scheduler?.Clear(ear.Id);
+        }
+    }
+
+    private void SetLanguage(UiLanguage language)
+    {
+        if (_config is not null)
+        {
+            _config.Language = language;
+            _config.Save();
+        }
+
+        Loc.SetLanguage(language);
+        RebuildToolbarViews();
+        _bridge?.NotifyChanged();
+    }
+
+    private void SetMedia(bool enabled)
+    {
+        if (_config is not { } config) return;
+        config.MediaEnabled = enabled;
+        config.Save();
+
+        if (enabled)
+        {
+            if (!_mediaStarted)
+            {
+                var media = CreateAndBindMedia(config);
+                _mediaStarted = true;
+                _ = media.StartAsync();
+            }
+        }
+        else
+        {
+            _mediaStarted = false;
+            var oldMedia = _media;
+            _media = null;
+            _island?.BindMedia(null);
+            _island?.BindRecentMedia(null);
+            if (oldMedia is not null)
+            {
+                oldMedia.FreshPlaybackStarted -= OnMediaFreshPlaybackStarted;
+                _scheduler?.Unregister(oldMedia);
+                oldMedia.Stop();
+            }
+            _scheduler?.Clear(MediaProviderId);
+        }
+
+        SyncAudioPulse();
+        SyncEarDetection();
+        RebuildToolbarViews();
+        _bridge?.NotifyChanged();
+    }
+
+    private void SetAirPodsEnabled(bool enabled)
+    {
+        if (_config is not null)
+        {
+            _config.AirPodsEnabled = enabled;
+            _config.Save();
+        }
+
+        if (enabled)
+        {
+            _airPods?.Start();
+        }
+        else
+        {
+            _airPods?.Stop();
+            _island?.HandleAirPodsDisconnected();
+            _island?.CloseAirPodsCard();
+        }
+
+        SyncEarDetection();
+        _bridge?.NotifyChanged();
+    }
+
+    private void SetShelfEnabled(bool enabled)
+    {
+        if (_config is not null)
+        {
+            _config.ShelfEnabled = enabled;
+            _config.Save();
+        }
+
+        if (enabled)
+        {
+            if (_config?.IsProviderEnabled("clipboard") == true)
+                _ = _clipboard?.StartAsync();
+        }
+        else
+        {
+            _island?.CloseShelf();
+            _clipboard?.Stop();
+            _scheduler?.Clear("clipboard");
+        }
+
+        RebuildToolbarViews();
+        _bridge?.NotifyChanged();
+    }
+
+    /// <summary>
+    /// 计算底部工具栏应显示的视图 ID 列表（顺序即左到右排列）。
+    /// 规则：凡在设置中关闭的模块/功能，一律不出现在底栏中；时钟作为兜底始终保留。
+    /// </summary>
+    internal static IReadOnlyList<string> ResolveToolbarViewIds(AppConfig config, bool hasLocalAgyInstall)
+    {
+        var ids = new List<string>(7);
+
+        if (config.MediaEnabled)
+            ids.Add(MediaProviderId);
+
+        if (config.WeatherEnabled)
+            ids.Add("weather");
+
+        ids.Add("clock");
+
+        if (ResolveEffectiveProviderEnabled(config, "power", hasLocalAgyInstall))
+            ids.Add("power");
+
+        if (ResolveEffectiveProviderEnabled(config, AgyQuotaProvider.ProviderKey, hasLocalAgyInstall))
+            ids.Add(AgyQuotaProvider.ProviderKey);
+
+        if (config.ShelfEnabled)
+        {
+            if (ResolveEffectiveProviderEnabled(config, "clipboard", hasLocalAgyInstall))
+                ids.Add("shelf:clipboard");
+            ids.Add("shelf:files");
+        }
+
+        return ids;
+    }
+
+    private void RebuildToolbarViews()
+    {
+        if (_island is not { } island || _config is not { } config) return;
+
+        // 这一排是"看"，不是"设"：只保留当前已启用的模块入口，按使用频次排布。
+        // 图标码位全部渲染字形对照表看过（探针 --glyphs），不是凭记忆挑的。
+        var clockId = _clock?.Id ?? "clock";
+        var enabledIds = ResolveToolbarViewIds(config, AgyQuotaProvider.HasLocalInstall());
+        var views = new List<IslandView>(enabledIds.Count);
+
+        foreach (var id in enabledIds)
+        {
+            switch (id)
+            {
+                case MediaProviderId:
+                    views.Add(new IslandView("\uE8D6", Loc.Island.ViewNowPlaying, _media?.Id ?? MediaProviderId, () => null));
+                    break;
+                case "weather" when _weather is { } weather:
+                    views.Add(new IslandView("\uE753", Loc.Island.ViewRain, weather.Id, weather.Peek));
+                    break;
+                case "clock":
+                    views.Add(new IslandView("\uE823", Loc.Island.ViewClock, clockId, () => null));
+                    break;
+                case "power" when _power is { } power:
+                    views.Add(new IslandView("\uE83E", Loc.Island.ViewBattery, power.Id, power.BuildPeek));
+                    break;
+                case AgyQuotaProvider.ProviderKey when _agyQuota is { } agyQuota:
+                    views.Add(new IslandView("\uE9D9", Loc.Island.ViewAgyQuota, agyQuota.Id, agyQuota.BuildPeek));
+                    break;
+                case "shelf:clipboard":
+                    views.Add(new IslandView("\uE8C8", Loc.Island.ViewClipboard, "shelf:clipboard", () => null, () => _island?.OpenShelf(ShelfMode.Clipboard)));
+                    break;
+                case "shelf:files":
+                    views.Add(new IslandView("\uE8B7", Loc.Island.ViewFiles, "shelf:files", () => null, () => _island?.OpenShelf(ShelfMode.Files)));
+                    break;
+            }
+        }
+
+        island.BindViews(views);
+    }
+
+    private void RegisterToggleable(IIslandProvider provider, string label)
+    {
+        _toggleable[provider.Id] = provider;
+        _providerLabels[provider.Id] = label;
+        _scheduler?.Register(provider);
+    }
+
+    private List<ProviderToggle> BuildProviderToggles()
+    {
+        var list = new List<ProviderToggle>();
+
+        foreach (var (id, provider) in _toggleable)
+        {
+            // 不再带"当前值"——当前值一律实时从 AppConfig 读（见 SettingsBridge 的注释）
+            list.Add(new ProviderToggle(
+                id,
+                _providerLabels.GetValueOrDefault(id, id),
+                enabled => SetProviderEnabled(provider, enabled)));
+        }
+
+        return list;
+    }
+
+    private void SetProviderEnabled(string id, bool enabled)
+    {
+        if (string.IsNullOrWhiteSpace(id)) return;
+
+        if (_weather is { } wx && string.Equals(id, wx.Id, StringComparison.Ordinal))
+        {
+            _bridge?.SetWeather(enabled);
+            return;
+        }
+
+        if (_toggleable.TryGetValue(id, out var provider))
+        {
+            SetProviderEnabled(provider, enabled);
+            return;
+        }
+
+        _config?.SetProviderEnabled(id, enabled);
+        RebuildToolbarViews();
+        _bridge?.NotifyChanged();
+    }
+
+    private void SetProviderEnabled(IIslandProvider provider, bool enabled)
+    {
+        _config?.SetProviderEnabled(provider.Id, enabled);
+
+        var effectiveEnabled = IsEffectiveProviderEnabled(provider.Id);
+        try
+        {
+            if (effectiveEnabled)
+            {
+                _ = provider.StartAsync();
+            }
+            else
+            {
+                provider.Stop();
+                // Stop 只是不再发新活动，正在显示的那条要单独撤掉
+                _scheduler?.Clear(provider.Id);
+                if (string.Equals(provider.Id, "clipboard", StringComparison.Ordinal))
+                    _island?.CloseShelf();
+            }
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine($"[app] 切换 {provider.Id} 失败: {ex.Message}");
+        }
+
+        RebuildToolbarViews();
+        _bridge?.NotifyChanged();
+    }
+
+    private void SetSurfaceTheme(SurfaceThemeMode mode)
+    {
+        if (_config is not null)
+        {
+            _config.SurfaceTheme = mode;
+            _config.Save();
+        }
+
+        _island?.SetSurfaceThemeMode(mode);
+        _bridge?.NotifyChanged();
+    }
+
+    private void ApplyMediaEnabledLive(bool enabled)
+    {
+        if (_config is not { } config) return;
+
+        if (enabled)
+        {
+            if (!_mediaStarted)
+            {
+                var media = CreateAndBindMedia(config);
+                _mediaStarted = true;
+                _ = media.StartAsync();
+            }
+            else if (_media is { } liveMedia)
+            {
+                liveMedia.SetLyricsEnabled(config.LyricsEnabled);
+                liveMedia.TranslationMode = config.LyricTranslation;
+                liveMedia.LyricOffsetMs = config.LyricOffsetMs;
+            }
+        }
+        else
+        {
+            _mediaStarted = false;
+            var oldMedia = _media;
+            _media = null;
+            _island?.BindMedia(null);
+            _island?.BindRecentMedia(null);
+            if (oldMedia is not null)
+            {
+                oldMedia.FreshPlaybackStarted -= OnMediaFreshPlaybackStarted;
+                _scheduler?.Unregister(oldMedia);
+                oldMedia.Stop();
+            }
+            _scheduler?.Clear(MediaProviderId);
+        }
+
+        SyncAudioPulse();
+        SyncEarDetection();
+    }
+
+    private void ApplyAirPodsEnabledLive(bool enabled)
+    {
+        if (enabled)
+        {
+            _airPods?.Start();
+        }
+        else
+        {
+            _airPods?.Stop();
+            _island?.HandleAirPodsDisconnected();
+            _island?.CloseAirPodsCard();
+        }
+
+        SyncEarDetection();
+    }
+
+    private void ApplyShelfEnabledLive(bool enabled)
+    {
+        if (enabled)
+        {
+            if (_config?.IsProviderEnabled("clipboard") == true)
+                _ = _clipboard?.StartAsync();
+        }
+        else
+        {
+            _island?.CloseShelf();
+            _clipboard?.Stop();
+            _scheduler?.Clear("clipboard");
+        }
+    }
+
+    private void ApplyWeatherEnabledLive(bool enabled)
+    {
+        if (_weather is { } wx)
+        {
+            if (enabled)
+            {
+                _ = wx.StartAsync();
+            }
+            else
+            {
+                wx.Stop();
+                _scheduler?.Clear(wx.Id);
+            }
+        }
+    }
+
+    private void ApplyToggleableProvidersLive()
+    {
+        foreach (var (id, provider) in _toggleable)
+        {
+            var effectiveEnabled = IsEffectiveProviderEnabled(id);
+            try
+            {
+                if (effectiveEnabled)
+                {
+                    _ = provider.StartAsync();
+                }
+                else
+                {
+                    provider.Stop();
+                    _scheduler?.Clear(id);
+                    if (string.Equals(id, "clipboard", StringComparison.Ordinal))
+                        _island?.CloseShelf();
+                }
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"[app] 重置同步 {id} 失败: {ex.Message}");
+            }
+        }
+    }
+
+    private void ApplySectionLive(SettingsSection section)
+    {
+        if (_config is not { } config) return;
+
+        switch (section)
+        {
+            case SettingsSection.General:
+                Loc.SetLanguage(config.Language);
+                _island?.SetSurfaceThemeMode(config.SurfaceTheme);
+                _island?.SetDotMode(config.DotMode);
+                break;
+
+            case SettingsSection.Modules:
+                ApplyMediaEnabledLive(config.MediaEnabled);
+                ApplyAirPodsEnabledLive(config.AirPodsEnabled);
+                ApplyShelfEnabledLive(config.ShelfEnabled);
+                ApplyWeatherEnabledLive(config.WeatherEnabled);
+                ApplyToggleableProvidersLive();
+                _agyQuota?.NotifyAliasesChanged();
+                _island?.RefreshPinnedWeatherPeek();
+                break;
+
+            case SettingsSection.Music:
+                SyncAudioPulse();
+                SyncEarDetection();
+                if (_media is { } media)
+                {
+                    if (config.MediaEnabled)
+                        media.SetLyricsEnabled(config.LyricsEnabled);
+                    media.TranslationMode = config.LyricTranslation;
+                    media.LyricOffsetMs = config.LyricOffsetMs;
+                }
+                break;
+
+            case SettingsSection.Weather:
+                ApplyWeatherEnabledLive(config.WeatherEnabled);
+                if (_weather is { } wx)
+                {
+                    wx.ManualLatitude = config.Latitude;
+                    wx.ManualLongitude = config.Longitude;
+                    wx.ManualRegion = config.WeatherRegion;
+                    wx.InvalidateLocation();
+                }
+                _island?.RefreshPinnedWeatherPeek();
+                break;
+
+            case SettingsSection.Hotkeys:
+                _island?.ResetHotkeysToDefault();
+                break;
+        }
+    }
+
+    private void ResetSettingsSection(SettingsSection section)
+    {
+        if (_config is not { } config) return;
+
+        config.ResetSection(section);
+        config.Save();
+
+        ApplySectionLive(section);
+        RebuildToolbarViews();
+        _bridge?.NotifyChanged();
+    }
+
+    private void ResetAllSettings()
+    {
+        if (_config is not { } config) return;
+
+        config.ResetAll();
+        config.Save();
+
+        ApplySectionLive(SettingsSection.General);
+        ApplySectionLive(SettingsSection.Modules);
+        ApplySectionLive(SettingsSection.Music);
+        ApplySectionLive(SettingsSection.Weather);
+        ApplySectionLive(SettingsSection.Hotkeys);
+
+        RebuildToolbarViews();
+        _agyQuota?.NotifyAliasesChanged();
+        _bridge?.NotifyChanged();
+    }
+
+    private static void OpenAgySyncToolUrl()
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo(AgySyncToolRepoUrl) { UseShellExecute = true });
+        }
+        catch { /* 浏览器无法唤起时静默忽略 */ }
+    }
+
+    private static void OpenConfigFolder()
+    {
+        try
+        {
+            var dir = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandX");
+            Directory.CreateDirectory(dir);
+            Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
+        }
+        catch { /* 打不开就算了，不值得为此弹错误框 */ }
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _isExiting = true;
+
+        // 优先释放单实例互斥锁与唤醒事件：避免后续清理音频/蓝牙线程期间（1~2 秒）
+        // 用户马上重新点击开始菜单或 exe 时被误判为重复实例而启动失败
+        _singleInstance?.Dispose();
+        _singleInstance = null;
+
+        _shutdownCts.Cancel();
+        _shutdownCts.Dispose();
+
+        _earDetection?.Dispose();
+        _earDetection = null;
+
+        _privacy?.Dispose();
+        _privacy = null;
+
+        _audioDevice?.Dispose();
+        _audioDevice = null;
+
+        _airPods?.Dispose();
+        _airPods = null;
+
+        _scheduler?.StopAll();
+        (_scheduler as IDisposable)?.Dispose();
+        _scheduler = null;
+
+        if (_media is not null)
+        {
+            _media.FreshPlaybackStarted -= OnMediaFreshPlaybackStarted;
+            _media.Stop();
+            _media = null;
+        }
+
+        (_weather as IDisposable)?.Dispose();
+        _weather = null;
+
+        (_clipboard as IDisposable)?.Dispose();
+        _clipboard = null;
+
+        _sideAlerts?.Dispose();
+        _sideAlerts = null;
+
+        _agyQuota?.Dispose();
+        _agyQuota = null;
+
+        _usb?.Dispose();
+        _usb = null;
+
+        _network?.Dispose();
+        _network = null;
+
+        (_clock as IDisposable)?.Dispose();
+        _clock = null;
+
+        foreach (var provider in _toggleable.Values)
+            (provider as IDisposable)?.Dispose();
+        _toggleable.Clear();
+        _power = null;
+
+        _shelf?.Dispose();
+        _shelf = null;
+
+        _audio?.Dispose();
+        _audio = null;
+
+        _tray?.Dispose();
+        _tray = null;
+
+        _island?.Close();
+        _island = null;
+        _bridge = null;
+
+        base.OnExit(e);
+    }
+}
