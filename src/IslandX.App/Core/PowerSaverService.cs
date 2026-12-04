@@ -98,6 +98,25 @@ public sealed class PowerSaverService : IDisposable
 
     public event Action<PowerSaverState>? StateChanged;
 
+    /// <summary>
+    /// 阈值回退路径开启节电前记下了用户原有阈值时触发（在调用 <see cref="TrySetEnergySaver"/> 的线程上）。
+    /// 宿主据此把原值写进配置，重启后关闭节电仍能恢复成用户自己的阈值，而不是默认的 20%。
+    /// </summary>
+    public event Action<uint>? SavedDcThresholdChanged;
+
+    /// <summary>
+    /// 用配置里持久化的原阈值做初值。只在尚未从系统读到"关闭态阈值"时生效 ——
+    /// 系统当前真实的关闭态阈值永远优先。
+    /// </summary>
+    public void SeedSavedDcThreshold(uint threshold)
+    {
+        if (threshold >= 100) return;
+        lock (_gate)
+        {
+            _savedDcThreshold ??= threshold;
+        }
+    }
+
     public void Start()
     {
         lock (_lifecycleGate)
@@ -301,6 +320,11 @@ public sealed class PowerSaverService : IDisposable
                 {
                     if (currentThreshold < 100)
                         _savedDcThreshold = currentThreshold;
+                }
+                if (currentThreshold < 100)
+                {
+                    try { SavedDcThresholdChanged?.Invoke(currentThreshold); }
+                    catch (Exception ex) { Diag.Log($"[PowerSaver] 持久化原阈值失败: {ex.Message}"); }
                 }
                 targetThreshold = 100;
             }

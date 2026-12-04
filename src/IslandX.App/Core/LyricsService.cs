@@ -170,7 +170,7 @@ public sealed partial class LyricsService : IDisposable
 
             if (parsed is null) Interlocked.Increment(ref _misses);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
             transientError = true;
             Volatile.Write(ref _lastError, ex.GetType().Name);
@@ -298,7 +298,7 @@ public sealed partial class LyricsService : IDisposable
         {
             resolved = await SearchIdAsync(title, artist, album, duration).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
             transientError = true;
             Volatile.Write(ref _lastError, ex.GetType().Name);
@@ -714,11 +714,30 @@ public sealed partial class LyricsService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 网易云接口偶尔不回 JSON，而是回一张 HTML（风控验证页、错误页、校园网/酒店的认证页）。
+    /// 那种情况下 <c>JsonDocument.Parse</c> 抛 <see cref="JsonException"/>，以前落进"非瞬态"分支，
+    /// 被当成"这首歌没有歌词/封面"**永久缓存**，于是整个会话再也拿不到。
+    /// 这里提前识别并按 <see cref="HttpRequestException"/> 上抛：走已有的瞬态退避（1s → 5min）
+    /// 稍后重试，且主通道拿到 HTML 时也会像网络失败一样切到另一条通道再试一次。
+    /// </summary>
+    private static string EnsureJsonBody(string body)
+    {
+        var span = body.AsSpan().TrimStart();
+        if (span.Length > 0 && span[0] == '\uFEFF') span = span[1..].TrimStart();
+        if (span.Length == 0 || (span[0] != '{' && span[0] != '['))
+        {
+            var kind = span.Length > 0 && span[0] == '<' ? "HTML" : "non-JSON";
+            throw new HttpRequestException($"NetEase API returned {kind} response");
+        }
+        return body;
+    }
+
     private async Task<string> GetStringResilientAsync(string url)
     {
         if (_customHttp is not null)
         {
-            return await _customHttp.GetStringAsync(url).ConfigureAwait(false);
+            return EnsureJsonBody(await _customHttp.GetStringAsync(url).ConfigureAwait(false));
         }
 
         var useProxyFirst = _preferProxy;
@@ -727,7 +746,7 @@ public sealed partial class LyricsService : IDisposable
 
         try
         {
-            return await primary.GetStringAsync(url).ConfigureAwait(false);
+            return EnsureJsonBody(await primary.GetStringAsync(url).ConfigureAwait(false));
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
@@ -737,7 +756,7 @@ public sealed partial class LyricsService : IDisposable
                 throw;
             }
 
-            var result = await fallback.GetStringAsync(url).ConfigureAwait(false);
+            var result = EnsureJsonBody(await fallback.GetStringAsync(url).ConfigureAwait(false));
             _preferProxy = !useProxyFirst;
             return result;
         }
@@ -930,7 +949,7 @@ public sealed partial class LyricsService : IDisposable
                 }
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
         {
             transientError = true;
             System.Diagnostics.Debug.WriteLine($"[lyrics] 获取封面 URL 网络失败: {ex.Message}");

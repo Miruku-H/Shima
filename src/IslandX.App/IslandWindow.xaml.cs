@@ -500,6 +500,12 @@ public partial class IslandWindow : Window
     /// <summary>逻辑上此刻有没有瞬时事件。决定 split 的目标值，与"还画不画"分开。</summary>
     private bool _hasTransient;
 
+    /// <summary>SplitGlyph 此刻画的是非胶囊态的静音轻提示字形（而非 _transient 的字形）。退场动画期间仍保留。</summary>
+    private bool _hintGlyphDisplayed;
+
+    /// <summary>最近一次 ApplyState 是否要求显示静音轻提示字形小圆。</summary>
+    private bool _wantHintGlyph;
+
     /// <summary>
     /// Split 的展开度：0 = 事件圆缩到看不见，1 = 圆到位。
     /// ζ≈0.58，过冲约 11% —— 圆弹出时先胀一下再收住，比匀速放大有生气。
@@ -565,6 +571,13 @@ public partial class IslandWindow : Window
 
     /// <summary>是否正在做切歌交叉淡化（TransitionLayer 持有旧内容快照）。</summary>
     private bool _snapshotActive;
+
+    /// <summary>
+    /// 切歌代次：每次内容变化 +1。TransitionLayer 上的快照只属于拍下它的那一代（<see cref="_snapshotGeneration"/>）；
+    /// 代次对不上 = 快照是更早那首歌的，绝不能再显示（快速连切时会闪回上一首）。
+    /// </summary>
+    private int _contentSwapGeneration;
+    private int _snapshotGeneration = -1;
 
     /// <summary>
     /// 性能定位用：跳过每帧某一类操作，测出真正的开销所在。
@@ -1073,6 +1086,9 @@ public partial class IslandWindow : Window
             // 都不发；alpha>0 就把消息投给本窗口。感应区那块 #01FFFFFF 正属后者 ——
             // 它肉眼不可见，却会在非灵动点态把整片矩形上的点击吞掉（既不响应也不下传）。
             // 所以这里自己回答：WPF 命中测试找不到元素的点，一律让给下方窗口。
+            // 注意 HTTRANSPARENT 只会把消息转给**同线程**的下层窗口，跨进程并不穿透 ——
+            // 真正的穿透靠 SetSenseHitTargetActive：感应区停用时把像素清成 alpha=0，系统直接放行。
+            // 这里仍保留，作为本进程内其他窗口（设置窗口等）的兜底。
             var raw = lParam.ToInt64();
             var point = new NativeMethods.POINT
             {
@@ -1333,7 +1349,7 @@ public partial class IslandWindow : Window
 
     private void RunGuards()
     {
-        if (WindowInterop.ShouldYieldToFullscreen())
+        if (WindowInterop.ShouldYieldToFullscreen(_hwnd))
         {
             if (Visibility == Visibility.Visible)
             {
@@ -1449,9 +1465,16 @@ public partial class IslandWindow : Window
 
         if (contentChanged)
         {
+            _contentSwapGeneration++;
+
+            // 上一次切歌转场还没走完就又切了：TransitionLayer 里拍的是再上一首，
+            // 若沿用并把进度拉回 0，旧歌会在新歌上重新拉满闪一下。直接作废旧快照、硬接这一次（不叠加快照）。
+            var swapInFlight = _snapshotActive;
+            if (swapInFlight) EndContentTransition();
+
             var incomingAgyCard = _expanded && _shelfMode is null && !_airpodsActive && !_recentMediaActive
                 && string.Equals(activity!.ProviderId, Providers.AgyQuotaProvider.ProviderKey, StringComparison.Ordinal);
-            if (!incomingAgyCard && !isSameClockMinuteTick)
+            if (!swapInFlight && !incomingAgyCard && !isSameClockMinuteTick)
                 CaptureContentSnapshot();
 
             ResetLyricsForActivityChange(ppd);
@@ -1913,6 +1936,7 @@ public partial class IslandWindow : Window
 
             TransitionLayer.Source = bitmap;
             TransitionLayer.Visibility = Visibility.Visible;
+            _snapshotGeneration = _contentSwapGeneration;
             _snapshotActive = true;
         }
         catch (Exception ex)
@@ -1942,6 +1966,13 @@ public partial class IslandWindow : Window
     /// </summary>
     private void ApplyContentSwap()
     {
+        if (_snapshotGeneration != _contentSwapGeneration)
+        {
+            // 快照属于更早的一代内容：立即撤掉，新内容直接满显
+            EndContentTransition();
+            return;
+        }
+
         var swap = Math.Clamp(_contentSwap.Current, 0, 1);
         var fadeOut = Math.Clamp((0.68 - swap) / 0.45, 0, 1);
         var fadeIn = Math.Clamp((swap - 0.32) / 0.55, 0, 1);
@@ -1955,6 +1986,7 @@ public partial class IslandWindow : Window
     private void EndContentTransition()
     {
         _snapshotActive = false;
+        _snapshotGeneration = -1;
         TransitionLayer.Visibility = Visibility.Collapsed;
         TransitionLayer.Source = null;
         TransitionLayer.Opacity = 1;
@@ -3235,6 +3267,19 @@ public partial class IslandWindow : Window
             p, CurrentWindowWidth, IslandLayout.Margin.Top, effectiveW, effectiveH, CurrentRightSplitExtra());
     }
 
+    /// <summary>
+    /// 启停一块 #01FFFFFF 感应区。只关 IsHitTestVisible 不够：那片 alpha=1 的像素还在，
+    /// 系统照样把鼠标消息投给本窗口，而 WM_NCHITTEST 回 HTTRANSPARENT 只能把消息让给
+    /// **同线程**的窗口 —— 下方其他应用依旧收不到点击。所以停用时连像素一起清成 alpha=0
+    /// （Opacity=0），让系统在合成层就直接穿透；启用时再恢复。
+    /// </summary>
+    private static void SetSenseHitTargetActive(UIElement target, bool active)
+    {
+        if (target.IsHitTestVisible != active) target.IsHitTestVisible = active;
+        var opacity = active ? 1.0 : 0.0;
+        if (target.Opacity != opacity) target.Opacity = opacity;
+    }
+
     private void UpdateHoverZoneScale(double w, double h)
     {
         var engaged = _dotMode && _dotHoverEngaged && ComputeState() == IslandVisualState.Pill;
@@ -3470,7 +3515,7 @@ public partial class IslandWindow : Window
     /// 全屏让位与欢迎开场动画期间静默忽略；否则恢复可见、重申置顶，
     /// 收起/灵动点态下短暂展开并复用 2.5s 自动收回，已展开或无活动时原地轻弹反馈。
     /// </summary>
-    public void RevealFromActivation() => RevealFromActivation(WindowInterop.ShouldYieldToFullscreen());
+    public void RevealFromActivation() => RevealFromActivation(WindowInterop.ShouldYieldToFullscreen(_hwnd));
 
     internal bool RevealFromActivation(bool yieldingToFullscreen)
     {
@@ -3652,15 +3697,23 @@ public partial class IslandWindow : Window
         // Split 优先级：瞬时事件 > 隐私传感器（永不被遮挡）> 里程碑/绿点侧边横幅 > 后台切歌歌名横幅 > AGY 模型名横幅 > AGY 旋转小球
         var effectivePrivacy = EffectivePrivacyStatus;
         var effectiveAgyRunning = ResolveAgyRunning();
-        var wantTransient = !specialBanner && _hasTransient && state == IslandVisualState.Pill;
-        var wantPrivacy = !specialBanner && !wantTransient && effectivePrivacy.AnyActive;
+        // 隐私 / 静音类轻提示（系统静音、麦克风静音）不只在胶囊态出现：通话时岛体常处于展开 / 灵动点态，
+        // 也正是这时最需要确认"我是不是静音了"。非胶囊态它们以 32px 字形小圆的形式出现在 Split 气泡里。
+        var wantTransient = !specialBanner && _hasTransient
+            && (state == IslandVisualState.Pill || IsPrivacyTransient(_transient));
+        var muteHintActive = !specialBanner && !wantTransient && IsMuteHintActive;
+        // 胶囊态：静音横幅压过隐私圆点（通话中麦克风圆点常亮，否则横幅永远出不来），几秒后自动让回，
+        // 走下面 wantMilestoneBanner 的原有横幅路径。其他态：没有空间放整条横幅，改用与瞬时事件相同的字形小圆。
+        var wantHintGlyph = muteHintActive && state != IslandVisualState.Pill;
+        _wantHintGlyph = wantHintGlyph;
+        var wantPrivacy = !specialBanner && !wantTransient && !muteHintActive && effectivePrivacy.AnyActive;
         var wantMilestoneBanner = !specialBanner && !wantTransient && !wantPrivacy && _milestoneBannerActive && !IsViewingMilestoneOwner && state == IslandVisualState.Pill;
         var wantMediaBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && _mediaBannerActive && !IsOnMediaView && state == IslandVisualState.Pill;
         var wantAgyBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && effectiveAgyRunning && _agyBannerActive && state == IslandVisualState.Pill;
         var wantAgySpinner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && effectiveAgyRunning && !wantAgyBanner && state == IslandVisualState.Pill;
-        var wantSplit = wantTransient || wantPrivacy || wantMilestoneBanner || wantMediaBanner || wantAgyBanner || wantAgySpinner;
+        var wantSplit = wantTransient || wantHintGlyph || wantPrivacy || wantMilestoneBanner || wantMediaBanner || wantAgyBanner || wantAgySpinner;
         var targetBubbleW = wantSplit
-            ? ResolveSplitBubbleWidth(wantTransient, wantPrivacy, wantMilestoneBanner, wantMediaBanner, wantAgyBanner, effectivePrivacy)
+            ? ResolveSplitBubbleWidth(wantTransient || wantHintGlyph, wantPrivacy, wantMilestoneBanner, wantMediaBanner, wantAgyBanner, effectivePrivacy)
             : SplitDotSize;
 
         if (!wantAgySpinner && _agyTasksPopoverOpen)
@@ -3780,6 +3833,17 @@ public partial class IslandWindow : Window
             AgySplitSpinner.SetSpinning(true);
         }
 
+        if (wantTransient && _hintGlyphDisplayed && _transient is not null)
+        {
+            _hintGlyphDisplayed = false;
+            UpdateTransientVisualContent(_transient);
+        }
+        else if (wantHintGlyph && _activeMilestoneBanner is { } hint)
+        {
+            _hintGlyphDisplayed = true;
+            UpdateHintGlyphVisualContent(hint);
+        }
+
         _split.Configure(wantSplit ? 300 : 340, wantSplit ? 20 : 34);
         _split.SetTarget(wantSplit ? 1 : 0);
 
@@ -3819,7 +3883,7 @@ public partial class IslandWindow : Window
             if (_split.Current <= 0.01)
             {
                 _splitWidth.SnapTo(targetBubbleW);
-                _transientGlyphOpacity.SnapTo(wantTransient ? 1 : 0);
+                _transientGlyphOpacity.SnapTo(wantTransient || wantHintGlyph ? 1 : 0);
                 _privacyGlyphOpacity.SnapTo(wantPrivacy ? 1 : 0);
                 _milestoneBannerOpacity.SnapTo(wantMilestoneBanner ? 1 : 0);
                 _mediaBannerOpacity.SnapTo(wantMediaBanner ? 1 : 0);
@@ -3829,7 +3893,7 @@ public partial class IslandWindow : Window
             else
             {
                 _splitWidth.SetTarget(targetBubbleW);
-                _transientGlyphOpacity.SetTarget(wantTransient ? 1 : 0);
+                _transientGlyphOpacity.SetTarget(wantTransient || wantHintGlyph ? 1 : 0);
                 _privacyGlyphOpacity.SetTarget(wantPrivacy ? 1 : 0);
                 _milestoneBannerOpacity.SetTarget(wantMilestoneBanner ? 1 : 0);
                 _mediaBannerOpacity.SetTarget(wantMediaBanner ? 1 : 0);
@@ -3875,8 +3939,8 @@ public partial class IslandWindow : Window
         else _recentMediaOpacity.Configure(380, 39);
         _recentMediaOpacity.SetTarget(showRecentMedia ? 1 : 0);
 
-        HoverZone.IsHitTestVisible = state == IslandVisualState.Dot
-            || (_dotMode && state == IslandVisualState.Pill && (_hovering || _dotHoverEngaged));
+        SetSenseHitTargetActive(HoverZone, state == IslandVisualState.Dot
+            || (_dotMode && state == IslandVisualState.Pill && (_hovering || _dotHoverEngaged)));
         UpdateProgressThumbTarget();
 
         if (animate)
@@ -4480,6 +4544,7 @@ public partial class IslandWindow : Window
         double bubbleW)
     {
         var hasSplitContent = _transient is not null
+            || _hintGlyphDisplayed
             || _displayedPrivacy.AnyActive
             || _milestoneBannerDisplayed
             || _mediaBannerDisplayed
@@ -4642,7 +4707,7 @@ public partial class IslandWindow : Window
         if (_snapshotActive)
         {
             ApplyContentSwap();
-            if (_contentSwap.IsAtRest) EndContentTransition();
+            if (_snapshotActive && _contentSwap.IsAtRest) EndContentTransition();
         }
 
         if (_agySwitchActive)
@@ -4737,7 +4802,7 @@ public partial class IslandWindow : Window
         var agySpinnerOp = Math.Clamp(_agySpinnerOpacity.Current, 0, 1) * splitReveal * spinnerGate;
         var bubbleCenter = SplitBubbleCenter(new Rect(offsetX, offsetY, w, h), bubbleW);
 
-        if (split > 0.01 && _transient is not null && transientOp > 0.001)
+        if (split > 0.01 && (_transient is not null || _hintGlyphDisplayed) && transientOp > 0.001)
         {
             var gw = SplitGlyph.ActualWidth;
             var gh = SplitGlyph.ActualHeight;
@@ -4892,7 +4957,7 @@ public partial class IslandWindow : Window
 
             AgySplitSpinnerHitShift.X = bubbleCenter.X - (SplitDotSize / 2.0);
             AgySplitSpinnerHitShift.Y = bubbleCenter.Y - (SplitDotSize / 2.0);
-            AgySplitSpinnerHitTarget.IsHitTestVisible = agySpinnerOp > 0.5 && split > 0.8;
+            SetSenseHitTargetActive(AgySplitSpinnerHitTarget, agySpinnerOp > 0.5 && split > 0.8);
             _lastAgySpinnerBubbleCenter = bubbleCenter;
             if (_agyTasksPopoverOpen)
                 UpdateAgyTasksPopoverPosition(bubbleCenter);
@@ -4904,8 +4969,7 @@ public partial class IslandWindow : Window
         {
             if (AgySplitSpinner.Opacity != 0)
                 AgySplitSpinner.Opacity = 0;
-            if (AgySplitSpinnerHitTarget.IsHitTestVisible)
-                AgySplitSpinnerHitTarget.IsHitTestVisible = false;
+            SetSenseHitTargetActive(AgySplitSpinnerHitTarget, false);
         }
     }
 
@@ -4941,6 +5005,13 @@ public partial class IslandWindow : Window
         if (!_hasTransient && ((_split.IsAtRest && split <= 0.01) || (_transientGlyphOpacity.IsAtRest && _transientGlyphOpacity.Current <= 0.005)))
             _transient = null;
 
+        if (_hintGlyphDisplayed && !_wantHintGlyph
+            && ((_split.IsAtRest && split <= 0.01) || (_transientGlyphOpacity.IsAtRest && _transientGlyphOpacity.Current <= 0.005)))
+        {
+            _hintGlyphDisplayed = false;
+            if (_transient is not null) UpdateTransientVisualContent(_transient);
+        }
+
         if (!EffectivePrivacyStatus.AnyActive && ((_split.IsAtRest && split <= 0.01) || (_privacyGlyphOpacity.IsAtRest && _privacyGlyphOpacity.Current <= 0.005)))
         {
             if (_displayedPrivacy.AnyActive)
@@ -4954,7 +5025,7 @@ public partial class IslandWindow : Window
         var isPillNow = ComputeState() == IslandVisualState.Pill;
 
         var shouldKeepMilestoneBanner = !_hasTransient
-            && !EffectivePrivacyStatus.AnyActive
+            && (!EffectivePrivacyStatus.AnyActive || IsMuteHintActive)
             && _milestoneBannerActive
             && !IsViewingMilestoneOwner
             && isPillNow;
@@ -5033,7 +5104,7 @@ public partial class IslandWindow : Window
                 _agySpinnerDisplayed = false;
                 AgySplitSpinner.SetSpinning(false);
                 AgySplitSpinner.SetRunningCount(0);
-                AgySplitSpinnerHitTarget.IsHitTestVisible = false;
+                SetSenseHitTargetActive(AgySplitSpinnerHitTarget, false);
                 if (_agyTasksPopoverOpen) CloseAgyTasksPopover();
             }
         }
@@ -5313,7 +5384,8 @@ public partial class IslandWindow : Window
         MediaSplitBannerGlyph.Foreground = LerpFrozenBrush(Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF), Color.FromArgb(0xE0, 0x1D, 0x1D, 0x1F), t);
         AgySplitBannerText.Foreground = bannerFg;
         MilestoneSplitBannerText.Foreground = bannerFg;
-        if (_transient is not null) UpdateTransientVisualContent(_transient);
+        if (_hintGlyphDisplayed && _activeMilestoneBanner is { } hintItem) UpdateHintGlyphVisualContent(hintItem);
+        else if (_transient is not null) UpdateTransientVisualContent(_transient);
         else SplitGlyph.Foreground = bannerFg;
         ApplyMilestoneBannerTheme();
         ApplyBootGreetingTheme();
@@ -5412,6 +5484,21 @@ public partial class IslandWindow : Window
 
         return string.Equals(_lockedView, ownerProviderId, StringComparison.Ordinal)
             || string.Equals(_peeking, ownerProviderId, StringComparison.Ordinal);
+    }
+
+    /// <summary>当前右侧横幅是否为麦克风静音 / 取消静音提示 —— 这类隐私提示在任何岛体形态下都要可见。</summary>
+    private bool IsMuteHintActive =>
+        _milestoneBannerActive && _activeMilestoneBanner is { Kind: SideBannerKind.MicMute };
+
+    /// <summary>系统静音这类隐私 / 静音瞬时事件：非胶囊态也照常弹出右侧小圆。</summary>
+    private static bool IsPrivacyTransient(IslandActivity? activity) =>
+        activity is { Id: "volume:muted" };
+
+    /// <summary>把静音轻提示画进 SplitGlyph（与瞬时事件共用 32px 字形小圆）。</summary>
+    private void UpdateHintGlyphVisualContent(SideBannerItem item)
+    {
+        SplitGlyph.Text = item.Glyph ?? string.Empty;
+        SplitGlyph.Foreground = LerpFrozenBrush(item.DarkAccent, item.LightAccent, Math.Clamp(_lightSurface.Current, 0.0, 1.0));
     }
 
     private bool IsViewingMilestoneOwner =>

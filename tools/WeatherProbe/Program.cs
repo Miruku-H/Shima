@@ -774,7 +774,7 @@ static bool SelfTest()
         new WeatherAlert("a6", "辽宁省沈阳市康平县气象台发布暴雨黄色预警信号", fresh),
     };
 
-    var matched = Weather.MatchAlerts(nation, local, t0);
+    var matched = Weather.MatchAlerts(nation, local, new DateTimeOffset(t0, Weather.ChinaStandardOffset));
     Check("只留本地两条",
         matched.Length == 2 && matched.All(a => a.Id is "a2" or "a3"),
         $"命中 [{string.Join(",", matched.Select(a => a.Id))}]");
@@ -803,11 +803,11 @@ static bool SelfTest()
         new WeatherAlert("s1", "辽宁省沈阳市气象台发布暴雨黄色预警信号",
             t0.AddHours(-14).ToString("yyyy/MM/dd HH:mm")),
     };
-    Check("过期预警不报", Weather.MatchAlerts(staleAlerts, local, t0).Length == 0, "隔夜的被当成新的");
+    Check("过期预警不报", Weather.MatchAlerts(staleAlerts, local, new DateTimeOffset(t0, Weather.ChinaStandardOffset)).Length == 0, "隔夜的被当成新的");
 
     // 没有时间戳的不当作过期 —— 宁可多报一条，也别因为数据源少给一个字段就整块失灵
     var noTime = new[] { new WeatherAlert("n1", "辽宁省沈阳市气象台发布暴雨黄色预警信号", "") };
-    Check("缺时间戳仍放行", Weather.MatchAlerts(noTime, local, t0).Length == 1, "被误判为过期");
+    Check("缺时间戳仍放行", Weather.MatchAlerts(noTime, local, new DateTimeOffset(t0, Weather.ChinaStandardOffset)).Length == 1, "被误判为过期");
 
     // 省级预警覆盖整省，只需省名命中
     var provincial = new[]
@@ -815,7 +815,7 @@ static bool SelfTest()
         new WeatherAlert("p1", "辽宁省气象台发布暴雨蓝色预警", fresh),
         new WeatherAlert("p2", "陕西省气象台发布山洪灾害黄色预警", fresh),
     };
-    var prov = Weather.MatchAlerts(provincial, local, t0, provinceWide: true);
+    var prov = Weather.MatchAlerts(provincial, local, new DateTimeOffset(t0, Weather.ChinaStandardOffset), provinceWide: true);
     Check("省级预警按省命中", prov.Length == 1 && prov[0].Id == "p1",
         $"命中 {prov.Length} 条");
 
@@ -946,6 +946,13 @@ static bool SelfTest()
     Check("稍后下雨时高亮落在那几格",
         laterRange.From == 2 && laterRange.To == 3,
         $"得到 {laterRange.From}-{laterRange.To}");
+
+    // now 不在格子边界上（真实情况几乎总是这样）：StartsIn 比"格数 × 格长"短一截，
+    // 原先 Floor 会把高亮提前一格
+    var midRange = Weather.HighlightRange(Weather.Read(laterSlots, t0.AddMinutes(5)));
+    Check("now 落在格内时高亮不提前一格",
+        midRange.From == 2 && midRange.To == 3,
+        $"得到 {midRange.From}-{midRange.To}");
 
     Check("高亮区间不越出柱子范围",
         laterRange.To < laterOutlook.Bars.Length && laterRange.From >= 0,

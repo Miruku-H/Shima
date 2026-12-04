@@ -1029,7 +1029,8 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
         // 市县级要求「省名 + 本地名」都命中；省级只要省名命中 —— 那种确实覆盖本地。
         // 只按省筛的话会报出几百公里外的预警：示例省内同日往往有十余条预警
         // 落在省内其它地级市
-        var now = DateTime.Now;
+        // 预警时间是北京时间；IsStale 会把它钉到 UTC+8 再比，这里给绝对时刻即可
+        var now = DateTimeOffset.UtcNow;
         var mine = Weather.MatchAlerts(all, where, now)
             .Concat(Weather.MatchAlerts(provinceWide, where, now, provinceWide: true))
             .ToArray();

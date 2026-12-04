@@ -57,7 +57,9 @@
              在分层透明窗口里，鼠标能否落到窗口上由**像素的 alpha** 决定：
              Transparent 渲染出 alpha=0，系统会直接穿透、连 WM_NCHITTEST 都不发，
              于是 WPF 的命中测试根本没有机会参与 —— 感应区形同不存在。
-             alpha=1 肉眼不可见，但足以让系统把消息投过来。 -->
+             alpha=1 肉眼不可见，但足以让系统把消息投过来。
+             反过来，停用（IsHitTestVisible=False）时代码会把 Opacity 置 0，像素回到 alpha=0：
+             否则这片矩形会把点击吞掉 —— HTTRANSPARENT 只对同线程窗口生效，下方别的应用收不到。 -->
         <Border x:Name="HoverZone"
                 Width="100" Height="100"
                 Background="#01FFFFFF"
@@ -196,7 +198,8 @@
                         HorizontalAlignment="Left"
                         VerticalAlignment="Top"
                         Cursor="Hand"
-                        IsHitTestVisible="False">
+                        IsHitTestVisible="False"
+                        Opacity="0">
                     <Border.RenderTransform>
                         <TranslateTransform x:Name="AgySplitSpinnerHitShift"/>
                     </Border.RenderTransform>

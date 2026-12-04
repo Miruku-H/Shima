@@ -312,7 +312,7 @@ public static class Loc
         public static string HotkeyNone => Pick("(None)", "（无）");
         public static string HotkeyAllTaken => Pick("All fallback combos are in use — pick one manually", "全部候选都被占用了，请自己指定一组");
         public static string HotkeyRegistered => Pick("Registered — press it to test", "已注册，按一下试试");
-        public static string HotkeyNeedModifier => Pick("Include at least one modifier: Ctrl / Alt / Shift / Win", "至少要带一个 Ctrl / Alt / Shift / Win");
+        public static string HotkeyNeedModifier => Pick("Include at least one of Ctrl / Alt / Win (Shift alone would block capital letters)", "至少要带一个 Ctrl / Alt / Win（只带 Shift 会吞掉全局的大写输入）");
         public static string HotkeyUnsupportedKey => Pick("This key is not supported — try another", "这个键不支持，换一个");
         public static string HotkeyRegisterFailed(string combo) => Pick(
             $"{combo} could not be registered (likely in use); keeping the previous hotkey",

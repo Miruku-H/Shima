@@ -275,4 +275,38 @@ internal static partial class NativeMethods
 
     [LibraryImport("user32.dll")]
     internal static partial uint GetDpiForWindow(IntPtr hWnd);
+
+    // ===== 前台全屏检测（无边框全屏 / 浏览器 F11 / 视频全屏）=====
+
+    internal const int GWL_STYLE = -16;
+
+    /// <summary>WS_CAPTION = WS_BORDER | WS_DLGFRAME。普通（含最大化）窗口带完整标题栏，真全屏一般会去掉它。</summary>
+    internal const long WS_CAPTION = 0x00C00000L;
+
+    [LibraryImport("user32.dll")]
+    internal static partial IntPtr GetForegroundWindow();
+
+    [LibraryImport("user32.dll")]
+    internal static partial IntPtr GetShellWindow();
+
+    [LibraryImport("user32.dll")]
+    internal static partial IntPtr GetDesktopWindow();
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool IsWindowVisible(IntPtr hWnd);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool IsIconic(IntPtr hWnd);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    internal static partial uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+    [LibraryImport("user32.dll", EntryPoint = "GetClassNameW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    internal static partial int GetClassName(IntPtr hWnd, [Out] char[] lpClassName, int nMaxCount);
 }

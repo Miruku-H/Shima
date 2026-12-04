@@ -125,7 +125,15 @@ jobs:
           for ($j = $start + 1; $j -lt $lines.Count; $j++) {
             if ($lines[$j] -match '^##\s') { $end = $j; break }
           }
-          $body = ($lines[($start + 1)..($end - 1)] -join "`n").Trim()
+          # 注意：PowerShell 的 a..b 在 b < a 时会倒序取值（空章节时 ($start+1)..$start 会把标题行带进来），
+          # 所以只有章节确实有正文行时才切片
+          $body = ''
+          if ($end -gt ($start + 1)) {
+            $body = ($lines[($start + 1)..($end - 1)] -join "`n").Trim()
+          }
+          if ([string]::IsNullOrWhiteSpace($body)) {
+            $body = "Shima $tag 发布。详细变更见仓库 docs/CHANGELOG.md。"
+          }
           $body = $body -replace 'IslandX\.exe', 'Shima.exe'
           $body += "`n`n---`n校验：下载后对照附件 ``SHA256SUMS.txt``（PowerShell：``Get-FileHash Shima.exe``）。" +
                    "`n来源证明：``gh attestation verify Shima.exe --repo $env:GITHUB_REPOSITORY``"
