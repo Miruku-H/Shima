@@ -91,6 +91,21 @@ public sealed class AirPodsService : IDisposable
     private System.Threading.Timer? _livenessTimer;
     private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(15);
 
+    // BLE Watcher 意外停止（蓝牙关闭 / 适配器重置 / 睡眠唤醒）后的退避自动重启
+    private static readonly TimeSpan[] WatcherRestartBackoff =
+    [
+        TimeSpan.FromSeconds(2),
+        TimeSpan.FromSeconds(5),
+        TimeSpan.FromSeconds(15),
+        TimeSpan.FromSeconds(30),
+        TimeSpan.FromSeconds(60),
+    ];
+    private static readonly TimeSpan WatcherHealthyRunDuration = TimeSpan.FromMinutes(2);
+    private System.Threading.Timer? _restartTimer;   // 仅在 _lifecycleLock 内读写
+    private int _restartAttempt;                      // 仅在 _lifecycleLock 内读写
+    private int _restartGeneration;                   // Stop/Start 递增，使过期的重启回调失效
+    private DateTime _watcherStartedUtc = DateTime.MinValue;
+
     // 双层电量防抖平滑状态 (Transient 0xF dropout holdoff + Outlier spike rejection)
     private int? _stableLeftPct;
     private int? _stableRightPct;
@@ -173,6 +188,19 @@ public sealed class AirPodsService : IDisposable
         {
             if (_disposed || IsRunning) return;
 
+            // 用户主动启动：取消待执行的自动重启并重置退避
+            CancelWatcherRestart_Locked();
+            _restartAttempt = 0;
+            StartCore_Locked();
+        }
+    }
+
+    /// <summary>实际启动逻辑，调用方需持有 _lifecycleLock。</summary>
+    private void StartCore_Locked()
+    {
+        {
+            if (_disposed || IsRunning) return;
+
             CleanupWatcherAndTimer_Locked();
 
             BluetoothLEAdvertisementWatcher? watcher = null;
@@ -190,7 +218,9 @@ public sealed class AirPodsService : IDisposable
 
                 watcher = new BluetoothLEAdvertisementWatcher
                 {
-                    ScanningMode = BluetoothLEScanningMode.Active,
+                    // Apple Continuity 0x07 近场配对数据位于广播包本体（非扫描响应），被动扫描即可获取，
+                    // 避免向周围每个广播者发送扫描请求
+                    ScanningMode = BluetoothLEScanningMode.Passive,
                 };
 
                 // 硬件/系统层仅筛选 Apple 厂商 ID (0x004C)
@@ -238,6 +268,7 @@ public sealed class AirPodsService : IDisposable
                 _livenessTimer = timer;
 
                 watcher.Start();
+                _watcherStartedUtc = DateTime.UtcNow;
                 IsRunning = true;
                 Diag.Log("[AirPods] BLE + BT Watcher 已启动。");
 
@@ -258,6 +289,10 @@ public sealed class AirPodsService : IDisposable
     {
         lock (_lifecycleLock)
         {
+            // 主动停止：取消任何待执行的自动重启（即使当前已因 BLE 停止而处于非运行态）
+            CancelWatcherRestart_Locked();
+            _restartAttempt = 0;
+
             bool hasWatcherOrTimer = _watcher != null || _btWatcher != null || _livenessTimer != null;
             if (!IsRunning && !hasWatcherOrTimer) return;
 
@@ -282,27 +317,33 @@ public sealed class AirPodsService : IDisposable
                 lock (_lock)
                 {
                     _isRunning = false;
-                    _isConnected = false;
-                    _currentStatus = null;
-                    _activeBluetoothAddress = null;
-                    _lastActiveAddressUtc = DateTime.MinValue;
-                    _recentModelBleAddresses.Clear();
-                    _recentModelBleModel = null;
-                    _lastSeenUtc = DateTime.MinValue;
-                    _lastLidCounter = -1;
-                    _btEnumerationCompleted = false;
-                    _btDevices.Clear();
-                    _connectedBtMacs.Clear();
-                    _lastSystemPopupUtc = DateTime.MinValue;
-                    _lastBlePopupUtc = DateTime.MinValue;
-                    _lastPoppedModel = null;
-                    _lastPoppedLidCounter = -1;
-                    _lastPoppedUtc = DateTime.MinValue;
-                    ResetDebounceState();
+                    ResetConnectionState_Locked();
                 }
                 Diag.Log("[AirPods] BLE + BT Watcher 已停止。");
             }
         }
+    }
+
+    /// <summary>清空连接 / 会话 / 防抖状态，调用方需持有 _lock。</summary>
+    private void ResetConnectionState_Locked()
+    {
+        _isConnected = false;
+        _currentStatus = null;
+        _activeBluetoothAddress = null;
+        _lastActiveAddressUtc = DateTime.MinValue;
+        _recentModelBleAddresses.Clear();
+        _recentModelBleModel = null;
+        _lastSeenUtc = DateTime.MinValue;
+        _lastLidCounter = -1;
+        _btEnumerationCompleted = false;
+        _btDevices.Clear();
+        _connectedBtMacs.Clear();
+        _lastSystemPopupUtc = DateTime.MinValue;
+        _lastBlePopupUtc = DateTime.MinValue;
+        _lastPoppedModel = null;
+        _lastPoppedLidCounter = -1;
+        _lastPoppedUtc = DateTime.MinValue;
+        ResetDebounceState();
     }
 
     /// <summary>
@@ -1680,15 +1721,95 @@ public sealed class AirPodsService : IDisposable
 
     private void OnWatcherStopped(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementWatcherStoppedEventArgs args)
     {
+        Action? onDisconnected = null;
         lock (_lifecycleLock)
         {
-            if (!ReferenceEquals(sender, _watcher) && _watcher is not null)
+            // 仅处理当前 Watcher 的意外停止；Stop() 已先解绑事件，过期 / 竞态回调直接忽略，避免误触发重启
+            if (!ReferenceEquals(sender, _watcher))
                 return;
 
             IsRunning = false;
             CleanupWatcherAndTimer_Locked(fallbackWatcher: sender);
+
+            lock (_lock)
+            {
+                // 看门狗已随清理释放，必须在此清空连接态，否则 UI 会一直停留在“已连接”
+                bool hadStatus = _isConnected || _currentStatus is not null;
+                ResetConnectionState_Locked();
+                if (hadStatus && !_disposed) onDisconnected = Disconnected;
+            }
+
+            // 运行足够久后才停止视为新故障，退避从头开始
+            if (_watcherStartedUtc != DateTime.MinValue &&
+                DateTime.UtcNow - _watcherStartedUtc >= WatcherHealthyRunDuration)
+            {
+                _restartAttempt = 0;
+            }
+            ScheduleWatcherRestart_Locked();
         }
         Diag.Log($"[AirPods] BLE Watcher 停止，错误码: {args.Error}");
+        SafeInvoke(onDisconnected, nameof(Disconnected));
+    }
+
+    /// <summary>按退避间隔安排一次自动重启，调用方需持有 _lifecycleLock。</summary>
+    private void ScheduleWatcherRestart_Locked()
+    {
+        if (_disposed) return;
+
+        CancelWatcherRestart_Locked();
+        var delay = WatcherRestartBackoff[Math.Min(_restartAttempt, WatcherRestartBackoff.Length - 1)];
+        if (_restartAttempt < int.MaxValue) _restartAttempt++;
+        int generation = _restartGeneration;
+        try
+        {
+            _restartTimer = new System.Threading.Timer(
+                _ => OnWatcherRestartTimer(generation),
+                null,
+                delay,
+                Timeout.InfiniteTimeSpan);
+            Diag.Log($"[AirPods] 将在 {delay.TotalSeconds:0} 秒后尝试重启 BLE Watcher（第 {_restartAttempt} 次）。");
+        }
+        catch (Exception ex)
+        {
+            _restartTimer = null;
+            Diag.Log($"[AirPods] 安排 BLE Watcher 重启失败: {ex.Message}");
+        }
+    }
+
+    /// <summary>取消待执行的自动重启并使已排队的回调失效，调用方需持有 _lifecycleLock。</summary>
+    private void CancelWatcherRestart_Locked()
+    {
+        unchecked { _restartGeneration++; }
+        var timer = _restartTimer;
+        _restartTimer = null;
+        try
+        {
+            timer?.Dispose();
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[AirPods] 释放重启定时器异常: {ex.Message}");
+        }
+    }
+
+    private void OnWatcherRestartTimer(int generation)
+    {
+        lock (_lifecycleLock)
+        {
+            // 世代不符说明已被 Stop/Start/新的调度取代；已在运行则无需重启（防双重启动）
+            if (_disposed || generation != _restartGeneration || IsRunning) return;
+
+            var timer = _restartTimer;
+            _restartTimer = null;
+            try { timer?.Dispose(); } catch { }
+
+            Diag.Log("[AirPods] 尝试自动重启 BLE Watcher。");
+            StartCore_Locked();
+
+            // 启动直接失败（如无适配器 / 蓝牙关闭时抛异常）则继续退避；
+            // 若启动后又被系统以 RadioNotAvailable 停止，会由 OnWatcherStopped 继续调度
+            if (!IsRunning && !_disposed) ScheduleWatcherRestart_Locked();
+        }
     }
 
     private static void SafeInvoke(Action? handler, string eventName)

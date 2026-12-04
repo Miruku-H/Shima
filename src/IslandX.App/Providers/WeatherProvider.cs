@@ -270,7 +270,7 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
             if (_http is null)
             {
                 _http = FastHttp.CreateClient(TimeSpan.FromSeconds(12));
-                _http.DefaultRequestHeaders.Add("User-Agent", "IslandX");
+                _http.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", FastHttp.UserAgent);
             }
         }
 

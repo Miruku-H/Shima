@@ -49,7 +49,8 @@ public sealed partial class AgyUsageReader
     private const int MaxCacheEntries = 160;
     private const int MaxWalHintEntries = 16;
     private const long WalHintTtlMs = 15_000L;
-    private const long HostAliveCacheTtlMs = 2_500L;
+    // 宿主进程存活检查较贵（系统进程快照），缓存 10s；WAL 变更触发的探测会绕过缓存，冷启动不受影响
+    private const long HostAliveCacheTtlMs = 10_000L;
 
     internal const long WalFreshnessWindowMs = 90_000L;
     internal const string FallbackRunningModelName = "AGY";
@@ -1060,8 +1061,67 @@ public sealed partial class AgyUsageReader
         }
     }
 
-    internal static bool DefaultIsHostProcessAlive() =>
-        HasNamedProcess("Antigravity") || HasNamedProcess("language_server");
+    private static readonly string[] HostProcessNames = ["Antigravity", "language_server"];
+
+    internal static bool DefaultIsHostProcessAlive()
+    {
+        // 单次 Toolhelp 快照同时匹配全部宿主进程名（GetProcessesByName 每次调用都会完整快照一次系统进程表）
+        var found = TryFindAnyProcessByName(HostProcessNames);
+        if (found.HasValue) return found.Value;
+
+        return HasNamedProcess("Antigravity") || HasNamedProcess("language_server");
+    }
+
+    /// <returns>是否找到任一进程（名称不含 .exe，忽略大小写，与 GetProcessesByName 语义一致）；快照失败返回 null。</returns>
+    private static unsafe bool? TryFindAnyProcessByName(string[] processNames)
+    {
+        nint snapshot;
+        try
+        {
+            snapshot = NativeToolhelp.CreateToolhelp32Snapshot(NativeToolhelp.TH32CS_SNAPPROCESS, 0);
+        }
+        catch
+        {
+            return null;
+        }
+
+        if (snapshot == 0 || snapshot == NativeToolhelp.INVALID_HANDLE_VALUE)
+            return null;
+
+        try
+        {
+            NativeToolhelp.PROCESSENTRY32W entry = default;
+            entry.dwSize = (uint)sizeof(NativeToolhelp.PROCESSENTRY32W);
+            if (NativeToolhelp.Process32FirstW(snapshot, &entry) == 0)
+                return null;
+
+            do
+            {
+                var exe = new ReadOnlySpan<char>(entry.szExeFile, NativeToolhelp.MAX_PATH);
+                int nul = exe.IndexOf('\0');
+                if (nul >= 0) exe = exe[..nul];
+                if (exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+                    exe = exe[..^4];
+
+                for (int i = 0; i < processNames.Length; i++)
+                {
+                    if (exe.Equals(processNames[i], StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            while (NativeToolhelp.Process32NextW(snapshot, &entry) != 0);
+
+            return false;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            NativeToolhelp.CloseHandle(snapshot);
+        }
+    }
 
     private bool CheckHostProcessAlive(Func<bool>? overrideCheck, bool bypassCache)
     {
@@ -1933,5 +1993,39 @@ public sealed partial class AgyUsageReader
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_bytes")]
         internal static partial int ColumnBytes(nint stmt, int iCol);
+    }
+
+    private static unsafe partial class NativeToolhelp
+    {
+        internal const uint TH32CS_SNAPPROCESS = 0x00000002;
+        internal const int MAX_PATH = 260;
+        internal static readonly nint INVALID_HANDLE_VALUE = -1;
+
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct PROCESSENTRY32W
+        {
+            public uint dwSize;
+            public uint cntUsage;
+            public uint th32ProcessID;
+            public nuint th32DefaultHeapID;
+            public uint th32ModuleID;
+            public uint cntThreads;
+            public uint th32ParentProcessID;
+            public int pcPriClassBase;
+            public uint dwFlags;
+            public fixed char szExeFile[MAX_PATH];
+        }
+
+        [LibraryImport("kernel32.dll")]
+        internal static partial nint CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
+
+        [LibraryImport("kernel32.dll")]
+        internal static partial int Process32FirstW(nint hSnapshot, PROCESSENTRY32W* lppe);
+
+        [LibraryImport("kernel32.dll")]
+        internal static partial int Process32NextW(nint hSnapshot, PROCESSENTRY32W* lppe);
+
+        [LibraryImport("kernel32.dll")]
+        internal static partial int CloseHandle(nint hObject);
     }
 }

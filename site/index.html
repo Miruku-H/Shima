@@ -7,12 +7,6 @@
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      rel="stylesheet"
-      href="https://fonts.googleapis.com/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,300;0,8..60,400;1,8..60,300&family=Noto+Serif+SC:wght@300;400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
-    />
     <link rel="stylesheet" href="hark.css" />
     <style>
       :root {
@@ -21,9 +15,10 @@
         --ink: #141413;
         --gray: #5e5d59;
         --hair: #e8e6dc;
-        --serif: "Source Serif 4", "Noto Serif SC", Georgia, serif;
-        --ui: Inter, "Noto Serif SC", system-ui, sans-serif;
-        --mono: "JetBrains Mono", ui-monospace, monospace;
+        /* 系统字体栈：不再请求 Google Fonts（访客 IP 不外泄给第三方，国内也不会卡加载） */
+        --serif: "Iowan Old Style", "Palatino Linotype", Georgia, "Songti SC", "SimSun", serif;
+        --ui: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", "PingFang SC", "Microsoft YaHei", sans-serif;
+        --mono: ui-monospace, "Cascadia Mono", "SF Mono", Menlo, Consolas, monospace;
         --spring: cubic-bezier(0.22, 1.2, 0.36, 1);
         --x-max: 1120px;
       }
@@ -407,7 +402,7 @@
             <button type="button" id="lang-zh" aria-pressed="false">中</button>
             <button type="button" id="lang-en" aria-pressed="true">EN</button>
           </div>
-          <a class="x-pill-btn" href="https://github.com/Miruku-H/Shima/releases/download/v1.0.0/IslandX.exe" data-i="navdl">下载</a>
+          <a class="x-pill-btn" href="https://github.com/Miruku-H/Shima/releases/download/v1.0.1/IslandX.exe" data-i="navdl">下载</a>
         </div>
       </header>
 
@@ -431,10 +426,10 @@
               <span class="x-chip" data-i="ch5">100% 本地优先</span>
             </div>
             <div class="x-btn-row" style="justify-content: center">
-              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/download/v1.0.0/IslandX.exe" data-i="dl1">下载 v1.0.0 for Windows</a>
+              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/download/v1.0.1/IslandX.exe" data-i="dl1">下载 v1.0.1 for Windows</a>
               <a class="x-pill-btn x-pill-btn--ghost x-btn-lg" href="https://github.com/Miruku-H/Shima" target="_blank" rel="noopener" data-i="dl2">在 GitHub 查看源码</a>
             </div>
-            <p class="x-mono x-hero__fine" data-i="herofine">v1.0.0 · 2026-12-04 · 单文件，免安装 .NET 运行时</p>
+            <p class="x-mono x-hero__fine" data-i="herofine">v1.0.1 · 2026-12-04 · 单文件，免安装 .NET 运行时</p>
           </div>
         </section>
 
@@ -702,9 +697,10 @@
           <div class="x-narrow" style="text-align: center">
             <h2 class="x-h2 x-rev" data-i="dlH">让它浮在你的屏幕上。</h2>
             <div class="x-btn-row" style="justify-content: center; margin: 32px 0 16px">
-              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/download/v1.0.0/IslandX.exe" data-i="dl1b">下载 v1.0.0 for Windows</a>
+              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/download/v1.0.1/IslandX.exe" data-i="dl1b">下载 v1.0.1 for Windows</a>
             </div>
             <p class="x-mono" data-i="dlCap">Windows 10 1809+ / Windows 11 x64 · 单文件 · 无需安装 .NET 运行时</p>
+            <p class="x-mono" data-i="dlSha">下载后可对照 Release 附带的 <a class="x-ul" href="https://github.com/Miruku-H/Shima/releases/download/v1.0.1/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256SUMS.txt</a> 校验：<code>Get-FileHash IslandX.exe</code>；构建来源证明见 GitHub Attestations。</p>
             <div style="text-align: left; margin-top: 56px">
               <p class="x-mono" style="margin-bottom: 10px" data-i="buildCap">从源码构建（.NET 10 SDK x64）</p>
               <div class="x-code">
@@ -724,7 +720,6 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             <div class="x-credits">
               <div class="x-credit"><a class="x-ul" href="https://github.com/fttawa/IslandX" target="_blank" rel="noopener">fttawa/IslandX</a><span class="x-mono" data-i="cr1">基于此项目（MIT）：上游核心框架、弹簧引擎、G3 圆角与基础 Provider</span></div>
               <div class="x-credit"><a class="x-ul" href="https://github.com/WinIslandProject/WinIsland" target="_blank" rel="noopener">WinIsland</a><span class="x-mono" data-i="cr2">GPL-3.0 · 视觉风格启发，独立实现</span></div>
-              <div class="x-credit"><a class="x-ul" href="https://github.com/TeamFlos/phira" target="_blank" rel="noopener">Phira / prpr</a><span class="x-mono" data-i="cr3">GPL-3.0 · 评级阈值互操作常量参照</span></div>
             </div>
           </div>
         </section>
@@ -756,8 +751,8 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           nav1: "Features", nav2: "Design", nav3: "Privacy", nav4: "Download", navdl: "Download",
           sub: "A minimal, fluid Dynamic Island for the Windows desktop.",
           ch3: "Black / white adaptive", ch4: "Chinese / English", ch5: "100% local-first",
-          dl1: "Download v1.0.0 for Windows", dl2: "View source on GitHub", dl1b: "Download v1.0.0 for Windows",
-          herofine: "v1.0.0 · 2026-12-04 · Single file, no .NET runtime to install",
+          dl1: "Download v1.0.1 for Windows", dl2: "View source on GitHub", dl1b: "Download v1.0.1 for Windows",
+          herofine: "v1.0.1 · 2026-12-04 · Single file, no .NET runtime to install",
           statement: "A quiet capsule most of the time. When music plays, your AirPods case opens or a file is dragged near, it springs open with fluid motion. Idle, it detaches from rendering entirely — CPU sits at ~0%.",
           f1: "Morph frame rate", f2: "Idle CPU", f3: "Continuous-curvature corners", f4: "Original AirPods &amp; Beats icons",
           featEy: "Features", featH: "Six things, one small island.",
@@ -792,11 +787,11 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           setCap: "Settings · switch Chinese / English live, no restart",
           dlH: "Let it float on your screen.",
           dlCap: "Windows 10 1809+ / Windows 11 x64 · Single file · No .NET runtime to install",
+          dlSha: 'Verify against <a class="x-ul" href="https://github.com/Miruku-H/Shima/releases/download/v1.0.1/SHA256SUMS.txt" target="_blank" rel="noopener">SHA256SUMS.txt</a> attached to the release: <code>Get-FileHash IslandX.exe</code>; build provenance is published as a GitHub attestation.',
           buildCap: "Build from source (.NET 10 SDK x64)", copy: "Copy",
           crEy: "Credits",
           cr1: "Built on it (MIT): upstream core framework, spring engine, G3 corners and base Providers",
           cr2: "GPL-3.0 · visual style inspiration, independent implementation",
-          cr3: "GPL-3.0 · reference for rating-threshold interop constants",
           lic: "License MIT — upstream core code © 2026 fttawa; additions and changes in this version © 2026 Miruku-H."
         };
         var ZH = {};

@@ -25,8 +25,33 @@ internal static class AtomicFile
         var tmp = $"{fullPath}.{Guid.NewGuid():N}.tmp";
         try
         {
-            File.WriteAllText(tmp, content, Utf8NoBom);
-            File.Move(tmp, fullPath, overwrite: true);
+            // WriteThrough + Flush(true)：确保临时文件内容真正落盘后再替换，
+            // 否则断电时可能出现"改名已生效、数据还在缓存里"的零字节文件
+            var bytes = Utf8NoBom.GetBytes(content);
+            using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+                       bufferSize: 4096, FileOptions.WriteThrough))
+            {
+                fs.Write(bytes, 0, bytes.Length);
+                fs.Flush(flushToDisk: true);
+            }
+
+            if (File.Exists(fullPath))
+            {
+                // File.Replace 走 ReplaceFile，原子替换并保留目标文件的 ACL 等属性
+                try
+                {
+                    File.Replace(tmp, fullPath, destinationBackupFileName: null, ignoreMetadataErrors: true);
+                }
+                catch (Exception ex) when ((ex is IOException or PlatformNotSupportedException) && File.Exists(tmp))
+                {
+                    // 部分文件系统（FAT / 某些网络盘）不支持 ReplaceFile，退回普通覆盖移动
+                    File.Move(tmp, fullPath, overwrite: true);
+                }
+            }
+            else
+            {
+                File.Move(tmp, fullPath, overwrite: true);
+            }
         }
         catch
         {

@@ -99,6 +99,8 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
 
 - **Core processing stays local · zero telemetry** — no personal info is collected or uploaded; config, clipboard, and file shelf records stay on your device
 - **Network features off by default** — live lyrics, rain forecasts, and weather alerts are all opt-in
+- **Clipboard history** — clipboard history is kept on this device (`%APPDATA%\IslandX\`); persisted text is encrypted with Windows DPAPI for the current user; content that password managers mark as sensitive / excluded from history is skipped; the module can be turned off in Settings
+- **Antigravity quota auto-reading** — when a `~/.gemini/antigravity` folder exists, the AGY module turns on automatically and reads its local databases (`conversations/*.db`) and plugin sync data read-only — no writes, no network; turn it off in Settings if you don't want it
 - **No credentials** — the AGY module only parses local usage and never displays an account email
 
 ## Documentation

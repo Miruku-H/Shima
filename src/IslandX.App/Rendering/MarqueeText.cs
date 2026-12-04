@@ -7,6 +7,7 @@ namespace IslandX.Rendering;
 
 /// <summary>
 /// 单行平滑跑马灯文本控件（供 AGY 额度胶囊与长标题等场景使用）：
+/// - 宿主可设 <see cref="DrivenExternally"/> 改由其渲染循环调用 <see cref="Step"/> 推进（遵循宿主限帧），否则自挂回调兜底；
 /// - 文本宽度 &lt;= 可用视口宽度时：在 x=0 静态绘制，不挂接 <see cref="CompositionTarget.Rendering"/>（0% 空闲 CPU）且无边缘遮罩；
 /// - 文本溢出视口时：边缘使用透明羽化渐变（无丑陋的 "..." 截断），首停约 1.2s 后以 32 DIP/s 向左平滑无缝循环滚动（间隔 36 DIP），
 ///   滚回起点再次短暂停留；隐藏、卸载、暂停或文本缩窄时立即摘除渲染回调。
@@ -84,6 +85,8 @@ internal sealed class MarqueeText : FrameworkElement
     private bool _overflows;
     private bool _paused;
     private bool _renderHooked;
+    private bool _drivenExternally;
+    private bool _externalFramesWanted;
     private double _cycleTime;
     private double _lastRenderSec;
     private EdgeMaskCache _maskCache;
@@ -156,6 +159,44 @@ internal sealed class MarqueeText : FrameworkElement
             : (_cycleTime - InitialDwellSeconds) * ScrollSpeedDipPerSec;
 
     internal bool IsRenderHookedForTest => _renderHooked;
+
+    /// <summary>
+    /// 由宿主渲染循环外部驱动：为 true 时不再自挂 <see cref="CompositionTarget.Rendering"/>，
+    /// 由宿主每帧调用 <see cref="Step"/>（遵循宿主的限帧分频）；需要帧时触发 <see cref="FramesRequested"/> 唤醒宿主循环。
+    /// 默认 false：无宿主驱动的场景保留自挂回调兜底。
+    /// </summary>
+    public bool DrivenExternally
+    {
+        get => _drivenExternally;
+        set
+        {
+            if (_drivenExternally == value) return;
+            _drivenExternally = value;
+            _externalFramesWanted = false;
+            if (value) UnhookRender();
+            UpdateRenderHook();
+        }
+    }
+
+    /// <summary>外部驱动模式下当前是否需要宿主继续推帧（正在滚动且可见）。</summary>
+    public bool NeedsFrames => IsScrolling && IsVisible;
+
+    /// <summary>外部驱动模式下由"无需推帧"转为"需要推帧"时触发，宿主据此挂接渲染循环。</summary>
+    public event Action? FramesRequested;
+
+    /// <summary>外部驱动模式下由宿主渲染循环每帧调用，按宿主帧间隔推进滚动相位。</summary>
+    public void Step(double dtSeconds)
+    {
+        if (!NeedsFrames)
+        {
+            _externalFramesWanted = false;
+            return;
+        }
+
+        if (!double.IsFinite(dtSeconds) || dtSeconds <= 0.0) return;
+        if (dtSeconds > MaxFrameDt) dtSeconds = MaxFrameDt;
+        AdvanceClock(dtSeconds);
+    }
 
     private double LoopPeriod => _overflows && _lineExtent > 0.0 ? _lineExtent + LoopGapDip : 0.0;
 
@@ -311,6 +352,16 @@ internal sealed class MarqueeText : FrameworkElement
 
     private void UpdateRenderHook()
     {
+        if (_drivenExternally)
+        {
+            // 外部驱动：不自挂回调，仅在转入需要推帧时通知宿主唤醒其（已限帧的）渲染循环
+            var wanted = NeedsFrames;
+            var rising = wanted && !_externalFramesWanted;
+            _externalFramesWanted = wanted;
+            if (rising) FramesRequested?.Invoke();
+            return;
+        }
+
         if (IsScrolling && IsVisible)
         {
             HookRender();
@@ -323,7 +374,7 @@ internal sealed class MarqueeText : FrameworkElement
 
     private void HookRender()
     {
-        if (_renderHooked) return;
+        if (_renderHooked || _drivenExternally) return;
         _renderHooked = true;
         _clock.Restart();
         _lastRenderSec = 0.0;
@@ -332,6 +383,7 @@ internal sealed class MarqueeText : FrameworkElement
 
     private void UnhookRender()
     {
+        _externalFramesWanted = false;
         if (!_renderHooked) return;
         _renderHooked = false;
         _clock.Stop();

@@ -44,6 +44,9 @@ public sealed class PrivacyIndicatorService : IDisposable
 
     internal const int DefaultFallbackPollIntervalMs = 1000;
 
+    // 所有注册表监听槽位均已挂载时，仅依赖 RegNotifyChangeKeyValue 事件驱动，保留慢速安全轮询兜底
+    internal const int ArmedSafetyPollIntervalMs = 10000;
+
     internal static readonly TimeSpan BootClockSkewTolerance = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan LocationRecentHold = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan MediaSensorRecentHold = TimeSpan.FromMilliseconds(1500);
@@ -494,7 +497,12 @@ public sealed class PrivacyIndicatorService : IDisposable
                 if (!IsActiveGeneration(generation))
                     break;
 
-                int waitTimeoutMs = ComputeWaitTimeoutMs(holdRemaining, _fallbackPollIntervalMs);
+                // 全部槽位已挂载：变更由注册表通知 / CoreAudio 麦克风事件（SignalWake）即时唤醒，轮询降为 10s 安全兜底；
+                // 有槽位未挂载（键缺失 / 挂载失败）时仍按原间隔轮询以便尽快重试
+                int pollIntervalMs = slots is not null && AllWatchSlotsArmed(slots)
+                    ? Math.Max(_fallbackPollIntervalMs, ArmedSafetyPollIntervalMs)
+                    : _fallbackPollIntervalMs;
+                int waitTimeoutMs = ComputeWaitTimeoutMs(holdRemaining, pollIntervalMs);
                 int signaled = WaitHandle.WaitAny(waitHandles, waitTimeoutMs);
 
                 if (signaled == 0) // StopEvent
@@ -794,6 +802,17 @@ public sealed class PrivacyIndicatorService : IDisposable
 
         value = null;
         return false;
+    }
+
+    private static bool AllWatchSlotsArmed(RegistryWatchSlot[] slots)
+    {
+        for (int i = 0; i < slots.Length; i++)
+        {
+            if (!slots[i].Armed || slots[i].Key is null)
+                return false;
+        }
+
+        return true;
     }
 
     private static void ArmAllWatchSlots(RegistryWatchSlot[] slots)

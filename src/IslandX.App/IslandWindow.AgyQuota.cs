@@ -331,6 +331,8 @@ public partial class IslandWindow
         return [];
     }
 
+    private const string AgyTasksPopoverHeightSource = "agyTasksPopover";
+
     private void OpenAgyTasksPopover(bool pinnedByClick)
     {
         if (_isClosed) return;
@@ -365,6 +367,7 @@ public partial class IslandWindow
         AgyTasksPopover.Opacity = 0;
         AgyTasksPopover.Visibility = Visibility.Collapsed;
         AgyTasksPopover.IsHitTestVisible = false;
+        RequestMinWindowHeight(AgyTasksPopoverHeightSource, 0.0);
         UpdateWindowHeight();
     }
 
@@ -533,9 +536,7 @@ public partial class IslandWindow
         AgyTasksPopoverShift.X = targetX;
         AgyTasksPopoverShift.Y = targetY;
 
-        var minWindowH = Math.Ceiling(targetY + popH + 12.0);
-        if (Height < minWindowH - 0.5)
-            Height = minWindowH;
+        RequestMinWindowHeight(AgyTasksPopoverHeightSource, Math.Ceiling(targetY + popH + 12.0));
     }
 
     internal void SetAgyTasksPopoverOpenForTest(bool open, IReadOnlyList<AgyRunningTaskInfo>? overrideTasks = null)
@@ -1202,11 +1203,7 @@ public partial class IslandWindow
         }
         else if (_toolbarOpen)
         {
-            var need = ComputeRequiredWindowHeight(_canvasHeight);
-            if (need > Height + 0.5)
-                Height = need;
-            else if (Height > need + 0.5)
-                ScheduleDeferredWindowHeightUpdate();
+            ApplyRequiredWindowHeight(ComputeRequiredWindowHeight(_canvasHeight));
         }
     }
 

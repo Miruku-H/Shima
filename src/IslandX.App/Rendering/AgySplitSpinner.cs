@@ -165,7 +165,8 @@ public sealed class AgySplitSpinner : FrameworkElement
 
         var clampedDt = Math.Min(dtSeconds, 0.1);
         _angleDeg = (_angleDeg + (DegreesPerSecond * clampedDt)) % 360.0;
-        InvalidateVisual();
+        // _rotate 为未冻结且在 OnRender 中被 PushTransform 的同一实例：直接改角度即由合成层更新，无需整控件重绘
+        _rotate.Angle = _angleDeg;
     }
 
     public void Reset()
@@ -176,6 +177,7 @@ public sealed class AgySplitSpinner : FrameworkElement
         _countText = string.Empty;
         _cachedCountGeometry = null;
         _cachedCountTextKey = string.Empty;
+        _rotate.Angle = 0.0;
         InvalidateVisual();
     }
 

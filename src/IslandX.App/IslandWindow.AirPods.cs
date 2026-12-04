@@ -164,6 +164,8 @@ public partial class IslandWindow
             AirPodsContent.Visibility = Visibility.Visible;
 
         EnsureAirPodsIconWatchers();
+        // 仅在卡片新弹出时补查一次（兜底覆盖初始化时尚不存在、未被监视的候选目录）
+        if (!alreadyVisible) TryApplyCustomAirPodsIcons();
         UpdateAirPodsCardVisuals(status, animatePods: alreadyVisible);
         ApplyAirPodsTheme();
 
@@ -294,7 +296,7 @@ public partial class IslandWindow
         if (_isClosed) return;
         Dispatcher.BeginInvoke(() =>
         {
-            if (_isClosed || !_airpodsActive) return;
+            if (_isClosed) return;
 
             _airpodsIconDebounceTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(150) };
             _airpodsIconDebounceTimer.Stop();
@@ -307,8 +309,9 @@ public partial class IslandWindow
     private void OnAirPodsIconDebounceTick(object? sender, EventArgs e)
     {
         _airpodsIconDebounceTimer?.Stop();
-        if (_isClosed || !_airpodsActive) return;
+        if (_isClosed) return;
 
+        // 卡片未展示时也照常应用，避免文件变更被丢弃
         TryApplyCustomAirPodsIcons();
     }
 
@@ -403,10 +406,7 @@ public partial class IslandWindow
         AirPodsDeviceTitle.Text = status.DeviceName;
         AirPodsStatusText.Text = status.IsLidOpen ? Loc.Island.AirPodsLidOpen : Loc.Island.AirPodsConnected;
 
-        if (_airpodsActive)
-        {
-            TryApplyCustomAirPodsIcons();
-        }
+        // 自定义图标不再随每次电量更新在 UI 线程上探测磁盘：初始化、文件监视去抖与卡片新弹出时各加载一次即可
         ApplyAirPodsIconsForModel(status.ModelName);
 
         UpdateBatteryPod(_airpodsLeftMotion, status.LeftPct, status.LeftCharging, AirPodsLeftPct, AirPodsLeftBar, animatePods);

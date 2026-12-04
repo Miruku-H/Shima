@@ -22,6 +22,29 @@ internal static class FastHttp
     private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromMilliseconds(2500);
     private static readonly TimeSpan HappyEyeballsDelay = TimeSpan.FromMilliseconds(150);
 
+    /// <summary>
+    /// 统一的可识别 User-Agent（含版本与项目地址），供 Nominatim / 天气等第三方服务识别来源。
+    /// 例：<c>Shima/0.1.1 (+https://github.com/Miruku-H/Shima)</c>
+    /// </summary>
+    internal static readonly string UserAgent = BuildUserAgent();
+
+    private static string BuildUserAgent()
+    {
+        string version = "0.0.0";
+        try
+        {
+            var v = typeof(FastHttp).Assembly.GetName().Version;
+            if (v is not null)
+                version = $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+        }
+        catch
+        {
+            // 版本读取失败时使用占位版本，不影响请求
+        }
+
+        return $"Shima/{version} (+https://github.com/Miruku-H/Shima)";
+    }
+
     public static HttpClient CreateClient(TimeSpan timeout, bool bypassProxy = false)
     {
         var handler = new SocketsHttpHandler

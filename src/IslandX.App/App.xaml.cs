@@ -62,10 +62,20 @@ public partial class App : Application
 
         DispatcherUnhandledException += (_, args) =>
         {
-            // 只记录、不吞 —— 吞掉会把"崩溃"变成"莫名其妙的卡住"，
-            // 那比崩溃更难查
             Diag.Log($"!!! UI 未处理异常: {args.Exception}");
             Diag.WriteCrash("UI", args.Exception);
+
+            // 非致命异常吞掉继续运行：一条坏数据不该让整个岛体退出。
+            // 致命异常（内存耗尽、栈溢出、访问冲突、SEH）以及短时间内反复出错（崩溃循环）
+            // 仍然放行让进程崩溃 —— 那种状态下硬撑只会变成"莫名其妙的卡住"，更难查
+            if (!IsFatalException(args.Exception) && !IsUiCrashLoop())
+            {
+                args.Handled = true;
+            }
+            else
+            {
+                Diag.Log("!!! UI 异常为致命或进入崩溃循环，放行崩溃");
+            }
         };
 
         AppDomain.CurrentDomain.UnhandledException += (_, args) =>
@@ -129,6 +139,40 @@ public partial class App : Application
         }
     }
 
+    private const int UiCrashLoopMaxHandled = 5;
+    private static readonly TimeSpan UiCrashLoopWindow = TimeSpan.FromSeconds(10);
+    private readonly Queue<long> _handledUiExceptionTicks = new();
+
+    private static bool IsFatalException(Exception? ex)
+    {
+        for (var e = ex; e is not null; e = e.InnerException)
+        {
+            if (e is OutOfMemoryException
+                or InsufficientExecutionStackException
+                or StackOverflowException
+                or AccessViolationException
+                or System.Runtime.InteropServices.SEHException
+                or BadImageFormatException
+                or InvalidProgramException)
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// <summary>10 秒内吞掉超过 5 次即视为崩溃循环（只在 UI 线程调用）。</summary>
+    private bool IsUiCrashLoop()
+    {
+        var now = Environment.TickCount64;
+        var windowMs = (long)UiCrashLoopWindow.TotalMilliseconds;
+        while (_handledUiExceptionTicks.Count > 0 && now - _handledUiExceptionTicks.Peek() > windowMs)
+            _handledUiExceptionTicks.Dequeue();
+
+        _handledUiExceptionTicks.Enqueue(now);
+        return _handledUiExceptionTicks.Count > UiCrashLoopMaxHandled;
+    }
+
     /// <summary>
     /// 第一阶段（同步极速首帧）：仅加载轻量配置、创建岛体窗口与兜底时钟并立即 Show()，
     /// 不在首帧前阻塞等待蓝牙 WinRT、WASAPI、WinForms GDI+ 托盘或中转站磁盘 I/O。
@@ -139,6 +183,9 @@ public partial class App : Application
 
         var config = AppConfig.Load();
         _config = config;
+
+        // AGY 账号键改用带本机盐的 HMAC：必须在 AgyQuotaProvider 开始解析之前设置
+        AgyQuotaParser.SetAccountKeySalt(config.GetAgyAccountKeySaltBytes());
 
         var island = new IslandWindow
         {
@@ -190,7 +237,8 @@ public partial class App : Application
 
         island.Show();
 
-        if (!config.HasSeenWelcome)
+        // 只读会话（config.json 被占用读不到）拿到的是默认值，HasSeenWelcome 恒为 false —— 不能据此重放欢迎引导
+        if (!config.HasSeenWelcome && !config.IsReadOnly)
         {
             config.HasSeenWelcome = true;
             config.Save();
@@ -318,10 +366,9 @@ public partial class App : Application
         // AGY 本地配额监控（纯只读本地缓存，0 网络 / 0 CDP / 0 凭据）
         var agyQuota = new AgyQuotaProvider();
         _agyQuota = agyQuota;
-        agyQuota.SetAliasResolver(key =>
-            _config is not null && !string.IsNullOrEmpty(key) && _config.AgyAccountAliases.TryGetValue(key, out var raw)
-                ? raw
-                : null);
+        // 解析器在 AgyQuotaProvider 的后台线程上调用：只读 AppConfig 的不可变别名快照，
+        // 绝不碰 UI 线程会改动的那个字典
+        agyQuota.SetAliasResolver(ResolveAgyAlias);
         RegisterToggleable(agyQuota, Loc.ProviderLabel(agyQuota.Id, "AGY Quota"));
         island.BindAgyQuota(agyQuota);
 
@@ -417,7 +464,8 @@ public partial class App : Application
                 if (_config is not null)
                 {
                     _config.LyricOffsetMs = ms;
-                    _config.Save();
+                    // 滑块拖动时每个刻度都会进来：防抖后台保存，不在 UI 线程上逐帧写盘
+                    _config.RequestSave();
                 }
                 if (_media is not null) _media.LyricOffsetMs = ms;   // 立刻生效，不用等下一首
                 _bridge?.NotifyChanged();
@@ -466,11 +514,9 @@ public partial class App : Application
             {
                 if (_config is not null && !string.IsNullOrWhiteSpace(accountKey))
                 {
-                    var clean = AppConfig.SanitizeAgyAlias(rawAlias);
-                    if (string.IsNullOrEmpty(clean))
-                        _config.AgyAccountAliases.Remove(accountKey);
-                    else
-                        _config.AgyAccountAliases[accountKey] = clean;
+                    // 同时清掉旧版无盐哈希键下的同账号别名，避免它在查找回落时"复活"
+                    AgyQuotaParser.TryGetLegacyAccountKey(accountKey, out var legacyKey);
+                    _config.SetAgyAccountAlias(accountKey, rawAlias, legacyKey);
                     _config.Save();
                 }
 
@@ -1142,6 +1188,32 @@ public partial class App : Application
         _bridge?.NotifyChanged();
     }
 
+    /// <summary>
+    /// AGY 别名解析（AgyQuotaProvider 后台线程调用）。只读不可变快照；
+    /// 查不到时回落到旧版无盐哈希键，并把迁移动作投递回 UI 线程完成。
+    /// </summary>
+    private string? ResolveAgyAlias(string key)
+    {
+        if (_config is not { } config || string.IsNullOrEmpty(key)) return null;
+        if (config.TryGetAgyAccountAlias(key, out var alias)) return alias;
+
+        if (AgyQuotaParser.TryGetLegacyAccountKey(key, out var legacyKey)
+            && config.TryGetAgyAccountAlias(legacyKey, out alias))
+        {
+            if (!_isExiting)
+            {
+                _ = Dispatcher.InvokeAsync(() =>
+                {
+                    if (_isExiting || _config is not { } c) return;
+                    if (c.MigrateAgyAccountAlias(legacyKey, key)) c.RequestSave();
+                });
+            }
+            return alias;
+        }
+
+        return null;
+    }
+
     private static void OpenAgySyncToolUrl()
     {
         try
@@ -1167,10 +1239,8 @@ public partial class App : Application
     {
         _isExiting = true;
 
-        // 优先释放单实例互斥锁与唤醒事件：避免后续清理音频/蓝牙线程期间（1~2 秒）
-        // 用户马上重新点击开始菜单或 exe 时被误判为重复实例而启动失败
-        _singleInstance?.Dispose();
-        _singleInstance = null;
+        // 单实例互斥锁**不能**一上来就释放：那样新实例会在本进程还在写 config / 中转站文件时
+        // 起来并读到半截状态。改为在配置落盘、中转站与各 Provider 释放之后立即释放（见下方）
 
         _shutdownCts.Cancel();
         _shutdownCts.Dispose();
@@ -1226,6 +1296,13 @@ public partial class App : Application
 
         _shelf?.Dispose();
         _shelf = null;
+
+        // 待写的防抖保存立即落盘，之后的写入一律同步
+        _config?.Flush();
+
+        // 所有会写盘的对象都已收尾：此刻释放单实例锁，剩下的频谱 / 托盘 / 窗口清理不再挡住新实例
+        _singleInstance?.Dispose();
+        _singleInstance = null;
 
         _audio?.Dispose();
         _audio = null;

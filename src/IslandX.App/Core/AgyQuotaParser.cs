@@ -633,7 +633,8 @@ public static class AgyQuotaParser
 
     /// <summary>
     /// Computes a local single-machine grouping key by taking the first 8 bytes (64-bit truncation)
-    /// of the SHA-256 digest of the trimmed, lowercased account identifier.
+    /// of HMAC-SHA256(per-install salt, trimmed lowercased account identifier); falls back to plain
+    /// SHA-256 when no salt has been set (legacy behavior, kept for tests and alias migration).
     /// Collision-free at single-user account scale and non-reversible for display purposes
     /// (without claiming full 256-bit preimage resistance over small input spaces).
     /// </summary>
@@ -641,9 +642,45 @@ public static class AgyQuotaParser
     {
         if (string.IsNullOrWhiteSpace(rawAccountIdentifier)) return string.Empty;
 
-        var normalized = rawAccountIdentifier.Trim().ToLowerInvariant();
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
-        return Convert.ToHexString(hash, 0, 8);
+        var bytes = Encoding.UTF8.GetBytes(rawAccountIdentifier.Trim().ToLowerInvariant());
+        var legacy = Convert.ToHexString(SHA256.HashData(bytes), 0, 8);
+
+        // 有本机盐时改用 HMAC-SHA256(盐, 账号)：配置文件里的键无法再靠对常见邮箱做 SHA-256 字典比对反推。
+        // 未设置盐（单元测试 / 工具）时保持旧行为
+        if (_accountKeySalt is not { Length: > 0 } salt) return legacy;
+
+        var key = Convert.ToHexString(HMACSHA256.HashData(salt, bytes), 0, 8);
+
+        // 记下"新键 → 旧键"（两者都是不可逆哈希，不含邮箱），供旧版配置里的别名迁移
+        if (LegacyKeyMap.Count >= MaxLegacyKeyMapEntries) LegacyKeyMap.Clear();
+        LegacyKeyMap[key] = legacy;
+        return key;
+    }
+
+    private const int MaxLegacyKeyMapEntries = 256;
+    private static volatile byte[]? _accountKeySalt;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> LegacyKeyMap =
+        new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// 设置账号键 HMAC 的本机随机盐（来自 AppConfig.AgyAccountKeySalt）。
+    /// 应在 AgyQuotaProvider 开始解析之前调用；传 null 回到旧版无盐 SHA-256。
+    /// </summary>
+    public static void SetAccountKeySalt(byte[]? salt)
+    {
+        _accountKeySalt = salt is { Length: > 0 } ? (byte[])salt.Clone() : null;
+        LegacyKeyMap.Clear();
+    }
+
+    /// <summary>
+    /// 查同一账号的旧版（无盐 SHA-256）键，用于兼容/迁移旧配置里的别名。
+    /// 只对本进程解析过的账号有效。
+    /// </summary>
+    public static bool TryGetLegacyAccountKey(string? accountKey, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out string? legacyKey)
+    {
+        legacyKey = null;
+        if (string.IsNullOrEmpty(accountKey)) return false;
+        return LegacyKeyMap.TryGetValue(accountKey, out legacyKey);
     }
 
     private static string SanitizeDiagMessage(string? message)

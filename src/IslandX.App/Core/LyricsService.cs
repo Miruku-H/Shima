@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
@@ -45,6 +46,28 @@ public sealed partial class LyricsService : IDisposable
     private readonly Dictionary<string, Task<string?>> _idInFlight = [];
     private readonly Dictionary<string, Task<string?>> _picInFlight = [];
     private readonly Dictionary<string, Task<byte[]?>> _artInFlight = [];
+
+    /// <summary>
+    /// 瞬态失败（网络错误/超时/-460 限流）的负缓存：key → (连续失败次数, 下次允许请求的 TickCount64)。
+    /// 不写入正式缓存以免固化为空，但在退避期内不再发请求 —— 否则 TryGet 每 110ms 就会重新拉一次。
+    /// 成功（或得到确定结果）后清除。
+    /// </summary>
+    private readonly Dictionary<string, (int Failures, long RetryAtMs)> _lyricBackoff = [];
+    private readonly Dictionary<string, (int Failures, long RetryAtMs)> _idBackoff = [];
+    private readonly Dictionary<string, (int Failures, long RetryAtMs)> _picBackoff = [];
+    private readonly Dictionary<string, (int Failures, long RetryAtMs)> _artBackoff = [];
+
+    /// <summary>
+    /// 指数退避阶梯（毫秒）。首档取 1s 而非 5s：既消除 110ms 级的紧密重试，
+    /// 又让一次偶发 -460 能较快恢复（探针 RunThrottleAndDedupTestsAsync 要求 2.5s 内重试成功）。
+    /// </summary>
+    private static readonly int[] BackoffStepsMs = [1_000, 5_000, 15_000, 60_000, 300_000];
+
+    /// <summary>远程封面下载上限，防止异常/恶意响应撑爆内存或喂给 WIC 超大图。</summary>
+    private const long MaxArtworkBytes = 4 * 1024 * 1024;
+
+    /// <summary>封面图只允许来自网易云图床（p1/p2/p3/p4.music.126.net 等）。</summary>
+    private const string ArtworkHostSuffix = ".music.126.net";
 
     private readonly object _gate = new();
 
@@ -110,6 +133,9 @@ public sealed partial class LyricsService : IDisposable
                 return true;
             }
 
+            // 瞬态失败退避期内：仍视为"还没拿到"，但不发请求
+            if (IsBackingOffLocked(_lyricBackoff, key)) return false;
+
             if (!_inFlight.Add(key)) return false;   // 已经在拉了
         }
 
@@ -165,6 +191,11 @@ public sealed partial class LyricsService : IDisposable
                 {
                     if (_cache.Count > 200) _cache.Clear();
                     _cache[key] = parsed;
+                    _lyricBackoff.Remove(key);
+                }
+                else
+                {
+                    RegisterTransientFailureLocked(_lyricBackoff, key);
                 }
 
                 _inFlight.Remove(key);
@@ -198,15 +229,63 @@ public sealed partial class LyricsService : IDisposable
     private Task<string?> ResolveSearchIdAsync(string title, string artist, string? album, TimeSpan? duration)
     {
         var searchKey = KeyOf(title, artist, genreTag: null);
+        TaskCompletionSource<string?> tcs;
         lock (_gate)
         {
             if (_idCache.TryGetValue(searchKey, out var cached)) return Task.FromResult(cached);
             if (_idInFlight.TryGetValue(searchKey, out var inFlight)) return inFlight;
 
-            var task = ResolveSearchIdCoreAsync(searchKey, title, artist, album, duration);
-            _idInFlight[searchKey] = task;
-            return task;
+            // 退避期内按瞬态失败上抛，调用方据此不把"没搜到"固化进各自缓存
+            if (IsBackingOffLocked(_idBackoff, searchKey))
+                return Task.FromException<string?>(new HttpRequestException("search id lookup backing off"));
+
+            // 先登记占位再启动：避免工作同步完成、finally 先 Remove 后才登记导致的永久陈旧条目
+            tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _idInFlight[searchKey] = tcs.Task;
         }
+
+        _ = RunInFlightAsync(_idInFlight, searchKey, tcs,
+            () => ResolveSearchIdCoreAsync(searchKey, title, artist, album, duration));
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// 执行去重请求：完成后先按"键 + 任务实例"移除占位，再把结果/异常转交给占位任务。
+    /// </summary>
+    private async Task RunInFlightAsync<T>(
+        Dictionary<string, Task<T>> inFlight, string key, TaskCompletionSource<T> tcs, Func<Task<T>> work)
+    {
+        T result = default!;
+        Exception? error = null;
+        try
+        {
+            result = await work().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            error = ex;
+        }
+
+        lock (_gate)
+        {
+            if (inFlight.TryGetValue(key, out var current) && ReferenceEquals(current, tcs.Task))
+                inFlight.Remove(key);
+        }
+
+        if (error is null) tcs.TrySetResult(result);
+        else tcs.TrySetException(error);
+    }
+
+    private static bool IsBackingOffLocked(Dictionary<string, (int Failures, long RetryAtMs)> backoff, string key)
+        => backoff.TryGetValue(key, out var entry) && Environment.TickCount64 < entry.RetryAtMs;
+
+    private static void RegisterTransientFailureLocked(
+        Dictionary<string, (int Failures, long RetryAtMs)> backoff, string key)
+    {
+        var failures = backoff.TryGetValue(key, out var prev) ? prev.Failures + 1 : 1;
+        var delay = BackoffStepsMs[Math.Min(failures, BackoffStepsMs.Length) - 1];
+        if (backoff.Count > 200 && !backoff.ContainsKey(key)) backoff.Clear();
+        backoff[key] = (failures, Environment.TickCount64 + delay);
     }
 
     private async Task<string?> ResolveSearchIdCoreAsync(
@@ -223,6 +302,8 @@ public sealed partial class LyricsService : IDisposable
         {
             transientError = true;
             Volatile.Write(ref _lastError, ex.GetType().Name);
+            // 继续上抛：否则调用方拿到 null 会当成"确实没搜到"，把歌词/封面永久缓存为空
+            throw;
         }
         finally
         {
@@ -232,8 +313,12 @@ public sealed partial class LyricsService : IDisposable
                 {
                     if (_idCache.Count > 200) _idCache.Clear();
                     _idCache[searchKey] = resolved;
+                    _idBackoff.Remove(searchKey);
                 }
-                _idInFlight.Remove(searchKey);
+                else
+                {
+                    RegisterTransientFailureLocked(_idBackoff, searchKey);
+                }
             }
         }
 
@@ -660,9 +745,12 @@ public sealed partial class LyricsService : IDisposable
 
     private async Task<byte[]> GetBytesResilientAsync(string url)
     {
+        if (!IsAllowedArtworkUrl(url))
+            throw new InvalidOperationException("artwork host not allowed");
+
         if (_customHttp is not null)
         {
-            return await _customHttp.GetByteArrayAsync(url).ConfigureAwait(false);
+            return await GetBytesCappedAsync(_customHttp, url).ConfigureAwait(false);
         }
 
         var useProxyFirst = _preferProxy;
@@ -671,7 +759,7 @@ public sealed partial class LyricsService : IDisposable
 
         try
         {
-            return await primary.GetByteArrayAsync(url).ConfigureAwait(false);
+            return await GetBytesCappedAsync(primary, url).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
         {
@@ -680,10 +768,57 @@ public sealed partial class LyricsService : IDisposable
                 throw;
             }
 
-            var result = await fallback.GetByteArrayAsync(url).ConfigureAwait(false);
+            var result = await GetBytesCappedAsync(fallback, url).ConfigureAwait(false);
             _preferProxy = !useProxyFirst;
             return result;
         }
+    }
+
+    /// <summary>
+    /// 带上限的下载：先看 Content-Length，再边读边计数，超过 <see cref="MaxArtworkBytes"/> 立即中止。
+    /// 整个下载（含读正文）受客户端 Timeout 约束 —— ResponseHeadersRead 下 HttpClient.Timeout 不覆盖正文读取。
+    /// </summary>
+    private static async Task<byte[]> GetBytesCappedAsync(HttpClient client, string url)
+    {
+        using var cts = client.Timeout == Timeout.InfiniteTimeSpan
+            ? new CancellationTokenSource()
+            : new CancellationTokenSource(client.Timeout);
+        try
+        {
+            using var response = await client
+                .GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cts.Token)
+                .ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+
+            if (response.Content.Headers.ContentLength is long declared && declared > MaxArtworkBytes)
+                throw new InvalidDataException($"artwork too large: {declared} bytes");
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
+            using var buffer = new MemoryStream();
+            var chunk = new byte[81920];
+            int read;
+            while ((read = await stream.ReadAsync(chunk, cts.Token).ConfigureAwait(false)) > 0)
+            {
+                if (buffer.Length + read > MaxArtworkBytes)
+                    throw new InvalidDataException("artwork exceeds size cap");
+                buffer.Write(chunk, 0, read);
+            }
+            return buffer.ToArray();
+        }
+        catch (OperationCanceledException ex) when (ex is not TaskCanceledException && cts.IsCancellationRequested)
+        {
+            // 统一成 TaskCanceledException，以便上层按瞬态超时处理（含代理回落）
+            throw new TaskCanceledException("artwork download timed out", ex);
+        }
+    }
+
+    /// <summary>仅允许 https 且主机以 .music.126.net 结尾的封面地址（默认端口、无用户信息）。</summary>
+    internal static bool IsAllowedArtworkUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length > 0) return false;
+        return uri.IdnHost.EndsWith(ArtworkHostSuffix, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -737,15 +872,21 @@ public sealed partial class LyricsService : IDisposable
             return Task.FromResult<string?>(null);
 
         var key = KeyOf(title, artist, genreTag);
+        TaskCompletionSource<string?> tcs;
         lock (_gate)
         {
             if (_picCache.TryGetValue(key, out var cached)) return Task.FromResult(cached);
             if (_picInFlight.TryGetValue(key, out var inFlight)) return inFlight;
+            if (IsBackingOffLocked(_picBackoff, key)) return Task.FromResult<string?>(null);
 
-            var task = FetchAlbumPicUrlCoreAsync(key, title, artist, genreTag, album, duration);
-            _picInFlight[key] = task;
-            return task;
+            // 先登记占位再启动（同 ResolveSearchIdAsync）
+            tcs = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _picInFlight[key] = tcs.Task;
         }
+
+        _ = RunInFlightAsync(_picInFlight, key, tcs,
+            () => FetchAlbumPicUrlCoreAsync(key, title, artist, genreTag, album, duration));
+        return tcs.Task;
     }
 
     private async Task<string?> FetchAlbumPicUrlCoreAsync(
@@ -778,6 +919,12 @@ public sealed partial class LyricsService : IDisposable
                             url = rawUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
                                 ? "https://" + rawUrl[7..]
                                 : rawUrl;
+                            // 只接受网易云图床，其它主机一律视为无封面
+                            if (!IsAllowedArtworkUrl(url))
+                            {
+                                System.Diagnostics.Debug.WriteLine("[lyrics] 封面 URL 主机不在白名单，已忽略");
+                                url = null;
+                            }
                         }
                     }
                 }
@@ -800,8 +947,12 @@ public sealed partial class LyricsService : IDisposable
                 {
                     if (_picCache.Count > 200) _picCache.Clear();
                     _picCache[key] = url;
+                    _picBackoff.Remove(key);
                 }
-                _picInFlight.Remove(key);
+                else
+                {
+                    RegisterTransientFailureLocked(_picBackoff, key);
+                }
             }
         }
 
@@ -819,47 +970,51 @@ public sealed partial class LyricsService : IDisposable
             return Task.FromResult<byte[]?>(null);
 
         var key = KeyOf(title, artist, genreTag);
+        TaskCompletionSource<byte[]?> tcs;
         lock (_gate)
         {
             if (_artInFlight.TryGetValue(key, out var inFlight)) return inFlight;
+            if (IsBackingOffLocked(_artBackoff, key)) return Task.FromResult<byte[]?>(null);
 
-            var task = FetchAlbumArtworkBytesCoreAsync(key, title, artist, genreTag, album, duration);
-            _artInFlight[key] = task;
-            return task;
+            // 先登记占位再启动（同 ResolveSearchIdAsync）
+            tcs = new TaskCompletionSource<byte[]?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _artInFlight[key] = tcs.Task;
         }
+
+        _ = RunInFlightAsync(_artInFlight, key, tcs,
+            () => FetchAlbumArtworkBytesCoreAsync(key, title, artist, genreTag, album, duration));
+        return tcs.Task;
     }
 
     private async Task<byte[]?> FetchAlbumArtworkBytesCoreAsync(
         string key, string title, string artist, string? genreTag, string? album, TimeSpan? duration)
     {
+        var url = await FetchAlbumPicUrlAsync(title, artist, genreTag, album, duration).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(url)) return null;
+
+        var smallUrl = url.Contains('?') ? $"{url}&param=200y200" : $"{url}?param=200y200";
         try
         {
-            var url = await FetchAlbumPicUrlAsync(title, artist, genreTag, album, duration).ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(url)) return null;
-
-            var smallUrl = url.Contains('?') ? $"{url}&param=200y200" : $"{url}?param=200y200";
+            var bytes = await GetBytesResilientAsync(smallUrl).ConfigureAwait(false);
+            lock (_gate) _artBackoff.Remove(key);
+            return bytes;
+        }
+        catch
+        {
             try
             {
-                return await GetBytesResilientAsync(smallUrl).ConfigureAwait(false);
+                var bytes = await GetBytesResilientAsync(url).ConfigureAwait(false);
+                lock (_gate) _artBackoff.Remove(key);
+                return bytes;
             }
-            catch
+            catch (Exception ex)
             {
-                try
+                System.Diagnostics.Debug.WriteLine($"[lyrics] 下载封面图片失败: {ex.Message}");
+                if (ex is HttpRequestException or TaskCanceledException)
                 {
-                    return await GetBytesResilientAsync(url).ConfigureAwait(false);
+                    lock (_gate) RegisterTransientFailureLocked(_artBackoff, key);
                 }
-                catch (Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"[lyrics] 下载封面图片失败: {ex.Message}");
-                    return null;
-                }
-            }
-        }
-        finally
-        {
-            lock (_gate)
-            {
-                _artInFlight.Remove(key);
+                return null;
             }
         }
     }

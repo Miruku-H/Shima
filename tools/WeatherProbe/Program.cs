@@ -304,104 +304,65 @@ if (args.Contains("--lyricfetch"))
 
 if (args.Contains("--selftest") || args.Length == 0)
 {
-    if (!SelfTest()) return 2;
-    Console.WriteLine();
+    // 跑完全部套件再汇总：以前遇到第一个失败就 return，后面的套件根本没跑，
+    // CI 上一次只能看到一处问题。现在逐个跑、单个套件抛异常也只记为失败，最后统一给退出码。
+    var selfTestSuites = new (string Name, Func<bool> Run)[]
+    {
+        ("SelfTest", () => SelfTest()),
+        ("LyricSelfTest", () => LyricSelfTest()),
+        ("CenteringTests", () => WeatherProbe.CenteringTests.Run()),
+        ("ShelfTests", () => WeatherProbe.ShelfTests.Run()),
+        ("SessionSelfTest", () => SessionSelfTest()),
+        ("PauseDwellTests", () => WeatherProbe.PauseDwellTests.Run()),
+        ("AuditRegressionTests", () => WeatherProbe.AuditRegressionTests.Run()),
+        ("MediaLyricsTests", () => WeatherProbe.MediaLyricsTests.Run()),
+        ("AgyQuotaTests", () => WeatherProbe.AgyQuotaTests.Run()),
+        ("AudioDeviceTests", () => WeatherProbe.AudioDeviceTests.Run()),
+        ("UsbNetworkTests", () => WeatherProbe.UsbNetworkTests.Run()),
+        ("PrivacyIndicatorTests", () => WeatherProbe.PrivacyIndicatorTests.Run()),
+        ("PowerRefreshTests", () => WeatherProbe.PowerRefreshTests.Run()),
+        ("PowerSaverTests", () => WeatherProbe.PowerSaverTests.Run()),
+        ("RecentMediaTests", () => WeatherProbe.RecentMediaTests.Run()),
+        ("RunPowerAndRecentMediaUiTests", () => RunPowerAndRecentMediaUiTests(shotDir: null)),
+        ("DotHoverTests", () => WeatherProbe.DotHoverTests.Run()),
+        ("ModuleToggleTests", () => WeatherProbe.ModuleToggleTests.Run()),
+        ("UiSmokeTests", () => WeatherProbe.UiSmokeTests.Run()),
+        ("LocalizationTests", () => WeatherProbe.LocalizationTests.Run()),
+        ("TransitionTests", () => WeatherProbe.TransitionTests.Run()),
+        ("ArchV2Tests", () => WeatherProbe.ArchV2Tests.Run().Item2 == 0),
+        ("MediaSeekTests", () => WeatherProbe.MediaSeekTests.Run().Item2 == 0),
+        ("RenderV2Tests", () => WeatherProbe.RenderV2Tests.Run().Item2 == 0),
+        ("V2IslandTests", () => WeatherProbe.V2IslandTests.Run().Item2 == 0),
+        ("ShimaCoreTests", () => WeatherProbe.ShimaCoreTests.Run().Item2 == 0),
+        ("ShimaWelcomeTests", () => WeatherProbe.ShimaWelcomeTests.Run().Item2 == 0),
+        ("ShimaV3Tests", () => WeatherProbe.ShimaV3Tests.Run().Item2 == 0),
+        ("SideAlertsTests", () => WeatherProbe.SideAlertsTests.Run().Item2 == 0),
+        ("OssBlockerTests", () => WeatherProbe.OssBlockerTests.Run().Item2 == 0),
+    };
 
-    if (!LyricSelfTest()) return 2;
-    Console.WriteLine();
+    var failedSuites = new List<string>();
+    foreach (var (suiteName, runSuite) in selfTestSuites)
+    {
+        bool ok;
+        try
+        {
+            ok = runSuite();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"  ✗ 套件 {suiteName} 抛出异常：{ex}");
+            ok = false;
+        }
+        if (!ok) failedSuites.Add(suiteName);
+        Console.WriteLine();
+    }
 
-    if (!WeatherProbe.CenteringTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.ShelfTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!SessionSelfTest()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.PauseDwellTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.AuditRegressionTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.MediaLyricsTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.AgyQuotaTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.AudioDeviceTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.UsbNetworkTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.PrivacyIndicatorTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.PowerRefreshTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.PowerSaverTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.RecentMediaTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!RunPowerAndRecentMediaUiTests(shotDir: null)) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.DotHoverTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.ModuleToggleTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.UiSmokeTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.LocalizationTests.Run()) return 2;
-    Console.WriteLine();
-
-    if (!WeatherProbe.TransitionTests.Run()) return 2;
-    Console.WriteLine();
-
-    var (_, archFail) = WeatherProbe.ArchV2Tests.Run();
-    if (archFail > 0) return 2;
-    Console.WriteLine();
-
-    var (_, seekFail) = WeatherProbe.MediaSeekTests.Run();
-    if (seekFail > 0) return 2;
-    Console.WriteLine();
-
-    var (_, renderV2Fail) = WeatherProbe.RenderV2Tests.Run();
-    if (renderV2Fail > 0) return 2;
-    Console.WriteLine();
-
-    var (_, v2IslandFail) = WeatherProbe.V2IslandTests.Run();
-    if (v2IslandFail > 0) return 2;
-    Console.WriteLine();
-
-    var (_, shimaCoreFail) = WeatherProbe.ShimaCoreTests.Run();
-    if (shimaCoreFail > 0) return 2;
-    Console.WriteLine();
-
-    var (_, shimaWelcomeFail) = WeatherProbe.ShimaWelcomeTests.Run();
-    if (shimaWelcomeFail > 0) return 2;
-    Console.WriteLine();
-
-    var (_, shimaV3Fail) = WeatherProbe.ShimaV3Tests.Run();
-    if (shimaV3Fail > 0) return 2;
-    Console.WriteLine();
-
-    var (_, sideAlertsFail) = WeatherProbe.SideAlertsTests.Run();
-    if (sideAlertsFail > 0) return 2;
-    Console.WriteLine();
-
-    var (_, ossBlockerFail) = WeatherProbe.OssBlockerTests.Run();
-    if (ossBlockerFail > 0) return 2;
-    Console.WriteLine();
+    Console.WriteLine("=================================================");
+    Console.WriteLine($"自检汇总：{selfTestSuites.Length - failedSuites.Count}/{selfTestSuites.Length} 个套件通过");
+    foreach (var name in failedSuites)
+        Console.WriteLine($"  ✗ {name}");
+    Console.WriteLine("=================================================");
+    if (failedSuites.Count > 0) return 2;
 }
 
 if (args.Contains("--selftest")) return 0;

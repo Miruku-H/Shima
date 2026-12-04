@@ -29,7 +29,7 @@ public enum ShelfKind
 /// <summary>
 /// 剪贴板历史与文件中转站的条目。
 ///
-/// 全部只存在本机：文字与文件路径落在 <c>%APPDATA%\IslandX\shelf.json</c>，
+/// 全部只存在本机：文字与文件路径落在 <c>%APPDATA%\IslandX\shelf.json</c>（剪贴板文字以 DPAPI 加密），
 /// 图片只在内存里（不落盘 —— 截图往往含敏感内容，用户没要求保存）。
 /// </summary>
 public sealed class ShelfEntry
@@ -123,6 +123,15 @@ public sealed class ShelfStore : IDisposable
     private readonly Lock _gate = new();
     private volatile bool _isDisposed;
 
+    // ===== 防抖后台落盘 =====
+    // 每次复制都同步写 shelf.json 会把磁盘 I/O 塞进 WM_CLIPBOARDUPDATE 处理里（UI 线程）。
+    // 改为：_gate 内只拍一份快照，300ms 防抖后由线程池写盘；_writeGate 串行化写入，
+    // 退出前 Flush() 同步写掉最后一份。
+    private static readonly TimeSpan SaveDebounce = TimeSpan.FromMilliseconds(300);
+    private readonly Timer _saveTimer;
+    private readonly Lock _writeGate = new();
+    private Persisted? _pendingSave;   // 受 _gate 保护
+
     public string DataDir => _dataDir;
     public string DataPath => _dataPath;
     public string TempDir => _tempDir;
@@ -155,6 +164,7 @@ public sealed class ShelfStore : IDisposable
 
         // 定时清理：每 2 分钟执行一次超时淘汰
         _cleanupTimer = new Timer(OnTimerTick, null, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2));
+        _saveTimer = new Timer(static s => ((ShelfStore)s!).WritePendingSave(), this, Timeout.Infinite, Timeout.Infinite);
     }
 
     private DateTime Now() => _clock();
@@ -212,6 +222,10 @@ public sealed class ShelfStore : IDisposable
             SweepStaleClipTempFilesLocked(Now());
         }
         _cleanupTimer.Dispose();
+
+        // 把防抖中尚未写盘的最后一份同步落盘
+        Flush();
+        _saveTimer.Dispose();
     }
 
     private void RaiseChanged()
@@ -905,7 +919,7 @@ public sealed class ShelfStore : IDisposable
     {
         var path = entry.DragTempPath;
         entry.DragTempPath = null;
-        if (string.IsNullOrWhiteSpace(path) || !IsTemporaryPath(path)) return;
+        if (string.IsNullOrWhiteSpace(path) || !IsSafeToDelete(path)) return;
 
         try
         {
@@ -932,17 +946,20 @@ public sealed class ShelfStore : IDisposable
 
         if (entry.Kind != ShelfKind.File || string.IsNullOrWhiteSpace(entry.Text)) return;
 
-        if (entry.IsTemporary || IsTemporaryPath(entry.Text))
+        // 安全：IsTemporary 来自 shelf.json，磁盘上的文件被篡改/损坏时不可信。
+        // 是否物理删除只看路径本身 —— 必须真实位于本应用的 Temp/Staging 目录内，且整条链上没有联接点/符号链接。
+        if (IsSafeToDelete(entry.Text))
         {
             try
             {
-                if (File.Exists(entry.Text))
+                var fullPath = Path.GetFullPath(entry.Text);
+                if (File.Exists(fullPath))
                 {
-                    File.Delete(entry.Text);
+                    File.Delete(fullPath);
                 }
-                else if (Directory.Exists(entry.Text))
+                else if (Directory.Exists(fullPath))
                 {
-                    Directory.Delete(entry.Text, recursive: true);
+                    Directory.Delete(fullPath, recursive: true);
                 }
             }
             catch
@@ -968,6 +985,60 @@ public sealed class ShelfStore : IDisposable
             }
         }
         catch { }
+        return false;
+    }
+
+    /// <summary>本应用自己的暂存根目录（Temp / Staging，含默认 AppData 下的那一份）。</summary>
+    private IEnumerable<string> TemporaryRoots()
+    {
+        yield return Path.Combine(_dataDir, "Temp");
+        yield return Path.Combine(_dataDir, "Staging");
+
+        var defaultAppData = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandX");
+        if (!string.Equals(_dataDir, defaultAppData, StringComparison.OrdinalIgnoreCase))
+        {
+            yield return Path.Combine(defaultAppData, "Temp");
+            yield return Path.Combine(defaultAppData, "Staging");
+        }
+    }
+
+    /// <summary>
+    /// 物理删除前的唯一闸门：完整路径（GetFullPath 规整 ..）必须严格位于某个暂存根目录之内（不含根本身），
+    /// 并且从目标到该根目录（含）的每一级都不是重解析点（联接点 / 符号链接）——
+    /// 否则 Staging 被换成指向用户文档的 junction 时，字符串包含检查会被绕过。
+    /// </summary>
+    private bool IsSafeToDelete(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            foreach (var root in TemporaryRoots())
+            {
+                var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
+                if (!IsSubPathOf(fullPath, fullRoot)) continue;
+
+                // 自目标向上逐级检查，直到暂存根目录（含）
+                var current = fullPath;
+                while (true)
+                {
+                    if (File.Exists(current) || Directory.Exists(current))
+                    {
+                        if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0) return false;
+                    }
+
+                    if (string.Equals(current, fullRoot, StringComparison.OrdinalIgnoreCase)) return true;
+
+                    var parent = Path.GetDirectoryName(current);
+                    if (string.IsNullOrEmpty(parent) || parent.Length >= current.Length) return false;
+                    current = parent;
+                }
+            }
+        }
+        catch
+        {
+            // 任何异常一律视为不安全，绝不删除
+        }
         return false;
     }
 
@@ -1001,56 +1072,120 @@ public sealed class ShelfStore : IDisposable
 
     // ===== 落盘 =====
 
+    /// <summary>立即把当前内容同步写盘（不走防抖）。</summary>
     public void Save()
     {
         lock (_gate)
         {
             SaveLocked();
         }
+        Flush();
     }
 
+    /// <summary>
+    /// 同步写掉防抖中尚未落盘的快照（退出 / Dispose 时调用）。没有待写内容时什么也不做。
+    /// 不得在持有 <see cref="_gate"/> 时调用（锁顺序：_writeGate → _gate）。
+    /// </summary>
+    public void Flush()
+    {
+        try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); }
+        catch (ObjectDisposedException) { }
+        WritePendingSave();
+    }
+
+    /// <summary>在 <see cref="_gate"/> 内拍下当前内容快照，300ms 防抖后由后台线程写盘。</summary>
     private void SaveLocked()
     {
         try
         {
-            var payload = new Persisted
-            {
-                // 文字与文件分开存：旧版本 shelf.json 没有 ClipboardFiles 字段，
-                // 反序列化时会得到空列表，完全兼容
-                Clipboard = Clipboard
-                    .Where(e => e.Kind == ShelfKind.Text)
-                    .Select(e => new PersistedItem
-                    {
-                        Text = e.Text,
-                        At = e.At,
-                        IsTemporary = e.IsTemporary
-                    })
-                    .ToList(),
-                ClipboardFiles = Clipboard
-                    .Where(e => e.Kind == ShelfKind.File)
-                    .Select(e => new PersistedItem
-                    {
-                        Text = e.Text,
-                        At = e.At,
-                        IsTemporary = e.IsTemporary
-                    })
-                    .ToList(),
-                Files = Files
-                    .Select(e => new PersistedItem
-                    {
-                        Text = e.Text,
-                        At = e.At,
-                        IsTemporary = e.IsTemporary
-                    })
-                    .ToList(),
-            };
-
-            AtomicFile.WriteJson(_dataPath, payload, JsonOptions);
+            _pendingSave = SnapshotLocked();
+            _saveTimer.Change(SaveDebounce, Timeout.InfiniteTimeSpan);
         }
         catch
         {
             // 存不下来不该让面板崩掉：这一份历史丢了就丢了
         }
+    }
+
+    private void WritePendingSave()
+    {
+        lock (_writeGate)
+        {
+            Persisted? payload;
+            lock (_gate)
+            {
+                payload = _pendingSave;
+                _pendingSave = null;
+            }
+            if (payload is null) return;
+
+            try
+            {
+                // 剪贴板文字可能含密码等敏感内容：落盘前以 DPAPI（CurrentUser）加密。
+                // 加密放在后台线程做，不占 UI 线程；加密失败的条目宁可不存也不写明文。
+                var encrypted = new List<PersistedItem>(payload.Clipboard.Count);
+                foreach (var item in payload.Clipboard)
+                {
+                    try
+                    {
+                        encrypted.Add(new PersistedItem
+                        {
+                            Text = SecureText.Protect(item.Text),
+                            At = item.At,
+                            IsTemporary = item.IsTemporary,
+                        });
+                    }
+                    catch
+                    {
+                        // 跳过这一条
+                    }
+                }
+                payload.Clipboard = encrypted;
+
+                AtomicFile.WriteJson(_dataPath, payload, JsonOptions);
+            }
+            catch
+            {
+                // 存不下来不该让面板崩掉：这一份历史丢了就丢了
+            }
+        }
+    }
+
+    private Persisted SnapshotLocked()
+    {
+        var payload = new Persisted
+        {
+            // 文字与文件分开存：旧版本 shelf.json 没有 ClipboardFiles 字段，
+            // 反序列化时会得到空列表，完全兼容
+            Clipboard = Clipboard
+                .Where(e => e.Kind == ShelfKind.Text)
+                .Select(e => new PersistedItem
+                {
+                    Text = e.Text,
+                    At = e.At,
+                    IsTemporary = e.IsTemporary
+                })
+                .ToList(),
+            ClipboardFiles = Clipboard
+                .Where(e => e.Kind == ShelfKind.File)
+                .Select(e => new PersistedItem
+                {
+                    Text = e.Text,
+                    At = e.At,
+                    IsTemporary = e.IsTemporary
+                })
+                .ToList(),
+            Files = Files
+                .Select(e => new PersistedItem
+                {
+                    Text = e.Text,
+                    At = e.At,
+                    IsTemporary = e.IsTemporary
+                })
+                .ToList(),
+        };
+
+        return payload;
     }
 
     /// <summary>从本地 <c>shelf.json</c> 加载历史条目并立即淘汰超期项。须在 UI 线程调用。</summary>
@@ -1077,10 +1212,27 @@ public sealed class ShelfStore : IDisposable
                         continue;
                     }
 
+                    string text;
+                    if (SecureText.IsProtected(item.Text))
+                    {
+                        // 换用户 / 换机器后解不开：丢弃该条
+                        if (!SecureText.TryUnprotect(item.Text, out text) || string.IsNullOrWhiteSpace(text))
+                        {
+                            dirty = true;
+                            continue;
+                        }
+                    }
+                    else
+                    {
+                        // 旧版明文条目：照常读入，并标脏以便立即以密文重写
+                        text = item.Text;
+                        dirty = true;
+                    }
+
                     var entry = new ShelfEntry
                     {
                         Kind = ShelfKind.Text,
-                        Text = item.Text,
+                        Text = text,
                         At = item.At,
                         IsTemporary = item.IsTemporary,
                     };
@@ -1171,6 +1323,9 @@ public sealed class ShelfStore : IDisposable
                 AtomicFile.BackupCorrupt(_dataPath);
             }
         }
+
+        // 启动时的剪枝 / 明文转密文重写直接同步落盘，不等防抖
+        Flush();
 
         if (evicted > 0)
         {

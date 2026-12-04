@@ -704,7 +704,7 @@ public sealed class RecentMediaStore
             var tmpPath = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
             try
             {
-                File.WriteAllBytes(tmpPath, bytesToWrite);
+                WriteDurable(tmpPath, bytesToWrite);
                 File.Move(tmpPath, targetPath, overwrite: true);
             }
             catch
@@ -882,7 +882,7 @@ public sealed class RecentMediaStore
 
             try
             {
-                File.WriteAllText(tmpPath, json, Utf8NoBom);
+                WriteDurable(tmpPath, Utf8NoBom.GetBytes(json));
                 File.Move(tmpPath, _dataPath, overwrite: true);
             }
             catch
@@ -895,6 +895,18 @@ public sealed class RecentMediaStore
         {
             // 写盘失败不影响播放和岛体运行
         }
+    }
+
+    /// <summary>
+    /// 写临时文件并强制落盘（WriteThrough + Flush(true)）后才交给 File.Move 原子替换：
+    /// 否则断电时 NTFS 可能只提交了重命名、数据仍在缓存里，留下全零/空的目标文件。
+    /// </summary>
+    private static void WriteDurable(string path, byte[] bytes)
+    {
+        using var fs = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None,
+            bufferSize: 4096, FileOptions.WriteThrough);
+        fs.Write(bytes, 0, bytes.Length);
+        fs.Flush(flushToDisk: true);
     }
 
     private string? ExtractArtworkFileName(string? artworkPath)

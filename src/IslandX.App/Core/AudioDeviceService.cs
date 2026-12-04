@@ -32,7 +32,8 @@ public sealed class AudioDeviceService : IDisposable
         TargetName: null,
         TargetIsAirPods: false);
 
-    private static readonly TimeSpan MicPollInterval = TimeSpan.FromMilliseconds(500);
+    // 麦克风会话轮询：隐私气泡另有 ConsentStore 注册表变更通知兜底即时性，此处 2s 足够（完整刷新约每 6s 一次）
+    private static readonly TimeSpan MicPollInterval = TimeSpan.FromSeconds(2);
     private const int FullRefreshEveryNTicks = 3;
     private const int RefreshModeNone = 0;
     private const int RefreshModeMicOnly = 1;
@@ -103,8 +104,9 @@ public sealed class AudioDeviceService : IDisposable
             }
         }
 
-        // 在 MTA 上注册 CoreAudio 端点通知回调并完成首轮状态快照
-        RunOnMta(() =>
+        // 在线程池（MTA）上异步注册 CoreAudio 端点通知回调并完成首轮状态快照，
+        // 不阻塞调用方（启动时为 UI 线程）；首轮快照通过 OutputChanged / MicrophoneInUseChanged 事件送达
+        _ = Task.Run(() =>
         {
             AudioInterop.IMMDeviceEnumerator? enumerator = null;
             EndpointNotificationClient? client = null;
@@ -149,9 +151,10 @@ public sealed class AudioDeviceService : IDisposable
                     MicPollInterval,
                     MicPollInterval);
             }
-        });
 
-        RefreshNow();
+            // 首轮完整快照（受 generation 保护，Stop/Dispose 后自动跳过）
+            ScheduleRefresh(generation, fullRefresh: true);
+        });
     }
 
     public void Stop()

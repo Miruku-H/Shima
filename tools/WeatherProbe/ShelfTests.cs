@@ -184,7 +184,9 @@ public static class ShelfTests
             try
             {
                 using var store7 = new ShelfStore(testDir7);
-                var tempFile = Path.Combine(testDir7, "temp_upload.tmp");
+                // v1.0.1：物理删除只允许发生在应用自己的 Temp/Staging 目录内
+                Directory.CreateDirectory(Path.Combine(testDir7, "Temp"));
+                var tempFile = Path.Combine(testDir7, "Temp", "temp_upload.tmp");
                 File.WriteAllText(tempFile, "temporary staged data");
 
                 store7.Files.Add(new ShelfEntry
@@ -305,7 +307,8 @@ public static class ShelfTests
             try
             {
                 using var store11 = new ShelfStore(testDir11);
-                var tempFile = Path.Combine(testDir11, "manual_drop.tmp");
+                Directory.CreateDirectory(Path.Combine(testDir11, "Temp"));
+                var tempFile = Path.Combine(testDir11, "Temp", "manual_drop.tmp");
                 File.WriteAllText(tempFile, "manual drag-drop scratch");
 
                 var entry = new ShelfEntry
@@ -355,10 +358,12 @@ public static class ShelfTests
 
                 bool loadEvictOk = store12.Clipboard.Count == 1
                                 && store12.Clipboard[0].Text == "still active item"
-                                && rewrittenJson.Contains("still active item")
+                                // v1.0.1：剪贴板文本以 DPAPI 密文落盘，明文不应出现在文件中
+                                && rewrittenJson.Contains("dpapi:v1:")
+                                && !rewrittenJson.Contains("still active item")
                                 && !rewrittenJson.Contains("stale expired item");
                 Check("Load() 主动清理超期条目并重写磁盘 shelf.json", loadEvictOk,
-                    $"Count={store12.Clipboard.Count}, HasActive={rewrittenJson.Contains("still active item")}, HasStale={rewrittenJson.Contains("stale expired item")}");
+                    $"Count={store12.Clipboard.Count}, Encrypted={rewrittenJson.Contains("dpapi:v1:")}, HasPlainActive={rewrittenJson.Contains("still active item")}, HasStale={rewrittenJson.Contains("stale expired item")}");
             }
             finally
             {

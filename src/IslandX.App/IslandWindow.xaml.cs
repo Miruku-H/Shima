@@ -590,6 +590,7 @@ public partial class IslandWindow : Window
     public IslandWindow()
     {
         InitializeComponent();
+        InitMarqueeDriver();
 
         _allSprings =
         [
@@ -4178,7 +4179,52 @@ public partial class IslandWindow : Window
         || IsScrolling
         || IsLyricScrolling
         || IsAgyAnimating
+        || IsMarqueeScrolling
         || IsChartAnimating;
+
+    private MarqueeText[] _marquees = [];
+
+    /// <summary>
+    /// 5 个跑马灯统一由主渲染循环驱动（遵循限帧分频），不再各自挂接 CompositionTarget.Rendering 逐 vsync 重绘；
+    /// 任一跑马灯转入滚动时唤醒主循环。
+    /// </summary>
+    private void InitMarqueeDriver()
+    {
+        _marquees =
+        [
+            CompactAgyMarquee, CompactSubtitleMarquee, ExpandedTitleMarquee, ExpandedSubtitleMarquee, BatteryAirPodsLinkMarquee,
+        ];
+        foreach (var m in _marquees)
+        {
+            m.DrivenExternally = true;
+            m.FramesRequested += OnMarqueeFramesRequested;
+        }
+    }
+
+    private void OnMarqueeFramesRequested()
+    {
+        if (!_renderHooked) HookRender();
+    }
+
+    /// <summary>是否有跑马灯正在可见地滚动（需要持续渲染）。</summary>
+    private bool IsMarqueeScrolling
+    {
+        get
+        {
+            foreach (var m in _marquees)
+            {
+                if (m.NeedsFrames) return true;
+            }
+
+            return false;
+        }
+    }
+
+    private void StepMarquees(double dt)
+    {
+        foreach (var m in _marquees)
+            m.Step(dt);
+    }
 
     /// <summary>供单元测试确定性推进一帧渲染循环（与 OnRendering 共用同一 StepFrame 与摘除判据）。</summary>
     internal void StepRenderFrameForTest(double dtSeconds)
@@ -4249,9 +4295,10 @@ public partial class IslandWindow : Window
         // 分频锁在回调流本身上，间隔恒为整数个 vsync，节奏均匀。
         // 满帧条件：形变/插值中、音频律动中、中转卡惯性滚动中、长歌词跑马灯平滑滚动中；
         // 仅 AGY 活动环运行时按 AgyGlyphTargetFps（48–60fps）平滑分频。
+        // 标题/副标题跑马灯（32 DIP/s 匀速）与 AGY 活动环同档，避免按律动档 36fps 走出顿挫
         var target = (morphing || IsPulsing || IsScrolling || IsLyricScrolling)
             ? MorphTargetFps
-            : IsAgyAnimating
+            : (IsAgyAnimating || IsMarqueeScrolling)
                 ? AgyGlyphTargetFps
                 : PulseTargetFps;
 #if DEBUG
@@ -4298,6 +4345,7 @@ public partial class IslandWindow : Window
         // 中转卡的惯性滚动、歌词跑马灯、天气柱状图插值与弹簧同帧推进 —— 共用同一条渲染循环
         StepShelfScroll(dt);
         StepLyricScroll(dt);
+        StepMarquees(dt);
         if (IsChartAnimating) Chart.Step(dt);
 
         foreach (var spring in _allSprings)
@@ -4345,11 +4393,14 @@ public partial class IslandWindow : Window
     /// <summary>把事件圆并进主体几何。两者不相交，所以填充规则无所谓。</summary>
     private static Geometry? Group(Geometry? body, Geometry dot)
     {
+        // 每帧新建的几何一律冻结：免去变更通知与跨线程封送开销，合成层可直接复用
+        if (!dot.IsFrozen && dot.CanFreeze) dot.Freeze();
         if (body is null) return dot;
 
         var group = new GeometryGroup { FillRule = FillRule.Nonzero };
         group.Children.Add(body);
         group.Children.Add(dot);
+        if (group.CanFreeze) group.Freeze();
         return group;
     }
 
