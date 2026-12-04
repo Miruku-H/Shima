@@ -101,7 +101,7 @@
       .x-island-slot { position: absolute; top: 18px; left: 0; right: 0; display: flex; justify-content: center; z-index: 5; }
       .x-island {
         position: relative; background: #000; color: #fff; cursor: pointer;
-        width: 156px; height: 34px; border-radius: 17px;
+        width: 200px; height: 40px; border-radius: 20px;
         display: flex; align-items: center; justify-content: center;
         overflow: hidden; border: 0; padding: 0;
         transition: transform .6s var(--spring);
@@ -109,39 +109,133 @@
       }
       .x-island:hover { animation: breathe 2.8s ease-in-out infinite; }
       @keyframes breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.035); } }
-      .x-island__content { position: absolute; inset: 0; display: flex; align-items: center; opacity: 0; transition: opacity .28s ease; padding: 0 14px; box-sizing: border-box; }
+      .x-island__content { position: absolute; inset: 0; display: flex; align-items: center; opacity: 0; transition: opacity .38s var(--spring); padding: 0 14px; box-sizing: border-box; }
       .x-island__content.is-on { opacity: 1; }
-      .x-isl-clock { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
-      .x-isl-time { font-family: var(--mono); font-size: 13px; letter-spacing: .04em; display: flex; }
+      .x-isl-cardpad { padding: 18px 20px; }
+      .x-isl-clock { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 0 4px; }
+      .x-isl-time { font-family: var(--ui); font-weight: 500; font-size: 15px; letter-spacing: .01em; display: flex; }
       .x-digit { display: inline-block; height: 1.25em; overflow: hidden; }
       .x-digit span { display: block; transition: transform .45s var(--spring); }
-      .x-isl-date { font-size: 10.5px; color: rgba(255,255,255,.62); white-space: nowrap; }
-      .x-isl-music { width: 100%; display: flex; align-items: center; gap: 10px; }
-      .x-art { width: 38px; height: 38px; border-radius: 10px; background: linear-gradient(135deg, #2a6cf5, #7d3df0); flex: none; }
-      .x-isl-meta { min-width: 0; flex: 1; }
-      .x-isl-title { font-size: 12px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-      .x-isl-artist { font-size: 10.5px; color: rgba(255,255,255,.6); }
-      .x-prog { height: 2px; background: rgba(255,255,255,.22); border-radius: 2px; margin-top: 5px; overflow: hidden; }
+      .x-isl-date { font-size: 12px; color: rgba(255,255,255,.55); white-space: nowrap; }
+      /* collapsed music pill, as in the real product: round art, title + artist, blue dot spectrum */
+      .x-isl-musicpill { width: 100%; display: flex; align-items: center; gap: 8px; }
+      .x-art-sm { width: 26px; height: 26px; border-radius: 50%; flex: none; background: radial-gradient(circle at 50% 50%, #0d0d0c 0 22%, rgba(255,255,255,.28) 23% 30%, transparent 31%), conic-gradient(from 210deg, #2a6cf5, #7d3df0, #e2543e, #2a6cf5); }
+      .x-mp-title { font-size: 13px; font-weight: 600; white-space: nowrap; }
+      .x-mp-artist { font-size: 12px; color: rgba(255,255,255,.55); white-space: nowrap; }
+      .x-dots { margin-left: auto; display: flex; align-items: center; gap: 3px; flex: none; padding-left: 6px; }
+      .x-dots i { width: 3.5px; height: 3.5px; border-radius: 50%; background: #5b8cff; opacity: .45; }
+      .x-island__content.is-on .x-dots i { animation: dotpulse 1.05s ease-in-out infinite alternate; }
+      .x-dots i:nth-child(2) { animation-delay: .12s; } .x-dots i:nth-child(3) { animation-delay: .24s; }
+      .x-dots i:nth-child(4) { animation-delay: .36s; } .x-dots i:nth-child(5) { animation-delay: .48s; }
+      .x-dots i:nth-child(6) { animation-delay: .6s; } .x-dots i:nth-child(7) { animation-delay: .72s; }
+      @keyframes dotpulse { from { transform: scale(.55); opacity: .35; } to { transform: scale(1.25); opacity: 1; } }
+      /* expanded music card, as in the real product: big art, title, progress, time, round controls */
+      .x-isl-music { width: 100%; display: flex; align-items: center; gap: 16px; }
+      .x-art { width: 112px; height: 112px; border-radius: 24px; background: linear-gradient(135deg, #2a6cf5, #7d3df0); flex: none; position: relative; }
+      .x-art::after { content: ""; position: absolute; inset: 27%; border-radius: 50%; background: radial-gradient(circle, #fff 0 20%, rgba(255,255,255,.38) 21% 58%, rgba(255,255,255,.14) 59% 100%); }
+      .x-isl-main { min-width: 0; flex: 1; }
+      .x-isl-title { font-size: 19px; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
+      .x-isl-artist { font-size: 13px; color: rgba(255,255,255,.55); margin-top: 1px; }
+      .x-prog { height: 4px; background: rgba(255,255,255,.18); border-radius: 2px; margin-top: 13px; overflow: hidden; }
       .x-prog i { display: block; height: 100%; width: 32%; background: #fff; border-radius: 2px; }
-      .x-spec { display: flex; align-items: flex-end; gap: 2px; height: 18px; flex: none; }
-      .x-spec i { width: 2px; background: rgba(255,255,255,.8); border-radius: 1px; height: 30%; }
-      .x-ctrls { display: flex; gap: 8px; align-items: center; color: rgba(255,255,255,.85); flex: none; }
-      .x-ctrls svg { display: block; }
-      .x-isl-pods { width: 100%; }
-      .x-pods-head { display: flex; align-items: baseline; justify-content: space-between; font-size: 11.5px; margin-bottom: 6px; }
-      .x-pods-head b { font-weight: 500; }
-      .x-pods-head span { color: rgba(255,255,255,.6); font-size: 10px; }
-      .x-tiles { display: flex; gap: 6px; }
-      .x-tile { flex: 1; background: rgba(255,255,255,.1); border-radius: 8px; padding: 5px 6px; }
-      .x-tile p { margin: 0; font-size: 9.5px; color: rgba(255,255,255,.62); display: flex; justify-content: space-between; gap: 4px; }
-      .x-tile b { font-family: var(--mono); font-size: 11px; color: #fff; font-weight: 400; display: block; margin: 2px 0 4px; }
-      .x-bar { height: 3px; border-radius: 2px; background: rgba(255,255,255,.18); overflow: hidden; }
-      .x-bar i { display: block; height: 100%; background: #37c75f; }
+      .x-isl-timerow { display: flex; justify-content: flex-end; font-family: var(--mono); font-size: 11px; color: rgba(255,255,255,.5); margin-top: 6px; }
+      .x-ctrls { display: flex; gap: 12px; align-items: center; margin-top: 11px; }
+      .x-ctrl { width: 42px; height: 42px; border-radius: 50%; background: #262626; border: 0; color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; transition: transform .35s var(--spring), background .3s ease; }
+      .x-ctrl:hover { transform: scale(1.08); background: #333; }
+      .x-ctrl:active { transform: scale(.93); }
+      .x-ctrl svg { display: block; }
+      /* AirPods card, as in the real product: header, three tiles, green bars */
+      .x-isl-pods { width: 100%; display: flex; flex-direction: column; justify-content: center; }
+      .x-pods-head { display: flex; align-items: baseline; justify-content: space-between; font-size: 15px; margin-bottom: 12px; }
+      .x-pods-head b { font-weight: 600; }
+      .x-pods-head span { color: #a3a3a3; font-size: 12px; }
+      .x-tiles { display: flex; gap: 10px; }
+      .x-tile { flex: 1; background: #1c1c1e; border-radius: 14px; padding: 12px 10px 11px; text-align: center; }
+      .x-tile-ic { display: flex; justify-content: center; color: #f5f5f4; }
+      .x-tile b { font-size: 16px; color: #fff; font-weight: 600; display: flex; align-items: center; justify-content: center; gap: 4px; margin: 7px 0 8px; }
+      .x-bar { height: 5px; border-radius: 3px; background: rgba(255,255,255,.14); overflow: hidden; }
+      .x-bar i { display: block; height: 100%; width: 0; background: #34c759; border-radius: 3px; transition: width 1.1s var(--spring) .2s; }
+      .x-island__content.is-on .x-bar i, .x-live.is-in .x-bar i { width: var(--w); }
       .x-isl-intro { width: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
       .x-intro-hello path { stroke: #fff; stroke-width: 3; fill: none; stroke-linecap: round; stroke-linejoin: round; }
       .x-intro-nihao { font-family: var(--serif); font-size: 22px; }
       .x-wordmark { font-family: var(--serif); font-size: 26px; position: relative; overflow: hidden; }
       .x-wordmark small { display: block; font-family: var(--mono); font-size: 9px; color: rgba(255,255,255,.55); letter-spacing: .04em; margin-top: 2px; }
+
+      /* live feature demos: miniature working widgets under each selling point */
+      .x-live { margin-top: 20px; max-width: 368px; border-radius: 20px; padding: 16px 18px; box-sizing: border-box; transition: transform .5s var(--spring), box-shadow .5s var(--spring); }
+      .x-live:hover { transform: translateY(-2px); box-shadow: 0 18px 38px rgba(20,20,19,.16); }
+      .x-live--dark { background: #000; color: #fff; box-shadow: 0 12px 30px rgba(20,20,19,.14); }
+      .x-live--light { background: #fff; color: var(--ink); border: 1px solid var(--hair); box-shadow: 0 12px 30px rgba(20,20,19,.07); }
+      .x-live .x-pods-head { margin-bottom: 10px; }
+      .x-live .x-tile { padding: 10px 8px 9px; }
+      .x-live-music { display: flex; align-items: center; gap: 13px; }
+      .x-art--demo { width: 54px; height: 54px; border-radius: 15px; }
+      .x-art--demo::after { inset: 27%; }
+      .x-live__main { flex: 1; min-width: 0; }
+      .x-live__title { font-size: 15px; font-weight: 700; letter-spacing: -.01em; }
+      .x-live__sub { font-size: 12px; color: rgba(255,255,255,.55); }
+      .x-live .x-prog { margin-top: 9px; }
+      .x-spec2 { display: flex; align-items: flex-end; gap: 2.5px; height: 20px; flex: none; }
+      .x-spec2 i { width: 3px; border-radius: 2px; background: rgba(255,255,255,.85); height: 32%; }
+      .x-live.is-playing .x-spec2 i { animation: spec 0.9s ease-in-out infinite alternate; }
+      .x-spec2 i:nth-child(2) { animation-duration: .62s; } .x-spec2 i:nth-child(3) { animation-duration: .78s; }
+      .x-spec2 i:nth-child(4) { animation-duration: .54s; } .x-spec2 i:nth-child(5) { animation-duration: .7s; }
+      .x-spec2 i:nth-child(6) { animation-duration: .86s; }
+      .x-agy-row { display: flex; align-items: baseline; gap: 10px; font-size: 13px; margin-top: 12px; }
+      .x-agy-row:first-child { margin-top: 0; }
+      .x-agy-lab { color: rgba(255,255,255,.72); }
+      .x-agy-pct { font-weight: 700; color: #34c759; }
+      .x-agy-reset { margin-left: auto; font-family: var(--mono); font-size: 11.5px; color: rgba(255,255,255,.5); }
+      .x-live .x-bar { margin-top: 7px; }
+      .x-clip-head { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+      .x-clip-head b { font-size: 15px; font-weight: 700; }
+      .x-clip-head span { font-size: 11.5px; color: var(--gray); }
+      .x-clip-row { display: flex; align-items: center; gap: 11px; text-align: left; background: transparent; border: 0; border-radius: 12px; padding: 8px 8px; margin: 0 -8px; width: calc(100% + 16px); cursor: pointer; font-family: var(--ui); transition: background .3s ease; }
+      .x-clip-row:hover { background: #f3f1e8; }
+      .x-clip-ic { width: 34px; height: 34px; border-radius: 9px; background: #f0eee5; color: #6d6c66; display: inline-flex; align-items: center; justify-content: center; flex: none; }
+      .x-clip-ic--img { background: linear-gradient(135deg, #2a6cf5, #7d3df0); color: #fff; }
+      .x-clip-tx { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+      .x-clip-tx b { font-size: 13.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+      .x-clip-tx small { font-size: 11.5px; color: var(--gray); }
+      .x-clip-ok { font-size: 12px; font-weight: 600; color: #1f9d4d; opacity: 0; transform: translateX(4px); transition: opacity .3s ease, transform .35s var(--spring); flex: none; }
+      .x-clip-row.is-copied .x-clip-ok { opacity: 1; transform: none; }
+      .x-sys-row { display: flex; align-items: center; gap: 12px; }
+      .x-sys-row + .x-sys-row { margin-top: 14px; }
+      .x-sys-pill { background: #1c1c1e; border-radius: 999px; padding: 7px 14px; font-size: 13px; font-weight: 500; display: inline-flex; gap: 8px; align-items: baseline; }
+      .x-sys-pill span { color: rgba(255,255,255,.5); font-size: 11.5px; font-weight: 400; }
+      .x-sys-dots { margin-left: auto; background: #1c1c1e; border-radius: 999px; padding: 8px 11px; display: inline-flex; gap: 6px; }
+      .x-sys-dots i { width: 9px; height: 9px; border-radius: 50%; opacity: .22; }
+      .x-sys-dots .g { background: #34c759; } .x-sys-dots .o { background: #ff9f0a; } .x-sys-dots .b { background: #0a84ff; }
+      .x-live.is-in .x-sys-dots .g { animation: dotseq 3.6s ease-in-out infinite; }
+      .x-live.is-in .x-sys-dots .o { animation: dotseq 3.6s ease-in-out 1.2s infinite; }
+      .x-live.is-in .x-sys-dots .b { animation: dotseq 3.6s ease-in-out 2.4s infinite; }
+      @keyframes dotseq { 0%, 100% { opacity: .22; } 12%, 30% { opacity: 1; } 42% { opacity: .22; } }
+      .x-sys-lab { display: inline-flex; align-items: center; gap: 7px; font-size: 13px; color: rgba(255,255,255,.85); }
+      .x-sys-lab svg { color: rgba(255,255,255,.45); transition: color .4s ease; }
+      .x-sys-row.is-on .x-sys-lab svg { color: #34c759; }
+      .x-sys-batt { flex: 1; height: 5px; border-radius: 3px; background: rgba(255,255,255,.14); overflow: hidden; }
+      .x-sys-batt i { display: block; height: 100%; width: 0; background: #f5b83d; border-radius: 3px; transition: width 1.1s var(--spring) .2s, background .4s ease; }
+      .x-live.is-in .x-sys-batt i { width: var(--w); }
+      .x-sys-row.is-on .x-sys-batt i { background: #34c759; }
+      .x-sys-pct { font-family: var(--mono); font-size: 12px; color: rgba(255,255,255,.75); }
+      .x-switch { width: 46px; height: 27px; border-radius: 999px; background: #3a3a3c; border: 0; padding: 0; cursor: pointer; position: relative; flex: none; transition: background .35s ease; }
+      .x-switch i { position: absolute; top: 2.5px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: #fff; transition: transform .45s var(--spring); }
+      .x-switch[aria-pressed="true"] { background: #34c759; }
+      .x-switch[aria-pressed="true"] i { transform: translateX(18px); }
+      .x-live--split { background: linear-gradient(90deg, #f1eee2 50%, #101010 50%); display: flex; align-items: center; justify-content: center; min-height: 104px; }
+      .x-adapt-isl { display: inline-flex; align-items: baseline; gap: 9px; border-radius: 999px; padding: 10px 20px; font-size: 14px; font-weight: 500; background: #000; color: #fff; box-shadow: 0 10px 24px rgba(20,20,19,.18); animation: adaptflip 5.2s ease-in-out infinite alternate; }
+      .x-adapt-isl span { font-size: 12px; color: rgba(255,255,255,.55); font-weight: 400; transition: color .8s ease; animation: adaptflipd 5.2s ease-in-out infinite alternate; }
+      @keyframes adaptflip { 0%, 38% { background: #000; color: #fff; } 62%, 100% { background: #fff; color: #141413; } }
+      @keyframes adaptflipd { 0%, 38% { color: rgba(255,255,255,.55); } 62%, 100% { color: rgba(20,20,19,.5); } }
+      .x-pill-btn { transition: transform .45s var(--spring), box-shadow .45s var(--spring), background .3s ease, color .3s ease; }
+      .x-pill-btn:hover { transform: translateY(-1px); }
+      .x-toggle button { transition: background .3s ease, color .3s ease; }
+      @media (prefers-reduced-motion: reduce) {
+        .x-dots i, .x-spec2 i, .x-sys-dots i, .x-adapt-isl, .x-adapt-isl span { animation: none !important; }
+        .x-adapt-isl { background: #000; color: #fff; }
+        .x-live:hover { transform: none; box-shadow: none; }
+      }
 
       /* statement */
       .x-statement { font-family: var(--serif); font-weight: 300; font-size: clamp(24px, 3.9vw, 44px); line-height: 1.45; text-align: center; margin: 0 auto; max-width: 17em; }
@@ -159,7 +253,7 @@
       .x-tell__stage { position: sticky; top: 92px; height: 70vh; display: flex; align-items: center; }
       .x-shot { border: 1px solid var(--hair); border-radius: 20px; background: var(--cream-2); padding: 14px; box-shadow: 0 24px 60px rgba(20,20,19,.08); }
       .x-shot img { border-radius: 10px; }
-      .x-stage-item { position: absolute; inset: 0; display: flex; align-items: center; opacity: 0; transform: scale(.985); transition: opacity .6s var(--spring), transform .6s var(--spring); pointer-events: none; }
+      .x-stage-item { position: absolute; inset: 0; display: flex; align-items: center; opacity: 0; transform: translateY(14px) scale(.98); transition: opacity .65s var(--spring), transform .65s var(--spring); pointer-events: none; }
       .x-stage-item.is-on { opacity: 1; transform: none; pointer-events: auto; }
       .x-stage-inner { position: relative; width: 100%; height: 100%; }
       .x-tell__stage .x-shot { width: 100%; }
@@ -283,18 +377,17 @@
       .x-island-hit { background: transparent; border: 0; padding: 0; margin: 0; min-height: 44px; min-width: 44px; display: flex; align-items: flex-start; justify-content: center; cursor: pointer; -webkit-tap-highlight-color: transparent; }
       .x-island-hit:hover .x-island { animation: breathe 2.8s ease-in-out infinite; }
       .x-island-hit:focus-visible { outline: 2px solid var(--ink); outline-offset: 4px; border-radius: 24px; }
-      .x-isl-time { font-size: 14px; }
-      .x-isl-date, .x-isl-artist { font-size: 12px; }
-      .x-isl-title { font-size: 13px; }
-      .x-pods-head { font-size: 13px; }
+      .x-isl-time { font-size: 15px; }
+      .x-isl-date { font-size: 12px; }
+      .x-isl-artist { font-size: 13px; }
+      .x-pods-head { font-size: 15px; }
       .x-pods-head span { font-size: 12px; color: #a3a3a3; }
-      .x-tile { background: #262626; }
-      .x-tile p { font-size: 12px; color: #b5b5b5; align-items: center; }
-      .x-tile b { font-size: 12px; }
+      .x-tile { background: #1c1c1e; }
+      .x-tile b { font-size: 16px; }
       .x-wordmark small { font-size: 12px; color: #9a9a9a; }
       .x-wordmark .x-wm { overflow: visible; color: #fff; clip-path: inset(0); }
       .x-wm::after { display: block; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.55) 50%, transparent 70%); mix-blend-mode: normal; }
-      .x-isl-meta { flex: 1 1 auto; min-width: 96px; }
+      .x-isl-main { flex: 1 1 auto; min-width: 0; }
       .x-isl-title { overflow: visible; text-overflow: clip; }
       @media (prefers-reduced-motion: reduce) { .x-island-hit:hover .x-island { animation: none; } .x-wordmark.is-on .x-wm { animation: none; } }
     </style>
@@ -376,36 +469,92 @@
                   <p class="x-mono">01</p>
                   <h3 class="x-h3" data-i="aT">音乐</h3>
                   <p class="x-lead" data-i="aP">播放控制、进度条点击与拖拽 Seek、逐句歌词与译文、WASAPI 六频段频谱律动。</p>
+                  <div class="x-live x-live--dark x-rev" data-live="music">
+                    <div class="x-live-music">
+                      <span class="x-art x-art--demo"></span>
+                      <div class="x-live__main">
+                        <div class="x-live__title">Midnight City</div>
+                        <div class="x-live__sub">M83</div>
+                        <div class="x-prog"><i data-mprog style="width:36.8%"></i></div>
+                      </div>
+                      <span class="x-spec2" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
+                      <button class="x-ctrl" type="button" data-mplay aria-label="Play or pause the music demo"><svg width="15" height="15" viewBox="0 0 14 14"><path d="M4 2.2v9.6c0 .8.9 1.3 1.6.9l7.4-4.8c.6-.4.6-1.4 0-1.8L5.6 1.3C4.9.9 4 1.4 4 2.2z" fill="currentColor"/></svg></button>
+                    </div>
+                  </div>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="1">
                   <p class="x-mono">02</p>
                   <h3 class="x-h3">AirPods</h3>
                   <p class="x-lead" data-i="bP">原生 BLE 开盖弹窗、左右耳与充电盒三栏电量、入耳检测：摘下自动暂停，60 秒内重戴自动恢复。</p>
+                  <div class="x-live x-live--dark x-rev" data-live="pods">
+                    <div class="x-pods-head"><b>User AirPods</b><span>Lid Open</span></div>
+                    <div class="x-tiles">
+                      <div class="x-tile"><span class="x-tile-ic"><svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.4 2.6a5.4 5.4 0 0 1 5.3 5.6c-.1 2.1-1.2 3.6-3 4.2-.5.2-.7.6-.7 1.1v4a2.7 2.7 0 0 1-5.4 0v-4.3C7.2 12.6 6.2 10.5 6.3 7.9A5.4 5.4 0 0 1 12.4 2.6z" fill="currentColor"/><circle cx="15.4" cy="7.8" r="1.25" fill="#1c1c1e"/></svg></span><b><span data-pct="90">0</span>%</b><div class="x-bar"><i style="--w:90%"></i></div></div>
+                      <div class="x-tile"><span class="x-tile-ic"><svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.6 2.6a5.4 5.4 0 0 0-5.3 5.6c.1 2.1 1.2 3.6 3 4.2.5.2.7.6.7 1.1v4a2.7 2.7 0 0 0 5.4 0v-4.3c1.4-.6 2.4-2.7 2.3-5.3A5.4 5.4 0 0 0 11.6 2.6z" fill="currentColor"/><circle cx="8.6" cy="7.8" r="1.25" fill="#1c1c1e"/></svg></span><b><span data-pct="85">0</span>% <svg width="9" height="12" viewBox="0 0 8 10" aria-hidden="true"><path d="M5 0L0 6h3l-1 4 6-6H5l1-4z" fill="#34c759"/></svg></b><div class="x-bar"><i style="--w:85%"></i></div></div>
+                      <div class="x-tile"><span class="x-tile-ic"><svg width="23" height="23" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 8.2A2.7 2.7 0 0 1 7.2 5.5h9.6a2.7 2.7 0 0 1 2.7 2.7v.9H4.5v-.9zm0 3.1h15v5.4a2.7 2.7 0 0 1-2.7 2.7H7.2a2.7 2.7 0 0 1-2.7-2.7v-5.4z" fill="currentColor"/><circle cx="12" cy="15.2" r="1.2" fill="#1c1c1e"/></svg></span><b><span data-pct="68">0</span>%</b><div class="x-bar"><i style="--w:68%"></i></div></div>
+                    </div>
+                  </div>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="2">
                   <p class="x-mono">03</p>
                   <h3 class="x-h3" data-i="cT">Antigravity 额度</h3>
                   <p class="x-lead" data-i="cP">双池 5h / 7d 额度与见底预估、倒计时、多账号短别名。纯本地只读解析，绝不展示邮箱。</p>
+                  <div class="x-live x-live--dark x-rev" data-live="agy">
+                    <div class="x-agy-row"><span class="x-agy-lab">Gemini · 5h</span><b class="x-agy-pct">58.9%</b><span class="x-agy-reset" data-countdown="15960">4:26:00</span></div>
+                    <div class="x-bar"><i style="--w:58.9%"></i></div>
+                    <div class="x-agy-row"><span class="x-agy-lab">Claude / GPT · 5h</span><b class="x-agy-pct" style="color:#ff453a">8%</b><span class="x-agy-reset">1:05:00</span></div>
+                    <div class="x-bar"><i style="--w:8%; background:#ff453a"></i></div>
+                    <div class="x-agy-row"><span class="x-agy-lab">Gemini · 7d</span><b class="x-agy-pct">62.7%</b><span class="x-agy-reset">6d 7h</span></div>
+                    <div class="x-bar"><i style="--w:62.7%"></i></div>
+                  </div>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="3">
                   <p class="x-mono">04</p>
                   <h3 class="x-h3" data-i="dT">剪贴板与中转站</h3>
                   <p class="x-lead" data-i="dP">左键回填、右键复制、拖出投放；拖入文件暂存，5 小时自动清理。</p>
+                  <div class="x-live x-live--light x-rev" data-live="clip">
+                    <div class="x-clip-head"><b>Clipboard</b><span>2 · Click to copy</span></div>
+                    <button class="x-clip-row" type="button" data-clip="https://github.com/Miruku-H/Shima">
+                      <span class="x-clip-ic"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg></span>
+                      <span class="x-clip-tx"><b>github.com/Miruku-H/Shima</b><small>26 chars · 10:59</small></span>
+                      <span class="x-clip-ok" data-clip-ok></span>
+                    </button>
+                    <button class="x-clip-row" type="button" data-clip="96 × 96">
+                      <span class="x-clip-ic x-clip-ic--img"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="1.6" fill="currentColor" stroke="none"/><path d="M4.5 18.5l5-5 3.5 3.5 3-3 4.5 4.5"/></svg></span>
+                      <span class="x-clip-tx"><b>96 × 96</b><small>Image · click to copy</small></span>
+                      <span class="x-clip-ok" data-clip-ok></span>
+                    </button>
+                  </div>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="4">
                   <p class="x-mono">05</p>
                   <h3 class="x-h3" data-i="eT">系统感知</h3>
                   <p class="x-lead" data-i="eP">摄像头（绿）/ 麦克风（橙）/ 定位（蓝）分体隐私指示点、一键省电、U 盘与网络轻提示、天气与降水。</p>
+                  <div class="x-live x-live--dark x-rev" data-live="sys">
+                    <div class="x-sys-row">
+                      <span class="x-sys-pill">14:20 <span>Wed, Dec 2</span></span>
+                      <span class="x-sys-dots" aria-hidden="true"><i class="g"></i><i class="o"></i><i class="b"></i></span>
+                    </div>
+                    <div class="x-sys-row" data-psrow>
+                      <span class="x-sys-lab"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 19.5C5.5 10.5 12 4.8 20 4.5c-.3 8-5.5 14-14.5 15z"/><path d="M5.5 19.5c2.8-5.8 6.8-9.3 11-11.3"/></svg>Power Saver</span>
+                      <span class="x-sys-batt"><i style="--w:96%"></i></span>
+                      <span class="x-sys-pct">96%</span>
+                      <button class="x-switch" type="button" data-ps aria-pressed="false" aria-label="Toggle power saver"><i></i></button>
+                    </div>
+                  </div>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="5">
                   <p class="x-mono">06</p>
                   <h3 class="x-h3" data-i="fT">深 / 浅自适应</h3>
                   <p class="x-lead" data-i="fP">实时采样屏幕顶部明暗：浅底黑岛，深底白岛。</p>
+                  <div class="x-live x-live--split x-rev" data-live="adapt">
+                    <span class="x-adapt-isl">10:42 <span>Wed, Dec 2</span></span>
+                  </div>
                   <div class="x-step__vis"></div>
                 </div>
               </div>
@@ -737,7 +886,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
 
         /* ---------- live island ---------- */
         var isl = $("#island");
-        var bolt = '<svg width="8" height="10" viewBox="0 0 8 10" aria-hidden="true"><path d="M5 0L0 6h3l-1 4 6-6H5l1-4z" fill="#37c75f"/></svg>';
+        var bolt = '<svg width="10" height="13" viewBox="0 0 8 10" aria-hidden="true"><path d="M5 0L0 6h3l-1 4 6-6H5l1-4z" fill="#34c759"/></svg>';
         var digits = function (ch) {
           if (ch === ":") return "<span style='padding:0 1px'>:</span>";
           var col = ""; for (var i = 0; i < 10; i++) col += "<span>" + i + "</span>";
@@ -750,22 +899,23 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             '<div class="x-intro-layer x-wordmark"><span class="x-wm">Shima</span><small>© 2026 Miruku-H</small></div>' +
           "</div></div>" +
           '<div class="x-island__content" data-s="pill"><div class="x-isl-clock"><span class="x-isl-time" id="isl-time">' + "10:42".split("").map(digits).join("") + '</span><span class="x-isl-date" id="isl-date">周三 12月2日</span></div></div>' +
-          '<div class="x-island__content" data-s="music"><div class="x-isl-music"><span class="x-art"></span><div class="x-isl-meta"><div class="x-isl-title">Midnight City</div><div class="x-isl-artist">M83</div><div class="x-prog"><i id="isl-prog"></i></div></div>' +
-            '<span class="x-spec" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>' +
-            '<span class="x-ctrls" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 14 14"><path d="M3 2v10M12 2L5 7l7 5z" stroke="currentColor" fill="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg><svg width="14" height="14" viewBox="0 0 14 14"><rect x="3" y="2" width="2.6" height="10" rx="1" fill="currentColor"/><rect x="8.4" y="2" width="2.6" height="10" rx="1" fill="currentColor"/></svg><svg width="14" height="14" viewBox="0 0 14 14"><path d="M11 2v10M2 2l7 5-7 5z" stroke="currentColor" fill="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></span></div></div>' +
-          '<div class="x-island__content" data-s="pods"><div class="x-isl-pods"><div class="x-pods-head"><b>AirPods</b><span>Lid Open</span></div><div class="x-tiles">' +
-            '<div class="x-tile"><p>L</p><b>90%</b><div class="x-bar"><i style="width:90%"></i></div></div>' +
-            '<div class="x-tile"><p>R ' + bolt + "</p><b>85%</b><div class=\"x-bar\"><i style=\"width:85%\"></i></div></div>" +
-            '<div class="x-tile"><p>Case</p><b>68%</b><div class="x-bar"><i style="width:68%"></i></div></div></div></div></div>';
+          '<div class="x-island__content" data-s="musicpill"><div class="x-isl-musicpill"><span class="x-art-sm"></span><span class="x-mp-title">Far Away</span><span class="x-mp-artist">Nickelback</span><span class="x-dots" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></span></div></div>' +
+          '<div class="x-island__content x-isl-cardpad" data-s="music"><div class="x-isl-music"><span class="x-art"></span><div class="x-isl-main"><div class="x-isl-title">Midnight City</div><div class="x-isl-artist">M83</div><div class="x-prog"><i id="isl-prog"></i></div><div class="x-isl-timerow"><span id="isl-cur">01:24</span>&nbsp;/&nbsp;03:48</div>' +
+            '<div class="x-ctrls"><span class="x-ctrl" id="isl-prev" role="button" aria-label="Previous track"><svg width="17" height="17" viewBox="0 0 14 14"><path d="M3 2v10M12 2L5 7l7 5z" stroke="currentColor" fill="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></span><span class="x-ctrl" id="isl-play" role="button" aria-label="Play or pause"><svg width="17" height="17" viewBox="0 0 14 14"><rect x="3" y="2" width="2.6" height="10" rx="1" fill="currentColor"/><rect x="8.4" y="2" width="2.6" height="10" rx="1" fill="currentColor"/></svg></span><span class="x-ctrl" id="isl-next" role="button" aria-label="Next track"><svg width="17" height="17" viewBox="0 0 14 14"><path d="M11 2v10M2 2l7 5-7 5z" stroke="currentColor" fill="currentColor" stroke-width="1.4" stroke-linejoin="round"/></svg></span></div></div></div></div>' +
+          '<div class="x-island__content x-isl-cardpad" data-s="pods"><div class="x-isl-pods"><div class="x-pods-head"><b>User AirPods</b><span>Lid Open</span></div><div class="x-tiles">' +
+            '<div class="x-tile"><span class="x-tile-ic"><svg width="25" height="25" viewBox="0 0 24 24" aria-hidden="true"><path d="M12.4 2.6a5.4 5.4 0 0 1 5.3 5.6c-.1 2.1-1.2 3.6-3 4.2-.5.2-.7.6-.7 1.1v4a2.7 2.7 0 0 1-5.4 0v-4.3C7.2 12.6 6.2 10.5 6.3 7.9A5.4 5.4 0 0 1 12.4 2.6z" fill="currentColor"/><circle cx="15.4" cy="7.8" r="1.25" fill="#1c1c1e"/></svg></span><b>90%</b><div class="x-bar"><i style="--w:90%"></i></div></div>' +
+            '<div class="x-tile"><span class="x-tile-ic"><svg width="25" height="25" viewBox="0 0 24 24" aria-hidden="true"><path d="M11.6 2.6a5.4 5.4 0 0 0-5.3 5.6c.1 2.1 1.2 3.6 3 4.2.5.2.7.6.7 1.1v4a2.7 2.7 0 0 0 5.4 0v-4.3c1.4-.6 2.4-2.7 2.3-5.3A5.4 5.4 0 0 0 11.6 2.6z" fill="currentColor"/><circle cx="8.6" cy="7.8" r="1.25" fill="#1c1c1e"/></svg></span><b>85% ' + bolt + '</b><div class="x-bar"><i style="--w:85%"></i></div></div>' +
+            '<div class="x-tile"><span class="x-tile-ic"><svg width="25" height="25" viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 8.2A2.7 2.7 0 0 1 7.2 5.5h9.6a2.7 2.7 0 0 1 2.7 2.7v.9H4.5v-.9zm0 3.1h15v5.4a2.7 2.7 0 0 1-2.7 2.7H7.2a2.7 2.7 0 0 1-2.7-2.7v-5.4z" fill="currentColor"/><circle cx="12" cy="15.2" r="1.2" fill="#1c1c1e"/></svg></span><b>68%</b><div class="x-bar"><i style="--w:68%"></i></div></div></div></div></div>';
 
         function dims(s) {
           var vw = Math.min(window.innerWidth - 32, 400);
-          if (s === "pill") return [lang === "zh" ? 196 : 184, 38, 19];
+          if (s === "pill") return [lang === "zh" ? 212 : 200, 40, 20];
+          if (s === "musicpill") return [236, 40, 20];
           if (s === "intro") return [Math.min(260, vw), 80, 32];
-          if (s === "music") return [Math.min(380, vw), 76, 30];
-          return [Math.min(350, vw), 112, 30];
+          if (s === "music") return [Math.min(386, vw), 188, 28];
+          return [Math.min(386, vw), 178, 28];
         }
-        var M = new Morpher(isl, 40, 34, 17);
+        var M = new Morpher(isl, 212, 40, 20);
         var cur = null, pending = null;
         var layers = {};
         $$(".x-island__content", isl).forEach(function (c) { layers[c.dataset.s] = c; });
@@ -792,11 +942,20 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           var d = dims(s); M.to(d[0], d[1], d[2]);
           if (RM) M.onFrame();
         }
-        // music progress
-        var prog = $("#isl-prog"), p = 0.32;
-        setInterval(function () { if (cur === "music" && !RM) { p = (p + 0.004) % 1; prog.style.width = (p * 100).toFixed(1) + "%"; } }, 50);
+        // music progress + working transport controls (clicks stay inside the card)
+        var prog = $("#isl-prog"), p = 0.368, playing = true, curEl = $("#isl-cur");
+        var PAUSE_SVG = '<svg width="17" height="17" viewBox="0 0 14 14"><rect x="3" y="2" width="2.6" height="10" rx="1" fill="currentColor"/><rect x="8.4" y="2" width="2.6" height="10" rx="1" fill="currentColor"/></svg>';
+        var PLAY_SVG = '<svg width="17" height="17" viewBox="0 0 14 14"><path d="M4 2.2v9.6c0 .8.9 1.3 1.6.9l7.4-4.8c.6-.4.6-1.4 0-1.8L5.6 1.3C4.9.9 4 1.4 4 2.2z" fill="currentColor"/></svg>';
+        function fmtT(sec) { var m = Math.floor(sec / 60), s = Math.floor(sec % 60); return (m < 10 ? "0" : "") + m + ":" + (s < 10 ? "0" : "") + s; }
+        function paintProg() { prog.style.width = (p * 100).toFixed(1) + "%"; if (curEl) curEl.textContent = fmtT(p * 228); }
+        paintProg();
+        setInterval(function () { if (cur === "music" && playing && !RM) { p = (p + 0.0022) % 1; paintProg(); } }, 50);
+        var playBtn = $("#isl-play");
+        playBtn.addEventListener("click", function (e) { e.stopPropagation(); playing = !playing; playBtn.innerHTML = playing ? PAUSE_SVG : PLAY_SVG; });
+        $("#isl-prev").addEventListener("click", function (e) { e.stopPropagation(); p = 0; paintProg(); });
+        $("#isl-next").addEventListener("click", function (e) { e.stopPropagation(); p = Math.min(0.99, p + 0.15); paintProg(); });
 
-        var ORDER = ["pill", "music", "pods"], idx = 0, cycle = null, introDone = false;
+        var ORDER = ["pill", "musicpill", "music", "pods"], idx = 0, cycle = null, introDone = false;
         function next() { idx = (idx + 1) % ORDER.length; go(ORDER[idx]); }
         function startCycle() { clearInterval(cycle); cycle = setInterval(next, 3500); }
         var introT = [];
@@ -926,6 +1085,65 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           var b = this, txt = $("#code").textContent;
           var done = function () { b.textContent = T[lang].copied; setTimeout(function () { b.innerHTML = lang === "en" ? EN.copy : ZH.copy; }, 1600); };
           if (navigator.clipboard) navigator.clipboard.writeText(txt).then(done, done); else done();
+        });
+
+        /* ---------- live feature demos ---------- */
+        // music demo: the play button really plays — progress advances, spectrum dances
+        var mDemo = $("[data-live='music']"), mProg = mDemo ? $("[data-mprog]", mDemo) : null, mBtn = mDemo ? $("[data-mplay]", mDemo) : null, mp = 0.368, mTimer = null;
+        var M_PLAY = '<svg width="15" height="15" viewBox="0 0 14 14"><path d="M4 2.2v9.6c0 .8.9 1.3 1.6.9l7.4-4.8c.6-.4.6-1.4 0-1.8L5.6 1.3C4.9.9 4 1.4 4 2.2z" fill="currentColor"/></svg>';
+        var M_PAUSE = '<svg width="15" height="15" viewBox="0 0 14 14"><rect x="3" y="2" width="2.6" height="10" rx="1" fill="currentColor"/><rect x="8.4" y="2" width="2.6" height="10" rx="1" fill="currentColor"/></svg>';
+        if (mBtn) mBtn.addEventListener("click", function () {
+          var on = mDemo.classList.toggle("is-playing");
+          mBtn.innerHTML = on ? M_PAUSE : M_PLAY;
+          if (on && !RM) { mTimer = setInterval(function () { mp = (mp + 0.0022) % 1; if (mProg) mProg.style.width = (mp * 100).toFixed(1) + "%"; }, 50); }
+          else { clearInterval(mTimer); mTimer = null; }
+        });
+
+        // AirPods demo: percentages count up when the card scrolls into view
+        if ("IntersectionObserver" in window) {
+          var pio = new IntersectionObserver(function (es) {
+            es.forEach(function (e) {
+              if (!e.isIntersecting) return;
+              var el = e.target, to = +el.dataset.pct, t0 = performance.now();
+              pio.unobserve(el);
+              if (RM) { el.textContent = to; return; }
+              (function f(ts) {
+                var k = Math.min(1, (ts - t0) / 1100), ez = 1 - Math.pow(2, -10 * k);
+                el.textContent = Math.round(to * (k === 1 ? 1 : ez));
+                if (k < 1) requestAnimationFrame(f);
+              })(t0);
+            });
+          }, { threshold: 0.4 });
+          $$("[data-pct]").forEach(function (el) { pio.observe(el); });
+        } else $$("[data-pct]").forEach(function (el) { el.textContent = el.dataset.pct; });
+
+        // AGY demo: the 5h reset countdown ticks while the card is on screen
+        var cdEl = $("[data-countdown]");
+        if (cdEl) {
+          var cdLeft = +cdEl.dataset.countdown, cdOn = false;
+          var cdFmt = function (s) { var h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), x = s % 60; return h + ":" + (m < 10 ? "0" : "") + m + ":" + (x < 10 ? "0" : "") + x; };
+          if ("IntersectionObserver" in window) new IntersectionObserver(function (es) { es.forEach(function (en) { cdOn = en.isIntersecting; }); }, { threshold: 0.3 }).observe(cdEl);
+          else cdOn = true;
+          setInterval(function () { if (cdOn && cdLeft > 0) { cdLeft--; cdEl.textContent = cdFmt(cdLeft); } }, 1000);
+        }
+
+        // clipboard demo: clicking a row really copies it and says so, in the current language
+        $$("[data-clip]").forEach(function (row) {
+          row.addEventListener("click", function () {
+            var ok = $("[data-clip-ok]", row);
+            if (ok) ok.textContent = T[lang].copied;
+            row.classList.add("is-copied");
+            if (navigator.clipboard) navigator.clipboard.writeText(row.dataset.clip).catch(function () {});
+            setTimeout(function () { row.classList.remove("is-copied"); }, 1400);
+          });
+        });
+
+        // system demo: the power saver switch really switches
+        var psBtn = $("[data-ps]");
+        if (psBtn) psBtn.addEventListener("click", function () {
+          var on = psBtn.getAttribute("aria-pressed") !== "true";
+          psBtn.setAttribute("aria-pressed", on ? "true" : "false");
+          $("[data-psrow]").classList.toggle("is-on", on);
         });
       })();
     </script>
