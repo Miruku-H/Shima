@@ -256,8 +256,11 @@ internal static class ShimaCoreTests
                     return (false, $"cleared={cleared}, remaining={store.Files.Count}");
                 if (!File.Exists(realUserFile))
                     return (false, "REAL USER FILE WAS DELETED!");
-                if (File.Exists(stagedTempFile) || File.Exists(explicitTempFile))
+                if (File.Exists(stagedTempFile))
                     return (false, "temporary files were not deleted");
+                // v1.0.1：IsTemporary 标记不再能授权删除暂存目录以外的文件（防止被篡改的 shelf.json 删用户文件）
+                if (!File.Exists(explicitTempFile))
+                    return (false, "file outside TempDir was deleted just because IsTemporary=true");
                 if (changedCount <= beforeEvents)
                     return (false, "Changed event did not fire on ClearFiles");
 
