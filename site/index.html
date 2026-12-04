@@ -147,11 +147,6 @@
       .x-mp-artist { font-size: 12px; color: rgba(255,255,255,.55); white-space: nowrap; }
       .x-dots { margin-left: auto; display: flex; align-items: center; gap: 3px; flex: none; padding-left: 6px; }
       .x-dots i { width: 3.5px; height: 3.5px; border-radius: 50%; background: #5b8cff; opacity: .45; }
-      .x-island__content.is-on .x-dots i { animation: dotpulse 1.05s ease-in-out infinite alternate; }
-      .x-dots i:nth-child(2) { animation-delay: .12s; } .x-dots i:nth-child(3) { animation-delay: .24s; }
-      .x-dots i:nth-child(4) { animation-delay: .36s; } .x-dots i:nth-child(5) { animation-delay: .48s; }
-      .x-dots i:nth-child(6) { animation-delay: .6s; } .x-dots i:nth-child(7) { animation-delay: .72s; }
-      @keyframes dotpulse { from { transform: scale(.55); opacity: .35; } to { transform: scale(1.25); opacity: 1; } }
       /* expanded music card, as in the real product: big art, title, progress, time, round controls */
       .x-isl-music { width: 100%; display: flex; align-items: center; gap: 16px; }
       .x-art { width: 112px; height: 112px; border-radius: 24px; background: linear-gradient(135deg, #2a6cf5, #7d3df0); flex: none; position: relative; }
@@ -199,12 +194,6 @@
       .x-live__title { font-size: 15px; font-weight: 700; letter-spacing: -.01em; }
       .x-live__sub { font-size: 12px; color: rgba(255,255,255,.55); }
       .x-live .x-prog { margin-top: 9px; }
-      .x-spec2 { display: flex; align-items: flex-end; gap: 2.5px; height: 20px; flex: none; }
-      .x-spec2 i { width: 3px; border-radius: 2px; background: rgba(255,255,255,.85); height: 32%; }
-      .x-live.is-playing .x-spec2 i { animation: spec 0.9s ease-in-out infinite alternate; }
-      .x-spec2 i:nth-child(2) { animation-duration: .62s; } .x-spec2 i:nth-child(3) { animation-duration: .78s; }
-      .x-spec2 i:nth-child(4) { animation-duration: .54s; } .x-spec2 i:nth-child(5) { animation-duration: .7s; }
-      .x-spec2 i:nth-child(6) { animation-duration: .86s; }
       .x-agy-row { display: flex; align-items: baseline; gap: 10px; font-size: 13px; margin-top: 12px; }
       .x-agy-row:first-child { margin-top: 0; }
       .x-agy-lab { color: rgba(255,255,255,.72); }
@@ -291,14 +280,12 @@
         .x-step__vis .x-stage-item { position: static; opacity: 1; transform: none; pointer-events: auto; margin-top: 8px; }
         .x-step__vis .x-stage-item > * { width: 100%; }
       }
-      .x-spec i { animation: spec 0.9s ease-in-out infinite alternate; }
-      .x-spec i:nth-child(2) { animation-duration: .62s; } .x-spec i:nth-child(3) { animation-duration: .78s; }
-      .x-spec i:nth-child(4) { animation-duration: .54s; } .x-spec i:nth-child(5) { animation-duration: .7s; } .x-spec i:nth-child(6) { animation-duration: .86s; }
-      @keyframes spec { 0% { height: 18%; } 50% { height: 90%; } 100% { height: 40%; } }
       .x-intro-layer { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; opacity: 0; transition: opacity .45s ease, filter .7s ease, transform .9s var(--spring); }
       .x-intro-layer.is-on { opacity: 1; }
-      .x-intro-hello path { stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 1.15s cubic-bezier(.45,.05,.35,1); }
-      .x-intro-hello.is-on path { stroke-dashoffset: 0; }
+      .x-intro-hello path { stroke-dasharray: 1 2; stroke-dashoffset: 1; opacity: 0; transition: stroke-dashoffset 1s cubic-bezier(.45,.05,.35,1), opacity .05s linear; }
+      .x-intro-hello path + path { transition-duration: .18s, .05s; transition-delay: 1s, 1s; }
+      .x-intro-hello.is-on path { stroke-dashoffset: 0; opacity: 1; }
+      @media (prefers-reduced-motion: reduce) { .x-intro-hello path { transition: none; stroke-dashoffset: 0; opacity: 1; } }
       .x-intro-nihao { filter: blur(10px); }
       .x-intro-nihao.is-on { filter: blur(0); }
       .x-wordmark { transform: translateY(14px); }
@@ -308,7 +295,6 @@
       .x-wm::after { content: ""; position: absolute; inset: 0; background: linear-gradient(100deg, transparent 30%, rgba(255,255,255,.75) 50%, transparent 70%); transform: translateX(-120%); mix-blend-mode: overlay; }
       .x-wordmark.is-on .x-wm::after { animation: sheen 1.2s .5s ease-out forwards; }
       @keyframes sheen { to { transform: translateX(120%); } }
-      @media (prefers-reduced-motion: reduce) { .x-spec i { animation: none; height: 50%; } }
 
       /* table */
       .x-table { width: 100%; border-collapse: collapse; }
@@ -337,11 +323,16 @@
       .x-demo__shape.is-squircle { border-radius: 0; clip-path: path(""); }
       .x-mini-island { width: 128px; height: 32px; border-radius: 16px; background: #000; }
       .x-bars { display: grid; gap: 14px; }
-      .x-barrow { display: grid; grid-template-columns: minmax(130px, 1.1fr) 2.4fr auto; gap: 14px; align-items: center; font-size: 13.5px; }
-      .x-barrow__track { height: 10px; background: var(--cream-2); border: 1px solid var(--hair); border-radius: 999px; overflow: hidden; }
-      .x-barrow__fill { height: 100%; width: 0; background: var(--ink); border-radius: 999px; transition: width 1.1s var(--spring); }
-      .x-barrow__v { font-family: var(--mono); font-size: 12.5px; white-space: nowrap; }
-      @media (max-width: 620px) { .x-barrow { grid-template-columns: 1fr; gap: 6px; } }
+      /* every row shares the same three fixed columns, so tracks start and end at the same x */
+      .x-barrow { display: grid; grid-template-columns: 15rem minmax(0, 1fr) 9.5rem; column-gap: 16px; row-gap: 6px; align-items: center; font-size: 13.5px; }
+      .x-barrow > :first-child { min-width: 0; }
+      .x-barrow__track { position: relative; box-sizing: border-box; height: 10px; min-width: 0; margin: 0; padding: 0; border: 0; background: rgba(20,20,19,.1); border-radius: 999px; overflow: hidden; }
+      .x-barrow__fill { position: absolute; left: 0; top: 0; bottom: 0; height: auto; width: 0; max-width: 100%; margin: 0; background: var(--ink); border-radius: 999px; transition: width 1.1s var(--spring); }
+      .x-barrow__v { font-family: var(--mono); font-size: 12.5px; font-variant-numeric: tabular-nums; text-align: right; white-space: nowrap; }
+      @media (max-width: 620px) {
+        .x-barrow { grid-template-columns: minmax(0, 1fr) 8.75rem; column-gap: 12px; }
+        .x-barrow > :first-child { grid-column: 1 / -1; }
+      }
 
       /* privacy dark */
       .x-dark { position: relative; background: #0d0d0c; color: #f3f1e9; overflow: hidden; }
@@ -477,8 +468,9 @@
       .xi-cov > i::after { content: ""; position: absolute; left: 50%; top: 50%; width: 46%; height: 46%; transform: translate(-50%,-50%); border-radius: 50%; background: radial-gradient(circle, rgba(255,255,255,.95) 0 22%, rgba(255,255,255,.3) 24% 100%); }
       .xi-cov--s { width: 28px; height: 28px; border-radius: 7px; }
       .xi-cov--l { width: 88px; height: 88px; border-radius: 20px; cursor: pointer; }
-      .xi-spec { display: flex; align-items: flex-end; gap: 2px; height: 16px; flex: none; }
-      .xi-spec i { width: 3px; height: 16px; border-radius: 1.5px; background: linear-gradient(to top, rgb(var(--acc)), rgba(var(--acc),.7)); transform-origin: 50% 100%; transform: scaleY(.19); }
+      /* SpectrumBars: 6 × 3px, 2px gap, 3–16px tall, grown from the vertical centre; heights are set by the shared Pulse simulator */
+      .xi-spec { display: flex; align-items: center; gap: 2px; height: 16px; flex: none; contain: layout size; width: 28px; }
+      .xi-spec i { flex: none; width: 3px; height: 3px; border-radius: 1.5px; background: linear-gradient(to top, rgb(var(--acc)), rgba(var(--acc),.7)); }
       .xi-mq { position: relative; overflow: hidden; display: block; min-width: 0; }
       .xi-mq.is-run { -webkit-mask-image: linear-gradient(90deg, transparent, #000 10px, #000 calc(100% - 14px), transparent); mask-image: linear-gradient(90deg, transparent, #000 10px, #000 calc(100% - 14px), transparent); }
       .xi-mq__in { display: inline-block; white-space: nowrap; }
@@ -594,6 +586,19 @@
       .x-desk[data-demo="clip"] .x-desk-note { left: auto; right: 16px; bottom: 104px; transform: translateY(6px); max-width: calc(100% - 32px); }
       .x-desk[data-demo="clip"] .x-desk-note.is-on { transform: none; }
       @media (max-width: 480px) { .x-board { right: 12px; bottom: 12px; padding-right: 12px; } .x-board__arrow { left: -40px; top: -36px; width: 44px; height: 40px; } }
+      /* drag-out: shelf entries, the lifted copy and the desktop files it lands as */
+      .x-board__tx small.x-board__out { margin-top: 2px; color: #6b5f48; }
+      .x-board__tx small.x-board__out[hidden] { display: none; }
+      .xi-files .xi-file { cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; outline: none; transition: box-shadow .2s; }
+      .xi-files .xi-file:focus-visible { box-shadow: inset 0 0 0 2px #60a5fa; }
+      .xi-files .xi-file.is-lifted { opacity: .35; }
+      .xi-row .xi-3.is-hint { color: rgba(var(--fg),.92); }
+      .x-dfile { position: absolute; left: 0; top: 0; z-index: 2; width: 92px; min-height: 44px; margin: 0; padding: 8px 8px 7px; border: 1px solid rgba(20,20,19,.08); border-radius: 10px; background: #f7f3e6; color: var(--ink); font-family: var(--ui); text-align: center; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 5px 14px rgba(0,0,0,.26); will-change: transform, opacity; transition: box-shadow .25s; }
+      .x-dfile.is-lift { z-index: 6; cursor: grabbing; box-shadow: 0 2px 5px rgba(0,0,0,.22), 0 18px 40px rgba(0,0,0,.42); }
+      .x-dfile:focus-visible { outline: 2px solid #60a5fa; outline-offset: 3px; }
+      .x-dfile__ic { display: flex; align-items: center; justify-content: center; width: 30px; height: 34px; margin: 0 auto 6px; border-radius: 6px; background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,19,.1); color: #b8553a; }
+      .x-dfile b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 12px; font-weight: 600; line-height: 15px; overflow-wrap: anywhere; }
+      .x-dfile small { display: block; margin-top: 1px; font-size: 12px; line-height: 15px; color: #6b5f48; font-variant-numeric: tabular-nums; }
       .xi-item .xi-ib--sw { box-shadow: inset 0 0 0 1px rgba(var(--fg),.22); }
       .xi-item .xi-tx span { font-variant-numeric: tabular-nums; }
       .xi-list .xi-item .xi-tx b { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; word-break: break-word; }
@@ -612,8 +617,11 @@
       .xi-wel { position: relative; width: 100%; height: 100%; }
       .xi-wel > div { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; opacity: 0; transition: opacity .5s ease, filter .7s ease, transform .9s cubic-bezier(.22,1.2,.36,1); }
       .xi-wel > div.is-on { opacity: 1; filter: none; transform: none; }
-      .xi-wel .w1 path { fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1; stroke-dashoffset: 1; transition: stroke-dashoffset 1.1s cubic-bezier(.45,.05,.35,1); }
-      .xi-wel .w1.is-on path { stroke-dashoffset: 0; }
+      .xi-wel .w1 path { fill: none; stroke: currentColor; stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 1 2; stroke-dashoffset: 1; opacity: 0; transition: stroke-dashoffset 1s cubic-bezier(.45,.05,.35,1), opacity .05s linear; }
+      .xi-wel .w1 path + path { transition-duration: .18s, .05s; transition-delay: 1s, 1s; }
+      .xi-wel .w1.is-on path { stroke-dashoffset: 0; opacity: 1; }
+      .xi-wel.is-reset .w1 path { transition: none !important; }
+      @media (prefers-reduced-motion: reduce) { .xi-wel .w1 path { transition: none; stroke-dashoffset: 0; opacity: 1; } }
       .xi-wel .w2 { font-size: 22px; filter: blur(8px); }
       .xi-wel .w3 { transform: translateY(8px); }
       .xi-wel .w3 b { font-size: 22px; font-weight: 600; letter-spacing: .02em; line-height: 24px; }
@@ -679,6 +687,10 @@
       .x-sw[aria-checked="true"] i { background: var(--ink); }
       .x-sw[aria-checked="true"] i::after { transform: translateX(14px); }
       .x-tell__stage { height: calc(100vh - 112px); }
+      /* the last step is as tall as the sticky stage, so the stage is not pushed up and both centres line up */
+      @media (min-width: 901px) { .x-tell__steps > div:last-child { min-height: calc(100vh - 112px); } }
+      .x-adapt-hint { position: absolute; left: 0; top: 0; z-index: 5; margin: 0; padding: 3px 10px; border-radius: 999px; background: rgba(20,20,19,.72); color: #fff; font-family: var(--ui); font-size: 12px; line-height: 16px; white-space: nowrap; pointer-events: none; transition: opacity .4s; }
+      .x-adapt-hint.is-off { opacity: 0; }
       .x-stage-item { align-items: center; }
       .x-lb { border: 0; padding: 0; background: transparent; max-width: min(94vw, 1000px); }
       .x-lb::backdrop { background: rgba(20,20,19,.6); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
@@ -711,8 +723,9 @@
       .xi-tag { background: rgb(var(--tagbg, 41,34,2)); }
       .xi.is-light { --green: 28,120,52; --yellow: 138,96,0; --red: 196,36,28; }
       /* privacy capsules + banner */
-      .xi-cap { position: absolute; left: 0; top: 0; width: 24px; height: 24px; border-radius: 12px; background: #000; box-shadow: inset 0 0 0 1px rgba(255,255,255,.19), 0 4px 12px rgba(0,0,0,.18); display: flex; align-items: center; justify-content: center; opacity: 0; visibility: hidden; pointer-events: none; will-change: transform, opacity; }
-      .xi-cap i { width: 8px; height: 8px; border-radius: 50%; }
+      /* one black split bubble right of the island: 32px tall, 32 / 48 / 64px wide for 1 / 2 / 3 dots (IslandWindow.AudioDevices.cs) */
+      .xi-cap { position: absolute; left: 0; top: 0; width: 32px; height: 32px; border-radius: 16px; background: #000; box-shadow: inset 0 0 0 1px rgba(255,255,255,.19), 0 4px 12px rgba(0,0,0,.18); opacity: 0; visibility: hidden; pointer-events: none; will-change: transform, opacity, width; }
+      .xi-cap i { position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; opacity: 0; will-change: transform, opacity; }
       .xi-live { position: absolute; left: -10000px; top: 0; width: auto; height: auto; overflow: visible; white-space: nowrap; }
       .xi-pl .xi-num, .xi-pl .xi-bf { transition: color .35s, fill .35s; }
     </style>
@@ -981,7 +994,7 @@
                   </div>
                   <div class="x-stage-item" data-item="3">
                     <div class="x-dw">
-                      <div class="x-desk x-desk--dark" data-demo="clip" style="height: 460px"><button type="button" class="x-board" id="clip-board"><svg class="x-board__arrow" viewBox="0 0 50 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M46 40C34 36 20 26 9 9" stroke-dasharray="3 4"/><path d="M7.5 6.5 8.6 15M7.5 6.5l8 3"/></svg><span class="x-board__ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3.5H7.2a1.7 1.7 0 0 0-1.7 1.7v13.6a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V8z"/><path d="M14 3.5V8h4.5"/><path d="M9 13h6M9 16.5h4"/></svg></span><span class="x-board__tx"><b data-i="brdL">拖我到岛上</b><small id="clip-board-f">Shima-notes.pdf · 1.2 MB</small></span></button></div>
+                      <div class="x-desk x-desk--dark" data-demo="clip" style="height: 460px"><button type="button" class="x-board" id="clip-board"><svg class="x-board__arrow" viewBox="0 0 50 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M46 40C34 36 20 26 9 9" stroke-dasharray="3 4"/><path d="M7.5 6.5 8.6 15M7.5 6.5l8 3"/></svg><span class="x-board__ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3.5H7.2a1.7 1.7 0 0 0-1.7 1.7v13.6a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V8z"/><path d="M14 3.5V8h4.5"/><path d="M9 13h6M9 16.5h4"/></svg></span><span class="x-board__tx"><b data-i="brdL">拖我到岛上</b><small id="clip-board-f">Shima-notes.pdf · 1.2 MB</small><small class="x-board__out" id="clip-board-o" data-i="brdO" hidden>也可以把文件拖出来</small></span></button></div>
                       <div class="x-dctl">
                         <div class="x-seg" role="group" aria-label="View">
                           <button type="button" aria-pressed="true" data-cv="clip" data-i="vClip">剪贴板</button>
@@ -1184,6 +1197,16 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
     <dialog class="x-lb" id="lb" aria-label="Real screenshot"><button type="button" class="x-lb__x" id="lb-x" aria-label="Close">×</button><div id="lb-fig"></div></dialog>
     <script src="hark.js"></script>
     <script>
+      /* reload always starts at the top, so the hero intro replays */
+      (function () {
+        try { if ("scrollRestoration" in history) history.scrollRestoration = "manual"; } catch (e) {}
+        try { if (location.hash) history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
+        function top() { window.scrollTo(0, 0); }
+        top();
+        document.addEventListener("DOMContentLoaded", top);
+        window.addEventListener("load", top);
+        window.addEventListener("pageshow", function (e) { if (e.persisted) top(); });
+      })();
       (function () {
         var RM = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         var $ = function (s, r) { return (r || document).querySelector(s); };
@@ -1211,7 +1234,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           rcHint: "Click to expand · right-click to switch view", kI: "Expand", kD: "Dot mode", tapHint: "Tap to expand · long-press to switch view",
           hMusic: "Click the island · drag the progress bar", realShot: "Real screenshot",
           caseOpen: "Open the case", podsRm: "Remove left bud", podsBack: "Put it back",
-          demoData: "Demo data · switch Alt / Main", vClip: "Clipboard", vShelf: "File Shelf", brdL: "Drag me onto the island",
+          demoData: "Demo data · switch Alt / Main", vClip: "Clipboard", vShelf: "File Shelf", brdL: "Drag me onto the island", brdO: "Drag files back out",
           smpLink: "Copy a link", smpText: "Copy a sentence",
           hClip: "Copying text anywhere on this page is recorded too · drop files on the island to shelve them · stays in your browser",
           pCam: "Camera", pMic: "Microphone", pLoc: "Location", pSave: "Power saver", usb: "Plug in USB",
@@ -1409,7 +1432,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           el.classList.add("is-in");
           try {
             var n = $("[data-count]", el); if (n) count(n);
-            if (el.id === "bars" || $("#bars", el)) $$(".x-barrow__fill").forEach(function (f, i) { setTimeout(function () { f.style.width = (f.dataset.v / 65 * 100) + "%"; }, RM ? 0 : i * 90); });
+            if (el.id === "bars" || $("#bars", el)) $$(".x-barrow__fill").forEach(function (f, i) { setTimeout(function () { f.style.width = (f.dataset.v / 70 * 100) + "%"; }, RM ? 0 : i * 90); });
           } catch (e) { console.error("reveal", e); }
           if (io) io.unobserve(el);
         }
@@ -1522,6 +1545,106 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           this.t = t; this.rest = false; Loop.wake(); return this;
         };
         Spring.prototype.impulse = function (v) { if (RM) return this; this.v += v; this.rest = false; Loop.wake(); return this; };
+
+        /* ---------- Pulse: one shared spectrum simulator for every bar set (after AudioPulse.cs + SpectrumBars.cs) ----------
+           6 bands (<=120, 300, 700, 1600, 4000, 10000 Hz), one update per 1024-sample FFT at 48 kHz (~21 ms, ~47 Hz):
+           target = clamp(mag / bandPeak * 2.2, 0, 1) ^ 0.7, smoothed with rise 0.62 / fall 0.17. Rendered every rAF frame. */
+        var Pulse = (function () {
+          var DT = 1024 / 48000, BEAT0 = 60 / 112, NB = 6, HMIN = 3, HMAX = 16, RISE = 0.62, FALL = 0.17;
+          var STATIC = [0.22, 0.34, 0.26, 0.3, 0.16, 0.2];
+          var list = [], raf = 0, last = 0, acc = 0, seedN = 0, io = null;
+          function rng(seed) { var s = (seed >>> 0) || 0x9e3779b9; return function () { s ^= s << 13; s >>>= 0; s ^= s >>> 17; s ^= s << 5; s >>>= 0; return s / 4294967296; }; }
+          if ("IntersectionObserver" in window) {
+            io = new IntersectionObserver(function (es) {
+              es.forEach(function (e) { for (var i = 0; i < list.length; i++) if (list[i].box === e.target) list[i].seen = e.isIntersecting; });
+              wake();
+            });
+          }
+          function live(p) { return p.seen && (!p.active || p.active()) && (p.playing || !p.idle); }
+          /* one synthetic FFT frame: kick, snare on 2 & 4, closed hats on 8ths, wandering melody, a little noise */
+          function synth(p) {
+            var r = p.r, t = p.t, B = p.beat, m = p.mag;
+            var b = t / B, bi = Math.floor(b), ph = (b - bi) * B, bar = bi % 4;
+            if (bi !== p.lastBeat) { p.lastBeat = bi; p.kickA = 0.85 + 0.3 * r(); p.snA = 0.8 + 0.35 * r(); p.ghost = r() < 0.18; }
+            var e8 = Math.floor(t / (B / 2)), ph8 = t - e8 * (B / 2);
+            if (e8 !== p.last8) { p.last8 = e8; p.hatA = r() < 0.08 ? 0 : (e8 % 2 ? 0.55 : 0.8) * (0.75 + 0.5 * r()); }
+            var kick = p.kickA * Math.exp(-ph / 0.09);
+            var snare = (bar === 1 || bar === 3) ? p.snA * Math.exp(-ph / 0.11) : 0;
+            /* an occasional ghost kick on the "and" of 4 keeps it from looping exactly */
+            if (p.ghost && bar === 3 && ph > B / 2) kick += 0.45 * Math.exp(-(ph - B / 2) / 0.07);
+            var hat = p.hatA * Math.exp(-ph8 / 0.04);
+            for (var k = 1; k <= 3; k++) {
+              if (r() < 0.035) p.melT[k] = 0.05 + 0.32 * r() * r() + (r() < 0.25 ? 0.18 : 0);
+              p.mel[k] += (p.melT[k] - p.mel[k]) * (p.melT[k] > p.mel[k] ? 0.35 : 0.06);
+            }
+            m[0] = kick * 1.0 + 0.06 + 0.05 * p.mel[1];
+            m[1] = kick * 0.72 + snare * 0.22 + p.mel[1] * 0.9;
+            m[2] = kick * 0.14 + snare * 0.8 + p.mel[2];
+            m[3] = snare * 0.88 + p.mel[3] * 0.85 + hat * 0.12;
+            m[4] = snare * 0.62 + hat * 0.66 + p.mel[3] * 0.15;
+            m[5] = snare * 0.34 + hat * 0.95;
+            for (var j = 0; j < NB; j++) m[j] = Math.max(0, m[j] + (r() - 0.5) * 0.06 + r() * 0.03);
+          }
+          function update(p) {
+            var anyUp = false;
+            if (p.playing) { p.t += DT; synth(p); }
+            for (var i = 0; i < NB; i++) {
+              var tgt = 0;
+              if (p.playing) {
+                p.peak[i] = Math.max(p.mag[i], p.peak[i] * 0.9985, 0.35);
+                tgt = Math.pow(clamp(p.mag[i] / p.peak[i] * 2.2, 0, 1), 0.7);
+              }
+              p.v[i] += (tgt - p.v[i]) * (tgt > p.v[i] ? RISE : FALL);
+              if (p.v[i] > 0.002) anyUp = true; else if (!p.playing) p.v[i] = 0;
+            }
+            p.idle = !p.playing && !anyUp;
+          }
+          function draw(p) {
+            for (var i = 0; i < NB; i++) {
+              var hh = HMIN + (HMAX - HMIN) * clamp(p.v[i], 0, 1), q = Math.round(hh * 4) / 4;
+              if (q !== p.h[i]) { p.h[i] = q; p.bars[i].style.height = q + "px"; }
+            }
+          }
+          function frame(ts) {
+            raf = 0;
+            var dt = Math.min(0.1, Math.max(0, (ts - last) / 1000)), any = false;
+            last = ts; acc += dt;
+            var n = 0;
+            while (acc >= DT && n < 8) { list.forEach(function (p) { if (live(p)) update(p); }); acc -= DT; n++; }
+            if (n === 8) acc = 0;
+            list.forEach(function (p) { if (live(p)) { draw(p); any = true; } });
+            if (any && !document.hidden) raf = requestAnimationFrame(frame);
+          }
+          function wake() {
+            if (RM || raf || document.hidden) return;
+            for (var i = 0; i < list.length; i++) if (live(list[i])) { last = performance.now(); acc = 0; raf = requestAnimationFrame(frame); return; }
+          }
+          document.addEventListener("visibilitychange", function () {
+            if (document.hidden) { if (raf) cancelAnimationFrame(raf); raf = 0; } else wake();
+          });
+          return {
+            /* bars: the six <i>; box: their container (watched for visibility); active: optional "is it on screen in its island" check */
+            add: function (bars, box, active) {
+              var r = rng((++seedN * 2654435761) ^ Math.floor(Math.random() * 4294967296));
+              var p = { bars: bars.slice(0, NB), box: box, active: active || null, r: r, seen: !io, playing: false, idle: true,
+                t: r() * BEAT0 * 8, beat: BEAT0 * (0.985 + 0.03 * r()), lastBeat: -1, last8: -1, kickA: 1, snA: 1, hatA: 0.6, ghost: false,
+                mag: [0, 0, 0, 0, 0, 0], peak: [1.1, 1.1, 0.9, 0.9, 0.9, 0.9], v: [0, 0, 0, 0, 0, 0], h: [0, 0, 0, 0, 0, 0],
+                mel: [0, 0.1, 0.1, 0.1], melT: [0, 0.1, 0.12, 0.08] };
+              list.push(p);
+              if (io && box) io.observe(box);
+              draw(p);
+              return {
+                play: function (on) {
+                  p.playing = !!on;
+                  if (RM) { for (var i = 0; i < NB; i++) p.v[i] = on ? STATIC[i] : 0; draw(p); return; }
+                  if (on) p.idle = false;
+                  wake();
+                },
+                wake: wake
+              };
+            }
+          };
+        })();
 
         /* ---------- G3 squircle path ---------- */
         var X0 = 0.3, R0 = Math.sqrt(1 - X0 * X0);
@@ -1649,7 +1772,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           /* welcome */
           if (opts.welcome) {
             this.wL = h("div", "xi-layer");
-            this.wL.innerHTML = '<div class="xi-wel"><div class="w1"><svg width="104" height="36" viewBox="0 0 104 36" aria-hidden="true"><path pathLength="1" d="M5 27C12 21 18 9 14 5C10 2 8 14 9 29C11 21 16 17 19 21C21 25 20 29 24 29C29 29 34 23 32 19C30 16 25 19 26 24C27 30 35 30 40 25C46 18 50 7 46 4C42 2 40 15 43 29C45 32 50 29 53 23C58 13 60 5 57 4C53 3 52 17 55 28C57 32 62 30 65 26C68 21 72 19 76 20C71 20 68 25 70 28C72 31 78 30 80 25C82 21 78 18 75 20M80 25C84 27 89 27 97 22"/></svg></div><div class="w2">你好</div><div class="w3"><b>Shima</b><small>島</small></div></div>';
+            this.wL.innerHTML = '<div class="xi-wel"><div class="w1"><svg width="104" height="36" viewBox="0 0 104 36" aria-hidden="true"><path pathLength="1" d="M5 27C12 21 18 9 14 5C10 2 8 14 9 29C11 21 16 17 19 21C21 25 20 29 24 29C29 29 34 23 32 19C30 16 25 19 26 24C27 30 35 30 40 25C46 18 50 7 46 4C42 2 40 15 43 29C45 32 50 29 53 23C58 13 60 5 57 4C53 3 52 17 55 28C57 32 62 30 65 26C68 21 72 19 76 20C71 20 68 25 70 28C72 31 78 30 80 25C82 21 78 18 75 20"/><path pathLength="1" d="M80 25C84 27 89 27 97 22"/></svg></div><div class="w2">你好</div><div class="w3"><b>Shima</b><small>島</small></div></div>';
             this.wOn = new Spring(0, 320, 30); inn.appendChild(this.wL);
           }
           /* transient banner */
@@ -1880,6 +2003,11 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         IP.runWelcome = function () {
           var self = this, wl = this.wL.firstChild.children, t = [];
           this.wOnFlag = true; this.wTimers = t;
+          var wel = this.wL.firstChild;
+          wel.classList.add("is-reset");
+          for (var k = 0; k < 3; k++) wl[k].classList.remove("is-on");
+          void wel.offsetWidth;
+          wel.classList.remove("is-reset");
           var on = function (i) { for (var j = 0; j < 3; j++) wl[j].classList.toggle("is-on", j === i); };
           t.push(setTimeout(function () { self.mode = "welcome"; self.apply("welcome"); }, 160));
           t.push(setTimeout(function () { on(0); }, 520));
@@ -1999,8 +2127,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           ghost.style.transformOrigin = fil.style.transformOrigin = "0 50%";
           var ly = q(".xi-lyr .xi-swap"), lyA = ly.children[0], lyB = ly.children[1], lyS = new Spring(0, 320, 30), lyN = null, lyI = -1;
           var P = new Spring(0, 320, 35.8, 0.02), Hv = new Spring(0, 320, 26), Th = new Spring(0, 460, 26), hx = 0, hf = 0, drag = false, moved = false, dx = 0;
-          var spec = specI.map(function () { return new Spring(3, 520, 22, 0.5); });
-          var st = { i: 0, playing: false, base: 0, t0: 0 }, iv = null, sv = null, L = lng();
+          /* spectrum: driven by the shared Pulse simulator, only while this pill is the one on screen */
+          var pulse = Pulse.add(specI, q(".xi-spec", cL), function () { return isl.visible && isl.cur === v && isl.mode === "pill"; });
+          var st = { i: 0, playing: false, base: 0, t0: 0 }, iv = null, L = lng();
           function el() { return st.playing ? st.base + (performance.now() - st.t0) / 1000 : st.base; }
           function tr() { return TRACKS[st.i]; }
           function seekTo(s) { st.base = clamp(s, 0, tr().d); st.t0 = performance.now(); }
@@ -2034,16 +2163,10 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             if (!drag) { if (isl.visible && v.oe && v.oe.x > 0.01) P.configure(320, 35.8).setTarget(e / T.d); else { P.snap(e / T.d); } }
           }
           function tick() { if (el() >= tr().d) { skip(1); return; } update(); }
-          function specTick() {
-            if (!isl.visible || isl.cur !== v || isl.mode !== "pill") return;
-            var tt = performance.now() / 1000;
-            spec.forEach(function (s, i) { s.setTarget(clamp(4 + 12 * Math.abs(Math.sin(tt * (2.1 + i * 0.7) + i)) * (0.45 + 0.55 * Math.random()), 3, 16)); });
-          }
           function runTimers() {
-            clearInterval(iv); clearInterval(sv); iv = sv = null;
-            if (!st.playing) { spec.forEach(function (s) { s.setTarget(3); }); return; }
-            iv = setInterval(tick, 250);
-            if (!RM) sv = setInterval(specTick, 110); else spec.forEach(function (s, i) { s.snap([9, 14, 7, 12, 6, 10][i]); });
+            clearInterval(iv); iv = null;
+            pulse.play(st.playing); /* paused: bars fall to 3px on the 0.17 release */
+            if (st.playing) iv = setInterval(tick, 250);
           }
           function play() { if (st.playing) return; st.t0 = performance.now(); st.playing = true; eL.classList.remove("is-paused"); isl.timer("fall"); label(); runTimers(); }
           function pause() { if (!st.playing) return; st.base = el(); st.playing = false; eL.classList.add("is-paused"); label(); runTimers(); fallback(); }
@@ -2086,7 +2209,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             if (!d) return; e.preventDefault(); seekTo(el() + d); P.configure(260, 24).setTarget(el() / tr().d); update();
           });
           v.render = function (oc, oe) {
-            if (oc > 0.002) for (var i = 0; i < 6; i++) specI[i].style.transform = "scaleY(" + (spec[i].x / 16).toFixed(3) + ")";
+            if (oc > 0.002) pulse.wake();
             if (oe <= 0.002) return;
             var p = clamp(P.x, 0, 1), hv = clamp(Hv.x, 0, 1.2), th = clamp(Th.x, 0, 1.2), w = prog.clientWidth;
             fil.style.transform = "scaleX(" + p.toFixed(4) + ")";
@@ -2513,11 +2636,63 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             popEls.forEach(function (el) { el.style.transform = tf; el.style.opacity = op; });
             if (popS.rest) popEls = [];
           });
+          /* an entry leaving the shelf shrinks out on the engine's spring, then the rest reflow (FLIP) on another */
+          var outS = new Spring(1, 360, 26), outEl = null, outRec = null, outOp = 1, flip = [], flipS = new Spring(0, 300, 26), hinting = false;
+          Loop.clients.push(function () {
+            if (outEl) {
+              var x = clamp(outS.x, 0, 1);
+              outEl.style.transform = "scale(" + (0.6 + 0.4 * x).toFixed(4) + ")"; outEl.style.opacity = (x * outOp).toFixed(3);
+              if (outS.rest) finishOut();
+            }
+            if (flip.length) {
+              var p = flipS.rest ? 0 : flipS.x;
+              flip.forEach(function (f) { f.el.style.transform = p ? "translate(" + (f.dx * p).toFixed(2) + "px," + (f.dy * p).toFixed(2) + "px)" : ""; });
+              if (flipS.rest) flip = [];
+            }
+          });
+          function forget(r) { if (r && r.url) { try { URL.revokeObjectURL(r.url); } catch (x) { /* already gone */ } r.url = ""; } }
+          function tileAria(el, f) {
+            var z = L === "zh";
+            el.setAttribute("aria-label", f.name + ", " + size(f.size) + (z ? "。拖出，或按 Enter 取出到桌面" : ". Drag out, or press Enter to take it out to the desktop"));
+          }
           function tile(f, fresh) {
             var el = h("div", "xi-tile xi-file"), b = h("b"), s = h("span");
             el.innerHTML = SV(22, CI[kind(f)]); b.textContent = f.name; b.title = f.name; s.textContent = size(f.size);
-            el.appendChild(b); el.appendChild(s); el.setAttribute("aria-label", f.name + ", " + size(f.size));
+            el.appendChild(b); el.appendChild(s); tileAria(el, f);
+            el._rec = f; el.dataset.nc = ""; el.tabIndex = 0; el.setAttribute("role", "button");
+            el.draggable = !!f.file;
+            if (f._lift) el.classList.add("is-lifted");
             if (fresh && !RM) { el.style.opacity = 0; popEls.push(el); }
+            /* mouse on a real file uses HTML5 drag (so it can reach the OS); everything else uses the pointer drag */
+            el.addEventListener("pointerdown", function (e) {
+              e.stopPropagation();
+              if (e.pointerType === "mouse" && (e.button !== 0 || f.file)) return;
+              if (v.hooks && v.hooks.down) v.hooks.down(e, f, el);
+            });
+            el.addEventListener("keydown", function (e) {
+              if (e.key !== "Enter" && e.key !== "Delete" && e.key !== "Backspace") return;
+              e.preventDefault(); e.stopPropagation();
+              if (v.hooks && v.hooks.key && !f._lift) v.hooks.key(f, el);
+            });
+            el.addEventListener("dragstart", function (e) {
+              e.stopPropagation();
+              if (f._lift || !f.file || !e.dataTransfer) { e.preventDefault(); return; }
+              var dt = e.dataTransfer;
+              dt.effectAllowed = "copyMove";
+              dt.setData("text/plain", f.name);
+              try {
+                if (!f.url && window.URL && URL.createObjectURL) f.url = URL.createObjectURL(f.file);
+                if (f.url) dt.setData("DownloadURL", (f.type || "application/octet-stream") + ":" + f.name.replace(/:/g, "_") + ":" + f.url);
+              } catch (x) { /* DownloadURL unsupported */ }
+              try { dt.setData("application/x-shima-shelf", f.name); } catch (x) { /* custom types unsupported */ }
+              el.classList.add("is-lifted"); v.outHint(true);
+              if (v.hooks && v.hooks.h5) v.hooks.h5(f);
+            });
+            el.addEventListener("dragend", function () {
+              if (!f._lift) el.classList.remove("is-lifted");
+              v.outHint(false);
+              if (v.hooks && v.hooks.h5) v.hooks.h5(null);
+            });
             return el;
           }
           function paint(fresh) {
@@ -2527,16 +2702,52 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             empty.style.display = files.length ? "none" : "";
             cT.textContent = v.label[L];
             cN.textContent = files.length ? String(files.length) : "";
+            if (v.onCount) v.onCount(files.length);
             paintBtns(); run(); if (v.eL && isl.cur) { isl.remeasure(); refit(isl, v); }
           }
           v.addFiles = function (list) {
             var arr = [].slice.call(list || []).filter(function (f) { return f && f.name; });
             if (!arr.length) return;
+            if (outEl) finishOut();
             if (!files.length) until = Date.now() + TTL;
-            arr.forEach(function (f) { files.unshift({ name: f.name, size: f.size || 0, type: f.type || "" }); });
+            arr.forEach(function (f) {
+              var real = typeof File !== "undefined" && f instanceof File;
+              files.unshift(f._r ? f : { _r: 1, name: f.name, size: f.size || 0, type: f.type || "", file: real ? f : null, url: "" });
+            });
+            files.slice(MAX).forEach(forget);
             files = files.slice(0, MAX); disarm(); paint(Math.min(arr.length, MAX));
           };
-          function clearAll() { files = []; until = 0; disarm(); paint(0); }
+          function clearAll() { if (outEl) finishOut(); files.forEach(forget); files = []; until = 0; disarm(); paint(0); }
+          function finishOut() {
+            var r = outRec; outEl = null; outRec = null;
+            var before = [].slice.call(grid.children).map(function (el) { return { rec: el._rec, r: el.getBoundingClientRect() }; });
+            var i = files.indexOf(r); if (i >= 0) files.splice(i, 1);
+            if (!files.length) until = 0;
+            disarm(); paint(0); flip = [];
+            [].slice.call(grid.children).forEach(function (el) {
+              for (var j = 0; j < before.length; j++) if (before[j].rec === el._rec) {
+                var n = el.getBoundingClientRect(), dx = before[j].r.left - n.left, dy = before[j].r.top - n.top;
+                if (Math.abs(dx) + Math.abs(dy) > 0.5) flip.push({ el: el, dx: dx, dy: dy });
+              }
+            });
+            if (flip.length) { flipS.snap(1); flipS.setTarget(0); Loop.paint(); }
+          }
+          /* drag-out API for the stage around the island */
+          v.has = function (r) { return files.indexOf(r) >= 0 && r !== outRec; };
+          v.tileOf = function (r) { var c = grid.children; for (var i = 0; i < c.length; i++) if (c[i]._rec === r) return c[i]; return null; };
+          v.kindOf = kind; v.sizeOf = size; v.forget = forget;
+          v.lift = function (r, on) { r._lift = !!on; var el = v.tileOf(r); if (el) el.classList.toggle("is-lifted", !!on); };
+          v.take = function (r) {
+            if (outEl) finishOut();
+            var el = v.tileOf(r); r._lift = false;
+            if (!el || RM) { outRec = r; finishOut(); return; }
+            outOp = el.classList.contains("is-lifted") ? 0.35 : 1; el.classList.remove("is-lifted"); el.style.transition = "none";
+            outEl = el; outRec = r; outS.snap(1); outS.setTarget(0);
+          };
+          v.outHint = function (on) {
+            hinting = !!on; hS.classList.toggle("is-hint", hinting);
+            var z = L === "zh"; hS.textContent = hinting ? (z ? "拖出以使用" : "Drag out to use") : (z ? "仅在你的浏览器内" : "stays in your browser");
+          };
           addB.addEventListener("click", function () {
             v.addFiles([
               { name: "island-mockup.png", size: 2202010 },
@@ -2552,7 +2763,8 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           function texts() {
             var z = L === "zh";
             hT.textContent = z ? "中转站" : "File Shelf";
-            hS.textContent = z ? "仅在你的浏览器内" : "stays in your browser";
+            v.outHint(hinting);
+            [].slice.call(grid.children).forEach(function (el) { if (el._rec) tileAria(el, el._rec); });
             empty.textContent = z ? "把文件拖到岛上暂存，或添加示例文件。" : "Drag files onto the island, or add sample files.";
             drop.children[0].textContent = z ? "拖到岛上暂存" : "Drag onto the island to shelve";
             drop.children[1].textContent = z ? "松手暂存" : "Drop to shelve";
@@ -2906,6 +3118,173 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             boardAria(); document.addEventListener("shima:lang", boardAria);
             var oldLabel = boardLabel; boardLabel = function () { oldLabel(); boardAria(); };
           }
+          var boardO = document.getElementById("clip-board-o");
+          shv.onCount = function (n) { if (boardO && n) boardO.hidden = false; };
+
+          /* ---- drag-out: shelf entries lift as a small paper tile and land as desktop files; desktop files drag back in ---- */
+          var DMAX = 4, items = [], dfs = [], oDrag = null, h5rec = null;
+          var dpt = function (x, y) { var r = cDesk.getBoundingClientRect(); return { x: x - r.left - cDesk.clientLeft, y: y - r.top - cDesk.clientTop }; };
+          var ctr = function (el) { var r = el.getBoundingClientRect(); return dpt(r.left + r.width / 2, r.top + r.height / 2); };
+          var fit = function (it, p) { var W = cDesk.clientWidth, H = cDesk.clientHeight, m = 8; return { x: clamp(p.x, it.w / 2 + m, Math.max(it.w / 2 + m, W - it.w / 2 - m)), y: clamp(p.y, it.h / 2 + m, Math.max(it.h / 2 + m, H - it.h / 2 - m)) }; };
+          var taken = function () { note(board || cDesk.firstChild, "✓ " + (lng() === "zh" ? "已从中转站取出" : "Taken from the shelf")); };
+          Loop.clients.push(function () {
+            items.forEach(function (it) {
+              it.el.style.transform = "translate(" + (it.X.x - it.w / 2).toFixed(2) + "px," + (it.Y.x - it.h / 2).toFixed(2) + "px) rotate(" + it.R.x.toFixed(2) + "deg) scale(" + Math.max(0, it.S.x).toFixed(4) + ")";
+              it.el.style.opacity = clamp(it.O.x, 0, 1).toFixed(3);
+            });
+          });
+          var kill = function (it) {
+            [it.X, it.Y, it.S, it.O, it.R].forEach(function (s) { var i = Loop.springs.indexOf(s); if (i >= 0) Loop.springs.splice(i, 1); });
+            if (it.el.parentNode) it.el.parentNode.removeChild(it.el);
+            var a = items.indexOf(it); if (a >= 0) items.splice(a, 1);
+            var b = dfs.indexOf(it); if (b >= 0) dfs.splice(b, 1);
+          };
+          var dAria = function (it) {
+            it.el.setAttribute("aria-label", lng() === "zh" ? it.rec.name + "，在桌面上。拖到岛上，或按 Enter 放回中转站" : it.rec.name + ", on the desktop. Drag onto the island, or press Enter to put it back on the shelf");
+          };
+          var mk = function (rec, at) {
+            var el = h("button", "x-dfile"); el.type = "button";
+            el.innerHTML = '<span class="x-dfile__ic">' + SV(20, CI[shv.kindOf(rec)]) + '</span><b></b><small></small>';
+            el.children[1].textContent = rec.name; el.children[2].textContent = shv.sizeOf(rec.size);
+            el.style.opacity = "0"; cDesk.appendChild(el);
+            var it = { el: el, rec: rec, w: el.offsetWidth || 92, h: el.offsetHeight || 80, X: new Spring(at.x, 320, 22), Y: new Spring(at.y, 320, 22), S: new Spring(0.7, 420, 26), O: new Spring(0, 260, 30), R: new Spring(0, 300, 20) };
+            items.push(it); dAria(it); bindD(it);
+            return it;
+          };
+          /* lands at p with a spring; the oldest desktop file fades out past four */
+          var land = function (it, p) {
+            p = fit(it, p);
+            it.el.classList.remove("is-lift");
+            it.X.configure(300, 19).setTarget(p.x); it.Y.configure(300, 19).setTarget(p.y);
+            it.S.configure(380, 15).setTarget(1); it.R.configure(300, 16).setTarget(0); it.O.configure(260, 30).setTarget(1);
+            if (dfs.indexOf(it) < 0) dfs.push(it);
+            while (dfs.length > DMAX) {
+              var old = dfs.shift();
+              old.el.disabled = true; old.el.style.pointerEvents = "none";
+              old.O.configure(120, 22).setTarget(0); old.S.configure(200, 24).setTarget(0.85);
+              (function (o) { setTimeout(function () { shv.forget(o.rec); kill(o); }, RM ? 0 : 520); })(old);
+            }
+          };
+          var hits = function (a, b) { return a.l < b.r && a.r > b.l && a.t < b.b && a.b > b.t; };
+          var box = function (el, pad) { var r = el.getBoundingClientRect(), o = dpt(r.left, r.top); pad = pad || 0; return { l: o.x - pad, t: o.y - pad, r: o.x + r.width + pad, b: o.y + r.height + pad }; };
+          /* next free spot: rows from the bottom up, columns from the left, avoiding the island, the paper card and other files */
+          var spot = function (it) {
+            var W = cDesk.clientWidth, H = cDesk.clientHeight, g = 12, m = 14, busy = [box(cIsl.hb, 8)];
+            if (board) busy.push(box(board, 6));
+            dfs.forEach(function (o) { if (o !== it) busy.push({ l: o.X.t - o.w / 2 - 4, t: o.Y.t - o.h / 2 - 4, r: o.X.t + o.w / 2 + 4, b: o.Y.t + o.h / 2 + 4 }); });
+            for (var y = H - m - it.h; y >= m; y -= it.h + g) {
+              for (var x = m; x + it.w <= W - m; x += it.w + g) {
+                var c = { l: x, t: y, r: x + it.w, b: y + it.h }, ok = true;
+                for (var i = 0; i < busy.length; i++) if (hits(c, busy[i])) { ok = false; break; }
+                if (ok) return { x: x + it.w / 2, y: y + it.h / 2 };
+              }
+            }
+            return { x: m + it.w / 2 + dfs.length * 10, y: H - m - it.h / 2 - dfs.length * 10 };
+          };
+          var takeOut = function (rec, it, p) {
+            if (!shv.has(rec)) { if (it) { it.O.setTarget(0); setTimeout(function () { kill(it); }, RM ? 0 : 300); } return; }
+            shv.take(rec); land(it, p || spot(it)); taken();
+            return it;
+          };
+          var springBack = function (rec, it) {
+            var el = shv.tileOf(rec);
+            it.el.classList.remove("is-lift");
+            if (el) { var c = ctr(el); it.X.configure(300, 22).setTarget(c.x); it.Y.configure(300, 22).setTarget(c.y); }
+            it.S.configure(300, 22).setTarget(0.8); it.R.configure(300, 22).setTarget(0); it.O.configure(110, 22).setTarget(0);
+            setTimeout(function () { kill(it); shv.lift(rec, false); }, RM ? 0 : 380);
+          };
+          var endOut = function (e, cancel) {
+            var d = oDrag; if (!d) return; oDrag = null;
+            window.removeEventListener("pointermove", onOutMove); window.removeEventListener("pointerup", onOutUp); window.removeEventListener("pointercancel", onOutCancel);
+            shv.outHint(false);
+            if (cancel || !e || overIsl(e.clientX, e.clientY)) { springBack(d.rec, d.it); return; }
+            takeOut(d.rec, d.it, dpt(e.clientX - d.gx, e.clientY - d.gy));
+          };
+          var onOutMove = function (e) {
+            if (!oDrag || e.pointerId !== oDrag.id) return;
+            e.preventDefault();
+            var p = dpt(e.clientX - oDrag.gx, e.clientY - oDrag.gy);
+            oDrag.it.X.snap(p.x); oDrag.it.Y.snap(p.y); Loop.wake();
+          };
+          var onOutUp = function (e) { if (oDrag && e.pointerId === oDrag.id) endOut(e, false); };
+          var onOutCancel = function (e) { if (oDrag && e.pointerId === oDrag.id) endOut(null, true); };
+          shv.hooks = {
+            down: function (e, rec, el) {
+              if (oDrag || dDrag || rec._lift) return;
+              e.preventDefault();
+              var c = ctr(el), it = mk(rec, c);
+              it.el.classList.add("is-lift"); it.el.tabIndex = -1;
+              it.S.snap(0.7).configure(420, 24).setTarget(1.04); it.O.snap(0).configure(300, 30).setTarget(1); it.R.configure(300, 20).setTarget(-3);
+              shv.lift(rec, true); shv.outHint(true);
+              var p = dpt(e.clientX, e.clientY);
+              oDrag = { id: e.pointerId, rec: rec, it: it, gx: (p.x - c.x) * 0.4, gy: (p.y - c.y) * 0.4 };
+              window.addEventListener("pointermove", onOutMove, { passive: false }); window.addEventListener("pointerup", onOutUp); window.addEventListener("pointercancel", onOutCancel);
+              Loop.wake();
+            },
+            key: function (rec, el) {
+              if (oDrag) return;
+              var it = mk(rec, ctr(el));
+              it.S.snap(0.8); it.O.snap(0.2);
+              shv.lift(rec, true);
+              takeOut(rec, it, null);
+              setTimeout(function () { if (it.el.parentNode) it.el.focus({ preventScroll: true }); }, RM ? 0 : 60);
+            },
+            h5: function (rec) { h5rec = rec; }
+          };
+          /* a real file dragged with the mouse (HTML5) can also land on the stage */
+          var isOut = function (e) { var t = e.dataTransfer && e.dataTransfer.types; return !!h5rec && !!t && [].indexOf.call(t, "application/x-shima-shelf") >= 0; };
+          cDesk.addEventListener("dragover", function (e) { if (!isOut(e) || overIsl(e.clientX, e.clientY)) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; });
+          cDesk.addEventListener("drop", function (e) {
+            if (!isOut(e)) return; e.preventDefault();
+            var rec = h5rec, el = shv.tileOf(rec); h5rec = null;
+            if (!el || overIsl(e.clientX, e.clientY)) return;
+            var it = mk(rec, ctr(el)); it.S.snap(0.8); it.O.snap(0.2);
+            takeOut(rec, it, dpt(e.clientX, e.clientY));
+          });
+
+          /* desktop files: pointer drag back onto the island (same drop-target state as drag-in), or Enter */
+          var dDrag = null;
+          var reshelve = function (it) {
+            var a = dfs.indexOf(it); if (a >= 0) dfs.splice(a, 1);
+            it.el.disabled = true; it.el.classList.remove("is-lift");
+            showView("shelf"); setDrop(2);
+            var ir = cIsl.hb.getBoundingClientRect(), t = dpt(ir.left + ir.width / 2, ir.top + Math.min(ir.height / 2, 44));
+            it.X.configure(240, 23).setTarget(t.x); it.Y.configure(240, 23).setTarget(t.y); it.S.configure(260, 19).setTarget(0.12); it.O.configure(260, 30).setTarget(0); it.R.setTarget(0);
+            setTimeout(function () { kill(it); setDrop(0); shv.addFiles([it.rec]); added(); }, RM ? 0 : 320);
+          };
+          var bindD = function (it) {
+            var el = it.el;
+            el.addEventListener("pointerdown", function (e) {
+              if (dDrag || oDrag || el.disabled || dfs.indexOf(it) < 0 || (e.pointerType === "mouse" && e.button !== 0)) return;
+              e.preventDefault();
+              try { el.setPointerCapture(e.pointerId); } catch (x) { /* capture unsupported */ }
+              var p = dpt(e.clientX, e.clientY);
+              it.X.snap(it.X.x); it.Y.snap(it.Y.x);
+              dDrag = { it: it, id: e.pointerId, gx: p.x - it.X.x, gy: p.y - it.Y.x, over: false };
+              el.classList.add("is-lift"); it.S.configure(420, 26).setTarget(1.06); it.R.configure(300, 20).setTarget(-3);
+              showView("shelf"); setDrop(1);
+            });
+            el.addEventListener("pointermove", function (e) {
+              if (!dDrag || dDrag.it !== it || e.pointerId !== dDrag.id) return;
+              e.preventDefault();
+              var p = fit(it, dpt(e.clientX - dDrag.gx, e.clientY - dDrag.gy));
+              it.X.snap(p.x); it.Y.snap(p.y); Loop.wake();
+              var o = overIsl(e.clientX, e.clientY);
+              if (o !== dDrag.over) { dDrag.over = o; setDrop(o ? 2 : 1); }
+            });
+            var up = function (e, cancel) {
+              if (!dDrag || dDrag.it !== it || e.pointerId !== dDrag.id) return;
+              dDrag = null;
+              if (!cancel && overIsl(e.clientX, e.clientY)) { reshelve(it); return; }
+              setDrop(0); land(it, { x: it.X.x, y: it.Y.x });
+            };
+            el.addEventListener("pointerup", function (e) { up(e, false); });
+            el.addEventListener("pointercancel", function (e) { up(e, true); });
+            el.addEventListener("lostpointercapture", function (e) { up(e, true); });
+            el.addEventListener("click", function (e) { if (e.detail === 0 && !dDrag && !el.disabled && dfs.indexOf(it) >= 0) reshelve(it); });
+            el.addEventListener("dragstart", function (e) { e.preventDefault(); });
+          };
+          document.addEventListener("shima:lang", function () { items.forEach(dAria); });
         }
         });
 
@@ -2915,29 +3294,45 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         if (sMount) {
           var sDw = sMount.closest(".x-dw"), sLayout = null, saverOn = false;
           var sIsl = new Island(sMount, { views: ["clock", "battery"], initial: "clock", top: 18, theme: "dark", onApply: function () { if (sLayout) sLayout(); } });
-          var bv = sIsl.views.battery, CAPW = 24, CGAP = 6;
-          var PRIV = [["cam", "#34C759"], ["mic", "#FF9F0A"], ["loc", "#60A5FA"]], caps = {};
+          /* privacy indicators: ONE split bubble, 10px right of the island, 32px tall; width 32 + 16 × (count − 1).
+             9px dots on a 16px pitch, centred: x = (slot − (count − 1) / 2) × 16. Every motion on the same spring (320, 35.8). */
+          var bv = sIsl.views.battery, BGAP = 10, BH = 32, PITCH = 16, SK = 320, SD = 35.8;
+          var PRIV = [["cam", "#34c759"], ["mic", "#ff9f0a"], ["loc", "#0a84ff"]], caps = {};
+          var bub = h("div", "xi-cap"); bub.setAttribute("aria-hidden", "true"); sIsl.root.appendChild(bub);
+          var bubW = new Spring(BH, SK, SD), bubV = new Spring(0, SK, SD);
           PRIV.forEach(function (p) {
-            var el = h("div", "xi-cap", '<i style="background:' + p[1] + '"></i>'); el.setAttribute("aria-hidden", "true");
-            sIsl.root.appendChild(el);
-            caps[p[0]] = { el: el, on: false, P: new Spring(0, 320, 35.8), O: new Spring(0, 320, 35.8) };
+            var el = h("i"); el.style.background = p[1]; bub.appendChild(el);
+            caps[p[0]] = { el: el, on: false, P: new Spring(0, SK, SD), O: new Spring(0, SK, SD) };
           });
           sLayout = function () {
             var n = 0;
+            PRIV.forEach(function (p) { if (caps[p[0]].on) n++; });
+            var slot = 0;
             PRIV.forEach(function (p) {
               var c = caps[p[0]];
-              if (c.on) { var tx = n * (CAPW + CGAP); if (c.P.t === 0 && c.P.x < 0.05) c.O.snap(tx); c.O.setTarget(tx); n++; }
+              if (c.on) {
+                var tx = (slot - (n - 1) / 2) * PITCH;
+                if (c.P.x < 0.05) c.O.snap(tx); /* a new dot appears in its slot, then only the others slide */
+                c.O.setTarget(tx); slot++;
+              }
               c.P.setTarget(c.on ? 1 : 0);
             });
-            var cw = n ? CGAP + n * CAPW + (n - 1) * CGAP : 0, over = sIsl.mw / 2 + sIsl.W.t / 2 + cw - (sIsl.mw - 10);
+            bubW.setTarget(BH + PITCH * Math.max(0, n - 1)); /* 0 → shrinks back to a circle as it disappears */
+            if (n && bubV.x < 0.05) bubW.snap(BH + PITCH * (n - 1));
+            bubV.setTarget(n ? 1 : 0);
+            var cw = n ? BGAP + BH + PITCH * (n - 1) : 0, over = sIsl.mw / 2 + sIsl.W.t / 2 + cw - (sIsl.mw - 10);
             sIsl.X.setTarget(-Math.max(0, over));
           };
           Loop.clients.push(function () {
-            var right = (sIsl.mw + sIsl.W.x * sIsl.Hv.x) / 2 + sIsl.X.x + CGAP, y = sIsl.top + sIsl.H.x / 2 - CAPW / 2;
+            var bw = Math.max(BH, bubW.x), vv = clamp(bubV.x, 0, 1.2), bs = bub.style;
+            var left = (sIsl.mw + sIsl.W.x * sIsl.Hv.x) / 2 + sIsl.X.x + BGAP, y = sIsl.top + sIsl.H.x / 2 - BH / 2;
+            bs.width = bw.toFixed(2) + "px";
+            bs.opacity = Math.min(1, vv).toFixed(3); bs.visibility = vv > 0.002 ? "visible" : "hidden";
+            bs.transform = "translate(" + left.toFixed(2) + "px," + y.toFixed(2) + "px) scale(" + (0.4 + 0.6 * Math.min(1, vv)).toFixed(4) + ")";
             PRIV.forEach(function (p) {
               var c = caps[p[0]], pr = clamp(c.P.x, 0, 1.2), s = c.el.style;
-              s.opacity = Math.min(1, pr).toFixed(3); s.visibility = pr > 0.002 ? "visible" : "hidden";
-              s.transform = "translate(" + (right + c.O.x).toFixed(2) + "px," + y.toFixed(2) + "px) scale(" + (0.4 + 0.6 * Math.min(1, pr)).toFixed(4) + ")";
+              s.opacity = Math.min(1, pr).toFixed(3);
+              s.transform = "translateX(" + c.O.x.toFixed(2) + "px) scale(" + (0.4 + 0.6 * Math.min(1, pr)).toFixed(4) + ")";
             });
           });
           sLayout(); Loop.paint();
@@ -2967,7 +3362,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         guard("adapt", deskOf("adapt"), function () {
         var adMount = deskMount("adapt"), sDark = document.getElementById("split-dark"), sDiv = document.getElementById("split-div");
         if (adMount) {
-          var adDesk = adMount.parentNode, split = 0.5, pos = 0.28, adReady = false, adMw = 0, dr = null;
+          var adDesk = adMount.parentNode, split = 0.5, pos = 0.5, adReady = false, adMw = 0, dr = null;
           adMount.style.zIndex = 4; adMount.style.pointerEvents = "none";
           var aIsl = new Island(adMount, { views: ["clock"], initial: "clock", top: 18, onApply: function () { if (adReady) adPlace(aIsl.mw !== adMw); } });
           var adLight = function () { aIsl.L.setTarget(aIsl.mw / 2 + aIsl.X.t > split * aIsl.mw ? 1 : 0); };
@@ -2989,15 +3384,26 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           });
           var drEnd = function () {
             if (!dr) return;
-            if (dr.moved) { aIsl.suppress = true; setTimeout(function () { aIsl.suppress = false; }, 0); norm(); }
+            if (dr.moved) { aIsl.suppress = true; setTimeout(function () { aIsl.suppress = false; }, 0); norm(); adHintOff(); }
             dr = null; hb.style.cursor = "grab";
           };
           hb.addEventListener("pointerup", drEnd); hb.addEventListener("pointercancel", drEnd);
           hb.addEventListener("keydown", function (e) {
             if (e.target !== hb || (e.key !== "ArrowLeft" && e.key !== "ArrowRight")) return;
-            e.preventDefault(); norm(); pos = clamp(pos + (e.key === "ArrowRight" ? 0.08 : -0.08), 0, 1); adPlace(false); norm();
+            e.preventDefault(); norm(); pos = clamp(pos + (e.key === "ArrowRight" ? 0.08 : -0.08), 0, 1); adPlace(false); norm(); adHintOff();
           });
-          adReady = true; adPlace(true);
+          /* a quiet "← drag →" under the island until the first drag */
+          var adHint = h("p", "x-adapt-hint"); adHint.setAttribute("aria-hidden", "true"); adDesk.appendChild(adHint);
+          var adHintT = function () { adHint.textContent = lng() === "zh" ? "← 拖动 →" : "← Drag →"; adHint._w = 0; };
+          var adHintOff = function () { if (adHint.classList.contains("is-off")) return; adHint.classList.add("is-off"); setTimeout(function () { adHint.style.display = "none"; }, 450); };
+          adHintT(); document.addEventListener("shima:lang", adHintT);
+          Loop.clients.push(function () {
+            if (adHint.style.display === "none") return;
+            if (!adHint._w) adHint._w = adHint.offsetWidth;
+            var cx = aIsl.mw / 2 + aIsl.X.x, y = aIsl.top + aIsl.H.x + 10;
+            adHint.style.transform = "translate(" + (cx - adHint._w / 2).toFixed(2) + "px," + y.toFixed(2) + "px)";
+          });
+          adReady = true; adPlace(true); Loop.paint();
           if (sDark && sDiv) {
             var setSplit = function (f) {
               split = clamp(f, 0.08, 0.92);
