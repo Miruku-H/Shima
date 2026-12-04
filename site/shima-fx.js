@@ -1,10 +1,10 @@
 /* Shima · six crossfades. Adapted from the owner's Cathedral of Light v189 engine.
    Each scene renders a day picture (shima-hero-day.jpg) and a night picture (shima-hero-night.jpg),
-   cover-fit to the viewport on a fixed #gl canvas behind the page, and cuts between them with a
-   per-scene field: the moment (0..1 of the fade) at which each point of the screen turns night.
-   The page's text, cards and demo stages turn (.nt) as that moment reaches them. Shaders, field
-   maths, easing and timing are the owner's; the cathedral's painted pictures, the slider, the mix
-   readout and the music are left out. If WebGL is unavailable the page keeps its plain fade. */
+   cover-fit to the viewport on a fixed #gl canvas behind the page. A switch is a view transition:
+   the whole old page is a snapshot on top, the new theme renders live beneath it, and each frame
+   the snapshot is cut along a per-scene field (the moment, 0..1, each point turns), contoured on
+   a viewport grid, with a gold seam on the contour. Every switch runs 3 s. Field maths and easing
+   are the owner's. Without View Transitions, WebGL or motion, the page keeps its plain fade. */
 (function () {
   "use strict";
   const root = document.documentElement;
@@ -13,11 +13,8 @@
   const TH = () => window.ShimaTheme || null;
 
   /* ------------------------------------------------------------------ the interface
-     Every text block, control and card knows WHEN the night reaches it. Units (text) turn over as a
-     flat squash through the `scale` property (never a 3D transform, and it leaves Shima's own
-     transforms alone); wipes (cards, demo stages, sections) switch with no squash. Night tokens are
-     set on the element itself while a fade runs (html.x-xf .x-fu.nt), so --x-vm inside drives
-     Shima's own colour rules and the stage wallpapers. */
+     Only HOROLOGIUM reads it now: where the text blocks sit, so its hand can ease through them
+     (the time warp). The page itself turns per pixel inside the view transition. */
   const UI = (() => {
     const UNIT = "h1, h2, h3, h4, p, li, dt, dd, th, td, figcaption, pre, kbd, .x-chip, .x-pill-btn, .x-mini, .x-seg, .x-toggle, .x-sw, .x-lang, .x-brand, .x-navlinks a, .x-footlinks a, .x-credit, .x-copy";
     /* the nav itself stays on the page mix, so the switch's knob slides with the fade as in the original */
@@ -32,13 +29,11 @@
       const seen = new Set();
       const add = (el, wipe) => {
         if (seen.has(el)) return; seen.add(el);
-        el.classList.add(wipe ? "x-fw" : "x-fu");
         const c = el.classList;
         units.push({ el, f: 0, n: false, s: 1, wipe, kind: c.contains("x-pill-btn") || c.contains("x-mini") || c.contains("x-copy") ? "Y" : "X", fixed: !!el.closest(".x-nav") });
       };
       qa(WIPE).forEach((el) => add(el, true));
       outer.forEach((el) => add(el, false));
-      tagInk(state);
       built = true;
     }
     /* text that only inherits its colour from the page gets that token set on itself, so it turns
@@ -99,25 +94,7 @@
       const k = C[hi] === C[lo] ? 0 : (v - C[lo]) / (C[hi] - C[lo]);
       return (lo + k) / N;
     }
-    /* p: where the fade is in field time */
-    function update(p) {
-      for (const u of units) {
-        const e = (p - u.f) / leaf;
-        let s = 1, n;
-        if (e <= 0) n = false; else if (e >= 1) n = true;
-        else { n = e >= 0.5; s = Math.round(Math.abs(Math.cos(Math.PI * e)) * 40) / 40; }
-        if (n !== u.n) { u.n = n; u.el.classList.toggle("nt", n); }
-        if (u.wipe) continue;
-        if (s !== u.s) { u.s = s; u.el.style.scale = s === 1 ? "" : u.kind === "X" ? `1 ${s}` : `${s} 1`; }
-      }
-    }
-    function wipesNight(n) {
-      for (const u of units) {
-        if (u.n !== n) { u.n = n; u.el.classList.toggle("nt", n); }
-        if (!u.wipe && u.s !== 1) { u.s = 1; u.el.style.scale = ""; }
-      }
-    }
-    return { measure, apply, warp, wipe, update, wipesNight, setLeaf: (x) => (leaf = x) };
+    return { measure, apply, warp, wipe, setLeaf: (x) => (leaf = x) };
   })();
 
   /* SHIMA · six crossfades, one per page load (never the same twice running in a tab).
@@ -494,8 +471,6 @@
     function sizeCanvases() {
       cvB.width = Math.max(1, Math.round(W * RS)); cvB.height = Math.max(1, Math.round(H * RS));
       cvF.width = Math.max(1, Math.round(W * RSF)); cvF.height = Math.max(1, Math.round(H * RSF));
-      for (const b of FB) { gl.deleteFramebuffer(b.fb); gl.deleteTexture(b.t); }
-      FB = [fbo(cvB.width, cvB.height), fbo(cvB.width, cvB.height)];
       dirty = fxDirty = true;
     }
     function init() {
@@ -595,9 +570,40 @@
         const dir = [-0.857, -0.514]; SC.M0 = { x: S.cx + dir[0] * SC.Rs * 2.6, y: S.cy + dir[1] * SC.Rs * 2.6 };
         field = (x, y) => 0.47 + 0.4 * Math.hypot(x - SC.C.x, y - SC.C.y) / SC.Rmax;
       }
-      UI.setLeaf(sc === 3 ? 0.02 : clamp(0.16 / sc, 0.03, 0.14));
-      UI.apply(field);
-      UI.warp(sc === 3);
+      if (sc === 3) { UI.measure(0); UI.apply(field); UI.warp(true); } else UI.warp(false);
+      if (sc === 2) vitPanes(field);
+      SC.field = field;
+    }
+    /* VITRUM: each pane as its own polygon (true Voronoi cell of its site, clipped to the viewport);
+       every edge remembers the neighbouring pane it borders, so the seam runs only between day and night */
+    function vitPanes(field) {
+      const { CS, gx, gy, b } = SC.vit, sites = [];
+      for (let cy = 0; cy < gy; cy++) for (let cx = 0; cx < gx; cx++) {
+        const k = (cy * gx + cx) * 4;
+        sites.push({ cx, cy, x: (cx + 0.15 + 0.7 * b[k] / 255) * CS, y: (cy + 0.15 + 0.7 * b[k + 1] / 255) * CS });
+      }
+      const panes = [];
+      sites.forEach((s, si) => {
+        let poly = [{ x: 0, y: 0, l: -1 }, { x: W, y: 0, l: -1 }, { x: W, y: H, l: -1 }, { x: 0, y: H, l: -1 }];
+        for (let j = -2; j <= 2 && poly.length; j++) for (let i = -2; i <= 2 && poly.length; i++) {
+          const cx = s.cx + i, cy = s.cy + j; if ((!i && !j) || cx < 0 || cy < 0 || cx >= gx || cy >= gy) continue;
+          const ni = cy * gx + cx, o = sites[ni], nx = o.x - s.x, ny = o.y - s.y, mx = (o.x + s.x) / 2, my = (o.y + s.y) / 2;
+          const d = (P) => (P.x - mx) * nx + (P.y - my) * ny, out = [];
+          for (let k = 0; k < poly.length; k++) {
+            const A = poly[k], B = poly[(k + 1) % poly.length], da = d(A), db = d(B);
+            if (da <= 0) out.push(A);
+            if ((da <= 0) !== (db <= 0)) {
+              const t = da / (da - db), I = { x: A.x + (B.x - A.x) * t, y: A.y + (B.y - A.y) * t };
+              I.l = da <= 0 ? ni : A.l; out.push(I);
+            }
+          }
+          poly = out;
+        }
+        if (poly.length < 3) return;
+        const r = (v) => Math.round(v * 10) / 10;
+        panes[si] = { t: field(s.x, s.y), poly, d: "M" + poly.map((P) => r(P.x) + " " + r(P.y)).join("L") + "Z" };
+      });
+      SC.panes = panes;
     }
 
     /* ------------------------------------------------------------------ drawing */
@@ -648,29 +654,76 @@
     function toScreen() { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cvB.width, cvB.height); }
     function drawHoro(v, f, now) { toScreen(); drawSprites(v, f, now, 2); }
     function drawSingle(v, mode) { toScreen(); drawSprites(v, v, 0, mode); }
-    function drawComposite(v, now) {
-      for (const k of [0, 1]) { gl.bindFramebuffer(gl.FRAMEBUFFER, FB[k].fb); gl.viewport(0, 0, cvB.width, cvB.height); drawSprites(v, v, now, k); }
-      toScreen(); gl.disable(gl.BLEND);
-      const sc = F.scene, p = CP[sc];
-      gl.useProgram(p); attrib(p, gl, quadB);
-      gl.uniform2f(p.u("uCen"), W / 2, H / 2); gl.uniform2f(p.u("uSize"), W, H); gl.uniform1f(p.u("uRot"), 0);
-      gl.uniform2f(p.u("uRes"), W, H); gl.uniform2f(p.u("uCv"), cvB.width, cvB.height); gl.uniform1f(p.u("uDpr"), cvB.width / W);
-      gl.uniform1f(p.u("uP"), v); gl.uniform1f(p.u("uT"), (now / 1000) % 1000);
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, FB[0].t); gl.uniform1i(p.u("uDay"), 0);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, FB[1].t); gl.uniform1i(p.u("uNight"), 1);
-      if (sc === 1 || sc === 2) { gl.uniform2f(p.u("uO"), SC.O.x, SC.O.y); gl.uniform1f(p.u("uRmax"), SC.Rmax); }
-      if (sc === 2) {
-        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, SC.vitTex); gl.uniform1i(p.u("uSites"), 2);
-        gl.uniform2f(p.u("uGrid"), SC.vit.gx, SC.vit.gy); gl.uniform1f(p.u("uCS"), SC.vit.CS); gl.uniform1f(p.u("uW"), SC.vit.w);
-      } else if (sc === 4) {
-        const n = SC.nav; gl.uniform1f(p.u("uCols"), n.cols); gl.uniform1f(p.u("uCW"), n.CW); gl.uniform1f(p.u("uYA"), n.YA);
-        gl.uniform1f(p.u("uArchH"), n.AH); gl.uniform1f(p.u("uHW"), n.HW); gl.uniform1f(p.u("uYO"), n.YO); gl.uniform1f(p.u("uRO"), n.RO);
-      } else if (sc === 5) {
-        gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, SC.incTex); gl.uniform1i(p.u("uMap"), 2);
-      } else if (sc === 6) {
-        gl.uniform2f(p.u("uC"), SC.C.x, SC.C.y); gl.uniform2f(p.u("uM0"), SC.M0.x, SC.M0.y); gl.uniform1f(p.u("uRs"), SC.Rs); gl.uniform1f(p.u("uRmax"), SC.Rmax);
+    /* ------------------------------------------------------------------ the cut, as a view transition
+       The browser snapshots the page as it was (::view-transition-old(root), on top) and renders the new
+       theme live beneath it. Each frame the old snapshot keeps only the region the night (or the day)
+       has not reached yet: the scene's field, sampled on a viewport grid, contoured at the threshold. */
+    const VT = { vt: null, u: 0, u0: 0, ut: 1, newNight: true, hold: null, G: null, nx: 0, ny: 0, xs: null, ys: null, style: null, seam: null, safety: 0 };
+    const r1 = (v) => Math.round(v * 10) / 10;
+    function grid() {
+      const cs = Math.max(6, W / 120, H / 220), nx = Math.ceil(W / cs), ny = Math.ceil(H / cs);
+      const xs = new Float32Array(nx + 1), ys = new Float32Array(ny + 1);
+      for (let i = 0; i <= nx; i++) xs[i] = Math.min(W, i * cs);
+      for (let j = 0; j <= ny; j++) ys[j] = Math.min(H, j * cs);
+      const G = new Float32Array((nx + 1) * (ny + 1)), f = SC.field;
+      for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) G[j * (nx + 1) + i] = f(xs[i], ys[j]);
+      Object.assign(VT, { G, nx, ny, xs, ys });
+    }
+    /* marching squares: the still-old region as row runs of whole cells plus the partial cells along
+       the contour (all clockwise, so they union under nonzero); the seam is the contour itself */
+    function contour(q, sg) {
+      const { G, nx, ny, xs, ys } = VT, n1 = nx + 1, clip = [], seam = [], P = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]], pts = [];
+      for (let j = 0; j < ny; j++) {
+        const y0 = ys[j], y1 = ys[j + 1]; let run = -1;
+        const flush = (i) => { if (run >= 0) { clip.push(`M${r1(xs[run])} ${r1(y0)}H${r1(xs[i])}V${r1(y1)}H${r1(xs[run])}Z`); run = -1; } };
+        for (let i = 0; i < nx; i++) {
+          const a = sg * (G[j * n1 + i] - q), b = sg * (G[j * n1 + i + 1] - q), c = sg * (G[(j + 1) * n1 + i + 1] - q), d = sg * (G[(j + 1) * n1 + i] - q);
+          const code = (a > 0) | ((b > 0) << 1) | ((c > 0) << 2) | ((d > 0) << 3);
+          if (code === 15) { if (run < 0) run = i; continue; }
+          flush(i);
+          if (!code) continue;
+          const x0 = xs[i], x1 = xs[i + 1];
+          P[0][0] = x0; P[0][1] = y0; P[0][2] = a; P[1][0] = x1; P[1][1] = y0; P[1][2] = b;
+          P[2][0] = x1; P[2][1] = y1; P[2][2] = c; P[3][0] = x0; P[3][1] = y1; P[3][2] = d;
+          pts.length = 0;
+          for (let k = 0; k < 4; k++) {
+            const A = P[k], B = P[(k + 1) & 3], ia = A[2] > 0;
+            if (ia) pts.push(A[0], A[1], 0);
+            if (ia !== B[2] > 0) { const t = A[2] / (A[2] - B[2]); pts.push(A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, 1); }
+          }
+          const m = pts.length / 3; let s = "M";
+          for (let k = 0; k < m; k++) {
+            const k2 = (k + 1) % m, ax = r1(pts[k * 3]), ay = r1(pts[k * 3 + 1]);
+            s += (k ? "L" : "") + ax + " " + ay;
+            if (pts[k * 3 + 2] && pts[k2 * 3 + 2]) seam.push(`M${ax} ${ay}L${r1(pts[k2 * 3])} ${r1(pts[k2 * 3 + 1])}`);
+          }
+          clip.push(s + "Z");
+        }
+        flush(nx);
       }
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      return { clip: clip.join(""), seam: seam.join("") };
+    }
+    /* VITRUM: whole panes, each by its own time */
+    function panesPath(q, sg) {
+      const P = SC.panes, old = (p) => !!p && sg * (p.t - q) > 0, clip = [], seam = [];
+      for (const p of P) {
+        if (!old(p)) continue;
+        clip.push(p.d);
+        const n = p.poly.length;
+        for (let k = 0; k < n; k++) {
+          const A = p.poly[k]; if (A.l < 0 || old(P[A.l])) continue;
+          const B = p.poly[(k + 1) % n]; seam.push(`M${r1(A.x)} ${r1(A.y)}L${r1(B.x)} ${r1(B.y)}`);
+        }
+      }
+      return { clip: clip.join(""), seam: seam.join("") };
+    }
+    function paintCut(q) {
+      let o;
+      if (VT.u <= 0) o = null;
+      else if (VT.u >= 1) o = { clip: "", seam: "" };
+      else { const sg = VT.newNight ? 1 : -1; o = F.scene === 2 && SC.panes ? panesPath(q, sg) : contour(q, sg); }
+      VT.style.textContent = o ? `html.x-vt::view-transition-old(root){clip-path:${o.clip ? `path("${o.clip}")` : "inset(0 0 100% 0)"}}` : "";
+      VT.seam.firstChild.setAttribute("d", o ? o.seam : "");
     }
     const METB = new Float32Array(56);
 
@@ -729,10 +782,6 @@
 
     /* ------------------------------------------------------------------ the loop
        It runs only while something moves: a fade, the hand's dust, a meteor, or one frame to settle. */
-    function setV(v, p) {
-      UI.update(p);
-      const th = TH(); if (th) th.apply(v);
-    }
     /* render scale follows this machine: a fade that dropped frames makes the next one lighter */
     function adapt() {
       if (dts.length < 12) { dts = []; return; }
@@ -750,13 +799,14 @@
       const dt = Math.min(0.05, Math.max(0.001, (now - (lastNow || now)) / 1000)); lastNow = now;
       let moved = false, ended = false;
       if (wantAdapt) { wantAdapt = false; if (!F.active) adapt(); } /* resize before drawing: no empty frame */
-      if (F.active) {
+      if (F.active && VT.vt) {
         const p = (now - F.t0) / F.dur;
-        F.v = F.from + (F.to - F.from) * ease(p);
+        VT.u = VT.u0 + (VT.ut - VT.u0) * ease(p);
         moved = true; dts.push(dt * 1000);
-        if (p >= 1) { F.v = F.to; F.active = false; ended = true; }
-      }
-      const horo = F.scene === 3, v = F.v, f = horo ? UI.wipe(v) : v;
+        if (p >= 1) { VT.u = VT.ut; F.active = false; ended = true; }
+        F.v = VT.newNight ? VT.u : 1 - VT.u;
+      } else if (F.active) F.active = false;
+      const horo = F.scene === 3, v = F.v, f = horo ? UI.wipe(v) : v, inVT = !!VT.vt;
       if (horo) {
         const df = f - lastF; omega = moved ? df * TAU / dt : omega * 0.8;
         if (moved) emit(f, df);
@@ -767,45 +817,91 @@
       if (ringOn) { const e = 1 - Math.pow(1 - rp, 2); S.ringR = S.R * 1.08 + e * Math.hypot(W, H) * 0.95; S.ringA = 0.7 * Math.pow(1 - rp, 1.3) * Math.min(1, rp * 12); S.ringW = 3 + 22 * rp; S.ringAmp = 8 * Math.pow(1 - rp, 2); }
       else { S.ringR = 0; S.ringA = 0; S.ringW = 1; S.ringAmp = 0; }
       S.th = f * TAU;
-      /* while a fade runs each block carries its own day or night tokens; idle, the page's own colours rule */
-      const xf = F.active || ringOn;
-      if (xf !== F.xf) {
-        F.xf = xf; root.classList.toggle("x-xf", xf); root.classList.toggle("x-fading", xf);
-        if (!xf) { UI.wipesNight(F.v >= 0.5); const th = TH(); if (th && th.sync) th.sync(F.v); }
-        dirty = true;
-      }
-      if (moved || dirty) setV(v, f);
+      if (inVT && (moved || dirty)) paintCut(f);
       let meteorOn = false;
-      if (F.xf) {
-        if (horo) {
-          meteorOn = meteors.some((m) => now >= m.t && now - m.t < m.life * 1000);
-          if (moved || ringOn || dirty || meteorOn || ringOn !== S.wasRing) drawHoro(v, f, now);
-        } else if (moved || dirty) drawComposite(v, now);
+      if (inVT && horo) {
+        meteorOn = meteors.some((m) => now >= m.t && now - m.t < m.life * 1000);
+        if (moved || ringOn || dirty || meteorOn || ringOn !== S.wasRing) drawHoro(v, f, now);
         dirty = false;
-      } else if (dirty) { drawSingle(v, v >= 0.5 ? 1 : 0); dirty = false; }
+      } else if (dirty) { const n = inVT ? (VT.newNight ? 1 : 0) : v >= 0.5 ? 1 : 0; drawSingle(n, n); dirty = false; }
       S.wasRing = ringOn;
-      const fxOn = horo && ((f > 0.0005 && f < 0.9995 && F.active) || ringOn || parts.length > 0);
+      const fxOn = horo && ((f > 0.0005 && f < 0.9995 && (F.active || (inVT && VT.hold !== null))) || ringOn || parts.length > 0);
       if (fxOn || lastFxDrawn || fxDirty) { drawFx(f, now, fxOn); lastFxDrawn = fxOn; fxDirty = false; }
+      if (ended) endVT();
       if (ended && !ringOn) wantAdapt = true; else if (ended) setTimeout(() => { wantAdapt = true; kick(); }, 1800);
       if (F.active || ringOn || meteorOn || parts.length || lastFxDrawn || fxDirty || dirty || wantAdapt) kick();
     }
-    const secs = () => F.scene; /* I = 1 s ... VI = 6 s */
-    function toggle(night) {
-      if (!ready) return false;
-      const to = night ? 1 : 0, th = TH();
-      if (!F.active) {
-        /* pick up wherever the page's own fade left the mix */
-        if (th && th.mix) { const m = clamp(th.mix()); F.v = m; if (th.sync) th.sync(m); }
-        UI.measure(F.v >= 0.5 ? 1 : 0); UI.wipesNight(F.v >= 0.5); setupScene(F.scene);
-      }
-      // reduced motion: a cut, and the panels' surfaces follow the text's ink at once (the night text on day panels was unreadable)
-      if (matchMedia("(prefers-reduced-motion: reduce)").matches) { F.v = to; F.active = false; UI.wipesNight(to >= 0.5); dirty = true; kick(); return true; }
+    const DUR = 3000; /* every scene runs 3 s for a full switch */
+    const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
+    /* run (or turn around) the switch toward u target; u: 0 = all old snapshot, 1 = all new page */
+    function aim(ut) {
       const now = performance.now();
-      F.from = F.v; F.to = to; F.dir = to > F.from ? 1 : -1; F.level = 6;
-      F.dur = secs() * 1000 * Math.max(0.3, Math.abs(to - F.from)); F.t0 = now; F.active = true; F.ring = -1e9;
+      VT.u0 = VT.u; VT.ut = ut;
+      F.dir = (ut > VT.u0 ? 1 : -1) * (VT.newNight ? 1 : -1); F.level = 6; F.ring = -1e9;
+      F.dur = DUR * Math.max(0.3, Math.abs(ut - VT.u0)); F.t0 = now; F.active = true;
       if (F.scene === 3) planMeteors(now);
       kick();
-      return true;
+    }
+    function endVT() {
+      const vt = VT.vt; if (!vt) return;
+      if (VT.ut === 0) {
+        /* turned back before it finished: the page returns to the old theme under the whole old snapshot */
+        const old = VT.newNight ? 0 : 1, th = TH();
+        if (th) { th.apply(old); if (th.sync) th.sync(old); }
+        F.v = old; try { drawSingle(old, old); } catch (e) { /* the snapshot still covers it */ }
+      }
+      try { vt.skipTransition(); } catch (e) { cleanVT(); }
+    }
+    function cleanVT() {
+      clearTimeout(VT.safety);
+      VT.vt = null; VT.hold = null; F.active = false;
+      root.classList.remove("x-vt");
+      F.v = root.classList.contains("x-night") ? 1 : 0;
+      if (VT.style) VT.style.textContent = "";
+      if (VT.seam) VT.seam.firstChild.setAttribute("d", "");
+      const th = TH(); if (th && th.sync) th.sync(F.v >= 0.5 ? 1 : 0);
+      dirty = fxDirty = true; kick();
+    }
+    function toggle(night, hold) {
+      const th = TH();
+      if (!ready || !th) return false;
+      if (VT.vt) {
+        if (VT.hold !== null) return false;
+        aim(night === VT.newNight ? 1 : 0);
+        return true;
+      }
+      const to = night ? 1 : 0;
+      /* reduced motion: a cut; the photo follows here, the page through its own (instant) path */
+      if (reduced() && hold == null) { F.v = to; dirty = true; kick(); return false; }
+      const cur = root.classList.contains("x-night") ? 1 : 0;
+      if (cur === to && hold == null) { if (th.sync) th.sync(to); F.v = to; return true; }
+      try {
+        setupScene(F.scene); grid();
+        VT.newNight = !!night; VT.u = 0; VT.u0 = 0; VT.ut = 1; VT.hold = hold == null ? null : clamp(hold);
+        VT.style.textContent = ""; VT.seam.firstChild.setAttribute("d", "");
+        F.v = cur; parts = []; meteors = [];
+        root.classList.add("x-vt");
+        const vt = document.startViewTransition(() => {
+          th.apply(to); if (th.sync) th.sync(to);
+          if (F.scene !== 3) drawSingle(to, to);
+        });
+        VT.vt = vt;
+        vt.ready.then(() => {
+          if (VT.vt !== vt) return;
+          if (VT.hold !== null) {
+            VT.u = VT.hold; F.v = VT.newNight ? VT.u : 1 - VT.u; F.active = false; F.dir = VT.newNight ? 1 : -1;
+            if (F.scene === 3) planMeteors(performance.now() - DUR * VT.u);
+            dirty = fxDirty = true; kick();
+          } else aim(1);
+          VT.safety = setTimeout(function check() { if (VT.vt !== vt || VT.hold !== null) return; if (performance.now() - F.t0 > F.dur + 2000) endVT(); else VT.safety = setTimeout(check, 1000); }, DUR + 2000);
+        }, () => { if (VT.vt === vt) { th.apply(to); if (th.sync) th.sync(to); cleanVT(); } });
+        vt.finished.then(() => { if (VT.vt === vt) cleanVT(); }, () => { if (VT.vt === vt) cleanVT(); });
+        return true;
+      } catch (e) {
+        root.classList.remove("x-vt"); VT.vt = null; VT.hold = null;
+        F.v = to; dirty = true; kick();
+        return false;
+      }
     }
     /* one scene per page load, never the same as the last load in this tab (?fx=1..6 picks one) */
     function pickScene() {
@@ -822,16 +918,17 @@
     }));
     function off() {
       ready = false; if (raf) cancelAnimationFrame(raf); raf = 0;
-      F.active = false; F.xf = false;
-      root.classList.remove("x-fx", "x-xf", "x-fading");
-      UI.wipesNight(F.v >= 0.5);
-      const th = TH(); if (th) { th.apply(F.v); if (th.sync) th.sync(F.v); }
+      if (VT.vt) { const vt = VT.vt; VT.ut = 1; try { vt.skipTransition(); } catch (e) { /* already done */ } cleanVT(); }
+      F.active = false;
+      root.classList.remove("x-fx", "x-vt");
     }
 
     function run() {
       cvB = document.getElementById("gl"); cvF = document.getElementById("glfx");
       imgD = document.getElementById("hero-img"); imgN = document.getElementById("hero-img-night");
       if (!cvB || !cvF || !imgD || !imgN) return;
+      /* no View Transitions (Safari before 18, older browsers): the page keeps its plain fade */
+      if (typeof document.startViewTransition !== "function") return;
       /* no WebGL, or a shader that will not build: say nothing, the page keeps its plain fade */
       try {
         gl = cvB.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: "high-performance" });
@@ -839,16 +936,24 @@
         if (!gl || !fgl) return;
         maxTex = Math.min(8192, gl.getParameter(gl.MAX_TEXTURE_SIZE));
         PB = program(gl, VS, FS_Q); PS = program(gl, VS, FS_SKY); PF = program(fgl, VS, FS_FX); PP = program(fgl, VS_P, FS_P);
-        CP = { 1: program(gl, VS, FS_CAMPANA), 2: program(gl, VS, FS_VITRUM), 4: program(gl, VS, FS_NAVIS), 5: program(gl, VS, FS_INCENSUM), 6: program(gl, VS, FS_ECLIPSIS) };
         quadB = quad(gl); quadF = quad(fgl); ptsBuf = fgl.createBuffer();
       } catch (e) { return; }
       F.scene = pickScene();
-      F.v = root.classList.contains("x-night") ? 1 : 0;
+      /* the clip rule, rewritten each frame, and the gold seam that rides on the contour */
+      VT.style = document.createElement("style"); VT.style.id = "vtclip"; document.head.appendChild(VT.style);
+      const NS = "http://www.w3.org/2000/svg";
+      VT.seam = document.createElementNS(NS, "svg"); VT.seam.id = "x-seam"; VT.seam.setAttribute("aria-hidden", "true");
+      VT.seam.appendChild(document.createElementNS(NS, "path"));
+      document.body.appendChild(VT.seam);
       imgN.loading = "eager";
       Promise.all([imgD, imgN].map(loaded)).then(() => {
+        F.v = root.classList.contains("x-night") ? 1 : 0;
         try { init(); toScreen(); drawSprites(F.v, F.v, 0, F.v >= 0.5 ? 1 : 0); dirty = false; } catch (e) { return; }
         ready = true;
         root.classList.add("x-fx");
+        /* ?fx=N&p=0..1 : a still of the switch toward the other theme, held at p */
+        const qs = new URLSearchParams(location.search), hp = parseFloat(qs.get("p"));
+        if (qs.get("p") !== null && hp >= 0 && hp <= 1) requestAnimationFrame(() => toggle(F.v < 0.5, hp));
         /* the scene's name rides on the switch, for screen readers and as its tooltip */
         const dn = document.getElementById("dn"), name = ROMANS[F.scene] + " " + NAMES[F.scene];
         const put = () => { if (!dn) return; dn.title = name; dn.setAttribute("aria-description", name); };

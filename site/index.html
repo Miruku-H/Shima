@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Shima 島 — a minimal, fluid Dynamic Island for Windows</title>
+    <title>Shima 島 — a minimal Dynamic Island for Windows</title>
     <meta name="theme-color" content="#f6f4ec" id="theme-color" />
     <script>
       /* Day / Night before first paint: saved choice, else the system; one transition style is drawn at random per visit */
@@ -1014,16 +1014,27 @@
       #glfx { z-index: 70; }
       html.x-fx #gl, html.x-fx #glfx { display: block; }
       html.x-fx .x-nightbg { display: none; }
-      /* while a fade runs, each block carries its own day or night tokens and turns (.nt) when the night reaches it */
-      html.x-xf :is(.x-fu, .x-fw) { --x-vm: 0; --x-tv: 0; --x-st: 0; --x-m: 0; --x-t: 0; --cream: #f6f4ec; --cream-2: #faf9f5; --hair: #e8e6dc; --x-line: #1414131f; --x-well: #edece2; --x-paper: #ffffff; --x-rim: #ffffff00; --x-card: #f7f3e6; --x-card-ic: #ffffff; --ink: #141413; --gray: #5e5d59; --x-gold: #a87a26; --x-card-sub: #6b5f48; --x-card-acc: #b8553a; }
-      html.x-xf :is(.x-fu, .x-fw).nt { --x-vm: 1; --x-tv: 1; --x-st: 1; --x-m: 1; --x-t: 1; --cream: #14120f; --cream-2: #1d1a16; --hair: #f3ede21f; --x-line: #f3ede229; --x-well: #24201b; --x-paper: #342e27; --x-rim: #ffffff14; --x-card: #2b2621; --x-card-ic: #3a332b; --ink: #f3ede2; --gray: #a69d8f; --x-gold: #e0b25a; --x-card-sub: #b8ab93; --x-card-acc: #e48f70; }
-      :where(html.x-xf [data-xc="ink"]) { color: var(--ink); }
-      :where(html.x-xf [data-xc="gray"]) { color: var(--gray); }
-      :where(html.x-xf [data-xc="x-gold"]) { color: var(--x-gold); }
-      :where(html.x-xf [data-xc="x-card-sub"]) { color: var(--x-card-sub); }
-      :where(html.x-xf [data-xc="x-card-acc"]) { color: var(--x-card-acc); }
-      :where(html.x-xf [data-xc="cream"]) { color: var(--cream); }
-      :where(html.x-xf [data-xc="cream-2"]) { color: var(--cream-2); }
+      /* the switch is a view transition (html.x-vt): the old page is a snapshot on top, the new theme renders live
+         beneath it, and shima-fx.js cuts the old snapshot each frame (<style id="vtclip">) along the scene's contour.
+         An endless no-op animation keeps the transition open; the script ends it when the cut is done. */
+      html.x-vt *, html.x-vt *::before, html.x-vt *::after { transition: none !important; }
+      html.x-vt::view-transition { pointer-events: none; }
+      html.x-vt::view-transition-group(root) { animation: none; }
+      html.x-vt::view-transition-image-pair(root) { isolation: auto; }
+      html.x-vt::view-transition-old(root), html.x-vt::view-transition-new(root) { mix-blend-mode: normal; opacity: 1; }
+      html.x-vt::view-transition-new(root) { animation: none; z-index: 0; }
+      html.x-vt::view-transition-old(root) { animation: x-vthold 1s linear infinite; z-index: 1; }
+      @keyframes x-vthold { from { opacity: 1; } to { opacity: 1; } }
+      /* the hand's ray, dust and meteors, and the gold seam: their own live groups, above the page */
+      html.x-vt #glfx { view-transition-name: shima-fx; }
+      #x-seam { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 71; display: none; overflow: visible; }
+      html.x-vt #x-seam { display: block; view-transition-name: shima-seam; }
+      #x-seam path { fill: none; stroke: #e0b25a; stroke-width: 1.4; stroke-linecap: round; filter: drop-shadow(0 0 2px rgba(224, 178, 90, .75)); }
+      html.x-vt::view-transition-group(shima-fx), html.x-vt::view-transition-group(shima-seam) { animation: none; pointer-events: none; }
+      html.x-vt::view-transition-group(shima-fx) { z-index: 2; }
+      html.x-vt::view-transition-group(shima-seam) { z-index: 3; }
+      html.x-vt::view-transition-old(shima-fx), html.x-vt::view-transition-old(shima-seam) { animation: none; opacity: 0; }
+      html.x-vt::view-transition-new(shima-fx), html.x-vt::view-transition-new(shima-seam) { animation: none; opacity: 1; mix-blend-mode: normal; }
     </style>
   </head>
   <body>
@@ -1032,7 +1043,7 @@
         <div class="x-nav__in">
           <a class="x-brand" href="#top">Shima 島</a>
           <nav class="x-navlinks">
-            <a href="#features" data-i="nav1">特性</a>
+            <a href="#features" data-i="nav1">功能</a>
             <a href="#craft" data-i="nav2">设计</a>
             <a href="#privacy" data-i="nav3">隐私</a>
             <a href="#download" data-i="nav4">下载</a>
@@ -1052,19 +1063,19 @@
         <section class="x-hero" id="hero">
           <div class="x-hero__copy x-wrap">
             <h1 data-i="h1">画面の上に、静かに浮かぶ小さな島。</h1>
-            <p class="x-hero__sub" data-i="sub">Windows 桌面上的极简流体灵动岛</p>
+            <p class="x-hero__sub" data-i="sub">Windows 桌面上，一座会呼吸的灵动岛。</p>
             <div class="x-chips">
-              <span class="x-chip">Windows 10 / 11 (x64)</span>
+              <span class="x-chip">Windows 10 / 11 · x64</span>
               <span class="x-chip">.NET 10</span>
-              <span class="x-chip" data-i="ch3">黑 / 白自适应</span>
-              <span class="x-chip" data-i="ch4">中 / 英双语</span>
-              <span class="x-chip" data-i="ch5">100% 本地优先</span>
+              <span class="x-chip" data-i="ch3">随背景切换黑白</span>
+              <span class="x-chip" data-i="ch4">中文 · English</span>
+              <span class="x-chip" data-i="ch5">完全本地运行</span>
             </div>
             <div class="x-btn-row" style="justify-content: center">
-              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="dl1">下载 <span data-ver>v1.0.1</span> for Windows</a>
+              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="dl1"><span>下载 Windows 版 · <span data-ver>v1.0.1</span></span></a>
               <a class="x-pill-btn x-pill-btn--ghost x-btn-lg" href="https://github.com/Miruku-H/Shima" target="_blank" rel="noopener" data-i="dl2">在 GitHub 查看源码</a>
             </div>
-            <p class="x-mono x-hero__fine" data-i="herofine"><span data-ver>v1.0.1</span> · 2026-12-04 · 单文件，免安装 .NET 运行时</p>
+            <p class="x-mono x-hero__fine" data-i="herofine"><span data-ver>v1.0.1</span> · 2026 年 12 月 4 日 · 单个 exe，无需另装 .NET</p>
           </div>
           <div class="x-scr-wrap">
             <div class="x-scr" id="scr">
@@ -1123,7 +1134,7 @@
         <!-- 2 STATEMENT -->
         <section class="x-sec" id="statement">
           <div class="x-wrap">
-            <p class="x-statement" id="statement-text" data-i-words="statement">平时是一颗安静的胶囊。音乐响起、耳机开盖、文件拖近时，它以弹簧形变自然展开。空闲时自动摘除渲染，CPU 约 0%。</p>
+            <p class="x-statement" id="statement-text" data-i-words="statement">平时，它只是屏幕顶端一颗安静的胶囊。音乐响起、耳机盒打开、文件靠近时，它才顺势舒展开来。不用的时候，它连渲染都会停下，CPU 几乎为零。</p>
           </div>
         </section>
 
@@ -1132,10 +1143,10 @@
           <div class="x-wrap">
             <hr class="x-hair" style="margin-bottom: 56px" />
             <div class="x-figs" id="figs">
-              <div class="x-fig x-rev"><p class="x-fig__n" data-count="200" data-suffix="fps">200fps</p><p class="x-fig__l" data-i="f1">形变期快段帧率</p></div>
-              <div class="x-fig x-rev"><p class="x-fig__n" data-count="0" data-prefix="~" data-suffix="%">~0%</p><p class="x-fig__l" data-i="f2">空闲 CPU</p></div>
+              <div class="x-fig x-rev"><p class="x-fig__n" data-count="200" data-suffix="fps">200fps</p><p class="x-fig__l" data-i="f1">形变时的帧率</p></div>
+              <div class="x-fig x-rev"><p class="x-fig__n" data-count="0" data-prefix="~" data-suffix="%">~0%</p><p class="x-fig__l" data-i="f2">空闲时 CPU</p></div>
               <div class="x-fig x-rev"><p class="x-fig__n" data-count="3" data-prefix="G">G3</p><p class="x-fig__l" data-i="f3">连续曲率圆角</p></div>
-              <div class="x-fig x-rev"><p class="x-fig__n" data-count="16">16</p><p class="x-fig__l" data-i="f4">款 AirPods / Beats 原创矢量图标</p></div>
+              <div class="x-fig x-rev"><p class="x-fig__n" data-count="16">16</p><p class="x-fig__l" data-i="f4">款原创 AirPods / Beats 图标</p></div>
             </div>
           </div>
         </section>
@@ -1143,44 +1154,44 @@
         <!-- 4 FEATURES -->
         <section class="x-sec" id="features" style="padding-top: 40px">
           <div class="x-wrap">
-            <p class="x-eyebrow" data-i="featEy">特性</p>
+            <p class="x-eyebrow" data-i="featEy">功能</p>
             <h2 class="x-h2 x-rev" data-i="featH">它只在你需要时出现。</h2>
             <div class="x-tell" id="tell">
               <div class="x-tell__steps">
                 <div class="x-step" data-step="0">
                   <p class="x-mono">01</p>
                   <h3 class="x-h3" data-i="aT">音乐</h3>
-                  <p class="x-lead" data-i="aP">播放控制、进度条点击与拖拽 Seek、逐句歌词与译文、WASAPI 六频段频谱律动。</p>
+                  <p class="x-lead" data-i="aP">播放控制、可点可拖的进度条、逐句歌词与翻译，还有随 WASAPI 跳动的六段频谱。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="1">
                   <p class="x-mono">02</p>
                   <h3 class="x-h3">AirPods</h3>
-                  <p class="x-lead" data-i="bP">原生 BLE 开盖弹窗、左右耳与充电盒三栏电量、入耳检测：摘下自动暂停，60 秒内重戴自动恢复。</p>
+                  <p class="x-lead" data-i="bP">打开充电盒就弹出原生 BLE 卡片，左耳、右耳、充电盒电量一目了然。摘下耳机自动暂停，60 秒内戴回自动续播。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="2">
                   <p class="x-mono">03</p>
                   <h3 class="x-h3" data-i="cT">Antigravity 额度</h3>
-                  <p class="x-lead" data-i="cP">双池 5h / 7d 额度与见底预估、倒计时、多账号短别名。纯本地只读解析，绝不展示邮箱。</p>
+                  <p class="x-lead" data-i="cP">同时显示 5 小时与 7 天两个额度池，附用完时间预估和倒计时，多个账号用短别名区分。只在本地只读解析，从不显示邮箱。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="3">
                   <p class="x-mono">04</p>
                   <h3 class="x-h3" data-i="dT">剪贴板与中转站</h3>
-                  <p class="x-lead" data-i="dP">左键回填、右键复制、拖出投放；拖入文件暂存，5 小时自动清理。</p>
+                  <p class="x-lead" data-i="dP">左键贴回，右键复制，也能直接拖出去用。文件拖进来暂存，5 小时后自动清空。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="4">
                   <p class="x-mono">05</p>
                   <h3 class="x-h3" data-i="eT">系统感知</h3>
-                  <p class="x-lead" data-i="eP">摄像头（绿）/ 麦克风（橙）/ 定位（蓝）分体隐私指示点、一键省电、U 盘与网络轻提示、天气与降水。</p>
+                  <p class="x-lead" data-i="eP">摄像头、麦克风、定位各有一颗指示点（绿、橙、蓝），一键省电，U 盘与网络变化轻声提示，还有天气与降水。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="5">
                   <p class="x-mono">06</p>
-                  <h3 class="x-h3" data-i="fT">深 / 浅自适应</h3>
-                  <p class="x-lead" data-i="fP">实时采样屏幕顶部明暗：浅底黑岛，深底白岛。</p>
+                  <h3 class="x-h3" data-i="fT">随背景变色</h3>
+                  <p class="x-lead" data-i="fP">实时读取屏幕顶部的明暗：亮背景上是黑岛，暗背景上是白岛。</p>
                   <div class="x-step__vis"></div>
                 </div>
               </div>
@@ -1191,12 +1202,12 @@
                       <div class="x-desk" data-demo="music" style="height: 236px"></div>
                       <div class="x-dctl">
                         <div class="x-seg" role="group" aria-label="Island color">
-                          <button type="button" aria-pressed="true" data-mt="dark" data-i="tDark">深色岛</button>
-                          <button type="button" aria-pressed="false" data-mt="light" data-i="tLight">浅色岛</button>
+                          <button type="button" aria-pressed="true" data-mt="dark" data-i="tDark">黑色岛</button>
+                          <button type="button" aria-pressed="false" data-mt="light" data-i="tLight">白色岛</button>
                         </div>
-                        <span class="x-dhint" data-i="hMusic">点击岛屿展开 · 拖动进度条</span>
+                        <span class="x-dhint" data-i="hMusic">点击岛屿展开 · 试试拖动进度条</span>
                       </div>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb" data-tone="dark"><img src="music-dark.png" alt="深色音乐岛：播放控制与频谱" loading="lazy" /></button><button type="button" class="x-thumb" data-tone="light"><img src="music-white.png" alt="浅色音乐岛：播放控制与频谱" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb" data-tone="dark"><img src="music-dark.png" alt="深色音乐岛：播放控制与频谱" loading="lazy" /></button><button type="button" class="x-thumb" data-tone="light"><img src="music-white.png" alt="浅色音乐岛：播放控制与频谱" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="1">
@@ -1207,29 +1218,29 @@
                         <button type="button" class="x-mini" id="pods-rm" data-i="podsRm">摘下左耳</button>
                         <button type="button" class="x-mini" id="pods-back" data-i="podsBack">60 秒内戴回</button>
                       </div>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb"><img src="airpods-dark.png" alt="AirPods 开盖弹窗，左右耳与充电盒电量" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="airpods-dark.png" alt="AirPods 开盖弹窗，左右耳与充电盒电量" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="2">
                     <div class="x-dw">
                       <div class="x-desk" data-demo="agy" style="height: 440px"></div>
-                      <div class="x-thumbs"><span data-i="demoData">演示数据 · 切换 Alt / Main</span><button type="button" class="x-thumb"><img src="agy-quota-dark.png" alt="Antigravity 双池额度卡片" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="demoData">演示数据 · 可切换 Alt / Main</span><button type="button" class="x-thumb"><img src="agy-quota-dark.png" alt="Antigravity 双池额度卡片" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="3">
                     <div class="x-dw">
-                      <div class="x-desk" data-demo="clip" style="height: 460px"><button type="button" class="x-board" id="clip-board"><svg class="x-board__arrow" viewBox="0 0 50 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M46 40C34 36 20 26 9 9" stroke-dasharray="3 4"/><path d="M7.5 6.5 8.6 15M7.5 6.5l8 3"/></svg><span class="x-board__ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3.5H7.2a1.7 1.7 0 0 0-1.7 1.7v13.6a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V8z"/><path d="M14 3.5V8h4.5"/><path d="M9 13h6M9 16.5h4"/></svg></span><span class="x-board__tx"><b data-i="brdL">拖我到岛上</b><small id="clip-board-f">Shima-notes.pdf · 1.2 MB</small><small class="x-board__out" id="clip-board-o" data-i="brdO" hidden>也可以把文件拖出来</small></span></button></div>
+                      <div class="x-desk" data-demo="clip" style="height: 460px"><button type="button" class="x-board" id="clip-board"><svg class="x-board__arrow" viewBox="0 0 50 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M46 40C34 36 20 26 9 9" stroke-dasharray="3 4"/><path d="M7.5 6.5 8.6 15M7.5 6.5l8 3"/></svg><span class="x-board__ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3.5H7.2a1.7 1.7 0 0 0-1.7 1.7v13.6a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V8z"/><path d="M14 3.5V8h4.5"/><path d="M9 13h6M9 16.5h4"/></svg></span><span class="x-board__tx"><b data-i="brdL">把我拖到岛上</b><small id="clip-board-f">Shima-notes.pdf · 1.2 MB</small><small class="x-board__out" id="clip-board-o" data-i="brdO" hidden>文件也能拖出来</small></span></button></div>
                       <div class="x-dctl">
                         <div class="x-seg" role="group" aria-label="View">
                           <button type="button" aria-pressed="true" data-cv="clip" data-i="vClip">剪贴板</button>
                           <button type="button" aria-pressed="false" data-cv="shelf" data-i="vShelf">中转站</button>
                         </div>
-                        <button type="button" class="x-mini" data-sample="https://github.com/Miruku-H/Shima" data-i="smpLink">复制链接</button>
+                        <button type="button" class="x-mini" data-sample="https://github.com/Miruku-H/Shima" data-i="smpLink">复制一个链接</button>
                         <button type="button" class="x-mini" data-sample="#D97757"><i class="x-sw-dot" style="background: #d97757"></i>#D97757</button>
                         <button type="button" class="x-mini" data-sample="画面の上に、静かに浮かぶ小さな島。" data-i="smpText">复制一句话</button>
                       </div>
-                      <p class="x-dhint" data-i="hClip">在页面任意处复制文字也会记录 · 把文件拖到岛上暂存 · 仅在你的浏览器内</p>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb" data-tone="light"><img src="clipboard-white.png" alt="剪贴板历史卡片" loading="lazy" /></button><button type="button" class="x-thumb"><img src="files-shelf.png" alt="文件中转站" loading="lazy" /></button></div>
+                      <p class="x-dhint" data-i="hClip">在本页任何地方复制文字都会被记下 · 把文件拖到岛上暂存 · 一切只在你的浏览器里</p>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb" data-tone="light"><img src="clipboard-white.png" alt="剪贴板历史卡片" loading="lazy" /></button><button type="button" class="x-thumb"><img src="files-shelf.png" alt="文件中转站" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="4">
@@ -1242,14 +1253,14 @@
                         <button type="button" class="x-sw" role="switch" aria-checked="false" id="sys-saver"><i></i><span data-i="pSave">省电</span></button>
                         <button type="button" class="x-mini" id="sys-usb" data-i="usb">插入 U 盘</button>
                       </div>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb"><img src="privacy-dots.png" alt="分体隐私指示点" loading="lazy" /></button><button type="button" class="x-thumb"><img src="battery-powersaver.png" alt="一键省电" loading="lazy" /></button><button type="button" class="x-thumb"><img src="weather-chart.png" alt="天气与降水图表" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="privacy-dots.png" alt="分体隐私指示点" loading="lazy" /></button><button type="button" class="x-thumb"><img src="battery-powersaver.png" alt="一键省电" loading="lazy" /></button><button type="button" class="x-thumb"><img src="weather-chart.png" alt="天气与降水图表" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="5">
                     <div class="x-dw">
                       <div class="x-desk x-desk--split" data-demo="adapt" style="height: 190px"><div class="x-split-dark" id="split-dark"></div><button type="button" class="x-divider" id="split-div" aria-label="Drag the divider"><i></i></button></div>
-                      <p class="x-dhint" data-i="hAdapt">拖动岛屿或分割线，跨过明暗交界</p>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb"><img src="capsule-white-dock.png" alt="深色背景上的白色胶囊" loading="lazy" /></button></div>
+                      <p class="x-dhint" data-i="hAdapt">拖动岛屿或分界线，让它越过明暗交界</p>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="capsule-white-dock.png" alt="深色背景上的白色胶囊" loading="lazy" /></button></div>
                     </div>
                   </div>
                 </div>
@@ -1265,11 +1276,11 @@
             <h2 class="x-h2 x-rev" data-i="intH">一只手，就够了。</h2>
             <table class="x-table x-rev">
               <tbody>
-                <tr><td><span class="x-key" data-i="k1">悬停</span></td><td data-i="v1">胶囊轻微呼吸放大</td></tr>
-                <tr><td><span class="x-key" data-i="k2">左键点击</span></td><td data-i="v2">展开 / 收起详情卡片</td></tr>
-                <tr><td><span class="x-key" data-i="k3">右键点击</span></td><td data-i="v3">底部视图工具栏，切换 音乐 / 天气 / 时钟 / 电池 / AGY / 剪贴板 / 中转站</td></tr>
-                <tr><td><span class="x-key" data-i="k4">拖入文件</span></td><td data-i="v4">展开文件中转站</td></tr>
-                <tr><td><span class="x-key">Ctrl+Alt+I</span></td><td data-i="v5">全局展开 / 收起（可自定义）</td></tr>
+                <tr><td><span class="x-key" data-i="k1">悬停</span></td><td data-i="v1">胶囊轻轻呼吸</td></tr>
+                <tr><td><span class="x-key" data-i="k2">左键</span></td><td data-i="v2">展开或收起卡片</td></tr>
+                <tr><td><span class="x-key" data-i="k3">右键</span></td><td data-i="v3">底部视图栏：音乐、天气、时钟、电池、AGY、剪贴板、中转站</td></tr>
+                <tr><td><span class="x-key" data-i="k4">拖入文件</span></td><td data-i="v4">打开中转站</td></tr>
+                <tr><td><span class="x-key">Ctrl+Alt+I</span></td><td data-i="v5">全局展开或收起（快捷键可改）</td></tr>
                 <tr><td><span class="x-key">Ctrl+Alt+D</span></td><td data-i="v6">切换灵动点模式</td></tr>
               </tbody>
             </table>
@@ -1286,7 +1297,7 @@
               <div class="x-two x-rev">
                 <div>
                   <h3 class="x-h3" data-i="g3T">G3 连续曲率圆角</h3>
-                  <p class="x-lead" data-i="g3P">普通圆角在圆弧与直线交接处曲率突变，眼睛能看出那道“接缝”；G3 让曲率及其变化率都平滑过渡。每个角由「七次多项式混合曲线(30%) → 真圆弧(55°) → 镜像混合曲线(30%)」构成。</p>
+                  <p class="x-lead" data-i="g3P">普通圆角在圆弧接上直线的地方，曲率会突然跳变，眼睛看得出那道接缝。G3 让曲率和它的变化率都平滑过渡：每个角由一段七次多项式过渡曲线（30%）、一段 55° 真圆弧、再一段镜像过渡曲线（30%）组成。</p>
                   <div class="x-toggle" role="group" aria-label="Corner type">
                     <button type="button" aria-pressed="false" data-corner="plain" data-i="cPlain">普通圆角</button>
                     <button type="button" aria-pressed="true" data-corner="g3" data-i="cG3">G3 连续曲率</button>
@@ -1308,14 +1319,14 @@
                 </div>
                 <div>
                   <h3 class="x-h3" data-i="spT">错峰弹簧</h3>
-                  <p class="x-lead" data-i="spP">宽 / 高 / 圆角刻意用不同弹簧参数；变大时宽先冲出去、高慢半拍（水先铺开再涌起），变小时高先塌、宽慢半拍。</p>
+                  <p class="x-lead" data-i="spP">宽、高、圆角各用一套弹簧参数。变大时宽度先冲出去，高度慢半拍跟上，像水先铺开再涌起；变小时高度先塌，宽度随后收拢。</p>
                   <div style="overflow-x: auto">
                     <table class="x-table" style="min-width: 420px">
                       <tbody>
-                        <tr><td class="x-mono" data-i="s0" style="width: auto"></td><td class="x-mono" data-i="s0a">宽超调</td><td class="x-mono" data-i="s0b">高超调</td><td class="x-mono" data-i="s0c">宽到位</td><td class="x-mono" data-i="s0d">高到位</td><td class="x-mono" data-i="s0e">先后</td></tr>
-                        <tr><td data-i="s1">灵动点 → 胶囊（入场）</td><td class="x-mono">12.0%</td><td class="x-mono">8.8%</td><td class="x-mono">138ms</td><td class="x-mono">159ms</td><td class="x-mono" data-i="s1e">宽先到 21ms</td></tr>
-                        <tr><td data-i="s2">胶囊 → 卡片（变大）</td><td class="x-mono">7.7%</td><td class="x-mono">2.0%</td><td class="x-mono">160ms</td><td class="x-mono">231ms</td><td class="x-mono" data-i="s2e">宽先到 71ms</td></tr>
-                        <tr><td data-i="s3">卡片 → 胶囊（变小）</td><td class="x-mono">0.1%</td><td class="x-mono">3.9%</td><td class="x-mono">280ms</td><td class="x-mono">177ms</td><td class="x-mono" data-i="s3e">高先到 103ms</td></tr>
+                        <tr><td class="x-mono" data-i="s0" style="width: auto"></td><td class="x-mono" data-i="s0a">宽度超调</td><td class="x-mono" data-i="s0b">高度超调</td><td class="x-mono" data-i="s0c">宽度到位</td><td class="x-mono" data-i="s0d">高度到位</td><td class="x-mono" data-i="s0e">领先</td></tr>
+                        <tr><td data-i="s1">灵动点 → 胶囊（出现）</td><td class="x-mono">12.0%</td><td class="x-mono">8.8%</td><td class="x-mono">138ms</td><td class="x-mono">159ms</td><td class="x-mono" data-i="s1e">宽度领先 21ms</td></tr>
+                        <tr><td data-i="s2">胶囊 → 卡片（展开）</td><td class="x-mono">7.7%</td><td class="x-mono">2.0%</td><td class="x-mono">160ms</td><td class="x-mono">231ms</td><td class="x-mono" data-i="s2e">宽度领先 71ms</td></tr>
+                        <tr><td data-i="s3">卡片 → 胶囊（收起）</td><td class="x-mono">0.1%</td><td class="x-mono">3.9%</td><td class="x-mono">280ms</td><td class="x-mono">177ms</td><td class="x-mono" data-i="s3e">高度领先 103ms</td></tr>
                       </tbody>
                     </table>
                   </div>
@@ -1324,23 +1335,23 @@
               <!-- performance -->
               <div class="x-rev">
                 <h3 class="x-h3" data-i="pfT">性能</h3>
-                <p class="x-lead" data-i="pfP">每一轮优化后的进程 CPU 占用。</p>
+                <p class="x-lead" data-i="pfP">每一轮优化之后的进程 CPU 占用。</p>
                 <div class="x-bars" id="bars">
                   <div class="x-barrow"><span data-i="b1">初版</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="65"></div></div><span class="x-barrow__v">179fps · 65%</span></div>
-                  <div class="x-barrow"><span data-i="b2">仅限帧</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="26"></div></div><span class="x-barrow__v">90fps 55fps · 26%</span></div>
-                  <div class="x-barrow"><span data-i="b3">零布局 + 限帧</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="20"></div></div><span class="x-barrow__v">144fps 65fps · 20%</span></div>
-                  <div class="x-barrow"><span data-i="b4">移除环境光晕</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="17.4"></div></div><span class="x-barrow__v">65fps · 17.4%</span></div>
-                  <div class="x-barrow"><span data-i="b5">去掉限帧 + 放宽静止阈值</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="27.2"></div></div><span class="x-barrow__v">190fps · 27.2%</span></div>
-                  <div class="x-barrow"><span data-i="b6">vsync 分频 + 尾段降帧 + 窗口瘦身</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="16.6"></div></div><span class="x-barrow__v">105fps · 16.6%</span></div>
-                  <div class="x-barrow"><span data-i="b7"><b style="font-weight: 600">最终</b> 跟满回调 + 频谱重画限流</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="19.3"></div></div><span class="x-barrow__v">200fps · 19.3%</span></div>
+                  <div class="x-barrow"><span data-i="b2">仅加帧率上限</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="26"></div></div><span class="x-barrow__v">90fps 55fps · 26%</span></div>
+                  <div class="x-barrow"><span data-i="b3">零布局 + 帧率上限</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="20"></div></div><span class="x-barrow__v">144fps 65fps · 20%</span></div>
+                  <div class="x-barrow"><span data-i="b4">去掉环境光晕</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="17.4"></div></div><span class="x-barrow__v">65fps · 17.4%</span></div>
+                  <div class="x-barrow"><span data-i="b5">去掉帧率上限，放宽静止判定</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="27.2"></div></div><span class="x-barrow__v">190fps · 27.2%</span></div>
+                  <div class="x-barrow"><span data-i="b6">vsync 分频、收尾降帧、窗口瘦身</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="16.6"></div></div><span class="x-barrow__v">105fps · 16.6%</span></div>
+                  <div class="x-barrow"><span data-i="b7"><b style="font-weight: 600">最终</b> 跟满刷新回调，频谱限流重绘</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="19.3"></div></div><span class="x-barrow__v">200fps · 19.3%</span></div>
                 </div>
-                <p class="x-mono" style="margin-top: 20px" data-i="pfNote">上限约 200fps 来自 WPF 分层窗口呈现路径每帧固定约 5ms。</p>
+                <p class="x-mono" style="margin-top: 20px" data-i="pfNote">约 200fps 的上限来自 WPF 分层窗口的呈现路径，每帧固定约 5ms。</p>
               </div>
               <!-- no glow -->
               <div class="x-rev" style="text-align: center; padding-top: 16px">
                 <div class="x-mini-island" style="margin: 0 auto 28px; width: 180px; height: 40px; border-radius: 20px"></div>
                 <h3 class="x-h3" data-i="ngT">不发光</h3>
-                <p class="x-lead" style="margin: 0 auto" data-i="ngP">岛体是纯黑胶囊，没有外发光。真机上的灵动岛都不发光，靠形状和内容说话。</p>
+                <p class="x-lead" style="margin: 0 auto" data-i="ngP">岛体就是一颗纯黑胶囊，没有外发光。真正的灵动岛不会发光，它靠形状和内容说话。</p>
               </div>
             </div>
           </div>
@@ -1352,9 +1363,9 @@
             <p class="x-eyebrow" data-i="prEy">隐私</p>
             <h2 class="x-h2 x-rev" data-i="prH" style="margin-bottom: 64px">你的桌面，只属于你。</h2>
             <div class="x-priv">
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">核心本地处理 · 零遥测</h3><p data-i="pr1P">配置、剪贴板、中转站记录只留在本地。</p></div>
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">联网功能默认关闭</h3><p data-i="pr2P">逐句歌词、降水预报与气象预警需显式开启。</p></div>
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr3T">不读凭据</h3><p data-i="pr3P">AGY 模块只解析本地用量，绝不展示账号邮箱。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">本地处理 · 零遥测</h3><p data-i="pr1P">设置、剪贴板和中转站记录，都只留在你的电脑上。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">联网功能默认关闭</h3><p data-i="pr2P">逐句歌词、降水预报和气象预警，都要你亲手打开。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr3T">不碰凭据</h3><p data-i="pr3P">AGY 模块只读取本地用量，从不显示账号邮箱。</p></div>
             </div>
           </div>
         </section>
@@ -1368,7 +1379,7 @@
                 <img src="settings-general-zh.png" alt="Shima 设置中心，常规页" loading="lazy" style="border-radius: 0" />
               </div>
             </div>
-            <p class="x-mono" style="text-align: center; margin-top: 24px" data-i="setCap">设置中心 · 中 / 英实时切换，无需重启</p>
+            <p class="x-mono" style="text-align: center; margin-top: 24px" data-i="setCap">设置中心 · 中英文即时切换，无需重启</p>
           </div>
         </section>
 
@@ -1377,11 +1388,11 @@
           <div class="x-narrow" style="text-align: center">
             <h2 class="x-h2 x-rev" data-i="dlH">让它浮在你的屏幕上。</h2>
             <div class="x-btn-row" style="justify-content: center; margin: 32px 0 16px">
-              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="dl1b">下载 <span data-ver>v1.0.1</span> for Windows</a>
+              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="dl1b"><span>下载 Windows 版 · <span data-ver>v1.0.1</span></span></a>
             </div>
-            <p class="x-mono" data-i="dlCap">Windows 10 1809+ / Windows 11 x64 · 单文件 · 无需安装 .NET 运行时</p>
+            <p class="x-mono" data-i="dlCap">Windows 10（1809 及以上）/ Windows 11 · x64 · 单个 exe · 无需另装 .NET</p>
             <div style="text-align: left; margin-top: 56px">
-              <p class="x-mono" style="margin-bottom: 10px" data-i="buildCap">从源码构建（.NET 10 SDK x64）</p>
+              <p class="x-mono" style="margin-bottom: 10px" data-i="buildCap">从源码构建（需 .NET 10 SDK，x64）</p>
               <div class="x-code">
                 <button class="x-copy" type="button" id="copy" data-i="copy">复制</button>
 <pre id="code">dotnet build IslandX.slnx -c Release
@@ -1397,9 +1408,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           <div class="x-narrow">
             <p class="x-eyebrow" data-i="crEy">致谢</p>
             <div class="x-credits">
-              <div class="x-credit"><a class="x-ul" href="https://github.com/fttawa/IslandX" target="_blank" rel="noopener">fttawa/IslandX</a><span class="x-mono" data-i="cr1">基于此项目（MIT）：上游核心框架、弹簧引擎、G3 圆角与基础 Provider</span></div>
-              <div class="x-credit"><a class="x-ul" href="https://github.com/WinIslandProject/WinIsland" target="_blank" rel="noopener">WinIsland</a><span class="x-mono" data-i="cr2">GPL-3.0 · 视觉风格启发，独立实现</span></div>
-              <div class="x-credit"><a class="x-ul" href="https://github.com/TeamFlos/phira" target="_blank" rel="noopener">Phira / prpr</a><span class="x-mono" data-i="cr3">GPL-3.0 · 评级阈值互操作常量参照</span></div>
+              <div class="x-credit"><a class="x-ul" href="https://github.com/fttawa/IslandX" target="_blank" rel="noopener">fttawa/IslandX</a><span class="x-mono" data-i="cr1">以它为基础（MIT）：核心框架、弹簧引擎、G3 圆角与基础 Provider</span></div>
+              <div class="x-credit"><a class="x-ul" href="https://github.com/WinIslandProject/WinIsland" target="_blank" rel="noopener">WinIsland</a><span class="x-mono" data-i="cr2">GPL-3.0 · 视觉风格的灵感来源，代码独立实现</span></div>
+              <div class="x-credit"><a class="x-ul" href="https://github.com/TeamFlos/phira" target="_blank" rel="noopener">Phira / prpr</a><span class="x-mono" data-i="cr3">GPL-3.0 · 评级阈值互通常量的参考</span></div>
             </div>
           </div>
         </section>
@@ -1413,7 +1424,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             <a href="https://github.com/Miruku-H/Shima/blob/main/docs/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
             <a href="https://github.com/Miruku-H/Shima/blob/main/docs/DESIGN.md" target="_blank" rel="noopener">Design notes</a>
           </nav>
-          <p class="x-mono" data-i="lic">License MIT — 上游核心代码 © 2026 fttawa；本版本新增与修改部分 © 2026 Miruku-H。</p>
+          <p class="x-mono" data-i="lic">MIT 许可 · 上游核心代码 © 2026 fttawa，本版本的新增与修改 © 2026 Miruku-H。</p>
           <p class="x-closing">画面の上に、静かに浮かぶ小さな島。</p>
         </div>
       </footer>
@@ -1463,67 +1474,67 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         /* ---------- i18n ---------- */
         var EN = {
           nav1: "Features", nav2: "Design", nav3: "Privacy", nav4: "Download", navdl: "Download",
-          sub: "A minimal, fluid Dynamic Island for the Windows desktop.",
-          ch3: "Black / white adaptive", ch4: "Chinese / English", ch5: "100% local-first",
-          dl1: "Download <span data-ver>v1.0.1</span> for Windows", dl2: "View source on GitHub", dl1b: "Download <span data-ver>v1.0.1</span> for Windows",
+          sub: "A small, fluid Dynamic Island for Windows.",
+          ch3: "Adapts to light and dark", ch4: "中文 · English", ch5: "Runs fully local",
+          dl1: "<span>Download for Windows · <span data-ver>v1.0.1</span></span>", dl2: "View source on GitHub", dl1b: "<span>Download for Windows · <span data-ver>v1.0.1</span></span>",
           visit: "Visit the Cathedral →",
-          herofine: "<span data-ver>v1.0.1</span> · 2026-12-04 · Single file, no .NET runtime to install",
-          statement: "A quiet capsule most of the time. When music plays, your AirPods case opens or a file is dragged near, it springs open with fluid motion. Idle, it detaches from rendering entirely — CPU sits at ~0%.",
-          f1: "Morph frame rate", f2: "Idle CPU", f3: "Continuous-curvature corners", f4: "Original AirPods &amp; Beats icons",
-          featEy: "Features", featH: "Six things, one small island.",
-          aT: "Music", aP: "Playback controls, click &amp; drag seek, line-by-line lyrics with translation, WASAPI 6-band spectrum.",
-          bP: "Native BLE lid-open popup, three-part battery for left, right and case, and in-ear detection: pauses on removal, resumes if you put them back within 60s.",
-          cT: "Antigravity quota", cP: "Dual-pool 5h / 7d quota with run-out estimate, countdowns and short account aliases. 100% local, read-only parsing; never shows your email.",
-          dT: "Clipboard &amp; File Shelf", dP: "Click to paste back, right-click to copy, drag out to drop. Drop files in to park them; they're auto-cleared after 5 hours.",
-          eT: "System awareness", eP: "Split privacy dots for camera (green), microphone (orange) and location (blue), one-tap power saver, USB &amp; network hints, weather and precipitation.",
-          fT: "Dark / light adaptive", fP: "Samples the brightness behind the top of the screen: a black island on light, a white island on dark.",
-          tDark: "Dark island", tLight: "Light island",
-          thAuto: "Auto", thDark: "Dark", thLight: "Light", simAgy: "Simulate AGY run",
-          rcHint: "Click to expand · right-click to switch view", kI: "Expand", kD: "Dot mode", tapHint: "Tap to expand · long-press to switch view",
-          hMusic: "Click the island · drag the progress bar", realShot: "Real screenshot",
-          caseOpen: "Open the case", podsRm: "Remove left bud", podsBack: "Put it back",
-          demoData: "Demo data · switch Alt / Main", vClip: "Clipboard", vShelf: "File Shelf", brdL: "Drag me onto the island", brdO: "Drag files back out",
-          smpLink: "Copy a link", smpText: "Copy a sentence",
-          hClip: "Copying text anywhere on this page is recorded too · drop files on the island to shelve them · stays in your browser",
-          pCam: "Camera", pMic: "Microphone", pLoc: "Location", pSave: "Power saver", usb: "Plug in USB",
-          hAdapt: "Drag the island or the divider across the light / dark edge",
-          intEy: "Interaction", intH: "Every gesture, at a glance.",
-          k1: "Hover", k2: "Left click", k3: "Right click", k4: "Drag a file in",
-          v1: "The capsule gently breathes", v2: "Expand / collapse the card", v3: "Bottom toolbar for Music / Weather / Clock / Battery / AGY / Clipboard / Shelf", v4: "Opens the File Shelf", v5: "Global expand / collapse (rebindable)", v6: "Toggle dot mode",
-          craftEy: "Design", craftH: "Every trade-off has a reason.",
+          herofine: "<span data-ver>v1.0.1</span> · Dec 4, 2026 · One .exe, no .NET install needed",
+          statement: "Most of the time it's a quiet capsule at the top of your screen. When music starts, your AirPods case opens, or a file drifts close, it unfolds — then settles back. At rest it stops rendering altogether, so the CPU sits near zero.",
+          f1: "Frame rate while morphing", f2: "CPU at rest", f3: "Continuous-curvature corners", f4: "original AirPods &amp; Beats icons",
+          featEy: "Features", featH: "It appears only when you need it.",
+          aT: "Music", aP: "Playback controls, a seek bar you can click or drag, line-by-line lyrics with translation, and a six-band WASAPI spectrum.",
+          bP: "Open the case and a native BLE card shows left, right and case battery. Take a bud out and music pauses; put it back within 60 seconds and it plays on.",
+          cT: "Antigravity quota", cP: "Both the 5-hour and 7-day pools, with a run-out estimate and countdowns; multiple accounts get short aliases. Parsed locally and read-only — your email never appears.",
+          dT: "Clipboard &amp; Shelf", dP: "Click to paste back, right-click to copy, or drag an item straight out. Drop files in to park them; they clear themselves after 5 hours.",
+          eT: "System awareness", eP: "Separate dots for camera, mic and location (green, orange, blue), one-tap power saver, gentle USB and network notices, plus weather and rain.",
+          fT: "Light or dark, on its own", fP: "It reads the brightness at the top of your screen: a black island over light, a white one over dark.",
+          tDark: "Black island", tLight: "White island",
+          thAuto: "Auto", thDark: "Dark", thLight: "Light", simAgy: "Simulate an AGY run",
+          rcHint: "Click to expand · right-click to change view", kI: "Expand", kD: "Dot", tapHint: "Tap to expand · press and hold to change view",
+          hMusic: "Click the island · try dragging the seek bar", realShot: "Actual screenshot",
+          caseOpen: "Open the case", podsRm: "Take out the left bud", podsBack: "Put it back within 60s",
+          demoData: "Sample data · switch Alt / Main", vClip: "Clipboard", vShelf: "Shelf", brdL: "Drag me onto the island", brdO: "Files drag back out, too",
+          smpLink: "Copy a link", smpText: "Copy a line",
+          hClip: "Copy any text on this page and it's kept · drop files on the island to park them · nothing leaves your browser",
+          pCam: "Camera", pMic: "Mic", pLoc: "Location", pSave: "Power saver", usb: "Plug in a USB drive",
+          hAdapt: "Drag the island or the divider across the light–dark line",
+          intEy: "Interaction", intH: "One hand is all it takes.",
+          k1: "Hover", k2: "Click", k3: "Right-click", k4: "Drag in a file",
+          v1: "The capsule breathes softly", v2: "Open or close the card", v3: "A view bar: Music, Weather, Clock, Battery, AGY, Clipboard, Shelf", v4: "Opens the Shelf", v5: "Open or close from anywhere (rebindable)", v6: "Switch to dot mode",
+          craftEy: "Design", craftH: "Every choice has a reason.",
           g3T: "G3 continuous-curvature corners",
-          g3P: "A plain rounded corner jumps in curvature where the arc meets the straight edge, and the eye can see that seam. G3 keeps both the curvature and its rate of change smooth. Each corner is a degree-7 polynomial blend curve (30%) → a true circular arc (55°) → a mirrored blend curve (30%).",
-          cPlain: "Plain rounded", cG3: "G3 continuous",
+          g3P: "On an ordinary rounded corner, curvature jumps where the arc meets the straight edge, and your eye catches the seam. G3 smooths both the curvature and how fast it changes: each corner is a degree-7 blend curve (30%), a true 55° arc, then a mirrored blend (30%).",
+          cPlain: "Ordinary", cG3: "G3 continuous",
           spT: "Staggered springs",
-          spP: "Width, height and radius use deliberately different spring settings. Growing, width shoots out first and height follows half a beat later — water spreads, then swells. Shrinking, height collapses first and width follows.",
+          spP: "Width, height and corner radius each get their own spring. Growing, width leads and height follows half a beat behind, like water spreading, then swelling. Shrinking, height drops first and width follows.",
           replay: "Replay",
-          s0a: "W overshoot", s0b: "H overshoot", s0c: "W settled", s0d: "H settled", s0e: "Lead",
-          s1: "Dot → capsule (enter)", s2: "Capsule → card (grow)", s3: "Card → capsule (shrink)",
-          s1e: "Width first 21ms", s2e: "Width first 71ms", s3e: "Height first 103ms",
-          pfT: "Performance", pfP: "Process CPU after each optimization pass.",
-          b1: "Initial", b2: "Frame cap only", b3: "Zero layout + frame cap", b4: "Ambient glow removed", b5: "Cap removed + looser idle threshold", b6: "vsync divider + tail frame drop + slimmer window", b7: "<b style=\"font-weight:600\">Final</b> full-rate callbacks + throttled spectrum redraw",
-          pfNote: "The ~200fps ceiling comes from the WPF layered-window present path, a fixed ~5ms per frame.",
-          ngT: "No glow", ngP: "The island is a pure black capsule with no outer glow. Real Dynamic Islands don't glow; shape and content do the talking.",
+          s0a: "Width overshoot", s0b: "Height overshoot", s0c: "Width settles", s0d: "Height settles", s0e: "Lead",
+          s1: "Dot → capsule (appear)", s2: "Capsule → card (expand)", s3: "Card → capsule (collapse)",
+          s1e: "Width leads by 21ms", s2e: "Width leads by 71ms", s3e: "Height leads by 103ms",
+          pfT: "Performance", pfP: "Process CPU after each round of optimization.",
+          b1: "First build", b2: "Frame cap only", b3: "Zero layout + frame cap", b4: "Ambient glow removed", b5: "No frame cap, looser idle threshold", b6: "vsync divider, tail-frame drop, slimmer window", b7: "<b style=\"font-weight:600\">Final</b> full-rate callbacks, throttled spectrum redraw",
+          pfNote: "The ~200fps ceiling is the WPF layered-window present path: a fixed ~5ms per frame.",
+          ngT: "No glow", ngP: "The island is a plain black capsule with no outer glow. A real Dynamic Island doesn't glow; its shape and content do the talking.",
           prEy: "Privacy", prH: "Your desktop stays yours.",
-          pr1T: "Local-first, zero telemetry", pr1P: "Settings, clipboard and File Shelf history stay on your machine.",
-          pr2T: "Network features off by default", pr2P: "Line-by-line lyrics, precipitation forecasts and weather alerts must be turned on explicitly.",
-          pr3T: "No credentials read", pr3P: "The AGY module only parses local usage and never shows account emails.",
-          setCap: "Settings · switch Chinese / English live, no restart",
+          pr1T: "Local, no telemetry", pr1P: "Settings, clipboard and Shelf history never leave your PC.",
+          pr2T: "Online features start off", pr2P: "Synced lyrics, rain forecasts and weather alerts stay off until you turn them on.",
+          pr3T: "No credentials touched", pr3P: "The AGY module reads local usage only and never shows an account email.",
+          setCap: "Settings · switch 中文 / English instantly, no restart",
           dlH: "Let it float on your screen.",
-          dlCap: "Windows 10 1809+ / Windows 11 x64 · Single file · No .NET runtime to install",
-          buildCap: "Build from source (.NET 10 SDK x64)", copy: "Copy",
+          dlCap: "Windows 10 (1809+) or 11 · x64 · one .exe · no .NET install needed",
+          buildCap: "Build from source (.NET 10 SDK, x64)", copy: "Copy",
           crEy: "Credits",
-          cr1: "Built on it (MIT): upstream core framework, spring engine, G3 corners and base Providers",
-          cr2: "GPL-3.0 · visual style inspiration, independent implementation",
-          cr3: "GPL-3.0 · reference for rating-threshold interop constants",
-          lic: "License MIT — upstream core code © 2026 fttawa; additions and changes in this version © 2026 Miruku-H."
+          cr1: "The foundation (MIT): core framework, spring engine, G3 corners and base providers",
+          cr2: "GPL-3.0 · inspired the visual style; implemented independently",
+          cr3: "GPL-3.0 · reference for rating-threshold constants",
+          lic: "MIT License · upstream core © 2026 fttawa; additions and changes in this version © 2026 Miruku-H."
         };
         var ZH = {};
         $$("[data-i]").forEach(function (el) { ZH[el.dataset.i] = el.innerHTML; });
         var stEl = $("#statement-text");
         ZH.statement = stEl.textContent;
-        var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — Windows 桌面上的极简流体灵动岛", alt: "泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" },
-                  en: { date: "Wed, Dec 2", copied: "Copied", title: "Shima 島 — a minimal, fluid Dynamic Island for Windows", alt: "A Gothic cathedral on a small island in a lagoon: at golden hour by day, under a starry sky with a violet black hole by night" } };
+        var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — Windows 上的极简灵动岛", alt: "泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" },
+                  en: { date: "Wed, Dec 2", copied: "Copied", title: "Shima 島 — a minimal Dynamic Island for Windows", alt: "A Gothic cathedral on a small island in a lagoon: at golden hour by day, under a starry sky with a violet black hole by night" } };
 
         function splitWords() {
           var txt = lang === "zh" ? ZH.statement : EN.statement;
