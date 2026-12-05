@@ -2121,6 +2121,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         }
         Island.views = {};
         Island.all = [];
+        window.__shimaIslands = Island.all;
+        /* auto islands follow the page: light island by day, black island at night */
+        var pageLight = function () { return !document.documentElement.classList.contains("x-night"); };
         Island.lang = lng;
         var IP = Island.prototype;
         IP.timer = function (k, ms, fn) { clearTimeout(this.timers[k]); if (fn) this.timers[k] = setTimeout(fn, ms); };
@@ -3151,10 +3154,10 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           window.addEventListener("resize", fitScreen);
           if ("ResizeObserver" in window) new ResizeObserver(fitScreen).observe(scrIn);
 
-          var autoL = false, bubLayout = null, tourReady = null;
+          var bubLayout = null, tourReady = null;
           var isl = new Island(host, {
             views: ["music", "weather", "clock", "battery", "airpods"], initial: "music", welcome: true, hotkeys: true, top: 12,
-            autoLight: function () { return autoL; },
+            autoLight: pageLight,
             onApply: function (i) { i.root.classList.toggle("is-exp", i.mode === "expanded"); if (bubLayout) bubLayout(); },
             onReady: function () { setTimeout(function () { if (tourReady) tourReady(); }, 0); }
           });
@@ -3274,19 +3277,6 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           };
           tray(); setInterval(tray, 10000); document.addEventListener("shima:lang", tray);
 
-          var sample = function () {
-            try {
-              var c = document.createElement("canvas"), x = c.getContext("2d"), iw = heroImg.naturalWidth, ih = heroImg.naturalHeight;
-              if (!iw) return;
-              c.width = 40; c.height = 10; x.drawImage(heroImg, iw * 0.3, 0, iw * 0.4, ih * 0.12, 0, 0, 40, 10);
-              var d = x.getImageData(0, 0, 40, 10).data, s = 0;
-              for (var i = 0; i < d.length; i += 4) s += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
-              autoL = s / (d.length / 4) / 255 < 0.42; /* dark sky → light island */
-            } catch (e) { autoL = false; }
-            if (isl.theme === "auto") isl.setTheme("auto");
-          };
-          if (heroImg && heroImg.complete) sample(); else if (heroImg) heroImg.addEventListener("load", sample);
-
           /* wallpaper: the night layer joins only once night is needed or the page is idle; its drift pauses off-screen */
           (function () {
             var wall = document.getElementById("hero-wall"), root = document.documentElement;
@@ -3354,7 +3344,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         function heroMusic() { return window.shimaHero && window.shimaHero.views.music; }
         guard("music", deskOf("music"), function () {
           var mMount = deskMount("music");
-          if (mMount) mMount.parentNode._isl = new Island(mMount, { views: ["music"], initial: "music", top: 18, theme: "dark" });
+          if (mMount) mMount.parentNode._isl = new Island(mMount, { views: ["music"], initial: "music", top: 18, theme: "auto", autoLight: pageLight });
         });
 
         guard("pods", deskOf("pods"), function () {
@@ -3674,7 +3664,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           var sDw = sMount.closest(".x-dw"), sLayout = null, saverOn = false;
           var sCount = function () { var n = 0; (PRIV || []).forEach(function (p) { if (caps[p[0]] && caps[p[0]].on) n++; }); return n; };
           var sResv = function () { var n = sCount(); return n ? BGAP + BH + PITCH * (n - 1) : 0; };
-          var sIsl = new Island(sMount, { views: ["clock", "battery"], initial: "clock", top: 18, theme: "dark", reserve: sResv, onApply: function () { if (sLayout) sLayout(); } });
+          var sIsl = new Island(sMount, { views: ["clock", "battery"], initial: "clock", top: 18, theme: "auto", autoLight: pageLight, reserve: sResv, onApply: function () { if (sLayout) sLayout(); } });
           /* privacy indicators: ONE split bubble, 10px right of the island, 32px tall; width 32 + 16 × (count − 1).
              9px dots on a 16px pitch, centred: x = (slot − (count − 1) / 2) × 16. Every motion on the same spring (320, 35.8). */
           var bv = sIsl.views.battery, BGAP = 10, BH = 32, PITCH = 16, SK = 320, SD = 35.8;
@@ -3747,7 +3737,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         if (adMount) {
           var adDesk = adMount.parentNode, split = 0.5, pos = 0.5, adReady = false, adMw = 0, dr = null;
           adMount.style.zIndex = 4; adMount.style.pointerEvents = "none";
-          var aIsl = new Island(adMount, { views: ["clock"], initial: "clock", top: 18, onApply: function () { if (adReady) adPlace(aIsl.mw !== adMw); } });
+          var aIsl = new Island(adMount, { views: ["clock"], initial: "clock", top: 18, theme: "auto", autoLight: pageLight, onTheme: function () { adLight(); }, onApply: function () { if (adReady) adPlace(aIsl.mw !== adMw); } });
           var adLight = function () { aIsl.L.setTarget(aIsl.mw / 2 + aIsl.X.t > split * aIsl.mw ? 1 : 0); };
           var adPlace = function (snap) {
             var mw = aIsl.mw, lim = Math.max(0, mw / 2 - aIsl.W.t / 2 - 8), x = clamp(pos * mw - mw / 2, -lim, lim);
@@ -3834,6 +3824,33 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             });
           });
         });
+
+        /* page day/night: every island still on "auto" snaps to the new look (inside the View Transition), and
+           a section desk with no explicit 黑色岛/白色岛 pick follows the page too */
+        var syncPage = function () {
+          var light = pageLight();
+          Island.all.forEach(function (i) {
+            if (i.theme !== "auto") return;
+            i.setTheme(i.theme, true);
+            if (i.opts.onTheme) i.opts.onTheme(i);
+            try { i.render(); } catch (e) {}
+          });
+          [].slice.call(document.querySelectorAll(".x-dctl .x-seg")).forEach(function (g) {
+            var desk = g.closest(".x-dw"); desk = desk && desk.querySelector(".x-desk");
+            if (!desk || !desk._isl || desk._isl.theme !== "auto") return;
+            var bs = [].slice.call(g.querySelectorAll("button[data-mt]")); if (!bs.length) return;
+            desk.classList.toggle("x-desk--dark", light);
+            bs.forEach(function (o) { o.setAttribute("aria-pressed", (o.dataset.mt === "light") === light ? "true" : "false"); });
+          });
+        };
+        syncPage();
+        if ("MutationObserver" in window) {
+          var lastNight = document.documentElement.classList.contains("x-night");
+          new MutationObserver(function () {
+            var n = document.documentElement.classList.contains("x-night");
+            if (n === lastNight) return; lastNight = n; syncPage();
+          }).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        }
         var wired = function (b) { return /^(pods|sys)-/.test(b.id || "") || !!b.dataset.sample || !!b.dataset.cv || !!b.dataset.priv; };
         [].slice.call(document.querySelectorAll(".x-dctl .x-sw, .x-dctl .x-case")).filter(function (b) { return !wired(b); }).forEach(function (b) {
           var a = b.classList.contains("x-sw") ? "aria-checked" : "aria-pressed";

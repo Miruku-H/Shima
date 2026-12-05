@@ -118,7 +118,7 @@
 
     let S = { th: 0 }, DPR = 1, RS = 1, RSF = 1, TD = 1, W = 0, H = 0, RSMAX = 1;
     let gl, fgl, cvB, cvF, PB, PS, PF, PP, quadB, quadF, ptsBuf, T = {}, maxTex = 4096;
-    let wantAdapt = false, parts = [], meteors = [], lastF = 0, lastNow = 0, omega = 0, dirty = true, fxDirty = true, lastFxDrawn = false;
+    let wantAdapt = false, parts = [], meteors = [], lastF = 0, lastNow = 0, omega = 0, dirty = true, fxDirty = true, lastFxDrawn = false, fxHas = false;
     let FB = [], CP = {}, SC = {}, dts = [];
     let imgD = null, imgN = null, raf = 0, ready = false, inited = false;
 
@@ -470,7 +470,9 @@
     /* ------------------------------------------------------------------ sizes and render scale */
     function sizeCanvases() {
       cvB.width = Math.max(1, Math.round(W * RS)); cvB.height = Math.max(1, Math.round(H * RS));
-      cvF.width = Math.max(1, Math.round(W * RSF)); cvF.height = Math.max(1, Math.round(H * RSF));
+      const rf = Math.min(2, RSF); /* #glfx never above 2x device pixels */
+      cvF.width = Math.max(1, Math.round(W * rf)); cvF.height = Math.max(1, Math.round(H * rf));
+      fxHas = false; /* resizing cleared it */
       dirty = fxDirty = true;
     }
     function init() {
@@ -600,7 +602,7 @@
           poly = out;
         }
         if (poly.length < 3) return;
-        const r = (v) => Math.round(v * 10) / 10;
+        const r = r1;
         panes[si] = { t: field(s.x, s.y), poly, d: "M" + poly.map((P) => r(P.x) + " " + r(P.y)).join("L") + "Z" };
       });
       SC.panes = panes;
@@ -659,9 +661,24 @@
        theme live beneath it. Each frame the old snapshot keeps only the region the night (or the day)
        has not reached yet: the scene's field, sampled on a viewport grid, contoured at the threshold. */
     const VT = { vt: null, u: 0, u0: 0, ut: 1, newNight: true, hold: null, G: null, nx: 0, ny: 0, xs: null, ys: null, style: null, seam: null, safety: 0 };
-    const r1 = (v) => Math.round(v * 10) / 10;
+    const r1 = (v) => Math.round(v * 2) / 2; /* half-pixel coordinates: shorter strings, same edge */
+    /* the seam as polylines: a segment starting where the last ended continues it, and one that runs on
+       in the same line (within 0.35 px) replaces the last point instead of adding one */
+    function seamer() {
+      const out = []; let sx = 0, sy = 0, ex = NaN, ey = NaN, last = -1;
+      const seg = (ax, ay, bx, by) => {
+        if (ax === bx && ay === by) return;
+        if (last >= 0 && ax === ex && ay === ey) {
+          const dx = bx - sx, dy = by - sy, L = Math.hypot(dx, dy), ux = ex - sx, uy = ey - sy;
+          if (L > 0 && Math.abs(ux * dy - uy * dx) <= 0.35 * L && ux * dx + uy * dy > 0) out[last] = "L" + bx + " " + by;
+          else { out.push("L" + bx + " " + by); last = out.length - 1; sx = ax; sy = ay; }
+        } else { out.push("M" + ax + " " + ay, "L" + bx + " " + by); last = out.length - 1; sx = ax; sy = ay; }
+        ex = bx; ey = by;
+      };
+      return { seg, out };
+    }
     function grid() {
-      const cs = Math.max(6, W / 120, H / 220), nx = Math.ceil(W / cs), ny = Math.ceil(H / cs);
+      const cs = Math.max(W < 700 ? 8 : 6, W / 120, H / 220), nx = Math.ceil(W / cs), ny = Math.ceil(H / cs);
       const xs = new Float32Array(nx + 1), ys = new Float32Array(ny + 1);
       for (let i = 0; i <= nx; i++) xs[i] = Math.min(W, i * cs);
       for (let j = 0; j <= ny; j++) ys[j] = Math.min(H, j * cs);
@@ -671,20 +688,42 @@
       let lo = Infinity, hi = -Infinity;
       for (let k = 0; k < G.length; k++) { const g = G[k]; if (g < lo) lo = g; if (g > hi) hi = g; }
       if (hi - lo > 1e-6) { const s = 1 / (hi - lo); for (let k = 0; k < G.length; k++) G[k] = (G[k] - lo) * s; }
-      Object.assign(VT, { G, nx, ny, xs, ys, lo, hi });
+      /* once per switch: each cell's and each row's corner min/max, and the rounded grid lines */
+      const n1 = nx + 1, CMIN = new Float32Array(nx * ny), CMAX = new Float32Array(nx * ny), RMIN = new Float32Array(ny), RMAX = new Float32Array(ny);
+      for (let j = 0; j < ny; j++) {
+        let rmn = Infinity, rmx = -Infinity;
+        for (let i = 0; i < nx; i++) {
+          const a = G[j * n1 + i], b = G[j * n1 + i + 1], c = G[(j + 1) * n1 + i + 1], d = G[(j + 1) * n1 + i];
+          const mn = Math.min(a, b, c, d), mx = Math.max(a, b, c, d), k = j * nx + i;
+          CMIN[k] = mn; CMAX[k] = mx; if (mn < rmn) rmn = mn; if (mx > rmx) rmx = mx;
+        }
+        RMIN[j] = rmn; RMAX[j] = rmx;
+      }
+      const xr = new Float32Array(nx + 1), yr = new Float32Array(ny + 1);
+      for (let i = 0; i <= nx; i++) xr[i] = r1(xs[i]);
+      for (let j = 0; j <= ny; j++) yr[j] = r1(ys[j]);
+      Object.assign(VT, { G, nx, ny, xs, ys, xr, yr, lo, hi, CMIN, CMAX, RMIN, RMAX });
     }
     /* marching squares: the still-old region as row runs of whole cells plus the partial cells along
        the contour (all clockwise, so they union under nonzero); the seam is the contour itself */
     function contour(q, sg) {
-      const { G, nx, ny, xs, ys } = VT, n1 = nx + 1, clip = [], seam = [], P = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]], pts = [];
+      const { G, nx, ny, xs, ys, xr, yr, CMIN, CMAX, RMIN, RMAX } = VT, n1 = nx + 1, clip = [], P = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]], pts = [];
+      const sm = seamer(), seg = sm.seg, up = sg > 0;
       for (let j = 0; j < ny; j++) {
-        const y0 = ys[j], y1 = ys[j + 1]; let run = -1;
-        const flush = (i) => { if (run >= 0) { clip.push(`M${r1(xs[run])} ${r1(y0)}H${r1(xs[i])}V${r1(y1)}H${r1(xs[run])}Z`); run = -1; } };
+        const y0 = ys[j], y1 = ys[j + 1], ry0 = yr[j], ry1 = yr[j + 1]; let run = -1;
+        /* a row wholly past or wholly before the threshold: skip it, or one rectangle */
+        if (up ? RMAX[j] <= q : RMIN[j] >= q) continue;
+        if (up ? RMIN[j] > q : RMAX[j] < q) { clip.push("M" + xr[0] + " " + ry0 + "H" + xr[nx] + "V" + ry1 + "H" + xr[0] + "Z"); continue; }
+        const flush = (i) => { if (run >= 0) { clip.push("M" + xr[run] + " " + ry0 + "H" + xr[i] + "V" + ry1 + "H" + xr[run] + "Z"); run = -1; } };
         for (let i = 0; i < nx; i++) {
+          const kc = j * nx + i;
+          /* only cells whose corners straddle the threshold are marched */
+          if (up ? CMIN[kc] > q : CMAX[kc] < q) { if (run < 0) run = i; continue; }
+          flush(i);
+          if (up ? CMAX[kc] <= q : CMIN[kc] >= q) continue;
           const a = sg * (G[j * n1 + i] - q), b = sg * (G[j * n1 + i + 1] - q), c = sg * (G[(j + 1) * n1 + i + 1] - q), d = sg * (G[(j + 1) * n1 + i] - q);
           const code = (a > 0) | ((b > 0) << 1) | ((c > 0) << 2) | ((d > 0) << 3);
           if (code === 15) { if (run < 0) run = i; continue; }
-          flush(i);
           if (!code) continue;
           const x0 = xs[i], x1 = xs[i + 1];
           P[0][0] = x0; P[0][1] = y0; P[0][2] = a; P[1][0] = x1; P[1][1] = y0; P[1][2] = b;
@@ -695,70 +734,73 @@
             if (ia) pts.push(A[0], A[1], 0);
             if (ia !== B[2] > 0) { const t = A[2] / (A[2] - B[2]); pts.push(A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, 1); }
           }
-          const m = pts.length / 3; let s = "M";
+          const m = pts.length / 3;
           for (let k = 0; k < m; k++) {
             const k2 = (k + 1) % m, ax = r1(pts[k * 3]), ay = r1(pts[k * 3 + 1]);
-            s += (k ? "L" : "") + ax + " " + ay;
-            if (pts[k * 3 + 2] && pts[k2 * 3 + 2]) seam.push(`M${ax} ${ay}L${r1(pts[k2 * 3])} ${r1(pts[k2 * 3 + 1])}`);
+            clip.push((k ? "L" : "M") + ax + " " + ay);
+            if (pts[k * 3 + 2] && pts[k2 * 3 + 2]) seg(ax, ay, r1(pts[k2 * 3]), r1(pts[k2 * 3 + 1]));
           }
-          clip.push(s + "Z");
+          clip.push("Z");
         }
         flush(nx);
       }
-      return { clip: clip.join(""), seam: seam.join("") };
+      return { clip: clip.join(""), seam: sm.out.join("") };
     }
     /* VITRUM: whole panes, each by its own time */
     function panesPath(q, sg) {
-      const P = SC.panes, old = (p) => !!p && sg * (p.t - q) > 0, clip = [], seam = [];
+      const P = SC.panes, old = (p) => !!p && sg * (p.t - q) > 0, clip = [], sm = seamer();
       for (const p of P) {
         if (!old(p)) continue;
         clip.push(p.d);
         const n = p.poly.length;
         for (let k = 0; k < n; k++) {
           const A = p.poly[k]; if (A.l < 0 || old(P[A.l])) continue;
-          const B = p.poly[(k + 1) % n]; seam.push(`M${r1(A.x)} ${r1(A.y)}L${r1(B.x)} ${r1(B.y)}`);
+          const B = p.poly[(k + 1) % n]; sm.seg(r1(A.x), r1(A.y), r1(B.x), r1(B.y));
         }
       }
-      return { clip: clip.join(""), seam: seam.join("") };
+      return { clip: clip.join(""), seam: sm.out.join("") };
     }
     function paintCut(q) {
       let o;
       if (VT.u <= 0) o = null;
       else if (VT.u >= 1) o = { clip: "", seam: "" };
       else { const sg = VT.newNight ? 1 : -1; o = F.scene === 2 && SC.panes ? panesPath(q, sg) : contour(q, sg); }
-      VT.style.textContent = o ? `html.x-vt::view-transition-old(root){clip-path:${o.clip ? `path("${o.clip}")` : "inset(0 0 100% 0)"}}` : "";
-      VT.line.setAttribute("d", o ? o.seam : "");
+      /* clip and seam from the same strings, in the same frame; each written only when it changed */
+      VT.o = o; vtCss();
+      setD(VT.line, o ? o.seam : "");
       const u = VT.u, env = u > 0 && u < 1 ? 0.9 * clamp(Math.min(u / 0.15, (1 - u) / 0.15)) : 0;
       /* V INCENSUM: a soft blurred stroke under the seam, the edge as smoke */
       if (VT.smoke) {
         const a = F.scene === 5 ? env : 0;
-        VT.smoke.style.opacity = String(a / 0.9 * 0.25);
-        VT.smoke.setAttribute("d", a > 0 && o ? o.seam : "");
+        setOp(VT.smoke, a / 0.9 * 0.25);
+        setD(VT.smoke, a > 0 && o ? o.seam : "");
       }
       if (VT.nav) {
         const a = F.scene === 4 ? env : 0;
-        VT.nav.style.opacity = String(a);
-        VT.nav.setAttribute("d", a > 0 ? navFrames() : "");
+        setOp(VT.nav, a);
+        setD(VT.nav, a > 0 ? navFrames() : "");
       }
       /* VI ECLIPSIS: the sun at C, the moon sliding from M0 onto it over the first half */
       if (VT.ecl) {
         const a = F.scene === 6 && SC.C ? env : 0;
-        VT.ecl.style.opacity = String(a);
+        setOp(VT.ecl, a);
         if (a > 0) {
           const k = clamp(u / 0.5), mx = SC.M0.x + (SC.C.x - SC.M0.x) * k, my = SC.M0.y + (SC.C.y - SC.M0.y) * k;
-          VT.sun.setAttribute("d", circ(SC.C.x, SC.C.y, SC.Rs));
-          VT.moon.setAttribute("d", circ(mx, my, SC.Rs));
-        } else { VT.sun.setAttribute("d", ""); VT.moon.setAttribute("d", ""); }
+          setD(VT.sun, circ(SC.C.x, SC.C.y, SC.Rs));
+          setD(VT.moon, circ(mx, my, SC.Rs));
+        } else { setD(VT.sun, ""); setD(VT.moon, ""); }
       }
       /* I CAMPANA: two rings trailing just inside the contour, a struck bell */
       if (VT.bell) {
         const a = F.scene === 1 && SC.O ? env : 0, R = (VT.lo + q * (VT.hi - VT.lo)) * SC.Rmax * 1.02;
         VT.bell.forEach((p, i) => {
-          p.style.opacity = String(a * (i ? 0.3 : 0.55));
-          p.setAttribute("d", a > 0 ? circ(SC.O.x, SC.O.y, R - (i ? 14 : 6)) : "");
+          setOp(p, a * (i ? 0.3 : 0.55));
+          setD(p, a > 0 ? circ(SC.O.x, SC.O.y, R - (i ? 14 : 6)) : "");
         });
       }
     }
+    const setD = (el, d) => { if (el._d !== d) { el._d = d; el.setAttribute("d", d); } };
+    const setOp = (el, a) => { const s = String(Math.round(a * 1000) / 1000); if (el._o !== s) { el._o = s; el.style.opacity = s; } };
     const circ = (x, y, r) => r > 0 ? `M${r1(x - r)} ${r1(y)}a${r1(r)} ${r1(r)} 0 1 0 ${r1(2 * r)} 0a${r1(r)} ${r1(r)} 0 1 0 ${r1(-2 * r)} 0Z` : "";
     /* each bay: a pointed arch (two arcs meeting at the apex) with its column edges to the floor,
        and the oculus under the apex */
@@ -774,9 +816,12 @@
     }
     const METB = new Float32Array(56);
 
+    /* nothing to draw this frame: clear once if it holds something, otherwise leave it alone */
     function drawFx(f, now, on) {
+      if (!on && !fxHas) return;
       fgl.viewport(0, 0, cvF.width, cvF.height);
       fgl.clearColor(0, 0, 0, 0); fgl.clear(fgl.COLOR_BUFFER_BIT);
+      fxHas = on;
       if (!on) return;
       fgl.enable(fgl.BLEND); fgl.blendFunc(fgl.ONE, fgl.ONE_MINUS_SRC_ALPHA);
       fgl.bindBuffer(fgl.ARRAY_BUFFER, quadF);
@@ -840,7 +885,10 @@
       if (n !== RS) { RS = n; RSF = Math.min(RS, 1.25); sizeCanvases(); }
     }
     function kick() { if (!raf && ready && !document.hidden) raf = requestAnimationFrame(frame); }
-    function frame(now) {
+    /* one clock for everything: performance.now(), the same one aim() starts the switch on, so a full
+       switch takes exactly DUR whatever the display rate */
+    function frame() {
+      const now = performance.now();
       raf = 0;
       if (!ready || document.hidden) { lastNow = 0; return; }
       const dt = Math.min(0.05, Math.max(0.001, (now - (lastNow || now)) / 1000)); lastNow = now;
@@ -899,17 +947,43 @@
       }
       try { vt.skipTransition(); } catch (e) { cleanVT(); }
     }
-    /* no scrolling while a switch runs: the cut is drawn in viewport space over a fixed snapshot */
-    const LOCK = { on: false, y: 0, ov: "", ta: "" };
+    /* the page scrolls during a switch: the old snapshot, its clip (local to it), the seam and the fx canvas ride up by dy */
+    VT.dy = 0; VT.o = null;
+    function vtCss() {
+      if (!VT.style) return;
+      const o = VT.o, t = `transform:translateY(${-VT.dy}px)`;
+      const css = `html.x-vt::view-transition-old(root){${t}${o ? `;clip-path:${o.clip ? `path("${o.clip}")` : "inset(0 0 100% 0)"}` : ""}}`;
+      if (css !== VT.css) { VT.css = css; VT.style.textContent = css; }
+      const tr = VT.dy ? `translateY(${-VT.dy}px)` : "";
+      if (tr !== VT.tf) {
+        VT.tf = tr;
+        if (VT.seam) VT.seam.style.transform = tr;
+        if (cvF) cvF.style.transform = tr;
+      }
+    }
+    function onVTScroll() { if (!VT.vt) return; VT.dy = window.scrollY - VT.y0; vtCss(); }
+    /* a press on the switch mid-transition turns it around from where it is */
+    function reverseVT() { if (!VT.vt || VT.hold !== null) return; aim(VT.ut === 1 ? 0 : 1); }
+    function onVTDown(e) {
+      const r = VT.tr; if (!VT.vt || !r) return;
+      if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+        VT.swallow = true; reverseVT();
+      }
+    }
+    function onVTClick(e) { if (!VT.swallow) return; VT.swallow = false; e.preventDefault(); e.stopPropagation(); }
     function lockScroll() {
-      if (LOCK.on) return;
-      LOCK.on = true; LOCK.y = window.scrollY; LOCK.ov = root.style.overflow; LOCK.ta = document.body.style.touchAction;
-      root.style.overflow = "hidden"; document.body.style.touchAction = "none";
+      VT.y0 = window.scrollY; VT.dy = 0; VT.swallow = false;
+      const dn = document.getElementById("dn"); VT.tr = dn ? dn.getBoundingClientRect() : null;
+      addEventListener("scroll", onVTScroll, { passive: true });
+      document.addEventListener("pointerdown", onVTDown, true);
     }
     function unlockScroll() {
-      if (!LOCK.on) return;
-      LOCK.on = false; root.style.overflow = LOCK.ov; document.body.style.touchAction = LOCK.ta;
-      if (Math.abs(window.scrollY - LOCK.y) > 1) window.scrollTo(0, LOCK.y);
+      removeEventListener("scroll", onVTScroll, { passive: true });
+      document.removeEventListener("pointerdown", onVTDown, true);
+      VT.dy = 0; VT.o = null;
+      if (VT.seam) VT.seam.style.transform = "";
+      if (cvF) cvF.style.transform = "";
+      VT.tf = "";
     }
     function cleanVT() {
       clearTimeout(VT.safety);
@@ -917,12 +991,12 @@
       VT.vt = null; VT.hold = null; F.active = false;
       root.classList.remove("x-vt");
       F.v = root.classList.contains("x-night") ? 1 : 0;
-      if (VT.style) VT.style.textContent = "";
-      if (VT.line) VT.line.setAttribute("d", "");
-      if (VT.smoke) { VT.smoke.setAttribute("d", ""); VT.smoke.style.opacity = "0"; }
-      if (VT.nav) { VT.nav.setAttribute("d", ""); VT.nav.style.opacity = "0"; }
-      if (VT.ecl) { VT.sun.setAttribute("d", ""); VT.moon.setAttribute("d", ""); VT.ecl.style.opacity = "0"; }
-      if (VT.bell) VT.bell.forEach((p) => { p.setAttribute("d", ""); p.style.opacity = "0"; });
+      if (VT.style) { VT.style.textContent = ""; VT.css = ""; }
+      if (VT.line) setD(VT.line, "");
+      if (VT.smoke) { setD(VT.smoke, ""); setOp(VT.smoke, 0); }
+      if (VT.nav) { setD(VT.nav, ""); setOp(VT.nav, 0); }
+      if (VT.ecl) { setD(VT.sun, ""); setD(VT.moon, ""); setOp(VT.ecl, 0); }
+      if (VT.bell) VT.bell.forEach((p) => { setD(p, ""); setOp(p, 0); });
       const th = TH(); if (th && th.sync) th.sync(F.v >= 0.5 ? 1 : 0);
       dirty = fxDirty = true; kick();
     }
@@ -942,7 +1016,7 @@
       try {
         setupScene(F.scene); grid();
         VT.newNight = !!night; VT.u = 0; VT.u0 = 0; VT.ut = 1; VT.hold = hold == null ? null : clamp(hold);
-        VT.style.textContent = ""; VT.line.setAttribute("d", ""); VT.navD = "";
+        VT.style.textContent = ""; VT.css = ""; setD(VT.line, ""); VT.navD = "";
         F.v = cur; parts = []; meteors = [];
         root.classList.add("x-vt");
         lockScroll();
@@ -1007,6 +1081,11 @@
       F.scene = pickScene();
       /* the clip rule, rewritten each frame, and the gold seam that rides on the contour */
       VT.style = document.createElement("style"); VT.style.id = "vtclip"; document.head.appendChild(VT.style);
+      /* the transition's pseudo-elements never take a press, so the switch stays live mid-transition */
+      const vtpe = document.createElement("style"); vtpe.id = "vtpe";
+      vtpe.textContent = "::view-transition, ::view-transition-group(*), ::view-transition-image-pair(*), ::view-transition-old(*), ::view-transition-new(*) { pointer-events: none; }";
+      document.head.appendChild(vtpe);
+      document.addEventListener("click", onVTClick, true);
       const NS = "http://www.w3.org/2000/svg";
       VT.seam = document.createElementNS(NS, "svg"); VT.seam.id = "x-seam"; VT.seam.setAttribute("aria-hidden", "true");
       /* V INCENSUM: the blur, and the smoke path first so it sits under the seam */
