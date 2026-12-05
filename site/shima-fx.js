@@ -1,145 +1,400 @@
-/* Shima · six crossfades. Adapted from the owner's Cathedral of Light v189 engine.
-   Each scene renders a day picture (shima-hero-day.jpg) and a night picture (shima-hero-night.jpg),
-   cover-fit to the viewport on a fixed #gl canvas behind the page. A switch is a view transition:
-   the whole old page is a snapshot on top, the new theme renders live beneath it, and each frame
-   the snapshot is cut along a per-scene field (the moment, 0..1, each point turns), contoured on
-   a viewport grid, with a gold seam on the contour. Every switch runs 3 s. Field maths and easing
-   are the owner's. Without View Transitions, WebGL or motion, the page keeps its plain fade. */
+/* Shima · six crossfades. The owner's Cathedral of Light v189 engine (cathedral-v189-engine.js), verbatim,
+   with only these adaptations, each marked "Shima:" where it sits:
+     - the plate is the day / night photo (shima-hero-day.jpg / shima-hero-night.jpg, cover-fit under the page's
+       paper veil) in place of the plate's gradient; the plate's stars and rings are drawn over it as before
+     - one scene per page load (sessionStorage "shima-fx", ?fx=1..6) instead of the duration slider; every scene runs 3 s
+     - the switch is Shima's header toggle (#dn, via window.ShimaFX.go); theme state is html.x-night and the page
+       tokens, written through window.ShimaTheme.apply (index.html), which also keeps "shima-theme" storage
+     - the wipe surfaces and the scene CSS use Shima's day and night colours
+     - UI.register marks the whole page with the cathedral's split / mark / faces (CJK-aware split, .chipu for chips,
+       a re-split on every language switch); without WebGL nothing is marked and the page keeps its plain fade
+   Wrapped in one function so U, UI and SCENE stay out of the page's globals. */
 (function () {
-  "use strict";
-  const root = document.documentElement;
+"use strict";
+
+/* Shared scene engine. A scene is a pure function of --x-vm (0 day .. 1 night) plus wall time
+   for ambient life (twinkle, flicker, drift). Because the choreography reads only vm, any fade
+   length works and a reversal mid-fade simply plays the same film backwards. */
+const U = (() => {
   const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+  const smooth = (t) => t * t * (3 - 2 * t);
+  const seg = (v, a, b) => smooth(clamp((v - a) / (b - a)));
+  const lin = (v, a, b) => clamp((v - a) / (b - a));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const bell = (v, a, b) => { const q = lin(v, a, b); return Math.sin(q * Math.PI); };
+  const hex = (h) => { h = h.replace("#", ""); return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)]; };
+  const mix = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+  const css = (c, a = 1) => `rgba(${c[0] | 0},${c[1] | 0},${c[2] | 0},${a})`;
+  /* keyframed colour: stops = [[pos, "#hex"], ...] */
+  const kf = (stops, v) => {
+    const s = stops.map(([p, c]) => [p, typeof c === "string" ? hex(c) : c]);
+    if (v <= s[0][0]) return s[0][1];
+    for (let i = 1; i < s.length; i++) if (v <= s[i][0]) return mix(s[i - 1][1], s[i][1], smooth((v - s[i - 1][0]) / (s[i][0] - s[i - 1][0])));
+    return s[s.length - 1][1];
+  };
+  const kn = (stops, v) => { /* keyframed number */
+    if (v <= stops[0][0]) return stops[0][1];
+    for (let i = 1; i < stops.length; i++) if (v <= stops[i][0]) return lerp(stops[i - 1][1], stops[i][1], smooth((v - stops[i - 1][0]) / (stops[i][0] - stops[i - 1][0])));
+    return stops[stops.length - 1][1];
+  };
   const rng = (seed) => () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
-  const TH = () => window.ShimaTheme || null;
+  /* glows are pre-rendered sprites: a radial gradient rasterised every frame is the single most
+     expensive thing a 2D canvas does, a scaled sprite is nearly free */
+  const glowCache = new Map();
+  const glowSprite = (c) => {
+    const k = c.join(","); let s = glowCache.get(k); if (s) return s;
+    s = document.createElement("canvas"); s.width = s.height = 256; const x = s.getContext("2d");
+    const g = x.createRadialGradient(128, 128, 0, 128, 128, 128);
+    g.addColorStop(0, css(c, 1)); g.addColorStop(0.35, css(c, 0.45)); g.addColorStop(1, css(c, 0));
+    x.fillStyle = g; x.fillRect(0, 0, 256, 256); glowCache.set(k, s); return s;
+  };
+  const glow = (ctx, x, y, r, c, a) => {
+    if (a <= 0.002 || r <= 0) return;
+    const pa = ctx.globalAlpha; ctx.globalAlpha = pa * Math.min(1, a);
+    ctx.drawImage(glowSprite(c), x - r, y - r, r * 2, r * 2); ctx.globalAlpha = pa;
+  };
+  const easeOutBack = (t) => { const c1 = 1.9, c3 = c1 + 1; return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2); };
+  /* pointed (gothic) arch path, base at y, width w, height h */
+  const lancet = (ctx, x, y, w, h) => {
+    const r = w * 0.5, sh = Math.min(h, w * 0.9);
+    ctx.moveTo(x - r, y); ctx.lineTo(x - r, y - h + sh);
+    ctx.quadraticCurveTo(x - r, y - h + sh * 0.15, x, y - h);
+    ctx.quadraticCurveTo(x + r, y - h + sh * 0.15, x + r, y - h + sh);
+    ctx.lineTo(x + r, y); ctx.closePath();
+  };
+  const star4 = (ctx, x, y, r) => {
+    ctx.moveTo(x, y - r); ctx.lineTo(x + r * 0.22, y - r * 0.22); ctx.lineTo(x + r, y); ctx.lineTo(x + r * 0.22, y + r * 0.22);
+    ctx.lineTo(x, y + r); ctx.lineTo(x - r * 0.22, y + r * 0.22); ctx.lineTo(x - r, y); ctx.lineTo(x - r * 0.22, y - r * 0.22); ctx.closePath();
+  };
+  return { clamp, smooth, seg, lin, lerp, bell, hex, mix, css, kf, kn, rng, glow, easeOutBack, lancet, star4 };
+})();
 
-  /* ------------------------------------------------------------------ the interface
-     Only HOROLOGIUM reads it now: where the text blocks sit, so its hand can ease through them
-     (the time warp). The page itself turns per pixel inside the view transition. */
-  const UI = (() => {
-    const UNIT = "h1, h2, h3, h4, p, li, dt, dd, th, td, figcaption, pre, kbd, .x-chip, .x-pill-btn, .x-mini, .x-seg, .x-toggle, .x-sw, .x-lang, .x-brand, .x-navlinks a, .x-footlinks a, .x-credit, .x-copy";
-    /* the nav itself stays on the page mix, so the switch's knob slides with the fade as in the original */
-    const WIPE = "main > section, .x-foot, #craft, .x-scr, .x-desk, .x-shot, .x-case, .x-code, .x-demo, .x-thumb";
-    const SKIP = ".xi, .x-scr, .x-desk, #dn, dialog, svg, .x-stars, [aria-hidden='true']";
-    const TOK = ["ink", "gray", "x-gold", "x-card-sub", "x-card-acc", "cream", "cream-2"];
-    let units = [], built = false, leaf = 0.02, table = null;
-    function build(state) {
-      const qa = (s) => Array.prototype.slice.call(document.querySelectorAll(s));
-      const cand = new Set(qa(UNIT).filter((el) => !el.closest(SKIP)));
-      const outer = [...cand].filter((el) => { for (let p = el.parentElement; p; p = p.parentElement) if (cand.has(p)) return false; return true; });
-      const seen = new Set();
-      const add = (el, wipe) => {
-        if (seen.has(el)) return; seen.add(el);
-        const c = el.classList;
-        units.push({ el, f: 0, n: false, s: 1, wipe, kind: c.contains("x-pill-btn") || c.contains("x-mini") || c.contains("x-copy") ? "Y" : "X", fixed: !!el.closest(".x-nav") });
-      };
-      qa(WIPE).forEach((el) => add(el, true));
-      outer.forEach((el) => add(el, false));
-      built = true;
-    }
-    /* text that only inherits its colour from the page gets that token set on itself, so it turns
-       with its own element: read once in each theme, tagged only where it matches a token in both */
-    function tagInk(state) {
-      const th = TH(); if (!th || !document.body) return;
-      const probe = document.createElement("span");
-      probe.style.cssText = "position:absolute;visibility:hidden;pointer-events:none";
-      document.body.appendChild(probe);
-      const read = () => {
-        const tok = TOK.map((t) => { probe.style.color = "var(--" + t + ")"; return getComputedStyle(probe).color; });
-        const els = units.map((u) => { const p = u.el.parentElement; return [getComputedStyle(u.el).color, p ? getComputedStyle(p).color : ""]; });
-        return { tok, els };
-      };
-      const a = read(); th.apply(state ? 0 : 1); const b = read(); th.apply(state);
-      probe.remove();
-      units.forEach((u, i) => {
-        const [c1, p1] = a.els[i], [c2, p2] = b.els[i];
-        if (c1 !== p1 || c2 !== p2) return;
-        for (let k = 0; k < TOK.length; k++) if (c1 === a.tok[k] && c2 === b.tok[k]) { u.el.setAttribute("data-xc", TOK[k]); break; }
-      });
-    }
-    /* one layout read per fade, at its start */
-    function measure(state) {
-      if (!built) build(state);
-      const sx0 = scrollX, sy0 = scrollY;
-      for (const u of units) {
-        const r = u.el.getBoundingClientRect();
-        u.x = r.left + r.width / 2 + (u.fixed ? 0 : sx0); u.y = r.top + r.height / 2 + (u.fixed ? 0 : sy0);
-      }
-    }
-    /* field(x, y) in viewport pixels -> the moment that point turns */
-    function apply(field) {
-      const lo = 0.001, hi = 1 - leaf - 0.001;
-      for (const u of units) {
-        const x = u.fixed ? u.x : u.x - scrollX, y = u.fixed ? u.y : u.y - scrollY;
-        u.f = Math.min(hi, Math.max(lo, field(x, y)));
-        u.s = NaN;
-      }
-    }
-    /* HOROLOGIUM only: a gentle time warp, the hand eases a little while it crosses the interface */
-    function warp(on) {
-      if (!on) { table = null; return; }
-      const sm = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
-      const fs = units.filter((u) => !u.wipe).map((u) => u.f).sort((a, b) => a - b);
-      if (!fs.length) { table = null; return; }
-      const fa = fs[Math.floor(fs.length * 0.03)] - 0.02, fb = fs[Math.ceil(fs.length * 0.97) - 1] + 0.02, D = Math.max(0.05, fb - fa);
-      const k = Math.min(0.7, Math.max(0, (0.5 - D) / (D * 0.5)));
-      const N = 1200, C = new Float32Array(N + 1); let acc = 0;
-      for (let i = 1; i <= N; i++) { const f = (i - 0.5) / N; acc += 1 + k * sm((f - fa + 0.08) / 0.08) * (1 - sm((f - fb) / 0.08)); C[i] = acc; }
-      for (let i = 1; i <= N; i++) C[i] /= acc;
-      table = C;
-    }
-    function wipe(v) {
-      if (!table) return v;
-      const C = table, N = C.length - 1; let lo = 0, hi = N;
-      while (hi - lo > 1) { const m = (lo + hi) >> 1; if (C[m] < v) lo = m; else hi = m; }
-      const k = C[hi] === C[lo] ? 0 : (v - C[lo]) / (C[hi] - C[lo]);
-      return (lo + k) / N;
-    }
-    return { measure, apply, warp, wipe, setLeaf: (x) => (leaf = x) };
-  })();
+function runScene(SCENE) {
+  const root = document.documentElement;
+  const cv = document.getElementById("scene"), ctx = cv.getContext("2d");
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)");
+  let W = 0, H = 0, prev = null;
+  function resize() {
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    W = innerWidth; H = innerHeight;
+    cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    SCENE.init(W, H);
+  }
+  addEventListener("resize", resize);
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (document.hidden) return;
+    const v = U.clamp(parseFloat(root.style.getPropertyValue("--x-vm")) || 0);
+    const t = reduce.matches ? 0 : now / 1000;
+    ctx.save(); SCENE.draw(ctx, v, t, W, H, prev == null ? v : prev); ctx.restore();
+    prev = v;
+  }
+  resize(); requestAnimationFrame(frame);
+}
 
-  /* SHIMA · six crossfades, one per page load (never the same twice running in a tab).
-     ---------------------------------------------------------------------------------------------
-       1 s  I    CAMPANA    a bell is struck at the switch: night rings out from it as one wave
-       2 s  II   VITRUM     leaded glass; pane by pane it turns over, night on its back
-       3 s  III  HOROLOGIUM the clock hand sweeps night in, with its ray, trail and meteors
-       4 s  IV   NAVIS      lancet windows: night falls through the glass first, then the stone
-       5 s  V    INCENSUM   night rises like incense smoke from the floor
-       6 s  VI   ECLIPSIS   the moon crosses the sun, and the shadow of night races outward     */
-  const SCENE = (() => {
-    const TAU = Math.PI * 2, A0 = -Math.PI / 2;
-    const NAMES = ["", "Campana", "Vitrum", "Horologium", "Navis", "Incensum", "Eclipsis"];
-    const ROMANS = ["", "I", "II", "III", "IV", "V", "VI"];
-    /* the photos sit under a veil of the page's own paper, so body text stays readable over them */
-    const VEIL = { day: [[246, 244, 236], 0.8], night: [[20, 18, 15], 0.62] };
+/* Interface for the six crossfades.
+   Every letter, chip and button knows WHEN the night reaches it: each scene gives a field, the
+   moment (0..1 of the fade) at which a point of the screen turns to night, and a leaf turns over
+   as that moment passes. The turn is a flat 2D squash (scale), never a 3D transform: a 3D
+   transform promotes the element to its own compositor layer, and creating and dropping dozens
+   of layers a second was a real source of the stutter. Positions are measured once (load, resize,
+   fonts) in page coordinates, so scrolling costs nothing: no layout reads, no texture rebuilds. */
+const UI = (() => {
+  const TAU = Math.PI * 2;
+  let units = [], wipes = [], table = null, knob = null, built = false, leaf = 0.02, sx0 = 0, sy0 = 0;
+  /* Shima: Chinese and Japanese have no spaces, so in "word" mode each CJK character is its own word (a whole
+     paragraph as one inline-block would not wrap); in "char" mode a Latin word's letters sit in one .x-uw group,
+     so an English heading never wraps mid-word. Otherwise the cathedral's split. */
+  const CJK = "\u2e80-\u9fff\uf900-\ufaff\uff00-\uffef";
+  const WORDS = new RegExp(`[${CJK}]|[^\\s${CJK}]+|\\s+`, "g"), RUNS = new RegExp(`[^\\s${CJK}]{2,}|\\s+|[\\s\\S]`, "gu");
+  function split(el, mode, cls) {
+    if (!el) return;
+    for (const ch of [...el.childNodes]) {
+      if (ch.nodeType !== 3) continue;
+      const parts = mode === "char" ? ch.textContent.match(RUNS) || [] : ch.textContent.match(WORDS) || [];
+      const frag = document.createDocumentFragment();
+      const unit = (p) => { const s = document.createElement("span"); s.className = `u fl ${cls}`; s.textContent = p; return s; };
+      for (const p of parts) {
+        if (!p) continue;
+        if (/^\s+$/.test(p)) { frag.appendChild(document.createTextNode(p)); continue; }
+        const cs = [...p];
+        if (mode === "char" && cs.length > 1) { const g = document.createElement("span"); g.className = "x-uw"; for (const c of cs) g.appendChild(unit(c)); frag.appendChild(g); continue; }
+        frag.appendChild(unit(p));
+      }
+      ch.replaceWith(frag);
+    }
+  }
+  const mark = (el, cls) => el && el.classList.add("u", ...cls.split(" "));
+  const faces = (el, role) => { if (!el) return; el.classList.add("wipe", role); wipes.push({ el, role }); };
+  /* Shima: the cathedral registered its demo's own elements here (.eyebrow, h1, .lede, .pt, .lab, .ctl label,
+     #durOut, .k, .time, .chords li, .mix, .tag, .play, .knob, #dur, .panel, .sw, .bar). Step 2 registers Shima's
+     text and components in this function, with the same split / mark / faces calls. */
+  /* Shima: never inside the live island demos (they follow the theme by themselves), the Windows screen and its
+     taskbar, the code block (dark in both themes) or the lightbox */
+  const SKIP = ".x-desk, .x-scr, .x-tbar, .xi-mount, .x-code, .x-lb, .x-tour-cap";
+  const LEAF = ".u, .x-uw, svg, kbd, button, a, br, [data-ver], .x-key, .x-sw-dot";
+  /* everything inside root (root included) that is not in a skipped part */
+  const within = (root, s) => [...(root.matches && root.matches(s) ? [root] : []), ...root.querySelectorAll(s)].filter((e) => !e.closest(SKIP));
+  /* the cathedral's split, carried into nested inline text (a <b>, a <span data-i>), never into controls or marked units */
+  function deep(el, mode, cls) {
+    if (!el || el.classList.contains("u") || el.closest(SKIP)) return;
+    split(el, mode, cls);
+    for (const c of [...el.children]) if (!c.matches(LEAF)) deep(c, mode, cls);
+  }
+  function regText(root) {
+    /* controls first: a marked control turns whole, its label is not split */
+    within(root, ".x-pill-btn:not(.x-pill-btn--ghost)").forEach((e) => mark(e, "coin"));
+    within(root, ".x-pill-btn--ghost, .x-mini, .x-case, .x-sw, .x-thumb").forEach((e) => mark(e, "t1"));
+    within(root, ".x-seg button, .x-toggle button, .x-lang button").forEach((e) => mark(e, "t2"));
+    within(root, ".x-navlinks a, .x-footlinks a, .x-scr-visit a").forEach((e) => mark(e, "fl t2"));
+    within(root, "a.x-ul").forEach((e) => mark(e, "fl t1"));
+    within(root, ".x-chip, .x-key").forEach((e) => mark(e, "chipu"));
+    /* text a script rewrites (count-up figures, the release tag, the statement's scroll words) turns whole */
+    within(root, ".x-fig__n, .x-word").forEach((e) => mark(e, "t1"));
+    within(root, "[data-ver]").forEach((e) => { if (!e.closest(".coin")) mark(e, "fl t2"); });
+    for (const [s, m, c] of RULES) within(root, s).forEach((e) => deep(e, m, c));
+  }
+  /* headings and short labels by letter, paragraphs, captions, cells and the footer by word (in this order) */
+  const RULES = [
+    ["h1, .x-h2, .x-h3, .x-brand", "char", "t1"],
+    [".x-eyebrow, .x-step > .x-mono, .x-barrow__v, .x-thumbs > span", "char", "t2"],
+    ["p, td, li, .x-dhint, .x-keys > span, .x-barrow > span:first-child, .x-credit > span", "word", "t2"],
+  ];
+  /* Shima: setLang (index.html) rewrites every [data-i] element's innerHTML, then fires "shima:lang"; the new text
+     is split again by the same rules, the units are rebuilt and measured, and each takes the side the page is on */
+  let lastField = null, lastPV = null;
+  function relang() {
+    if (!built) return;
+    document.querySelectorAll("[data-i]").forEach((el) => {
+      if (el.closest(SKIP) || (el.parentElement && el.parentElement.closest(".u"))) return;
+      regText(el);
+      if (el.classList.contains("u")) return;
+      for (const [s, m, c] of RULES) if (el.closest(s)) { deep(el, m, c); break; }
+    });
+    const st = document.getElementById("statement-text"); if (st) regText(st);
+    build(); measure();
+    if (lastField) apply(lastField);
+    if (lastPV) update(lastPV[0], lastPV[1]);
+  }
+  function register(q, qa) {
+    regText(document.body);
+    ["#cap-a", "#cap-b"].forEach((s) => mark(q(s), "t2")); /* the tour caption: rewritten as it plays, so it turns whole */
+    /* surfaces the shader draws day / night with the field */
+    [".x-nav", ".x-shot", ".x-demo", "#privacy", ".x-foot"].forEach((s) => qa(s).forEach((e) => { if (!e.closest(SKIP)) faces(e, "mat"); }));
+    qa(".x-barrow__track").forEach((e) => faces(e, "bartrack"));
+  }
+  function build() {
+    const q = (s) => document.querySelector(s), qa = (s) => document.querySelectorAll(s);
+    if (!built) register(q, qa); /* Shima: a rebuild (language switch) re-registers only the rewritten text, in relang */
+    const kEl = q(".knobu"); /* Shima: no knob until one is registered */
+    knob = kEl ? { el: kEl, s: kEl.querySelector(".s"), m: kEl.querySelector(".m"), key: "" } : null;
+    units = [...qa(".u")].map((el) => {
+      const c = el.classList;
+      /* Shima: the fixed header (.x-nav) stands where the cathedral's fixed .tag stood */
+      return { el, f: 0, n: false, s: 1, kind: c.contains("coin") || c.contains("knobu") ? "Y" : "X", isKnob: c.contains("knobu"), rng: c.contains("rng"), fixed: !!el.closest(".tag, .x-nav") };
+    });
+    built = true;
+  }
+  /* one layout read, at load / resize / font swap only */
+  function measure() {
+    if (!built) build();
+    sx0 = scrollX; sy0 = scrollY;
+    for (const u of units) {
+      const r = u.el.getBoundingClientRect();
+      u.x = r.left + r.width / 2 + (u.fixed ? 0 : sx0); u.y = r.top + r.height / 2 + (u.fixed ? 0 : sy0);
+    }
+    for (const w of wipes) { w.rect = w.el.getBoundingClientRect(); w.radius = parseFloat(getComputedStyle(w.el).borderTopLeftRadius) || 0; }
+  }
+  /* field(x, y) in viewport pixels -> the moment that point turns */
+  function apply(field) {
+    lastField = field; /* Shima: kept for relang */
+    const lo = 0.001, hi = 1 - leaf - 0.001;
+    for (const u of units) {
+      const x = u.fixed ? u.x : u.x - scrollX, y = u.fixed ? u.y : u.y - scrollY;
+      u.f = Math.min(hi, Math.max(lo, field(x, y)));
+      u.s = NaN;
+    }
+  }
+  /* HOROLOGIUM only: a gentle time warp, the hand eases a little while it crosses the interface */
+  function warp(on) {
+    if (!on) { table = null; return; }
     const sm = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
-    const ease = (p) => 0.5 - 0.5 * Math.cos(Math.PI * clamp(p));
-
-    const F = { v: 0, from: 0, to: 0, t0: 0, dur: 3000, active: false, dir: 1, level: 6, scene: 3, ring: -1e9, xf: false };
-
-    let S = { th: 0 }, DPR = 1, RS = 1, RSF = 1, TD = 1, W = 0, H = 0, RSMAX = 1;
-    let gl, fgl, cvB, cvF, PB, PS, PF, PP, quadB, quadF, ptsBuf, T = {}, maxTex = 4096;
-    let wantAdapt = false, parts = [], meteors = [], lastF = 0, lastNow = 0, omega = 0, dirty = true, fxDirty = true, lastFxDrawn = false, fxHas = false;
-    let FB = [], CP = {}, SC = {}, dts = [];
-    let imgD = null, imgN = null, raf = 0, ready = false, inited = false;
-
-    /* ------------------------------------------------------------------ 2D painting */
-    function mk(w, h) {
-      const c = document.createElement("canvas"), d = TD;
-      c.width = Math.max(1, Math.ceil(w * d)); c.height = Math.max(1, Math.ceil(h * d));
-      const x = c.getContext("2d"); x.setTransform(d, 0, 0, d, 0, 0); c.w = w; c.h = h; return [c, x];
+    const fs = units.filter((u) => !u.rng).map((u) => u.f).sort((a, b) => a - b);
+    if (!fs.length) { table = null; return; } /* Shima: no units registered yet, no warp */
+    const fa = fs[Math.floor(fs.length * 0.03)] - 0.02, fb = fs[Math.ceil(fs.length * 0.97) - 1] + 0.02, D = Math.max(0.05, fb - fa);
+    const k = Math.min(0.7, Math.max(0, (0.5 - D) / (D * 0.5)));
+    const N = 1200, C = new Float32Array(N + 1); let acc = 0;
+    for (let i = 1; i <= N; i++) { const f = (i - 0.5) / N; acc += 1 + k * sm((f - fa + 0.08) / 0.08) * (1 - sm((f - fb) / 0.08)); C[i] = acc; }
+    for (let i = 1; i <= N; i++) C[i] /= acc;
+    table = C;
+  }
+  function wipe(v) {
+    if (!table) return v;
+    const C = table, N = C.length - 1; let lo = 0, hi = N;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (C[m] < v) lo = m; else hi = m; }
+    const k = C[hi] === C[lo] ? 0 : (v - C[lo]) / (C[hi] - C[lo]);
+    return (lo + k) / N;
+  }
+  /* p: where the fade is in field time; v: the fade itself (drives the knob) */
+  function update(p, v) {
+    lastPV = [p, v]; /* Shima: kept for relang */
+    let ks = 1;
+    for (const u of units) {
+      const e = (p - u.f) / leaf;
+      let s = 1, n;
+      if (e <= 0) n = false; else if (e >= 1) n = true;
+      else { n = e >= 0.5; s = Math.round(Math.abs(Math.cos(Math.PI * e)) * 40) / 40; }
+      if (n !== u.n) { u.n = n; u.el.classList.toggle("nt", n); }
+      if (u.isKnob) { ks = s; continue; }
+      if (s !== u.s) { u.s = s; u.el.style.transform = s === 1 ? "" : u.kind === "X" ? `scale(1,${s})` : `scale(${s},1)`; }
     }
-    /* the day or night photo, cover-fit to the viewport, under the page's veil */
-    function picture(img, nt) {
-      const [c, x] = mk(W, H);
-      const iw = img.naturalWidth || 1, ih = img.naturalHeight || 1, k = Math.max(W / iw, H / ih), dw = iw * k, dh = ih * k;
-      x.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
-      const [col, a] = nt ? VEIL.night : VEIL.day;
-      x.fillStyle = `rgba(${col[0]},${col[1]},${col[2]},${a})`; x.fillRect(0, 0, W, H);
-      return c;
+    if (knob) {
+      const key = v.toFixed(4) + "|" + ks;
+      if (key !== knob.key) {
+        knob.key = key;
+        knob.el.style.transform = `translate3d(${(v * 88).toFixed(2)}px,0,0)` + (ks !== 1 ? ` scale(${ks},1)` : "");
+        knob.s.style.opacity = (1 - v).toFixed(3); knob.s.style.transform = `rotate(${(v * 90).toFixed(1)}deg) scale(${(1 - v * 0.35).toFixed(3)})`;
+        knob.m.style.opacity = v.toFixed(3); knob.m.style.transform = `rotate(${((v - 1) * 90).toFixed(1)}deg) scale(${(0.65 + v * 0.35).toFixed(3)})`;
+      }
     }
+  }
+  function wipesNight(n) { for (const w of wipes) w.el.classList.toggle("nt", n); }
+  const center = (role) => { const w = wipes.find((q) => q.role === role); if (!w) return null; return { x: w.rect.left + w.rect.width / 2 + sx0 - scrollX, y: w.rect.top + w.rect.height / 2 + sy0 - scrollY }; };
+  return { measure, relang, apply, warp, wipe, update, wipesNight, center, setLeaf: (x) => (leaf = x), surfaces: () => wipes, shift: () => [sx0 - scrollX, sy0 - scrollY] };
+})();
 
-    /* ------------------------------------------------------------------ the five composite scenes */
-    const CHEAD = `precision highp float;
+/* CATHEDRAL OF LIGHT · six crossfades, one for each length on the slider.
+   ---------------------------------------------------------------------------------------------
+     1 s  I    CAMPANA    a bell is struck at the switch: night rings out from it as one wave,
+                          the picture ripples under the ring and a gold rim leads it
+     2 s  II   VITRUM     the page becomes leaded glass; pane by pane it turns over like a
+                          leaf of stained glass, catching colour as it turns, night on its back
+     3 s  III  HOROLOGIUM the astronomical clock: the hand sweeps night in, with the bell, the
+                          gold dust, the constellations, the rose, the meteors and the orbits
+     4 s  IV   NAVIS      a nave of lancet windows: night falls through the glass from the
+                          apex down, the tracery glows, shafts of light fade from the floor
+     5 s  V    INCENSUM   night rises like incense smoke from the floor, curling, warm-edged,
+                          embers drifting in its lining
+     6 s  VI   ECLIPSIS   the moon crosses the sun on the dial: the light thins, the diamond
+                          ring flashes, the corona opens and the shadow of night races outward
+
+   Engine. The whole scene is WebGL. Every picture is painted once into a texture. HOROLOGIUM
+   draws straight to the screen and cuts day from night with one line of maths per pixel. The
+   other five draw the day picture and the night picture into two offscreen buffers and blend
+   them in one full-screen pass, which is what lets a pane flip, a ripple bend the image, or
+   smoke eat into it. Idle, nothing draws at all. One requestAnimationFrame drives the fade, the
+   picture and the interface. Render scale adapts: if a fade drops frames on this machine, the
+   next one renders a little lighter.
+   Shima: one scene per page load, each running 3 s (see pickScene and secs below).            */
+const SCENE = (() => {
+  const { clamp, rng, star4, hex, css } = U;
+  const TAU = Math.PI * 2, A0 = -Math.PI / 2;
+  const GOLD = hex("#d9b25e"), GOLD_D = hex("#a8803a");
+  const ROMAN = ["XII", "I", "II", "III", "IIII", "V", "VI", "VII", "VIII", "IX", "X", "XI"];
+  const MOTTO = "HORA · FVGIT · LVX · MANET · SOL · ET · LVNA · LAVDATE · ";
+  const SERIF = '"Cormorant Garamond", "Cormorant", "EB Garamond", Garamond, "Times New Roman", serif';
+  const NAMES = ["", "Campana", "Vitrum", "Horologium", "Navis", "Incensum", "Eclipsis"];
+  const sm = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
+  const ease = (p) => 0.5 - 0.5 * Math.cos(Math.PI * clamp(p));
+
+  const F = { v: 0, from: 0, to: 0, t0: 0, dur: 3000, active: false, dir: 1, level: 6, scene: 3, ring: -1e9, xf: false };
+
+  let S = {}, DPR = 1, RS = 1, RSF = 1, TD = 1, W = 0, H = 0, RSMAX = 1;
+  let gl, fgl, cvB, cvF, PB, PS, PF, PP, quadB, quadF, ptsBuf, T = {}, maxTex = 4096;
+  let wantAdapt = false, parts = [], meteors = [], lastF = 0, lastNow = 0, omega = 0, dirty = true, fxDirty = true, lastFxDrawn = false;
+  let FB = [], CP = {}, SC = {}, dts = [];
+  let imgD = null, imgN = null, ready = false; /* Shima: the two photos, and whether the engine runs */
+  /* the music lives in the picture's own pieces (user, 2026-11-15: no separate visualiser layer): while it plays the
+     gears turn with the mid band, the pendulum swings once per beat, the 24-hour ring and the motto drift, the zodiac
+     band glows with the low end and the beat, the motto lights with the melody. live eases in/out over ~1 s */
+  const AU = { on: false, live: 0, bass: 0, mid: 0, high: 0, hit: 0, beats: 0, level: 0, gear: 0, spin: 0, orb: 0, calm: false, spec: new Float32Array(72) };
+
+  /* ------------------------------------------------------------------ 2D painting helpers */
+  function mk(w, h) {
+    const c = document.createElement("canvas"), d = TD;
+    c.width = Math.max(1, Math.ceil(w * d)); c.height = Math.max(1, Math.ceil(h * d));
+    const x = c.getContext("2d"); x.setTransform(d, 0, 0, d, 0, 0); c.w = w; c.h = h; return [c, x];
+  }
+  function gear(ctx, x, y, R, n, col, alpha) {
+    ctx.save(); ctx.translate(x, y); ctx.beginPath();
+    const tooth = R * 0.12;
+    for (let i = 0; i < n; i++) {
+      const a0 = (i / n) * TAU, a1 = a0 + (TAU / n) * 0.25, a2 = a0 + (TAU / n) * 0.5, a3 = a0 + (TAU / n) * 0.75;
+      ctx.lineTo(Math.cos(a0) * R, Math.sin(a0) * R); ctx.lineTo(Math.cos(a1) * (R + tooth), Math.sin(a1) * (R + tooth));
+      ctx.lineTo(Math.cos(a2) * (R + tooth), Math.sin(a2) * (R + tooth)); ctx.lineTo(Math.cos(a3) * R, Math.sin(a3) * R);
+    }
+    ctx.closePath(); ctx.moveTo(R * 0.78, 0); ctx.arc(0, 0, R * 0.78, 0, TAU, true);
+    ctx.fillStyle = css(col, alpha); ctx.fill("evenodd");
+    ctx.beginPath();
+    for (let i = 0; i < 6; i++) { const b = (i / 6) * TAU; ctx.moveTo(Math.cos(b) * R * 0.16, Math.sin(b) * R * 0.16); ctx.lineTo(Math.cos(b) * R * 0.8, Math.sin(b) * R * 0.8); }
+    ctx.lineWidth = R * 0.07; ctx.strokeStyle = css(col, alpha); ctx.stroke();
+    ctx.beginPath(); ctx.arc(0, 0, R * 0.17, 0, TAU); ctx.fillStyle = css(col, alpha); ctx.fill();
+    ctx.beginPath(); ctx.arc(0, 0, R * 0.06, 0, TAU); ctx.fillStyle = css([0, 0, 0], alpha * 0.4); ctx.fill();
+    ctx.restore();
+  }
+  function plate(nt) {
+    const { R, cx, cy } = S, [c, x] = mk(W, H);
+    /* Shima: the day or night photo, cover-fit, under the page's paper veil, in place of the gradient */
+    const img = nt ? imgN : imgD, iw = img.naturalWidth || 1, ih = img.naturalHeight || 1, k = Math.max(W / iw, H / ih), dw = iw * k, dh = ih * k;
+    x.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
+    x.fillStyle = nt ? "rgba(20,18,15,.62)" : "rgba(246,244,236,.8)"; x.fillRect(0, 0, W, H);
+    if (nt) for (const st of S.stars) { x.fillStyle = `rgba(236,240,255,${0.45 + 0.45 * ((st.ph * 7) % 1)})`; if (st.z > 1.5) { x.beginPath(); star4(x, st.x, st.y, 4); x.fill(); } else x.fillRect(st.x, st.y, st.z, st.z); }
+    x.lineWidth = 1; x.strokeStyle = nt ? "rgba(214,176,102,.2)" : "rgba(138,106,58,.14)";
+    x.beginPath();
+    for (let i = 1; i <= 9; i++) { const rr = R * (1.25 + i * 0.42); x.moveTo(cx + rr, cy); x.arc(cx, cy, rr, 0, TAU); }
+    for (let i = 0; i < 24; i++) { const an = (i / 24) * TAU; x.moveTo(cx + Math.cos(an) * R * 1.15, cy + Math.sin(an) * R * 1.15); x.lineTo(cx + Math.cos(an) * R * 5, cy + Math.sin(an) * R * 5); }
+    x.stroke();
+    return c;
+  }
+  function surfaces(nt) {
+    /* Shima: the page's surfaces run its whole height, so only those within half a screen of the view are drawn
+       (one texture for the full page would pass the GPU's size limit); a fade re-measures them as it starts */
+    const sf = UI.surfaces().filter((w) => w.rect && w.rect.width && w.rect.bottom > -H * 0.5 && w.rect.top < H * 1.5);
+    if (!sf.length) return null;
+    let l = 1e9, t = 1e9, r = -1e9, b = -1e9;
+    for (const w of sf) { l = Math.min(l, w.rect.left); t = Math.min(t, w.rect.top); r = Math.max(r, w.rect.right); b = Math.max(b, w.rect.bottom); }
+    const P = 70; l -= P; t -= P; r += P; b += P;
+    const [c, x] = mk(r - l, b - t); x.translate(-l, -t); c.ox = l; c.oy = t;
+    const rr = (q, rad) => { x.beginPath(); x.roundRect ? x.roundRect(q.left, q.top, q.width, q.height, rad) : x.rect(q.left, q.top, q.width, q.height); };
+    const bt = (sf.find((q) => q.role === "bartrack") || {}).rect;
+    /* Shima: the surfaces take Shima's day and night colours (the same as the .wipe rules in index.html) */
+    for (const w of sf) {
+      const q = w.rect;
+      if (w.role === "mat") {
+        x.save(); x.shadowColor = "rgba(0,0,0,.18)"; x.shadowBlur = 40; x.shadowOffsetY = 18; rr(q, w.radius); x.fillStyle = nt ? "rgba(43,38,33,.9)" : "rgba(247,243,230,.9)"; x.fill(); x.restore();
+        rr(q, w.radius); x.lineWidth = 1; x.strokeStyle = nt ? "rgba(243,237,226,.16)" : "rgba(20,20,19,.12)"; x.stroke();
+      } else if (w.role === "track") {
+        rr(q, w.radius); x.fillStyle = nt ? "#24201b" : "#edece2"; x.fill(); x.lineWidth = 1; x.strokeStyle = nt ? "rgba(243,237,226,.16)" : "rgba(20,20,19,.12)"; x.stroke();
+      } else if (w.role === "bartrack") {
+        rr(q, q.height / 2); x.fillStyle = nt ? "rgba(243,237,226,.16)" : "rgba(20,20,19,.12)"; x.fill();
+      } else if (w.role === "barfill" && bt) {
+        x.save(); rr(bt, bt.height / 2); x.clip(); rr(q, 0); x.fillStyle = nt ? "#f3ede2" : "#141413"; x.fill(); x.restore();
+      }
+    }
+    return c;
+  }
+  /* constellation sheet for STELLAE: drawn once, revealed by the hand in the shader */
+  function constellations() {
+    const [c, x] = mk(W, H), r = rng(97), { cx, cy, R } = S;
+    x.lineCap = "round"; x.lineJoin = "round";
+    for (let k = 0; k < 11; k++) {
+      let px, py, tries = 0;
+      do { px = r() * W; py = r() * H; tries++; } while (Math.hypot(px - cx, py - cy) < R * 1.25 && tries < 20);
+      const n = 4 + Math.floor(r() * 4), pts = [[px, py]];
+      let a = r() * TAU;
+      for (let i = 1; i < n; i++) { a += (r() - 0.5) * 1.9; const d = 40 + r() * 70; pts.push([pts[i - 1][0] + Math.cos(a) * d, pts[i - 1][1] + Math.sin(a) * d]); }
+      x.beginPath(); x.moveTo(pts[0][0], pts[0][1]); for (const p of pts.slice(1)) x.lineTo(p[0], p[1]);
+      if (n > 5 && r() < 0.5) x.lineTo(pts[2][0], pts[2][1]);
+      x.strokeStyle = "rgba(232,204,140,.85)"; x.lineWidth = 1; x.stroke();
+      for (const p of pts) { x.beginPath(); star4(x, p[0], p[1], 4.5 + r() * 2.5); x.fillStyle = "rgba(255,248,230,1)"; x.fill(); x.beginPath(); x.arc(p[0], p[1], 1.6, 0, TAU); x.fill(); }
+    }
+    return c;
+  }
+
+
+  /* ------------------------------------------------------------------ the five composite scenes */
+  const CHEAD = `precision highp float;
     uniform sampler2D uDay, uNight; uniform vec2 uRes, uCv, uO; uniform float uDpr, uP, uT, uRmax;
     const float PI = 3.14159265, TAU = 6.2831853;
     const vec3 GOLD = vec3(.85, .70, .37), PALE = vec3(1., .95, .84);
@@ -153,8 +408,8 @@
     float fbm(vec2 p) { float s = 0., a = .5; for (int i = 0; i < 4; i++) { s += a * vnoise(p); p = p * 2.03 + vec2(17.1, 9.2); a *= .5; } return s; }
   `;
 
-    /* I · CAMPANA — the bell. Night is a disc struck out from the switch. */
-    const FS_CAMPANA = CHEAD + `
+  /* I · CAMPANA — the bell. Night is a disc struck out from the switch. */
+  const FS_CAMPANA = CHEAD + `
     void main() {
       vec2 P = px(), d = P - uO; float r = length(d); vec2 n = d / max(r, 1.);
       float env = sin(PI * uP), rf = uP * uRmax * 1.02, x = r - rf, x2 = r - rf * .8;
@@ -172,8 +427,8 @@
       gl_FragColor = vec4(col, 1.);
     }`;
 
-    /* II · VITRUM — leaded glass. Voronoi panes, each turning over on its own axis. */
-    const FS_VITRUM = CHEAD + `
+  /* II · VITRUM — leaded glass. Voronoi panes, each turning over on its own axis. */
+  const FS_VITRUM = CHEAD + `
     uniform sampler2D uSites; uniform vec2 uGrid; uniform float uCS, uW;
     vec4 sd(vec2 c) { return texture2D(uSites, (c + .5) / uGrid); }
     vec2 spos(vec2 c, vec4 s) { return (c + .15 + .7 * s.xy) * uCS; }
@@ -221,8 +476,8 @@
       gl_FragColor = vec4(col, 1.);
     }`;
 
-    /* IV · NAVIS — a nave of lancet windows; night falls through the glass first, then the stone. */
-    const FS_NAVIS = CHEAD + `
+  /* IV · NAVIS — a nave of lancet windows; night falls through the glass first, then the stone. */
+  const FS_NAVIS = CHEAD + `
     uniform float uCols, uCW, uYA, uArchH, uHW, uYO, uRO;
     void main() {
       vec2 P = px();
@@ -251,8 +506,8 @@
       gl_FragColor = vec4(col, 1.);
     }`;
 
-    /* V · INCENSUM — night rises as smoke from the floor. */
-    const FS_INCENSUM = CHEAD + `
+  /* V · INCENSUM — night rises as smoke from the floor. */
+  const FS_INCENSUM = CHEAD + `
     uniform sampler2D uMap;
     void main() {
       vec2 P = px();
@@ -270,8 +525,8 @@
       gl_FragColor = vec4(col, 1.);
     }`;
 
-    /* VI · ECLIPSIS — the moon crosses the sun, and the shadow runs outward. */
-    const FS_ECLIPSIS = CHEAD + `
+  /* VI · ECLIPSIS — the moon crosses the sun on the dial, and the shadow runs outward. */
+  const FS_ECLIPSIS = CHEAD + `
     uniform vec2 uC, uM0; uniform float uRs;
     void main() {
       vec2 P = px(), dC = P - uC; float r = length(dC), p = uP;
@@ -282,6 +537,9 @@
       vec3 col = mix(day, N(P), m);
       col += vec3(.8, .86, 1.) * exp(-x * x / .0003) * .22;
       float sunV = smoothstep(0., .1, p) * (1. - smoothstep(.47, .5, p));
+      /* the dark disc is part of the whole picture (user, 2026-11-15): it is not faded in or out. Coming in, threads of
+         shadow are drawn in from the far edges of the day, curling inward, and the disc condenses out of them as it
+         travels; after totality it breaks up from within, and its dark runs back out in the same threads into the night */
       vec2 pD = P - mp; float dm = length(pD), lr = log(max(dm, 1.) / uRs);
       vec2 sd = pD / max(dm, 1.); float cw = cos(lr * .9), sw = sin(lr * .9); sd = vec2(cw * sd.x - sw * sd.y, sw * sd.x + cw * sd.y);
       float g = smoothstep(0., .34, p), Rf = mix(uRmax * .95, uRs * .85, g * g * (3. - 2. * g));
@@ -315,10 +573,10 @@
       gl_FragColor = vec4(col, 1.);
     }`;
 
-    const VS = `attribute vec2 aC; uniform vec2 uRes, uCen, uSize; uniform float uRot;
+  const VS = `attribute vec2 aC; uniform vec2 uRes, uCen, uSize; uniform float uRot;
     void main() { vec2 l = (aC - .5) * uSize; float c = cos(uRot), s = sin(uRot);
       vec2 p = uCen + vec2(c * l.x - s * l.y, s * l.x + c * l.y); vec2 q = p / uRes * 2. - 1.; gl_Position = vec4(q.x, -q.y, 0., 1.); }`;
-    const COMMON = `precision highp float;
+  const COMMON = `precision highp float;
     uniform vec2 uRes, uPiv; uniform float uDpr, uTh, uR;
     const float TAU = 6.2831853, PI = 3.14159265;
     vec2 px() { return vec2(gl_FragCoord.x, uRes.y * uDpr - gl_FragCoord.y) / uDpr; }
@@ -329,8 +587,8 @@
       float r = max(length(P - uPiv), 1.), a = ang(P);
       return clamp((uTh - a) * r + .5, 0., 1.) * clamp(a * r + .5, 0., 1.);
     }`;
-    /* sprite quad: samples the day picture and the night picture and cuts between them */
-    const FS_Q = COMMON + `
+  /* sprite quad: samples the day picture and the night picture and cuts between them */
+  const FS_Q = COMMON + `
     uniform sampler2D uA, uB; uniform float uSplit, uRot, uOp; uniform vec2 uCen, uSize; uniform vec4 uRing;
     vec2 disp(vec2 P) {
       if (uRing.y <= 0.) return vec2(0.);
@@ -345,8 +603,8 @@
       if (uSplit > .5) col = mix(col, texture2D(uB, uv), wedge(P));
       gl_FragColor = col * uOp;
     }`;
-    /* sky effects pass (the constellation sheet is not painted here: uConOn stays 0) */
-    const FS_SKY = COMMON + `
+  /* sky effects pass, behind gears, dial and panels */
+  const FS_SKY = COMMON + `
     uniform sampler2D uCon; uniform float uLvl, uEnv, uF, uRoseR, uRoseRot, uRoseOn, uConOn, uOrbOn;
     uniform vec4 uMet[14]; uniform vec2 uMetDir;
     float lineAA(float d) { return 1. - smoothstep(.45, 1.5, d); }
@@ -355,12 +613,14 @@
       float behind = max(uTh - a, 0.);
       vec3 col = vec3(0.); float al = 0.;
       vec3 gold = vec3(.85, .70, .37), pale = vec3(1., .93, .78);
+      /* STELLAE: constellations, drawn in right behind the hand, then settling */
       if (uConOn > 0.) {
         vec4 cs = texture2D(uCon, P / uRes);
         float glow = .18 + .9 * exp(-behind * 2.2);
         float k = cs.a * w * glow * uConOn;
         col += pale * k; al += k * .35;
       }
+      /* ROSA: a rose window of tracery and glass */
       if (uRoseOn > 0. && r < uRoseR * 1.04) {
         float rn = r / uRoseR, sec = TAU / 12.;
         float ra = atan(d.y, d.x) - uRoseRot;
@@ -382,6 +642,7 @@
         float lk = ln * (.45 + .45 * w);
         col += (gcol + gold * lk) * uRoseOn; al += (ga + lk) * uRoseOn;
       }
+      /* METEORA: shooting stars, only inside the night */
       if (uLvl >= 5. && w > 0.) {
         for (int i = 0; i < 14; i++) {
           vec4 m = uMet[i]; if (m.w <= 0.) continue;
@@ -392,6 +653,7 @@
           col += pale * k; al += k * .6;
         }
       }
+      /* ORBIS: orbits traced by the hand, planets racing it */
       if (uOrbOn > 0.) {
         for (int i = 0; i < 5; i++) {
           float fi = float(i), Rk = uR * (1.38 + fi * .55);
@@ -405,8 +667,8 @@
       }
       gl_FragColor = vec4(col, clamp(al, 0., 1.));
     }`;
-    /* overlay above the interface: the hand's ray, its motion trail, and the bell ring */
-    const FS_FX = COMMON + `
+  /* overlay above the interface: the hand's ray, its motion trail, and the bell ring */
+  const FS_FX = COMMON + `
     uniform float uOn, uTrail, uTrailA, uDir, uTravel; uniform vec3 uRing;
     void main() {
       vec2 P = px(); vec2 d = P - uPiv; float r = length(d);
@@ -431,706 +693,548 @@
       vec3 c = col / max(a, 1e-4); a = clamp(a, 0., 1.); gl_FragColor = vec4(c * a, a);
     }`;
 
-    const VS_P = `attribute vec4 aP; uniform vec2 uRes; uniform float uDpr; varying float vA;
+  const VS_P = `attribute vec4 aP; uniform vec2 uRes; uniform float uDpr; varying float vA;
     void main() { vec2 q = aP.xy / uRes * 2. - 1.; gl_Position = vec4(q.x, -q.y, 0., 1.); gl_PointSize = aP.z * uDpr; vA = aP.w; }`;
-    const FS_P = `precision mediump float; varying float vA;
+  const FS_P = `precision mediump float; varying float vA;
     void main() { vec2 c = gl_PointCoord - .5; float q = length(c); float k = ((1. - smoothstep(.08, .18, q)) + .35 * (1. - smoothstep(.1, .5, q))) * vA; gl_FragColor = vec4(vec3(.93, .80, .50) * k, k); }`;
 
-    function program(g, vs, fs) {
-      const sh = (type, src) => { const s = g.createShader(type); g.shaderSource(s, src); g.compileShader(s); if (!g.getShaderParameter(s, g.COMPILE_STATUS)) throw new Error(g.getShaderInfoLog(s)); return s; };
-      const p = g.createProgram(); g.attachShader(p, sh(g.VERTEX_SHADER, vs)); g.attachShader(p, sh(g.FRAGMENT_SHADER, fs)); g.linkProgram(p);
-      if (!g.getProgramParameter(p, g.LINK_STATUS)) throw new Error(g.getProgramInfoLog(p));
-      const loc = {}; p.u = (n) => (n in loc ? loc[n] : (loc[n] = g.getUniformLocation(p, n)));
-      p.aC = g.getAttribLocation(p, "aC");
-      p.g = g; return p;
-    }
-    function quad(g) { const b = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, b); g.bufferData(g.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), g.STATIC_DRAW); return b; }
-    function texParams(filter) { for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); }
-    function texture(c) {
-      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
-      texParams(gl.LINEAR); t.w = c.w; t.h = c.h; return t;
-    }
-    function dataTex(w, h, fmt, bytes, filter) {
-      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
-      gl.texImage2D(gl.TEXTURE_2D, 0, fmt, w, h, 0, fmt, gl.UNSIGNED_BYTE, bytes);
-      texParams(filter); return t;
-    }
-    function fbo(w, h) {
-      const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); texParams(gl.LINEAR);
-      const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return { fb, t };
-    }
 
-    /* ------------------------------------------------------------------ sizes and render scale */
-    function sizeCanvases() {
-      cvB.width = Math.max(1, Math.round(W * RS)); cvB.height = Math.max(1, Math.round(H * RS));
-      const rf = Math.min(2, RSF); /* #glfx never above 2x device pixels */
-      cvF.width = Math.max(1, Math.round(W * rf)); cvF.height = Math.max(1, Math.round(H * rf));
-      fxHas = false; /* resizing cleared it */
-      dirty = fxDirty = true;
-    }
-    function init() {
-      W = innerWidth; H = innerHeight; DPR = window.devicePixelRatio || 1;
-      RSMAX = Math.min(2, DPR);
-      if (!RS || RS > RSMAX || !inited) RS = Math.min(RSMAX, 1.5);
-      RSF = Math.min(RS, 1.25);
-      TD = Math.min(RSMAX, maxTex / Math.max(W, H));
-      const R = Math.min(W * 0.23, H * 0.37);
-      S = { W, H, R, cx: Math.round(W * 0.8), cy: Math.round(H * 0.43), th: S.th || 0 };
-      sizeCanvases();
-      build();
-      sceneData();
-      inited = true;
-      dirty = fxDirty = true;
-    }
-    function freeTextures() { for (const k in T) { const t = T[k]; if (t && t instanceof WebGLTexture) gl.deleteTexture(t); } T = {}; }
-    function build() {
-      freeTextures();
-      T.day = texture(picture(imgD, false)); T.night = texture(picture(imgN, true));
-      { const [c] = mk(1, 1); T.empty = texture(c); }
-    }
+  function program(g, vs, fs) {
+    const sh = (type, src) => { const s = g.createShader(type); g.shaderSource(s, src); g.compileShader(s); if (!g.getShaderParameter(s, g.COMPILE_STATUS)) throw new Error(g.getShaderInfoLog(s)); return s; };
+    const p = g.createProgram(); g.attachShader(p, sh(g.VERTEX_SHADER, vs)); g.attachShader(p, sh(g.FRAGMENT_SHADER, fs)); g.linkProgram(p);
+    if (!g.getProgramParameter(p, g.LINK_STATUS)) throw new Error(g.getProgramInfoLog(p));
+    const loc = {}; p.u = (n) => (n in loc ? loc[n] : (loc[n] = g.getUniformLocation(p, n)));
+    p.aC = g.getAttribLocation(p, "aC");
+    p.g = g; return p;
+  }
+  function quad(g) { const b = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, b); g.bufferData(g.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), g.STATIC_DRAW); return b; }
+  function texParams(filter) { for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, filter], [gl.TEXTURE_MAG_FILTER, filter], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v); }
+  function texture(c) {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, c);
+    texParams(gl.LINEAR); t.w = c.w; t.h = c.h; return t;
+  }
+  function dataTex(w, h, fmt, bytes, filter) {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, fmt, w, h, 0, fmt, gl.UNSIGNED_BYTE, bytes);
+    texParams(filter); return t;
+  }
+  function fbo(w, h) {
+    const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, null); texParams(gl.LINEAR);
+    const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { fb, t };
+  }
 
-    /* ------------------------------------------------------------------ per-size scene data */
-    function sceneData() {
-      const r = rng(1234);
-      /* VITRUM: jittered grid of pane centres; byte-exact copy kept for the interface field */
-      { const CS = Math.round(clamp(Math.min(W, H) / 6, 110, 170)), gx = Math.ceil(W / CS) + 1, gy = Math.ceil(H / CS) + 1;
-        const b = new Uint8Array(gx * gy * 4); for (let i = 0; i < b.length; i++) b[i] = Math.floor(r() * 256);
-        if (SC.vitTex) gl.deleteTexture(SC.vitTex);
-        SC.vit = { CS, gx, gy, b, w: 0.3 }; SC.vitTex = dataTex(gx, gy, gl.RGBA, b, gl.NEAREST); }
-      /* NAVIS: the bays of the nave */
-      { const cols = Math.round(clamp(W / 200, 5, 12)), CW = W / cols, HW = 0.64, hw = HW * CW * 0.5, YA = H * 0.07, AH = hw * 1.7;
-        SC.nav = { cols, CW, HW, YA, AH, YO: YA + AH * 1.0, RO: hw * 0.55 }; }
-      /* INCENSUM: the smoke field, rising from the floor, with plumes running ahead */
-      { const gw = Math.ceil(W / 8), gh = Math.ceil(H / 8), m = new Float32Array(gw * gh);
-        const hs = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
-        const vn = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y); let fx = x - ix, fy = y - iy; fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
-          const a = hs(ix, iy), b2 = hs(ix + 1, iy), c = hs(ix, iy + 1), d = hs(ix + 1, iy + 1); return a + (b2 - a) * fx + (c - a) * fy + (a - b2 - c + d) * fx * fy; };
-        const fbm = (x, y) => { let s = 0, a = 0.5; for (let i = 0; i < 4; i++) { s += a * vn(x, y); x = x * 2.03 + 17.1; y = y * 2.03 + 9.2; a *= 0.5; } return s; };
-        const plumes = Array.from({ length: 4 }, (_, i) => ({ x: W * (0.12 + 0.25 * i + (r() - 0.5) * 0.12), k: r() * 6, a: 0.16 + r() * 0.1 }));
-        let lo = 1e9, hi = -1e9;
-        for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
-          const x = ((i + 0.5) / gw) * W, y = ((j + 0.5) / gh) * H, yn = y / H, nx = x / 280, ny = y / 280;
-          const q = fbm(nx + 5.2, ny + 1.3), q2 = fbm(nx + 1.7, ny + 9.2);
-          let t = 0.56 * (1 - yn) + 0.44 * fbm(nx + 1.8 * q, ny + 1.8 * q2);
-          for (const p of plumes) { const px = p.x + Math.sin(yn * 5 + p.k) * W * 0.035, e = (x - px) / (W * 0.055); t -= p.a * Math.exp(-e * e) * (0.35 + 0.65 * yn); }
-          m[j * gw + i] = t; lo = Math.min(lo, t); hi = Math.max(hi, t);
+  /* ------------------------------------------------------------------ sizes and render scale */
+  function sizeCanvases() {
+    cvB.width = Math.max(1, Math.round(W * RS)); cvB.height = Math.max(1, Math.round(H * RS));
+    cvF.width = Math.max(1, Math.round(W * RSF)); cvF.height = Math.max(1, Math.round(H * RSF));
+    for (const b of FB) { gl.deleteFramebuffer(b.fb); gl.deleteTexture(b.t); }
+    FB = [fbo(cvB.width, cvB.height), fbo(cvB.width, cvB.height)];
+    dirty = fxDirty = true;
+  }
+  function init() {
+    W = innerWidth; H = innerHeight; DPR = window.devicePixelRatio || 1;
+    RSMAX = Math.min(2, DPR);
+    if (!RS || RS > RSMAX || !init.done) RS = Math.min(RSMAX, 1.5);
+    RSF = Math.min(RS, 1.25);
+    TD = Math.min(RSMAX, maxTex / Math.max(W, H));
+    const r = rng(41), R = Math.min(W * 0.23, H * 0.37);
+    S = { W, H, R, cx: Math.round(W * 0.8), cy: Math.round(H * 0.43) };
+    S.stars = Array.from({ length: 200 }, () => ({ x: r() * W, y: r() * H, z: r() < 0.07 ? 1.8 : 0.5 + r() * 0.9, ph: r() * 6.28 }));
+    const g = Math.min(W, H);
+    S.gears = [
+      { x: W * 0.985, y: H * 1.02, r: g * 0.2, n: 30, dir: 1 },
+      { x: W * 0.985 - g * 0.2 * 1.5, y: H * 1.02 - g * 0.035, r: g * 0.1, n: 15, dir: -1 },
+      { x: W * 0.53, y: -g * 0.03, r: g * 0.13, n: 20, dir: 1 },
+      { x: W * 0.53 + g * 0.13 * 1.78, y: -g * 0.01, r: g * 0.09, n: 14, dir: -1 },
+    ];
+    sizeCanvases();
+    /* the intro line stops short of the dial instead of running under it (user, 2026-11-15) */
+    { const le = document.querySelector(".lede");
+      if (le) { le.style.maxWidth = ""; if (W > 800) { const rc = le.getBoundingClientRect(), edge = S.cx - S.R * 1.34 - 24;
+        if (rc.right > edge) le.style.maxWidth = Math.max(260, Math.round(edge - rc.left)) + "px"; } } }
+    UI.measure();
+    build();
+    sceneData();
+    init.done = true;
+    dirty = fxDirty = true;
+  }
+  function freeTextures() { for (const k in T) { const v = T[k]; [v].flat(3).forEach((t) => t && t instanceof WebGLTexture && gl.deleteTexture(t)); } T = {}; }
+
+  function build() {
+    freeTextures();
+    const { R, cx, cy } = S;
+    T.dayPlate = texture(plate(false)); T.nightPlate = texture(plate(true));
+    T.gears = S.gears.map((gg) => { const sz = 2 * (gg.r * 1.14 + 2); const mkG = (nt) => { const [c, x] = mk(sz, sz); gear(x, sz / 2, sz / 2, gg.r, gg.n, nt ? GOLD : hex("#b89a62"), nt ? 0.55 : 0.28); return texture(c); }; return [mkG(false), mkG(true)]; });
+    T.con = texture(constellations());
+    { const [c] = mk(1, 1); T.empty = texture(c); }
+    { const [c, x] = mk(R * 0.3, R * 1.25); x.strokeStyle = css(GOLD, 0.85); x.lineWidth = 2; x.beginPath(); x.moveTo(R * 0.15, 0); x.lineTo(R * 0.15, R * 0.95); x.stroke(); x.beginPath(); x.arc(R * 0.15, R * 1.04, R * 0.09, 0, TAU); x.fillStyle = css(GOLD, 0.9); x.fill(); T.pend = texture(c); }
+    { const sz = R * 2.3, [c, x] = mk(sz, sz); x.translate(sz / 2, sz / 2);
+      x.beginPath(); x.arc(0, 0, R * 1.08, 0, TAU); x.fillStyle = "#1f1a1c"; x.fill();
+      x.lineWidth = R * 0.025; x.strokeStyle = css(GOLD_D); x.stroke();
+      x.beginPath(); x.arc(0, 0, R * 0.93, 0, TAU); x.fillStyle = "#0e0f18"; x.fill();
+      x.fillStyle = css(GOLD); x.font = `600 ${R * 0.085}px ${SERIF}`; x.textAlign = "center"; x.textBaseline = "middle";
+      for (let i = 0; i < 12; i++) { x.save(); x.rotate((i / 12) * TAU); x.fillText(ROMAN[i], 0, -R * 0.84); x.restore(); }
+      x.beginPath(); x.arc(0, 0, R * 0.93, 0, TAU); x.lineWidth = R * 0.018; x.strokeStyle = css(GOLD); x.stroke();
+      T.dial = texture(c); }
+    { const sz = R * 2.2, [c, x] = mk(sz, sz); x.translate(sz / 2, sz / 2);
+      x.fillStyle = css(GOLD); x.font = `600 ${R * 0.075}px ${SERIF}`; x.textAlign = "center"; x.textBaseline = "middle";
+      for (let i = 0; i < 24; i++) { x.save(); x.rotate((i / 24) * TAU); x.fillText(String(((i + 12) % 24) + 1), 0, -R * 1.0); x.restore(); }
+      T.ring24 = texture(c); }
+    for (const lit of [0, 1]) {
+      const zr = R * 0.6, zw = R * 0.09, sz = 2 * (zr + zw), [c, x] = mk(sz, sz); x.translate(sz / 2, sz / 2);
+      if (!lit) { x.beginPath(); x.arc(0, 0, zr + zw / 2, 0, TAU); x.moveTo(zr - zw / 2, 0); x.arc(0, 0, zr - zw / 2, 0, TAU); x.fillStyle = "rgba(20,16,10,.55)"; x.fill("evenodd"); }
+      else { x.beginPath(); x.arc(0, 0, zr + zw / 2, 0, TAU); x.moveTo(zr - zw / 2, 0); x.arc(0, 0, zr - zw / 2, 0, TAU); x.fillStyle = "rgba(255,214,140,.22)"; x.fill("evenodd"); }
+      x.lineWidth = R * 0.01; x.strokeStyle = lit ? "rgb(255,232,170)" : css(GOLD);
+      if (lit) { x.shadowColor = "rgba(255,210,120,.9)"; x.shadowBlur = R * 0.04; }
+      x.beginPath(); x.arc(0, 0, zr + zw / 2, 0, TAU); x.moveTo(zr - zw / 2, 0); x.arc(0, 0, zr - zw / 2, 0, TAU);
+      for (let i = 0; i < 12; i++) { const an = (i / 12) * TAU; x.moveTo(Math.cos(an) * (zr - zw / 2), Math.sin(an) * (zr - zw / 2)); x.lineTo(Math.cos(an) * (zr + zw / 2), Math.sin(an) * (zr + zw / 2)); }
+      x.stroke(); x.fillStyle = lit ? "rgb(255,240,200)" : css(GOLD);
+      for (let i = 0; i < 12; i++) { const an = ((i + 0.5) / 12) * TAU; x.beginPath(); star4(x, Math.cos(an) * zr, Math.sin(an) * zr, zw * (lit ? 0.4 : 0.32)); x.fill();
+        for (let k = 1; k < 4; k++) { const bb = an + (k - 2) * 0.12; x.fillRect(Math.cos(bb) * (zr + zw * 0.28) - 1, Math.sin(bb) * (zr + zw * 0.28) - 1, 2, 2); } }
+      T[lit ? "zodL" : "zod"] = texture(c);
+    }
+    for (const lit of [0, 1]) { const sz = R * 2.6, [c, x] = mk(sz, sz); x.translate(sz / 2, sz / 2);
+      x.font = `600 ${R * 0.07}px ${SERIF}`; x.textAlign = "center"; x.textBaseline = "middle";
+      x.fillStyle = lit ? "rgb(226,196,128)" : "rgba(156,122,68,.6)";
+      const N = MOTTO.length;
+      for (let i = 0; i < N; i++) { x.save(); x.rotate((i / N) * TAU); x.fillText(MOTTO[i], 0, -R * 1.2); x.restore(); }
+      T[lit ? "mottoL" : "mottoU"] = texture(c); }
+    // the canvas is padded past the disc's rim stroke: drawn edge to edge, the stroke was cut flat at its four extremes (a dent on the round, user 2026-11-15)
+    { const dr = R * 0.8, pad = R * 0.03, [c, x] = mk((dr + pad) * 2, (dr + pad) * 2); x.translate(dr + pad, dr + pad);
+      x.save(); x.beginPath(); x.arc(0, 0, dr, 0, TAU); x.clip();
+      x.fillStyle = "#cfdcec"; x.fillRect(-dr, -dr, dr * 2, dr);
+      x.fillStyle = "#0d1330"; x.fillRect(-dr, 0, dr * 2, dr);
+      const rr = rng(7); x.fillStyle = "rgba(236,240,255,.85)";
+      for (let k = 0; k < 46; k++) { const a = rr() * Math.PI, d = dr * (0.12 + 0.82 * Math.sqrt(rr())), z = rr() < 0.15 ? 2.2 : 1; x.fillRect(Math.cos(a) * d, Math.sin(a) * d, z, z); }
+      x.save(); x.translate(0, -dr * 0.5); x.fillStyle = css(GOLD); x.beginPath();
+      for (let k = 0; k < 24; k++) { const a = (k / 24) * TAU, q = k % 2 ? R * 0.07 : R * 0.115; x.lineTo(Math.cos(a) * q, Math.sin(a) * q); }
+      x.closePath(); x.fill(); x.beginPath(); x.arc(0, 0, R * 0.06, 0, TAU); x.fillStyle = "#f3d58a"; x.fill(); x.restore();
+      x.save(); x.translate(0, dr * 0.5); x.rotate(Math.PI); x.beginPath(); x.arc(0, 0, R * 0.09, 0, TAU); x.fillStyle = "#e6e9f2"; x.fill(); x.clip(); x.beginPath(); x.arc(R * 0.05, -R * 0.04, R * 0.08, 0, TAU); x.fillStyle = "#0d1330"; x.fill(); x.restore();
+      x.restore();
+      x.beginPath(); x.moveTo(-dr, 0); x.lineTo(dr, 0); x.lineWidth = R * 0.012; x.strokeStyle = css(GOLD); x.stroke();
+      x.beginPath(); x.arc(0, 0, dr, 0, TAU); x.lineWidth = R * 0.014; x.stroke();
+      T.disc = texture(c); }
+    { const [c, x] = mk(R * 2.3, R * 0.2); x.translate(R * 1.15, R * 0.1); x.lineWidth = R * 0.02; x.strokeStyle = css(GOLD); x.lineCap = "round";
+      x.beginPath(); x.moveTo(-R * 0.16, 0); x.lineTo(R * 0.84, 0); x.stroke();
+      x.beginPath(); x.moveTo(R * 0.8, -R * 0.035); x.lineTo(R * 0.95, 0); x.lineTo(R * 0.8, R * 0.035); x.closePath(); x.fillStyle = css(GOLD); x.fill();
+      T.hand = texture(c); }
+    { const [c, x] = mk(R * 0.12, R * 0.12); x.beginPath(); x.arc(R * 0.06, R * 0.06, R * 0.05, 0, TAU); x.fillStyle = css(GOLD); x.fill(); T.hub = texture(c); }
+    /* the music's pieces (2026-11-15): a brass tick for the spectrum ring */
+    { const [c, x] = mk(64, 6); const g = x.createLinearGradient(0, 0, 64, 0); g.addColorStop(0, css(GOLD_D, 0.9)); g.addColorStop(1, css(GOLD, 0.95));
+      x.fillStyle = g; x.beginPath(); x.roundRect ? x.roundRect(0, 1, 64, 4, 2) : x.rect(0, 1, 64, 4); x.fill(); T.tick = texture(c); }
+    buildSurfaces();
+  }
+
+  function buildSurfaces() {
+    if (T.sDay) { gl.deleteTexture(T.sDay); gl.deleteTexture(T.sNight); T.sDay = T.sNight = null; }
+    const d = surfaces(false), n = surfaces(true);
+    if (d) { T.sDay = texture(d); T.sNight = texture(n); T.sDay.ox = d.ox; T.sDay.oy = d.oy; }
+  }
+
+  /* ------------------------------------------------------------------ per-size scene data */
+  function sceneData() {
+    const r = rng(1234);
+    /* VITRUM: jittered grid of pane centres; byte-exact copy kept for the interface field */
+    { const CS = Math.round(clamp(Math.min(W, H) / 6, 110, 170)), gx = Math.ceil(W / CS) + 1, gy = Math.ceil(H / CS) + 1;
+      const b = new Uint8Array(gx * gy * 4); for (let i = 0; i < b.length; i++) b[i] = Math.floor(r() * 256);
+      if (SC.vitTex) gl.deleteTexture(SC.vitTex);
+      SC.vit = { CS, gx, gy, b, w: 0.3 }; SC.vitTex = dataTex(gx, gy, gl.RGBA, b, gl.NEAREST); }
+    /* NAVIS: the bays of the nave */
+    { const cols = Math.round(clamp(W / 200, 5, 12)), CW = W / cols, HW = 0.64, hw = HW * CW * 0.5, YA = H * 0.07, AH = hw * 1.7;
+      SC.nav = { cols, CW, HW, YA, AH, YO: YA + AH * 1.0, RO: hw * 0.55 }; }
+    /* INCENSUM: the smoke field, rising from the floor, with plumes running ahead */
+    { const gw = Math.ceil(W / 8), gh = Math.ceil(H / 8), m = new Float32Array(gw * gh);
+      const hs = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
+      const vn = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y); let fx = x - ix, fy = y - iy; fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+        const a = hs(ix, iy), b2 = hs(ix + 1, iy), c = hs(ix, iy + 1), d = hs(ix + 1, iy + 1); return a + (b2 - a) * fx + (c - a) * fy + (a - b2 - c + d) * fx * fy; };
+      const fbm = (x, y) => { let s = 0, a = 0.5; for (let i = 0; i < 4; i++) { s += a * vn(x, y); x = x * 2.03 + 17.1; y = y * 2.03 + 9.2; a *= 0.5; } return s; };
+      const plumes = Array.from({ length: 4 }, (_, i) => ({ x: W * (0.12 + 0.25 * i + (r() - 0.5) * 0.12), k: r() * 6, a: 0.16 + r() * 0.1 }));
+      let lo = 1e9, hi = -1e9;
+      for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) {
+        const x = ((i + 0.5) / gw) * W, y = ((j + 0.5) / gh) * H, yn = y / H, nx = x / 280, ny = y / 280;
+        const q = fbm(nx + 5.2, ny + 1.3), q2 = fbm(nx + 1.7, ny + 9.2);
+        let t = 0.56 * (1 - yn) + 0.44 * fbm(nx + 1.8 * q, ny + 1.8 * q2);
+        for (const p of plumes) { const px = p.x + Math.sin(yn * 5 + p.k) * W * 0.035, e = (x - px) / (W * 0.055); t -= p.a * Math.exp(-e * e) * (0.35 + 0.65 * yn); }
+        m[j * gw + i] = t; lo = Math.min(lo, t); hi = Math.max(hi, t);
+      }
+      const b = new Uint8Array(gw * gh);
+      for (let i = 0; i < m.length; i++) { m[i] = 0.03 + 0.9 * (m[i] - lo) / (hi - lo); b[i] = Math.round(m[i] * 255); m[i] = b[i] / 255; }
+      if (SC.incTex) gl.deleteTexture(SC.incTex);
+      SC.inc = { gw, gh, m }; SC.incTex = dataTex(gw, gh, gl.LUMINANCE, b, gl.LINEAR); }
+  }
+
+  const farthest = (o) => Math.max(Math.hypot(o.x, o.y), Math.hypot(W - o.x, o.y), Math.hypot(o.x, H - o.y), Math.hypot(W - o.x, H - o.y));
+  /* each scene's field: the moment (0..1) a point of the screen turns to night. The shaders use
+     the same formulas, so a letter turns exactly as the night reaches it. */
+  function setupScene(sc) {
+    /* Shima: until a track surface is registered, the bell and the glass start from the header toggle */
+    const dn = document.getElementById("dn"), dr = dn && dn.getBoundingClientRect();
+    const sw = UI.center("track") || (dr && dr.width ? { x: dr.left + dr.width / 2, y: dr.top + dr.height / 2 } : null) || { x: W * 0.25, y: H * 0.55 };
+    let field;
+    if (sc === 1 || sc === 2) { SC.O = sw; SC.Rmax = farthest(sw); }
+    if (sc === 1) field = (x, y) => Math.hypot(x - SC.O.x, y - SC.O.y) / (SC.Rmax * 1.02);
+    else if (sc === 2) {
+      const { CS, gx, gy, b, w } = SC.vit;
+      field = (x, y) => {
+        const c0x = Math.floor(x / CS), c0y = Math.floor(y / CS); let bd = 1e12, bi = -1, bx = 0, by = 0;
+        for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
+          const cx = c0x + i, cy = c0y + j; if (cx < 0 || cy < 0 || cx >= gx || cy >= gy) continue;
+          const k = (cy * gx + cx) * 4, px = (cx + 0.15 + 0.7 * b[k] / 255) * CS, py = (cy + 0.15 + 0.7 * b[k + 1] / 255) * CS, dd = (x - px) ** 2 + (y - py) ** 2;
+          if (dd < bd) { bd = dd; bi = k; bx = px; by = py; }
         }
-        const b = new Uint8Array(gw * gh);
-        for (let i = 0; i < m.length; i++) { m[i] = 0.03 + 0.9 * (m[i] - lo) / (hi - lo); b[i] = Math.round(m[i] * 255); m[i] = b[i] / 255; }
-        if (SC.incTex) gl.deleteTexture(SC.incTex);
-        SC.inc = { gw, gh, m }; SC.incTex = dataTex(gw, gh, gl.LUMINANCE, b, gl.LINEAR); }
-    }
-    const farthest = (o) => Math.max(Math.hypot(o.x, o.y), Math.hypot(W - o.x, o.y), Math.hypot(o.x, H - o.y), Math.hypot(W - o.x, H - o.y));
-    /* each scene's field: the moment (0..1) a point of the screen turns to night. The shaders use
-       the same formulas, so a block turns exactly as the night reaches it. */
-    function setupScene(sc) {
-      const dn = document.getElementById("dn"), dr = dn && dn.getBoundingClientRect();
-      const sw = dr && dr.width ? { x: dr.left + dr.width / 2, y: dr.top + dr.height / 2 } : { x: W * 0.25, y: H * 0.55 };
-      let field;
-      if (sc === 1 || sc === 2) { SC.O = sw; SC.Rmax = farthest(sw); }
-      if (sc === 1) field = (x, y) => Math.hypot(x - SC.O.x, y - SC.O.y) / (SC.Rmax * 1.02);
-      else if (sc === 2) {
-        const { CS, gx, gy, b, w } = SC.vit;
-        field = (x, y) => {
-          const c0x = Math.floor(x / CS), c0y = Math.floor(y / CS); let bd = 1e12, bi = -1, bx = 0, by = 0;
-          for (let j = -1; j <= 1; j++) for (let i = -1; i <= 1; i++) {
-            const cx = c0x + i, cy = c0y + j; if (cx < 0 || cy < 0 || cx >= gx || cy >= gy) continue;
-            const k = (cy * gx + cx) * 4, px = (cx + 0.15 + 0.7 * b[k] / 255) * CS, py = (cy + 0.15 + 0.7 * b[k + 1] / 255) * CS, dd = (x - px) ** 2 + (y - py) ** 2;
-            if (dd < bd) { bd = dd; bi = k; bx = px; by = py; }
-          }
-          if (bi < 0) return 0.5;
-          const Tc = clamp(Math.hypot(bx - SC.O.x, by - SC.O.y) / SC.Rmax) * 0.74 + (b[bi + 2] / 255) * 0.26;
-          return Tc * (1 - w) + w * 0.5;
-        };
-      } else if (sc === 3) {
-        field = (x, y) => { let a = Math.atan2(y - S.cy, x - S.cx) - A0; a = ((a % TAU) + TAU) % TAU; return a / TAU; };
-      } else if (sc === 4) {
-        const { cols, CW, HW, YA, AH } = SC.nav;
-        field = (x, y) => {
-          const ci = clamp(Math.floor(x / CW), 0, cols - 1), xc = (ci + 0.5) * CW, hw = HW * CW * 0.5, ax = Math.abs(x - xc), oc = Math.abs(xc - W / 2) / (W / 2);
-          const t = clamp(ax / hw), ya = YA + AH * (1 - Math.pow(1 - t, 0.55));
-          if (ax < hw && y > ya) return oc * 0.32 + clamp((y - YA) / (H - YA)) * 0.46 + 0.01;
-          return Math.abs(x - W / 2) / (W / 2) * 0.32 + 0.5 + clamp(y / H) * 0.12 + 0.01;
-        };
-      } else if (sc === 5) {
-        const { gw, gh, m } = SC.inc;
-        field = (x, y) => {
-          const fx = clamp((x / W) * gw - 0.5, 0, gw - 1), fy = clamp((y / H) * gh - 0.5, 0, gh - 1), ix = Math.floor(fx), iy = Math.floor(fy);
-          const ix1 = Math.min(gw - 1, ix + 1), iy1 = Math.min(gh - 1, iy + 1), ax = fx - ix, ay = fy - iy;
-          const a = m[iy * gw + ix], b2 = m[iy * gw + ix1], c = m[iy1 * gw + ix], d = m[iy1 * gw + ix1];
-          return (a * (1 - ax) + b2 * ax) * (1 - ay) + (c * (1 - ax) + d * ax) * ay;
-        };
-      } else {
-        SC.C = { x: S.cx, y: S.cy }; SC.Rs = S.R * 0.34; SC.Rmax = farthest(SC.C);
-        const dir = [-0.857, -0.514]; SC.M0 = { x: S.cx + dir[0] * SC.Rs * 2.6, y: S.cy + dir[1] * SC.Rs * 2.6 };
-        field = (x, y) => 0.47 + 0.4 * Math.hypot(x - SC.C.x, y - SC.C.y) / SC.Rmax;
-      }
-      if (sc === 3) { UI.measure(0); UI.apply(field); UI.warp(true); } else UI.warp(false);
-      if (sc === 2) vitPanes(field);
-      SC.field = field;
-    }
-    /* VITRUM: each pane as its own polygon (true Voronoi cell of its site, clipped to the viewport);
-       every edge remembers the neighbouring pane it borders, so the seam runs only between day and night */
-    function vitPanes(field) {
-      const { CS, gx, gy, b } = SC.vit, sites = [];
-      for (let cy = 0; cy < gy; cy++) for (let cx = 0; cx < gx; cx++) {
-        const k = (cy * gx + cx) * 4;
-        sites.push({ cx, cy, x: (cx + 0.15 + 0.7 * b[k] / 255) * CS, y: (cy + 0.15 + 0.7 * b[k + 1] / 255) * CS });
-      }
-      const panes = [];
-      sites.forEach((s, si) => {
-        let poly = [{ x: 0, y: 0, l: -1 }, { x: W, y: 0, l: -1 }, { x: W, y: H, l: -1 }, { x: 0, y: H, l: -1 }];
-        for (let j = -2; j <= 2 && poly.length; j++) for (let i = -2; i <= 2 && poly.length; i++) {
-          const cx = s.cx + i, cy = s.cy + j; if ((!i && !j) || cx < 0 || cy < 0 || cx >= gx || cy >= gy) continue;
-          const ni = cy * gx + cx, o = sites[ni], nx = o.x - s.x, ny = o.y - s.y, mx = (o.x + s.x) / 2, my = (o.y + s.y) / 2;
-          const d = (P) => (P.x - mx) * nx + (P.y - my) * ny, out = [];
-          for (let k = 0; k < poly.length; k++) {
-            const A = poly[k], B = poly[(k + 1) % poly.length], da = d(A), db = d(B);
-            if (da <= 0) out.push(A);
-            if ((da <= 0) !== (db <= 0)) {
-              const t = da / (da - db), I = { x: A.x + (B.x - A.x) * t, y: A.y + (B.y - A.y) * t };
-              I.l = da <= 0 ? ni : A.l; out.push(I);
-            }
-          }
-          poly = out;
-        }
-        if (poly.length < 3) return;
-        const r = r1;
-        panes[si] = { t: field(s.x, s.y), poly, d: "M" + poly.map((P) => r(P.x) + " " + r(P.y)).join("L") + "Z" };
-      });
-      SC.panes = panes;
-    }
-
-    /* ------------------------------------------------------------------ drawing */
-    function useProg(p, g) {
-      const cv = g === gl ? cvB : cvF;
-      g.useProgram(p); g.uniform2f(p.u("uRes"), W, H); g.uniform1f(p.u("uDpr"), cv.width / W);
-      g.uniform2f(p.u("uPiv"), S.cx, S.cy); g.uniform1f(p.u("uR"), S.R); g.uniform1f(p.u("uTh"), S.th);
-    }
-    function attrib(p, g, buf) { g.bindBuffer(g.ARRAY_BUFFER, buf); g.enableVertexAttribArray(p.aC); g.vertexAttribPointer(p.aC, 2, g.FLOAT, false, 0, 0); }
-    function sprite(tA, tB, cx, cy, rot, op = 1) {
-      const p = PB, ref = tA === T.empty ? tB : tA;
-      gl.uniform2f(p.u("uCen"), cx, cy); gl.uniform2f(p.u("uSize"), ref.w, ref.h); gl.uniform1f(p.u("uRot"), rot);
-      gl.uniform1f(p.u("uOp"), op); gl.uniform1f(p.u("uSplit"), tB ? 1 : 0);
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tA);
-      gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tB || tA);
-      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    }
-    function spriteProg(ring) {
-      useProg(PB, gl); attrib(PB, gl, quadB);
-      gl.uniform1i(PB.u("uA"), 0); gl.uniform1i(PB.u("uB"), 1);
-      if (ring) gl.uniform4f(PB.u("uRing"), S.ringR, S.ringAmp, S.ringW, 0); else gl.uniform4f(PB.u("uRing"), 0, 0, 1, 0);
-    }
-    /* mode 0: the day picture, 1: the night picture, 2: HOROLOGIUM's cut along the hand */
-    function drawSprites(v, f, now, mode) {
-      const L = (pair) => (mode === 2 ? pair : [pair[mode], null]);
-      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      spriteProg(mode === 2);
-      sprite(...L([T.day, T.night]), W / 2, H / 2, 0);
-      const env = Math.sin(Math.PI * clamp(f)), live = mode === 2 && (F.active || (v > 0 && v < 1)), lvl = F.level;
-      if (live) {
-        const R = S.R;
-        useProg(PS, gl); attrib(PS, gl, quadB);
-        gl.uniform2f(PS.u("uCen"), W / 2, H / 2); gl.uniform2f(PS.u("uSize"), W, H); gl.uniform1f(PS.u("uRot"), 0);
-        gl.uniform1f(PS.u("uLvl"), lvl); gl.uniform1f(PS.u("uEnv"), env); gl.uniform1f(PS.u("uF"), f);
-        gl.uniform1f(PS.u("uConOn"), 0);
-        gl.uniform1f(PS.u("uRoseOn"), lvl >= 4 ? sm(env * 1.6) * 0.95 : 0);
-        gl.uniform1f(PS.u("uRoseR"), R * (1.25 + 0.9 * sm(f))); gl.uniform1f(PS.u("uRoseRot"), -f * 1.3);
-        gl.uniform1f(PS.u("uOrbOn"), lvl >= 6 ? Math.pow(env, 0.6) : 0);
-        const md = [-Math.cos(0.5), Math.sin(0.5)]; gl.uniform2f(PS.u("uMetDir"), md[0], md[1]);
-        const arr = METB; arr.fill(0);
-        if (lvl >= 5) meteors.forEach((m, i) => { if (i >= 14) return; const age = (now - m.t) / 1000; if (age < 0 || age > m.life) return; const p = age / m.life;
-          arr.set([m.x + md[0] * m.sp * age, m.y + md[1] * m.sp * age, m.len * Math.min(1, p * 3), Math.sin(Math.PI * p)], i * 4); });
-        gl.uniform4fv(PS.u("uMet[0]"), arr);
-        gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.empty); gl.uniform1i(PS.u("uCon"), 0);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-      }
-    }
-    function toScreen() { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cvB.width, cvB.height); }
-    function drawHoro(v, f, now) { toScreen(); drawSprites(v, f, now, 2); }
-    function drawSingle(v, mode) { toScreen(); drawSprites(v, v, 0, mode); }
-    /* ------------------------------------------------------------------ the cut, as a view transition
-       The browser snapshots the page as it was (::view-transition-old(root), on top) and renders the new
-       theme live beneath it. Each frame the old snapshot keeps only the region the night (or the day)
-       has not reached yet: the scene's field, sampled on a viewport grid, contoured at the threshold. */
-    const VT = { vt: null, u: 0, u0: 0, ut: 1, newNight: true, hold: null, G: null, nx: 0, ny: 0, xs: null, ys: null, style: null, seam: null, safety: 0 };
-    const r1 = (v) => Math.round(v * 2) / 2; /* half-pixel coordinates: shorter strings, same edge */
-    /* the seam as polylines: a segment starting where the last ended continues it, and one that runs on
-       in the same line (within 0.35 px) replaces the last point instead of adding one */
-    function seamer() {
-      const out = []; let sx = 0, sy = 0, ex = NaN, ey = NaN, last = -1;
-      const seg = (ax, ay, bx, by) => {
-        if (ax === bx && ay === by) return;
-        if (last >= 0 && ax === ex && ay === ey) {
-          const dx = bx - sx, dy = by - sy, L = Math.hypot(dx, dy), ux = ex - sx, uy = ey - sy;
-          if (L > 0 && Math.abs(ux * dy - uy * dx) <= 0.35 * L && ux * dx + uy * dy > 0) out[last] = "L" + bx + " " + by;
-          else { out.push("L" + bx + " " + by); last = out.length - 1; sx = ax; sy = ay; }
-        } else { out.push("M" + ax + " " + ay, "L" + bx + " " + by); last = out.length - 1; sx = ax; sy = ay; }
-        ex = bx; ey = by;
+        if (bi < 0) return 0.5;
+        const Tc = clamp(Math.hypot(bx - SC.O.x, by - SC.O.y) / SC.Rmax) * 0.74 + (b[bi + 2] / 255) * 0.26;
+        return Tc * (1 - w) + w * 0.5;
       };
-      return { seg, out };
+    } else if (sc === 3) {
+      field = (x, y) => { let a = Math.atan2(y - S.cy, x - S.cx) - A0; a = ((a % TAU) + TAU) % TAU; return a / TAU; };
+    } else if (sc === 4) {
+      const { cols, CW, HW, YA, AH } = SC.nav;
+      field = (x, y) => {
+        const ci = clamp(Math.floor(x / CW), 0, cols - 1), xc = (ci + 0.5) * CW, hw = HW * CW * 0.5, ax = Math.abs(x - xc), oc = Math.abs(xc - W / 2) / (W / 2);
+        const t = clamp(ax / hw), ya = YA + AH * (1 - Math.pow(1 - t, 0.55));
+        if (ax < hw && y > ya) return oc * 0.32 + clamp((y - YA) / (H - YA)) * 0.46 + 0.01;
+        return Math.abs(x - W / 2) / (W / 2) * 0.32 + 0.5 + clamp(y / H) * 0.12 + 0.01;
+      };
+    } else if (sc === 5) {
+      const { gw, gh, m } = SC.inc;
+      field = (x, y) => {
+        const fx = clamp((x / W) * gw - 0.5, 0, gw - 1), fy = clamp((y / H) * gh - 0.5, 0, gh - 1), ix = Math.floor(fx), iy = Math.floor(fy);
+        const ix1 = Math.min(gw - 1, ix + 1), iy1 = Math.min(gh - 1, iy + 1), ax = fx - ix, ay = fy - iy;
+        const a = m[iy * gw + ix], b2 = m[iy * gw + ix1], c = m[iy1 * gw + ix], d = m[iy1 * gw + ix1];
+        return (a * (1 - ax) + b2 * ax) * (1 - ay) + (c * (1 - ax) + d * ax) * ay;
+      };
+    } else {
+      SC.C = { x: S.cx, y: S.cy }; SC.Rs = S.R * 0.34; SC.Rmax = farthest(SC.C);
+      const dir = [-0.857, -0.514]; SC.M0 = { x: S.cx + dir[0] * SC.Rs * 2.6, y: S.cy + dir[1] * SC.Rs * 2.6 };
+      field = (x, y) => 0.47 + 0.4 * Math.hypot(x - SC.C.x, y - SC.C.y) / SC.Rmax;
     }
-    function grid() {
-      const cs = Math.max(W < 700 ? 8 : 6, W / 120, H / 220), nx = Math.ceil(W / cs), ny = Math.ceil(H / cs);
-      const xs = new Float32Array(nx + 1), ys = new Float32Array(ny + 1);
-      for (let i = 0; i <= nx; i++) xs[i] = Math.min(W, i * cs);
-      for (let j = 0; j <= ny; j++) ys[j] = Math.min(H, j * cs);
-      const G = new Float32Array((nx + 1) * (ny + 1)), f = SC.field;
-      for (let j = 0; j <= ny; j++) for (let i = 0; i <= nx; i++) G[j * (nx + 1) + i] = f(xs[i], ys[j]);
-      /* remap to 0..1 over the grid, so every scene starts cutting on the first frame and ends on the last */
-      let lo = Infinity, hi = -Infinity;
-      for (let k = 0; k < G.length; k++) { const g = G[k]; if (g < lo) lo = g; if (g > hi) hi = g; }
-      if (hi - lo > 1e-6) { const s = 1 / (hi - lo); for (let k = 0; k < G.length; k++) G[k] = (G[k] - lo) * s; }
-      /* once per switch: each cell's and each row's corner min/max, and the rounded grid lines */
-      const n1 = nx + 1, CMIN = new Float32Array(nx * ny), CMAX = new Float32Array(nx * ny), RMIN = new Float32Array(ny), RMAX = new Float32Array(ny);
-      for (let j = 0; j < ny; j++) {
-        let rmn = Infinity, rmx = -Infinity;
-        for (let i = 0; i < nx; i++) {
-          const a = G[j * n1 + i], b = G[j * n1 + i + 1], c = G[(j + 1) * n1 + i + 1], d = G[(j + 1) * n1 + i];
-          const mn = Math.min(a, b, c, d), mx = Math.max(a, b, c, d), k = j * nx + i;
-          CMIN[k] = mn; CMAX[k] = mx; if (mn < rmn) rmn = mn; if (mx > rmx) rmx = mx;
-        }
-        RMIN[j] = rmn; RMAX[j] = rmx;
-      }
-      const xr = new Float32Array(nx + 1), yr = new Float32Array(ny + 1);
-      for (let i = 0; i <= nx; i++) xr[i] = r1(xs[i]);
-      for (let j = 0; j <= ny; j++) yr[j] = r1(ys[j]);
-      Object.assign(VT, { G, nx, ny, xs, ys, xr, yr, lo, hi, CMIN, CMAX, RMIN, RMAX });
-    }
-    /* marching squares: the still-old region as row runs of whole cells plus the partial cells along
-       the contour (all clockwise, so they union under nonzero); the seam is the contour itself */
-    function contour(q, sg) {
-      const { G, nx, ny, xs, ys, xr, yr, CMIN, CMAX, RMIN, RMAX } = VT, n1 = nx + 1, clip = [], P = [[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 0, 0]], pts = [];
-      const sm = seamer(), seg = sm.seg, up = sg > 0;
-      for (let j = 0; j < ny; j++) {
-        const y0 = ys[j], y1 = ys[j + 1], ry0 = yr[j], ry1 = yr[j + 1]; let run = -1;
-        /* a row wholly past or wholly before the threshold: skip it, or one rectangle */
-        if (up ? RMAX[j] <= q : RMIN[j] >= q) continue;
-        if (up ? RMIN[j] > q : RMAX[j] < q) { clip.push("M" + xr[0] + " " + ry0 + "H" + xr[nx] + "V" + ry1 + "H" + xr[0] + "Z"); continue; }
-        const flush = (i) => { if (run >= 0) { clip.push("M" + xr[run] + " " + ry0 + "H" + xr[i] + "V" + ry1 + "H" + xr[run] + "Z"); run = -1; } };
-        for (let i = 0; i < nx; i++) {
-          const kc = j * nx + i;
-          /* only cells whose corners straddle the threshold are marched */
-          if (up ? CMIN[kc] > q : CMAX[kc] < q) { if (run < 0) run = i; continue; }
-          flush(i);
-          if (up ? CMAX[kc] <= q : CMIN[kc] >= q) continue;
-          const a = sg * (G[j * n1 + i] - q), b = sg * (G[j * n1 + i + 1] - q), c = sg * (G[(j + 1) * n1 + i + 1] - q), d = sg * (G[(j + 1) * n1 + i] - q);
-          const code = (a > 0) | ((b > 0) << 1) | ((c > 0) << 2) | ((d > 0) << 3);
-          if (code === 15) { if (run < 0) run = i; continue; }
-          if (!code) continue;
-          const x0 = xs[i], x1 = xs[i + 1];
-          P[0][0] = x0; P[0][1] = y0; P[0][2] = a; P[1][0] = x1; P[1][1] = y0; P[1][2] = b;
-          P[2][0] = x1; P[2][1] = y1; P[2][2] = c; P[3][0] = x0; P[3][1] = y1; P[3][2] = d;
-          pts.length = 0;
-          for (let k = 0; k < 4; k++) {
-            const A = P[k], B = P[(k + 1) & 3], ia = A[2] > 0;
-            if (ia) pts.push(A[0], A[1], 0);
-            if (ia !== B[2] > 0) { const t = A[2] / (A[2] - B[2]); pts.push(A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, 1); }
-          }
-          const m = pts.length / 3;
-          for (let k = 0; k < m; k++) {
-            const k2 = (k + 1) % m, ax = r1(pts[k * 3]), ay = r1(pts[k * 3 + 1]);
-            clip.push((k ? "L" : "M") + ax + " " + ay);
-            if (pts[k * 3 + 2] && pts[k2 * 3 + 2]) seg(ax, ay, r1(pts[k2 * 3]), r1(pts[k2 * 3 + 1]));
-          }
-          clip.push("Z");
-        }
-        flush(nx);
-      }
-      return { clip: clip.join(""), seam: sm.out.join("") };
-    }
-    /* VITRUM: whole panes, each by its own time */
-    function panesPath(q, sg) {
-      const P = SC.panes, old = (p) => !!p && sg * (p.t - q) > 0, clip = [], sm = seamer();
-      for (const p of P) {
-        if (!old(p)) continue;
-        clip.push(p.d);
-        const n = p.poly.length;
-        for (let k = 0; k < n; k++) {
-          const A = p.poly[k]; if (A.l < 0 || old(P[A.l])) continue;
-          const B = p.poly[(k + 1) % n]; sm.seg(r1(A.x), r1(A.y), r1(B.x), r1(B.y));
-        }
-      }
-      return { clip: clip.join(""), seam: sm.out.join("") };
-    }
-    function paintCut(q) {
-      let o;
-      if (VT.u <= 0) o = null;
-      else if (VT.u >= 1) o = { clip: "", seam: "" };
-      else { const sg = VT.newNight ? 1 : -1; o = F.scene === 2 && SC.panes ? panesPath(q, sg) : contour(q, sg); }
-      /* clip and seam from the same strings, in the same frame; each written only when it changed */
-      VT.o = o; vtCss();
-      setD(VT.line, o ? o.seam : "");
-      const u = VT.u, env = u > 0 && u < 1 ? 0.9 * clamp(Math.min(u / 0.15, (1 - u) / 0.15)) : 0;
-      /* V INCENSUM: a soft blurred stroke under the seam, the edge as smoke */
-      if (VT.smoke) {
-        const a = F.scene === 5 ? env : 0;
-        setOp(VT.smoke, a / 0.9 * 0.25);
-        setD(VT.smoke, a > 0 && o ? o.seam : "");
-      }
-      if (VT.nav) {
-        const a = F.scene === 4 ? env : 0;
-        setOp(VT.nav, a);
-        setD(VT.nav, a > 0 ? navFrames() : "");
-      }
-      /* VI ECLIPSIS: the sun at C, the moon sliding from M0 onto it over the first half */
-      if (VT.ecl) {
-        const a = F.scene === 6 && SC.C ? env : 0;
-        setOp(VT.ecl, a);
-        if (a > 0) {
-          const k = clamp(u / 0.5), mx = SC.M0.x + (SC.C.x - SC.M0.x) * k, my = SC.M0.y + (SC.C.y - SC.M0.y) * k;
-          setD(VT.sun, circ(SC.C.x, SC.C.y, SC.Rs));
-          setD(VT.moon, circ(mx, my, SC.Rs));
-        } else { setD(VT.sun, ""); setD(VT.moon, ""); }
-      }
-      /* I CAMPANA: two rings trailing just inside the contour, a struck bell */
-      if (VT.bell) {
-        const a = F.scene === 1 && SC.O ? env : 0, R = (VT.lo + q * (VT.hi - VT.lo)) * SC.Rmax * 1.02;
-        VT.bell.forEach((p, i) => {
-          setOp(p, a * (i ? 0.3 : 0.55));
-          setD(p, a > 0 ? circ(SC.O.x, SC.O.y, R - (i ? 14 : 6)) : "");
-        });
-      }
-    }
-    const setD = (el, d) => { if (el._d !== d) { el._d = d; el.setAttribute("d", d); } };
-    const setOp = (el, a) => { const s = String(Math.round(a * 1000) / 1000); if (el._o !== s) { el._o = s; el.style.opacity = s; } };
-    const circ = (x, y, r) => r > 0 ? `M${r1(x - r)} ${r1(y)}a${r1(r)} ${r1(r)} 0 1 0 ${r1(2 * r)} 0a${r1(r)} ${r1(r)} 0 1 0 ${r1(-2 * r)} 0Z` : "";
-    /* each bay: a pointed arch (two arcs meeting at the apex) with its column edges to the floor,
-       and the oculus under the apex */
-    function navFrames() {
-      if (VT.navD) return VT.navD;
-      const { cols, CW, HW, YA, AH, YO, RO } = SC.nav, hw = HW * CW * 0.5, YS = YA + AH, R = (hw * hw + AH * AH) / (2 * hw), d = [];
-      for (let c = 0; c < cols; c++) {
-        const xc = (c + 0.5) * CW, xl = xc - hw, xr = xc + hw;
-        d.push(`M${r1(xl)} ${r1(H)}L${r1(xl)} ${r1(YS)}A${r1(R)} ${r1(R)} 0 0 1 ${r1(xc)} ${r1(YA)}A${r1(R)} ${r1(R)} 0 0 1 ${r1(xr)} ${r1(YS)}L${r1(xr)} ${r1(H)}`);
-        d.push(`M${r1(xc - RO)} ${r1(YO)}a${r1(RO)} ${r1(RO)} 0 1 0 ${r1(2 * RO)} 0a${r1(RO)} ${r1(RO)} 0 1 0 ${r1(-2 * RO)} 0`);
-      }
-      return (VT.navD = d.join(""));
-    }
-    const METB = new Float32Array(56);
+    UI.setLeaf(sc === 3 ? 0.02 : clamp(0.16 / sc, 0.03, 0.14));
+    UI.apply(field);
+    UI.warp(sc === 3);
+  }
 
-    /* nothing to draw this frame: clear once if it holds something, otherwise leave it alone */
-    function drawFx(f, now, on) {
-      if (!on && !fxHas) return;
-      fgl.viewport(0, 0, cvF.width, cvF.height);
-      fgl.clearColor(0, 0, 0, 0); fgl.clear(fgl.COLOR_BUFFER_BIT);
-      fxHas = on;
-      if (!on) return;
-      fgl.enable(fgl.BLEND); fgl.blendFunc(fgl.ONE, fgl.ONE_MINUS_SRC_ALPHA);
-      fgl.bindBuffer(fgl.ARRAY_BUFFER, quadF);
-      useProg(PF, fgl);
-      const l = fgl.getAttribLocation(PF, "aC"); fgl.enableVertexAttribArray(l); fgl.vertexAttribPointer(l, 2, fgl.FLOAT, false, 0, 0);
-      fgl.uniform2f(PF.u("uCen"), W / 2, H / 2); fgl.uniform2f(PF.u("uSize"), W, H); fgl.uniform1f(PF.u("uRot"), 0);
-      const rayOn = f > 0.0005 && f < 0.9995 ? 1 : 0, lvl = F.level;
-      fgl.uniform1f(PF.u("uOn"), rayOn);
-      /* motion trail: as long as the hand travels in ~70 ms (a comet's tail from 2 s up) */
-      const trail = clamp(Math.abs(omega) * (lvl >= 2 ? 0.07 : 0.045), 0.01, lvl >= 2 ? 0.3 : 0.18);
-      fgl.uniform1f(PF.u("uTrail"), trail); fgl.uniform1f(PF.u("uTrailA"), lvl >= 2 ? 0.2 : 0.14);
-      fgl.uniform1f(PF.u("uDir"), F.dir); fgl.uniform1f(PF.u("uTravel"), F.dir > 0 ? f * TAU : (1 - f) * TAU);
-      fgl.uniform3f(PF.u("uRing"), S.ringR, S.ringA, S.ringW);
-      fgl.drawArrays(fgl.TRIANGLE_STRIP, 0, 4);
-      if (parts.length) {
-        fgl.useProgram(PP); fgl.uniform2f(PP.u("uRes"), W, H); fgl.uniform1f(PP.u("uDpr"), cvF.width / W);
-        const buf = new Float32Array(parts.length * 4);
-        parts.forEach((p, i) => { const k = 1 - p.age / p.life; buf.set([p.x, p.y, p.s, k * k * 0.9], i * 4); });
-        fgl.bindBuffer(fgl.ARRAY_BUFFER, ptsBuf); fgl.bufferData(fgl.ARRAY_BUFFER, buf, fgl.DYNAMIC_DRAW);
-        const lp = fgl.getAttribLocation(PP, "aP"); fgl.enableVertexAttribArray(lp); fgl.vertexAttribPointer(lp, 4, fgl.FLOAT, false, 0, 0);
-        fgl.drawArrays(fgl.POINTS, 0, parts.length);
+  /* ------------------------------------------------------------------ drawing */
+  function useProg(p, g) {
+    const cv = g === gl ? cvB : cvF;
+    g.useProgram(p); g.uniform2f(p.u("uRes"), W, H); g.uniform1f(p.u("uDpr"), cv.width / W);
+    g.uniform2f(p.u("uPiv"), S.cx, S.cy); g.uniform1f(p.u("uR"), S.R); g.uniform1f(p.u("uTh"), S.th);
+  }
+  function attrib(p, g, buf) { g.bindBuffer(g.ARRAY_BUFFER, buf); g.enableVertexAttribArray(p.aC); g.vertexAttribPointer(p.aC, 2, g.FLOAT, false, 0, 0); }
+  function sprite(tA, tB, cx, cy, rot, op = 1) {
+    const p = PB, ref = tA === T.empty ? tB : tA;
+    gl.uniform2f(p.u("uCen"), cx, cy); gl.uniform2f(p.u("uSize"), ref.w, ref.h); gl.uniform1f(p.u("uRot"), rot);
+    gl.uniform1f(p.u("uOp"), op); gl.uniform1f(p.u("uSplit"), tB ? 1 : 0);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, tA);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, tB || tA);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  function spriteWH(t, cx, cy, rot, w, h, op) {
+    const p = PB; gl.uniform2f(p.u("uCen"), cx, cy); gl.uniform2f(p.u("uSize"), w, h); gl.uniform1f(p.u("uRot"), rot);
+    gl.uniform1f(p.u("uOp"), op); gl.uniform1f(p.u("uSplit"), 0);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, t); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  function spriteProg(ring) {
+    useProg(PB, gl); attrib(PB, gl, quadB);
+    gl.uniform1i(PB.u("uA"), 0); gl.uniform1i(PB.u("uB"), 1);
+    if (ring) gl.uniform4f(PB.u("uRing"), S.ringR, S.ringAmp, S.ringW, 0); else gl.uniform4f(PB.u("uRing"), 0, 0, 1, 0);
+  }
+  /* mode 0: the day picture, 1: the night picture, 2: HOROLOGIUM's cut along the hand */
+  function drawSprites(v, f, now, mode) {
+    const { R, cx, cy } = S, L = (pair) => (mode === 2 ? pair : [pair[mode], null]);
+    gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    spriteProg(mode === 2);
+    sprite(...L([T.dayPlate, T.nightPlate]), W / 2, H / 2, 0);
+    const env = Math.sin(Math.PI * clamp(f)), live = mode === 2 && (F.active || (v > 0 && v < 1)), lvl = F.level;
+    if (live) {
+      useProg(PS, gl); attrib(PS, gl, quadB);
+      gl.uniform2f(PS.u("uCen"), W / 2, H / 2); gl.uniform2f(PS.u("uSize"), W, H); gl.uniform1f(PS.u("uRot"), 0);
+      gl.uniform1f(PS.u("uLvl"), lvl); gl.uniform1f(PS.u("uEnv"), env); gl.uniform1f(PS.u("uF"), f);
+      gl.uniform1f(PS.u("uConOn"), Math.pow(env, 0.5));
+      gl.uniform1f(PS.u("uRoseOn"), lvl >= 4 ? sm(env * 1.6) * 0.95 : 0);
+      gl.uniform1f(PS.u("uRoseR"), R * (1.25 + 0.9 * sm(f))); gl.uniform1f(PS.u("uRoseRot"), -f * 1.3);
+      gl.uniform1f(PS.u("uOrbOn"), lvl >= 6 ? Math.pow(env, 0.6) : 0);
+      const md = [-Math.cos(0.5), Math.sin(0.5)]; gl.uniform2f(PS.u("uMetDir"), md[0], md[1]);
+      const arr = METB; arr.fill(0);
+      if (lvl >= 5) meteors.forEach((m, i) => { if (i >= 14) return; const age = (now - m.t) / 1000; if (age < 0 || age > m.life) return; const p = age / m.life;
+        arr.set([m.x + md[0] * m.sp * age, m.y + md[1] * m.sp * age, m.len * Math.min(1, p * 3), Math.sin(Math.PI * p)], i * 4); });
+      gl.uniform4fv(PS.u("uMet[0]"), arr);
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, T.con); gl.uniform1i(PS.u("uCon"), 0);
+      gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      spriteProg(true);
+    }
+    S.gears.forEach((gg, i) => sprite(...L(T.gears[i]), gg.x, gg.y, gg.dir * (v * TAU * 1.5 + AU.gear) * (30 / gg.n)));
+    { const a = Math.sin(v * Math.PI * 16) * 0.22 * sm(v / 0.05) * (1 - sm((v - 0.95) / 0.05)) + (AU.calm ? 0 : AU.live * (0.1 + 0.06 * AU.bass) * Math.sin(Math.PI * AU.beats)), top = cy + R * 1.06, h = R * 1.25;
+      sprite(T.pend, null, cx - Math.sin(a) * h / 2, top + Math.cos(a) * h / 2, a); }
+    sprite(T.dial, null, cx, cy, 0);
+    sprite(T.ring24, null, cx, cy, -v * Math.PI - AU.spin);
+    sprite(T.disc, null, cx, cy, f * Math.PI);
+    const zr = v * Math.PI * 0.75, zx = cx, zy = cy - R * 0.16;
+    sprite(T.zod, null, zx, zy, zr);
+    if (live) sprite(T.empty, T.zodL, zx, zy, zr, env);
+    sprite(T.hand, null, cx, cy, A0 + f * TAU);
+    sprite(T.hub, null, cx, cy, 0);
+    const mr = v * Math.PI / 3 + AU.spin * 0.6;
+    sprite(T.mottoU, null, cx, cy, mr);
+    const lit = mode === 2 ? clamp((v - 0.53) / 0.35) : mode;
+    if (lit > 0) sprite(T.mottoL, null, cx, cy, mr, lit);
+    /* the music as things, not light (user, 2026-11-15): no glow, no flashing. A ring of brass ticks round the motto
+       grows and settles with the spectrum, (the planets were tried and taken out, user 2026-11-15).
+       Opacity only eases with play / pause; the music changes lengths and positions, never brightness */
+    if (AU.live > 0.003 && T.tick) {
+      const q = AU.live, r0 = R * 1.29;
+      for (let i = 0; i < 72; i++) {
+        const a = -Math.PI / 2 + AU.spin * 0.6 + (i / 72) * TAU, len = R * (0.018 + 0.12 * AU.spec[i]), rr = r0 + len / 2;
+        spriteWH(T.tick, cx + Math.cos(a) * rr, cy + Math.sin(a) * rr, a, len, Math.max(1.5, R * 0.007), q * 0.85);
       }
     }
+    if (F.xf && T.sDay) { const [dx, dy] = UI.shift(); sprite(...L([T.sDay, T.sNight]), T.sDay.ox + T.sDay.w / 2 + dx, T.sDay.oy + T.sDay.h / 2 + dy, 0); }
+  }
+  function toScreen() { gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cvB.width, cvB.height); }
+  function drawHoro(v, f, now) { toScreen(); drawSprites(v, f, now, 2); }
+  function drawSingle(v, mode) { toScreen(); drawSprites(v, v, 0, mode); }
+  function drawComposite(v, now) {
+    for (const k of [0, 1]) { gl.bindFramebuffer(gl.FRAMEBUFFER, FB[k].fb); gl.viewport(0, 0, cvB.width, cvB.height); drawSprites(v, v, now, k); }
+    toScreen(); gl.disable(gl.BLEND);
+    const sc = F.scene, p = CP[sc];
+    gl.useProgram(p); attrib(p, gl, quadB);
+    gl.uniform2f(p.u("uCen"), W / 2, H / 2); gl.uniform2f(p.u("uSize"), W, H); gl.uniform1f(p.u("uRot"), 0);
+    gl.uniform2f(p.u("uRes"), W, H); gl.uniform2f(p.u("uCv"), cvB.width, cvB.height); gl.uniform1f(p.u("uDpr"), cvB.width / W);
+    gl.uniform1f(p.u("uP"), v); gl.uniform1f(p.u("uT"), (now / 1000) % 1000);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, FB[0].t); gl.uniform1i(p.u("uDay"), 0);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, FB[1].t); gl.uniform1i(p.u("uNight"), 1);
+    if (sc === 1 || sc === 2) { gl.uniform2f(p.u("uO"), SC.O.x, SC.O.y); gl.uniform1f(p.u("uRmax"), SC.Rmax); }
+    if (sc === 2) {
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, SC.vitTex); gl.uniform1i(p.u("uSites"), 2);
+      gl.uniform2f(p.u("uGrid"), SC.vit.gx, SC.vit.gy); gl.uniform1f(p.u("uCS"), SC.vit.CS); gl.uniform1f(p.u("uW"), SC.vit.w);
+    } else if (sc === 4) {
+      const n = SC.nav; gl.uniform1f(p.u("uCols"), n.cols); gl.uniform1f(p.u("uCW"), n.CW); gl.uniform1f(p.u("uYA"), n.YA);
+      gl.uniform1f(p.u("uArchH"), n.AH); gl.uniform1f(p.u("uHW"), n.HW); gl.uniform1f(p.u("uYO"), n.YO); gl.uniform1f(p.u("uRO"), n.RO);
+    } else if (sc === 5) {
+      gl.activeTexture(gl.TEXTURE2); gl.bindTexture(gl.TEXTURE_2D, SC.incTex); gl.uniform1i(p.u("uMap"), 2);
+    } else if (sc === 6) {
+      gl.uniform2f(p.u("uC"), SC.C.x, SC.C.y); gl.uniform2f(p.u("uM0"), SC.M0.x, SC.M0.y); gl.uniform1f(p.u("uRs"), SC.Rs); gl.uniform1f(p.u("uRmax"), SC.Rmax);
+    }
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  const METB = new Float32Array(56);
 
-    /* ------------------------------------------------------------------ particles and meteors */
-    const R1 = rng(5);
-    function emit(f, df) {
-      if (F.level < 2 || !F.active) return;
-      const n = Math.min(40, Math.round(Math.abs(df) * TAU * 220 + R1() * 0.6));
-      const a = A0 + f * TAU, ux = Math.cos(a), uy = Math.sin(a);
-      /* only along the part of the ray that is on screen */
-      const tx = ux > 1e-6 ? (W - S.cx) / ux : ux < -1e-6 ? -S.cx / ux : 1e9, ty = uy > 1e-6 ? (H - S.cy) / uy : uy < -1e-6 ? -S.cy / uy : 1e9;
-      const maxR = Math.max(0, Math.min(tx, ty) - S.R * 1.15);
-      if (maxR < 10) return;
-      for (let i = 0; i < n && parts.length < 900; i++) {
-        const r = S.R * 1.15 + Math.pow(R1(), 0.9) * maxR, sp = 25 + R1() * 110;
-        parts.push({ x: S.cx + ux * r, y: S.cy + uy * r, vx: -uy * sp * F.dir + ux * (R1() - 0.3) * 30, vy: ux * sp * F.dir + uy * (R1() - 0.3) * 30, age: 0, life: 0.5 + R1() * 0.9, s: 3 + R1() * 5 });
-      }
+  function drawFx(f, now, on) {
+    fgl.viewport(0, 0, cvF.width, cvF.height);
+    fgl.clearColor(0, 0, 0, 0); fgl.clear(fgl.COLOR_BUFFER_BIT);
+    if (!on) return;
+    fgl.enable(fgl.BLEND); fgl.blendFunc(fgl.ONE, fgl.ONE_MINUS_SRC_ALPHA);
+    fgl.bindBuffer(fgl.ARRAY_BUFFER, quadF);
+    useProg(PF, fgl);
+    const l = fgl.getAttribLocation(PF, "aC"); fgl.enableVertexAttribArray(l); fgl.vertexAttribPointer(l, 2, fgl.FLOAT, false, 0, 0);
+    fgl.uniform2f(PF.u("uCen"), W / 2, H / 2); fgl.uniform2f(PF.u("uSize"), W, H); fgl.uniform1f(PF.u("uRot"), 0);
+    const rayOn = f > 0.0005 && f < 0.9995 ? 1 : 0, lvl = F.level;
+    fgl.uniform1f(PF.u("uOn"), rayOn);
+    /* motion trail: as long as the hand travels in ~70 ms (a comet's tail from 2 s up) */
+    const trail = clamp(Math.abs(omega) * (lvl >= 2 ? 0.07 : 0.045), 0.01, lvl >= 2 ? 0.3 : 0.18);
+    fgl.uniform1f(PF.u("uTrail"), trail); fgl.uniform1f(PF.u("uTrailA"), lvl >= 2 ? 0.2 : 0.14);
+    fgl.uniform1f(PF.u("uDir"), F.dir); fgl.uniform1f(PF.u("uTravel"), F.dir > 0 ? f * TAU : (1 - f) * TAU);
+    fgl.uniform3f(PF.u("uRing"), S.ringR, S.ringA, S.ringW);
+    fgl.drawArrays(fgl.TRIANGLE_STRIP, 0, 4);
+    if (parts.length) {
+      fgl.useProgram(PP); fgl.uniform2f(PP.u("uRes"), W, H); fgl.uniform1f(PP.u("uDpr"), cvF.width / W);
+      const buf = new Float32Array(parts.length * 4);
+      parts.forEach((p, i) => { const k = 1 - p.age / p.life; buf.set([p.x, p.y, p.s, k * k * 0.9], i * 4); });
+      fgl.bindBuffer(fgl.ARRAY_BUFFER, ptsBuf); fgl.bufferData(fgl.ARRAY_BUFFER, buf, fgl.DYNAMIC_DRAW);
+      const lp = fgl.getAttribLocation(PP, "aP"); fgl.enableVertexAttribArray(lp); fgl.vertexAttribPointer(lp, 4, fgl.FLOAT, false, 0, 0);
+      fgl.drawArrays(fgl.POINTS, 0, parts.length);
     }
-    function stepParts(dt) {
-      for (const p of parts) { p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 30 * dt; p.vx *= 1 - 1.2 * dt; p.vy *= 1 - 1.2 * dt; }
-      parts = parts.filter((p) => p.age < p.life && p.x > -20 && p.y > -20 && p.x < W + 20 && p.y < H + 20);
-    }
-    function planMeteors(now) {
-      meteors = [];
-      if (F.level < 5) return;
-      const r = rng((now | 0) + 3), n = 14;
-      for (let i = 0; i < n; i++) meteors.push({ t: now + F.dur * (0.08 + 0.8 * (i + r() * 0.8) / n), x: W * (0.25 + r() * 0.85), y: -30 + r() * H * 0.6, sp: 480 + r() * 380, len: 170 + r() * 150, life: 0.8 + r() * 0.5 });
-    }
+  }
 
-    /* ------------------------------------------------------------------ the loop
-       It runs only while something moves: a fade, the hand's dust, a meteor, or one frame to settle. */
-    /* render scale follows this machine: a fade that dropped frames makes the next one lighter */
-    function adapt() {
-      if (dts.length < 12) { dts = []; return; }
-      const s = dts.slice().sort((a, b) => a - b), p90 = s[Math.floor(s.length * 0.9)];
-      dts = [];
-      let n = RS;
-      if (p90 > 21 && RS > 1) n = Math.max(1, RS - 0.25);
-      else if (p90 < 12.5 && RS < RSMAX) n = Math.min(RSMAX, RS + 0.25);
-      if (n !== RS) { RS = n; RSF = Math.min(RS, 1.25); sizeCanvases(); }
+
+  /* ------------------------------------------------------------------ particles and meteors */
+  const R1 = rng(5);
+  function emit(f, df, dt) {
+    if (F.level < 2 || !F.active) return;
+    const n = Math.min(40, Math.round(Math.abs(df) * TAU * 220 + R1() * 0.6));
+    const a = A0 + f * TAU, ux = Math.cos(a), uy = Math.sin(a);
+    /* only along the part of the ray that is on screen */
+    const tx = ux > 1e-6 ? (W - S.cx) / ux : ux < -1e-6 ? -S.cx / ux : 1e9, ty = uy > 1e-6 ? (H - S.cy) / uy : uy < -1e-6 ? -S.cy / uy : 1e9;
+    const maxR = Math.max(0, Math.min(tx, ty) - S.R * 1.15);
+    if (maxR < 10) return;
+    for (let i = 0; i < n && parts.length < 900; i++) {
+      const r = S.R * 1.15 + Math.pow(R1(), 0.9) * maxR, sp = 25 + R1() * 110;
+      parts.push({ x: S.cx + ux * r, y: S.cy + uy * r, vx: -uy * sp * F.dir + ux * (R1() - 0.3) * 30, vy: ux * sp * F.dir + uy * (R1() - 0.3) * 30, age: 0, life: 0.5 + R1() * 0.9, s: 3 + R1() * 5 });
     }
-    function kick() { if (!raf && ready && !document.hidden) raf = requestAnimationFrame(frame); }
-    /* one clock for everything: performance.now(), the same one aim() starts the switch on, so a full
-       switch takes exactly DUR whatever the display rate */
-    function frame() {
-      const now = performance.now();
-      raf = 0;
-      if (!ready || document.hidden) { lastNow = 0; return; }
-      const dt = Math.min(0.05, Math.max(0.001, (now - (lastNow || now)) / 1000)); lastNow = now;
-      let moved = false, ended = false;
-      if (wantAdapt) { wantAdapt = false; if (!F.active) adapt(); } /* resize before drawing: no empty frame */
-      if (F.active && VT.vt) {
-        const p = (now - F.t0) / F.dur;
-        VT.u = VT.u0 + (VT.ut - VT.u0) * ease(p);
-        moved = true; dts.push(dt * 1000);
-        if (p >= 1) { VT.u = VT.ut; F.active = false; ended = true; }
-        F.v = VT.newNight ? VT.u : 1 - VT.u;
-      } else if (F.active) F.active = false;
-      const horo = F.scene === 3, v = F.v, f = horo ? UI.wipe(v) : v, inVT = !!VT.vt;
+  }
+  function stepParts(dt) {
+    for (const p of parts) { p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 30 * dt; p.vx *= 1 - 1.2 * dt; p.vy *= 1 - 1.2 * dt; }
+    parts = parts.filter((p) => p.age < p.life && p.x > -20 && p.y > -20 && p.x < W + 20 && p.y < H + 20);
+  }
+  function planMeteors(now) {
+    meteors = [];
+    if (F.level < 5) return;
+    const r = rng((now | 0) + 3), n = 14;
+    for (let i = 0; i < n; i++) meteors.push({ t: now + F.dur * (0.08 + 0.8 * (i + r() * 0.8) / n), x: W * (0.25 + r() * 0.85), y: -30 + r() * H * 0.6, sp: 480 + r() * 380, len: 170 + r() * 150, life: 0.8 + r() * 0.5 });
+  }
+
+
+  /* ------------------------------------------------------------------ the loop */
+  const root = document.documentElement;
+  const TH = () => window.ShimaTheme || null; /* Shima: the page's theme (index.html) */
+  let mixEl, mixD = -1;
+  function setV(v, p) {
+    UI.update(p, v);
+    const d = Math.round(Math.pow(Math.cos(v * Math.PI / 2), 2) * 100);
+    if (d !== mixD && mixEl) { mixD = d; mixEl.textContent = `Day ${d}% / Night ${100 - d}%`; }
+    const th = TH(); if (th) th.apply(v); /* Shima: page tokens and html.x-night follow the fade */
+  }
+  /* render scale follows this machine: a fade that dropped frames makes the next one lighter */
+  function adapt() {
+    if (dts.length < 12) { dts = []; return; }
+    const s = dts.slice().sort((a, b) => a - b), p90 = s[Math.floor(s.length * 0.9)];
+    dts = [];
+    let n = RS;
+    if (p90 > 21 && RS > 1) n = Math.max(1, RS - 0.25);
+    else if (p90 < 12.5 && RS < RSMAX) n = Math.min(RSMAX, RS + 0.25);
+    if (n !== RS) { RS = n; RSF = Math.min(RS, 1.25); sizeCanvases(); }
+  }
+  function frame(now) {
+    requestAnimationFrame(frame);
+    if (F.hold != null) { now = F.hold; lastNow = now - 16; }
+    if (document.hidden) { lastNow = now; return; }
+    const dt = Math.min(0.05, Math.max(0.001, (now - (lastNow || now)) / 1000)); lastNow = now;
+    let moved = false, ended = false;
+    if (wantAdapt) { wantAdapt = false; if (!F.active) adapt(); } /* resize before drawing: no empty frame */
+    AU.live += ((AU.on ? 1 : 0) - AU.live) * (1 - Math.exp(-dt / 0.45));
+    if (!AU.on) { AU.bass *= 0.9; AU.mid *= 0.9; AU.high *= 0.9; }
+    AU.hit *= Math.exp(-dt / 0.32);
+    if (AU.live > 0.002) {
+      if (!AU.calm) { AU.gear += dt * AU.live * (0.35 + AU.mid * 1.8); AU.spin += dt * AU.live * (0.025 + AU.mid * 0.05); AU.orb += dt * AU.live * (0.12 + AU.level * 0.5); }
+      if (!AU.on) for (let i = 0; i < 72; i++) AU.spec[i] *= 0.94;
+      dirty = true;
+    } else AU.live = 0;
+    if (F.active) {
+      const p = (now - F.t0) / F.dur;
+      F.v = F.from + (F.to - F.from) * ease(p);
+      moved = true; dts.push(dt * 1000);
+      if (p >= 1) { F.v = F.to; F.active = false; ended = true; } /* no outgoing ring after III (user, 2026-11-15) */
+    }
+    const horo = F.scene === 3, v = F.v, f = horo ? UI.wipe(v) : v;
+    if (horo) {
+      const df = f - lastF; if (!F.frozen) omega = moved ? df * TAU / dt : omega * 0.8;
+      if (moved) emit(f, df, dt);
+    }
+    lastF = f;
+    stepParts(dt);
+    const rp = (now - F.ring) / 1700, ringOn = horo && rp >= 0 && rp < 1;
+    if (ringOn) { const e = 1 - Math.pow(1 - rp, 2); S.ringR = S.R * 1.08 + e * Math.hypot(W, H) * 0.95; S.ringA = 0.7 * Math.pow(1 - rp, 1.3) * Math.min(1, rp * 12); S.ringW = 3 + 22 * rp; S.ringAmp = 8 * Math.pow(1 - rp, 2); }
+    else { S.ringR = 0; S.ringA = 0; S.ringW = 1; S.ringAmp = 0; }
+    S.th = f * TAU;
+    /* while a fade runs the panels are painted in WebGL so the night can cut through them;
+       idle, the page's own panels show, so scrolling never waits on the canvas */
+    const xf = F.active || ringOn || !!F.frozen;
+    if (xf !== F.xf) {
+      F.xf = xf; root.classList.toggle("xf", xf); if (!xf) UI.wipesNight(F.v >= 0.5); dirty = true;
+      /* Shima: the page's star twinkle runs while a fade does; at the end the page theme takes the final mix */
+      root.classList.toggle("x-fading", xf);
+      if (!xf) { const th = TH(); if (th) { th.apply(F.v); if (th.sync) th.sync(F.v); } }
+    }
+    if (moved || dirty) setV(v, f);
+    if (F.xf) {
       if (horo) {
-        const df = f - lastF; omega = moved ? df * TAU / dt : omega * 0.8;
-        if (moved) emit(f, df);
-      }
-      lastF = f;
-      stepParts(dt);
-      const rp = (now - F.ring) / 1700, ringOn = horo && rp >= 0 && rp < 1;
-      if (ringOn) { const e = 1 - Math.pow(1 - rp, 2); S.ringR = S.R * 1.08 + e * Math.hypot(W, H) * 0.95; S.ringA = 0.7 * Math.pow(1 - rp, 1.3) * Math.min(1, rp * 12); S.ringW = 3 + 22 * rp; S.ringAmp = 8 * Math.pow(1 - rp, 2); }
-      else { S.ringR = 0; S.ringA = 0; S.ringW = 1; S.ringAmp = 0; }
-      S.th = f * TAU;
-      if (inVT && (moved || dirty)) paintCut(f);
-      let meteorOn = false;
-      if (inVT && horo) {
-        meteorOn = meteors.some((m) => now >= m.t && now - m.t < m.life * 1000);
+        const meteorOn = meteors.some((m) => now >= m.t && now - m.t < m.life * 1000);
         if (moved || ringOn || dirty || meteorOn || ringOn !== S.wasRing) drawHoro(v, f, now);
-        dirty = false;
-      } else if (dirty) { const n = inVT ? (VT.newNight ? 1 : 0) : v >= 0.5 ? 1 : 0; drawSingle(n, n); dirty = false; }
-      S.wasRing = ringOn;
-      const fxOn = horo && ((f > 0.0005 && f < 0.9995 && (F.active || (inVT && VT.hold !== null))) || ringOn || parts.length > 0);
-      if (fxOn || lastFxDrawn || fxDirty) { drawFx(f, now, fxOn); lastFxDrawn = fxOn; fxDirty = false; }
-      if (ended) endVT();
-      if (ended && !ringOn) wantAdapt = true; else if (ended) setTimeout(() => { wantAdapt = true; kick(); }, 1800);
-      if (F.active || ringOn || meteorOn || parts.length || lastFxDrawn || fxDirty || dirty || wantAdapt) kick();
-    }
-    const DUR = 3000; /* every scene runs 3 s for a full switch */
-    const reduced = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
-    /* run (or turn around) the switch toward u target; u: 0 = all old snapshot, 1 = all new page */
-    function aim(ut) {
-      const now = performance.now();
-      VT.u0 = VT.u; VT.ut = ut;
-      F.dir = (ut > VT.u0 ? 1 : -1) * (VT.newNight ? 1 : -1); F.level = 6; F.ring = -1e9;
-      F.dur = DUR * Math.max(0.3, Math.abs(ut - VT.u0)); F.t0 = now; F.active = true;
-      if (F.scene === 3) planMeteors(now);
-      kick();
-    }
-    function endVT() {
-      const vt = VT.vt; if (!vt) return;
-      if (VT.ut === 0) {
-        /* turned back before it finished: the page returns to the old theme under the whole old snapshot */
-        const old = VT.newNight ? 0 : 1, th = TH();
-        if (th) { th.apply(old); if (th.sync) th.sync(old); }
-        F.v = old; try { drawSingle(old, old); } catch (e) { /* the snapshot still covers it */ }
-      }
-      try { vt.skipTransition(); } catch (e) { cleanVT(); }
-    }
-    /* the page scrolls during a switch: the old snapshot, its clip (local to it), the seam and the fx canvas ride up by dy */
-    VT.dy = 0; VT.o = null;
-    function vtCss() {
-      if (!VT.style) return;
-      const o = VT.o, t = `transform:translateY(${-VT.dy}px)`;
-      const css = `html.x-vt::view-transition-old(root){${t}${o ? `;clip-path:${o.clip ? `path("${o.clip}")` : "inset(0 0 100% 0)"}` : ""}}`;
-      if (css !== VT.css) { VT.css = css; VT.style.textContent = css; }
-      const tr = VT.dy ? `translateY(${-VT.dy}px)` : "";
-      if (tr !== VT.tf) {
-        VT.tf = tr;
-        if (VT.seam) VT.seam.style.transform = tr;
-        if (cvF) cvF.style.transform = tr;
-      }
-    }
-    function onVTScroll() { if (!VT.vt) return; VT.dy = window.scrollY - VT.y0; vtCss(); }
-    /* a press on the switch mid-transition turns it around from where it is */
-    function reverseVT() { if (!VT.vt || VT.hold !== null) return; aim(VT.ut === 1 ? 0 : 1); }
-    function onVTDown(e) {
-      const r = VT.tr; if (!VT.vt || !r) return;
-      if (e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
-        VT.swallow = true; reverseVT();
-      }
-    }
-    function onVTClick(e) { if (!VT.swallow) return; VT.swallow = false; e.preventDefault(); e.stopPropagation(); }
-    function lockScroll() {
-      VT.y0 = window.scrollY; VT.dy = 0; VT.swallow = false;
-      const dn = document.getElementById("dn"); VT.tr = dn ? dn.getBoundingClientRect() : null;
-      addEventListener("scroll", onVTScroll, { passive: true });
-      document.addEventListener("pointerdown", onVTDown, true);
-    }
-    function unlockScroll() {
-      removeEventListener("scroll", onVTScroll, { passive: true });
-      document.removeEventListener("pointerdown", onVTDown, true);
-      VT.dy = 0; VT.o = null;
-      if (VT.seam) VT.seam.style.transform = "";
-      if (cvF) cvF.style.transform = "";
-      VT.tf = "";
-    }
-    function cleanVT() {
-      clearTimeout(VT.safety);
-      unlockScroll();
-      VT.vt = null; VT.hold = null; F.active = false;
-      root.classList.remove("x-vt");
-      F.v = root.classList.contains("x-night") ? 1 : 0;
-      if (VT.style) { VT.style.textContent = ""; VT.css = ""; }
-      if (VT.line) setD(VT.line, "");
-      if (VT.smoke) { setD(VT.smoke, ""); setOp(VT.smoke, 0); }
-      if (VT.nav) { setD(VT.nav, ""); setOp(VT.nav, 0); }
-      if (VT.ecl) { setD(VT.sun, ""); setD(VT.moon, ""); setOp(VT.ecl, 0); }
-      if (VT.bell) VT.bell.forEach((p) => { setD(p, ""); setOp(p, 0); });
-      const th = TH(); if (th && th.sync) th.sync(F.v >= 0.5 ? 1 : 0);
-      dirty = fxDirty = true; kick();
-    }
-    function toggle(night, hold) {
+      } else if (moved || dirty) drawComposite(v, now);
+      dirty = false;
+    } else if (dirty) { drawSingle(v, v >= 0.5 ? 1 : 0); dirty = false; }
+    S.wasRing = ringOn;
+    const fxOn = horo && ((f > 0.0005 && f < 0.9995 && F.active) || ringOn || parts.length > 0 || (F.frozen && f > 0 && f < 1));
+    if (fxOn || lastFxDrawn || fxDirty) { drawFx(f, now, fxOn); lastFxDrawn = fxOn; fxDirty = false; }
+    if (ended && !ringOn) wantAdapt = true; else if (ended) setTimeout(() => { wantAdapt = true; }, 1800);
+  }
+  /* Shima: every scene runs 3 s; the scene is picked once per page load, not by the slider */
+  function secs() { return 3; }
+  function pickScene() {
+    let last = 0, sc = 0;
+    try { last = parseInt(sessionStorage.getItem("shima-fx"), 10) || 0; } catch (e) { last = 0; }
+    const q = parseInt(new URLSearchParams(location.search).get("fx"), 10);
+    if (q >= 1 && q <= 6) sc = q;
+    else do { sc = 1 + Math.floor(Math.random() * 6); } while (sc === last);
+    try { sessionStorage.setItem("shima-fx", String(sc)); } catch (e) { /* storage blocked: still random */ }
+    return sc;
+  }
+  function toggle(night) {
+    if (!ready) return false; /* Shima: tells the header toggle to keep its plain fade */
+    const to = night ? 1 : 0;
+    if (!F.active) { UI.measure(); buildSurfaces(); setupScene(F.scene); } /* Shima: measured where the page stands now (sticky stage, scroll, language) */
+    // reduced motion: a cut, and the panels' surfaces follow the text's ink at once (the night text on day panels was unreadable)
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { F.v = to; F.active = false; UI.wipesNight(to >= 0.5); dirty = true; const th = TH(); if (th) { th.apply(to); if (th.sync) th.sync(to); } return true; }
+    const now = performance.now();
+    F.from = F.v; F.to = to; F.dir = to > F.from ? 1 : -1; F.level = 6;
+    F.dur = secs() * 1000 * Math.max(0.3, Math.abs(to - F.from)); F.t0 = now; F.active = true; F.ring = -1e9;
+    if (F.scene === 3) planMeteors(now);
+    return true;
+  }
+  const loaded = (img) => (img.complete && img.naturalWidth ? Promise.resolve() : new Promise((res, rej) => {
+    img.addEventListener("load", res, { once: true }); img.addEventListener("error", rej, { once: true });
+  }));
+
+  function run() {
+    cvB = document.getElementById("gl"); cvF = document.getElementById("glfx");
+    /* Shima: the two photos are the page's own hero images */
+    imgD = document.getElementById("hero-img"); imgN = document.getElementById("hero-img-night");
+    if (!cvB || !cvF || !imgD || !imgN) return;
+    /* Shima: without WebGL (or a shader that will not build) say nothing; the page keeps its plain fade */
+    try {
+      gl = cvB.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: "high-performance" });
+      fgl = cvF.getContext("webgl", { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true });
+      if (!gl || !fgl) return;
+      maxTex = Math.min(8192, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+      PB = program(gl, VS, FS_Q); PS = program(gl, VS, FS_SKY); PF = program(fgl, VS, FS_FX); PP = program(fgl, VS_P, FS_P);
+      CP = { 1: program(gl, VS, FS_CAMPANA), 2: program(gl, VS, FS_VITRUM), 4: program(gl, VS, FS_NAVIS), 5: program(gl, VS, FS_INCENSUM), 6: program(gl, VS, FS_ECLIPSIS) };
+      quadB = quad(gl); quadF = quad(fgl); ptsBuf = fgl.createBuffer();
+    } catch (e) { return; }
+    mixEl = document.getElementById("mixText");
+    F.scene = pickScene();
+    imgN.loading = "eager";
+    Promise.all([imgD, imgN].map(loaded)).then(() => {
+      /* Shima: start from the page's theme (html.x-night, or wherever its plain fade stands) */
       const th = TH();
-      if (!ready || !th) return false;
-      if (VT.vt) {
-        if (VT.hold !== null) return false;
-        aim(night === VT.newNight ? 1 : 0);
-        return true;
+      F.v = th && th.mix ? clamp(th.mix()) : root.classList.contains("x-night") ? 1 : 0;
+      if (th && th.sync) th.sync(F.v);
+      try { init(); } catch (e) { return; }
+      setupScene(F.scene);
+      ready = true;
+      root.classList.add("x-fx");
+      /* ?fx=4&p=0.5 freezes scene 4 at point p of its fade, for stills (the cathedral's ?d=&p=) */
+      const qs = new URLSearchParams(location.search);
+      if (qs.has("fx") && qs.has("p")) {
+        const now = performance.now(); F.hold = now; F.frozen = true; F.dir = 1; F.dur = secs() * 1000;
+        F.v = clamp(parseFloat(qs.get("p"))); const dn = document.getElementById("dn"); if (dn) dn.setAttribute("aria-checked", String(F.v >= 0.5));
+        F.active = true; F.t0 = 1e15; F.from = F.to = F.v;
+        if (F.scene === 3) {
+          const f = UI.wipe(F.v); S.th = f * TAU; omega = 4; lastF = f; planMeteors(now - parseFloat(qs.get("t") || "1.5") * 1000);
+          for (let i = 0; i < 40; i++) { emit(f - i * 0.004, 0.004, 1 / 60); stepParts(1 / 60); }
+        }
+        dirty = true;
       }
-      const to = night ? 1 : 0;
-      /* reduced motion: a cut; the photo follows here, the page through its own (instant) path */
-      if (reduced() && hold == null) { F.v = to; dirty = true; kick(); return false; }
-      const cur = root.classList.contains("x-night") ? 1 : 0;
-      if (cur === to && hold == null) { if (th.sync) th.sync(to); F.v = to; return true; }
-      try {
-        setupScene(F.scene); grid();
-        VT.newNight = !!night; VT.u = 0; VT.u0 = 0; VT.ut = 1; VT.hold = hold == null ? null : clamp(hold);
-        VT.style.textContent = ""; VT.css = ""; setD(VT.line, ""); VT.navD = "";
-        F.v = cur; parts = []; meteors = [];
-        root.classList.add("x-vt");
-        lockScroll();
-        const vt = document.startViewTransition(() => {
-          th.apply(to); if (th.sync) th.sync(to);
-          if (F.scene !== 3) drawSingle(to, to);
-        });
-        VT.vt = vt;
-        vt.ready.then(() => {
-          if (VT.vt !== vt) return;
-          if (VT.hold !== null) {
-            VT.u = VT.hold; F.v = VT.newNight ? VT.u : 1 - VT.u; F.active = false; F.dir = VT.newNight ? 1 : -1;
-            if (F.scene === 3) planMeteors(performance.now() - DUR * VT.u);
-            dirty = fxDirty = true; kick();
-          } else aim(1);
-          VT.safety = setTimeout(function check() { if (VT.vt !== vt || VT.hold !== null) return; if (performance.now() - F.t0 > F.dur + 2000) endVT(); else VT.safety = setTimeout(check, 1000); }, DUR + 2000);
-        }, () => { if (VT.vt === vt) { th.apply(to); if (th.sync) th.sync(to); cleanVT(); } });
-        vt.finished.then(() => { if (VT.vt === vt) cleanVT(); }, () => { if (VT.vt === vt) cleanVT(); });
-        return true;
-      } catch (e) {
-        unlockScroll();
-        root.classList.remove("x-vt"); VT.vt = null; VT.hold = null;
-        F.v = to; dirty = true; kick();
-        return false;
-      }
-    }
-    /* one scene per page load, never the same as the last load in this tab (?fx=1..6 picks one) */
-    function pickScene() {
-      let last = 0, sc = 0;
-      try { last = parseInt(sessionStorage.getItem("shima-fx"), 10) || 0; } catch (e) { last = 0; }
-      const q = parseInt(new URLSearchParams(location.search).get("fx"), 10);
-      if (q >= 1 && q <= 6) sc = q;
-      else do { sc = 1 + Math.floor(Math.random() * 6); } while (sc === last);
-      try { sessionStorage.setItem("shima-fx", String(sc)); } catch (e) { /* storage blocked: still random */ }
-      return sc;
-    }
-    const loaded = (img) => (img.complete && img.naturalWidth ? Promise.resolve() : new Promise((res, rej) => {
-      img.addEventListener("load", res, { once: true }); img.addEventListener("error", rej, { once: true });
-    }));
-    function off() {
-      ready = false; if (raf) cancelAnimationFrame(raf); raf = 0;
-      if (VT.vt) { const vt = VT.vt; VT.ut = 1; try { vt.skipTransition(); } catch (e) { /* already done */ } cleanVT(); }
-      F.active = false;
-      root.classList.remove("x-fx", "x-vt");
-    }
+      let rt = 0;
+      addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { init(); if (!F.active) setupScene(F.scene); }, 150); });
+      addEventListener("scroll", () => { if (F.xf) dirty = true; }, { passive: true });
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { UI.measure(); build(); if (!F.active) setupScene(F.scene); dirty = true; });
+      /* Shima: a language switch rewrites the [data-i] text; split it again and measure */
+      document.addEventListener("shima:lang", () => { UI.relang(); if (!F.active) setupScene(F.scene); dirty = true; });
+      requestAnimationFrame(frame);
+    }).catch(() => { /* Shima: a photo failed to load: keep the plain fade */ });
+  }
+  return { run, toggle, F, S: () => S, AU, name: () => ["", "I", "II", "III", "IV", "V", "VI"][F.scene] + " " + NAMES[F.scene] };
+})();
 
-    function run() {
-      cvB = document.getElementById("gl"); cvF = document.getElementById("glfx");
-      imgD = document.getElementById("hero-img"); imgN = document.getElementById("hero-img-night");
-      if (!cvB || !cvF || !imgD || !imgN) return;
-      /* no View Transitions (Safari before 18, older browsers): the page keeps its plain fade */
-      if (typeof document.startViewTransition !== "function") return;
-      /* no WebGL, or a shader that will not build: say nothing, the page keeps its plain fade */
-      try {
-        gl = cvB.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: "high-performance" });
-        fgl = cvF.getContext("webgl", { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true });
-        if (!gl || !fgl) return;
-        maxTex = Math.min(8192, gl.getParameter(gl.MAX_TEXTURE_SIZE));
-        PB = program(gl, VS, FS_Q); PS = program(gl, VS, FS_SKY); PF = program(fgl, VS, FS_FX); PP = program(fgl, VS_P, FS_P);
-        quadB = quad(gl); quadF = quad(fgl); ptsBuf = fgl.createBuffer();
-      } catch (e) { return; }
-      F.scene = pickScene();
-      /* the clip rule, rewritten each frame, and the gold seam that rides on the contour */
-      VT.style = document.createElement("style"); VT.style.id = "vtclip"; document.head.appendChild(VT.style);
-      /* the transition's pseudo-elements never take a press, so the switch stays live mid-transition */
-      const vtpe = document.createElement("style"); vtpe.id = "vtpe";
-      vtpe.textContent = "::view-transition, ::view-transition-group(*), ::view-transition-image-pair(*), ::view-transition-old(*), ::view-transition-new(*) { pointer-events: none; }";
-      document.head.appendChild(vtpe);
-      document.addEventListener("click", onVTClick, true);
-      const NS = "http://www.w3.org/2000/svg";
-      VT.seam = document.createElementNS(NS, "svg"); VT.seam.id = "x-seam"; VT.seam.setAttribute("aria-hidden", "true");
-      /* V INCENSUM: the blur, and the smoke path first so it sits under the seam */
-      const defs = document.createElementNS(NS, "defs"), flt = document.createElementNS(NS, "filter"), blur = document.createElementNS(NS, "feGaussianBlur");
-      flt.id = "x-smoke"; flt.setAttribute("x", "-20%"); flt.setAttribute("y", "-20%"); flt.setAttribute("width", "140%"); flt.setAttribute("height", "140%");
-      blur.setAttribute("stdDeviation", "4"); flt.appendChild(blur); defs.appendChild(flt); VT.seam.appendChild(defs);
-      VT.smoke = document.createElementNS(NS, "path");
-      VT.smoke.style.cssText = "stroke:#e0b25a;stroke-width:10px;opacity:0;filter:url(#x-smoke)";
-      VT.seam.appendChild(VT.smoke);
-      VT.line = document.createElementNS(NS, "path"); VT.seam.appendChild(VT.line);
-      /* IV NAVIS: the lancet frames, drawn over the cut while Navis runs */
-      VT.nav = document.createElementNS(NS, "path");
-      VT.nav.style.cssText = "stroke:#e0b25a;stroke-width:1.5px;opacity:0";
-      VT.seam.appendChild(VT.nav);
-      /* VI ECLIPSIS: sun ring and dark moon disc with a gold rim */
-      VT.ecl = document.createElementNS(NS, "g"); VT.ecl.style.opacity = "0";
-      VT.sun = document.createElementNS(NS, "path"); VT.sun.style.cssText = "stroke:#e0b25a;stroke-width:1.5px";
-      VT.moon = document.createElementNS(NS, "path"); VT.moon.style.cssText = "fill:#14120f;fill-opacity:.85;stroke:#e0b25a;stroke-width:1.5px";
-      VT.ecl.appendChild(VT.sun); VT.ecl.appendChild(VT.moon);
-      VT.seam.appendChild(VT.ecl);
-      /* I CAMPANA: two thin concentric rings behind the edge */
-      VT.bell = [6, 14].map(() => { const p = document.createElementNS(NS, "path"); p.style.cssText = "stroke:#e0b25a;stroke-width:1px;opacity:0"; VT.seam.appendChild(p); return p; });
-      document.body.appendChild(VT.seam);
-      imgN.loading = "eager";
-      Promise.all([imgD, imgN].map(loaded)).then(() => {
-        F.v = root.classList.contains("x-night") ? 1 : 0;
-        try { init(); toScreen(); drawSprites(F.v, F.v, 0, F.v >= 0.5 ? 1 : 0); dirty = false; } catch (e) { return; }
-        ready = true;
-        root.classList.add("x-fx");
-        /* ?fx=N&p=0..1 : a still of the switch toward the other theme, held at p */
-        const qs = new URLSearchParams(location.search), hp = parseFloat(qs.get("p"));
-        if (qs.get("p") !== null && hp >= 0 && hp <= 1) requestAnimationFrame(() => toggle(F.v < 0.5, hp));
-        /* the scene's name rides on the switch, for screen readers and as its tooltip */
-        const dn = document.getElementById("dn"), name = ROMANS[F.scene] + " " + NAMES[F.scene];
-        const put = () => { if (!dn) return; dn.title = name; dn.setAttribute("aria-description", name); };
-        put(); document.addEventListener("shima:lang", put);
-        let rt = 0;
-        addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { if (!ready) return; if (innerWidth === W && innerHeight === H) return; init(); kick(); }, 150); });
-        document.addEventListener("visibilitychange", () => { if (document.hidden) { if (raf) cancelAnimationFrame(raf); raf = 0; lastNow = 0; } else kick(); });
-        cvB.addEventListener("webglcontextlost", (e) => { e.preventDefault(); off(); });
-      }).catch(() => { /* a picture failed: keep the plain fade */ });
-    }
-    return { run, toggle, F };
-  })();
-
-  window.ShimaFX = { go: SCENE.toggle };
-  SCENE.run();
+/* Shima: the header toggle (index.html) calls go(night); it returns false until the engine runs */
+window.ShimaFX = { go: SCENE.toggle, scene: SCENE.name };
+SCENE.run();
 })();

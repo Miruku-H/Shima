@@ -1014,27 +1014,36 @@
       #glfx { z-index: 70; }
       html.x-fx #gl, html.x-fx #glfx { display: block; }
       html.x-fx .x-nightbg { display: none; }
-      /* the switch is a view transition (html.x-vt): the old page is a snapshot on top, the new theme renders live
-         beneath it, and shima-fx.js cuts the old snapshot each frame (<style id="vtclip">) along the scene's contour.
-         An endless no-op animation keeps the transition open; the script ends it when the cut is done. */
-      html.x-vt *, html.x-vt *::before, html.x-vt *::after { transition: none !important; }
-      html.x-vt::view-transition { pointer-events: none; }
-      html.x-vt::view-transition-group(root) { animation: none; }
-      html.x-vt::view-transition-image-pair(root) { isolation: auto; }
-      html.x-vt::view-transition-old(root), html.x-vt::view-transition-new(root) { mix-blend-mode: normal; opacity: 1; }
-      html.x-vt::view-transition-new(root) { animation: none; z-index: 0; }
-      html.x-vt::view-transition-old(root) { animation: x-vthold 1s linear infinite; z-index: 1; }
-      @keyframes x-vthold { from { opacity: 1; } to { opacity: 1; } }
-      /* the hand's ray, dust and meteors, and the gold seam: their own live groups, above the page */
-      html.x-vt #glfx { view-transition-name: shima-fx; }
-      #x-seam { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; pointer-events: none; z-index: 71; display: none; overflow: visible; }
-      html.x-vt #x-seam { display: block; view-transition-name: shima-seam; }
-      #x-seam path { fill: none; stroke: #e0b25a; stroke-width: 1.4; stroke-linecap: round; filter: drop-shadow(0 0 2px rgba(224, 178, 90, .75)); }
-      html.x-vt::view-transition-group(shima-fx), html.x-vt::view-transition-group(shima-seam) { animation: none; pointer-events: none; }
-      html.x-vt::view-transition-group(shima-fx) { z-index: 2; }
-      html.x-vt::view-transition-group(shima-seam) { z-index: 3; }
-      html.x-vt::view-transition-old(shima-fx), html.x-vt::view-transition-old(shima-seam) { animation: none; opacity: 0; }
-      html.x-vt::view-transition-new(shima-fx), html.x-vt::view-transition-new(shima-seam) { animation: none; opacity: 1; mix-blend-mode: normal; }
+      /* Cathedral v189 scene rules (cathedral-v189-scene.css) in Shima's day and night colours. shima-fx.js marks text
+         units (.u .fl .t1 .t2), controls (.coin .knobu .chipu .rng) and surfaces (.wipe .mat .track .bartrack .barfill);
+         each turns to its night face (.nt) as the scene reaches it. While a fade runs (html.xf) the surfaces are painted
+         by the shader, so the page's own are cleared. */
+      .fl { display: inline-block; transform-origin: 50% 55%; }
+      .u.t1 { color: #141413; } .u.t1.nt { color: #f3ede2; }
+      .u.t2 { color: #5e5d59; } .u.t2.nt { color: #a69d8f; }
+      .u.coin { background: #141413; color: #f6f4ec; } .u.coin.nt { background: #f3ede2; color: #14120f; }
+      .u.knobu { background: #141413; color: #f6f4ec; z-index: 1; box-shadow: 0 6px 18px -6px rgb(0 0 0 / .35); transform: translate3d(0,0,0); }
+      .u.knobu.nt { background: #f3ede2; color: #14120f; }
+      .u.knobu svg { transform-origin: center; }
+      .u.knobu .s { opacity: 1; transform: none; } .u.knobu .m { opacity: 0; transform: rotate(-90deg) scale(.65); }
+      /* chips and key caps are .chipu, not .chip, so Hark's own .chip never styles them */
+      .u.chipu { border-color: rgba(20,20,19,.12); color: #5e5d59; }
+      .u.chipu.nt { border-color: rgba(243,237,226,.16); color: #a69d8f; }
+      .u.chipu.on { background: #141413; color: #f6f4ec; }
+      .u.chipu.on.nt { background: #f3ede2; color: #14120f; }
+      /* the pressed half of a segmented control turns like the cathedral's .chip.on */
+      .x-seg .u[aria-pressed="true"], .x-toggle .u[aria-pressed="true"] { background: #141413; color: #f6f4ec; }
+      .x-seg .u.nt[aria-pressed="true"], .x-toggle .u.nt[aria-pressed="true"] { background: #f3ede2; color: #14120f; }
+      .x-lang .u[aria-pressed="true"] { color: #141413; } .x-lang .u.nt[aria-pressed="true"] { color: #f3ede2; }
+      /* a Latin word split by letter stays one unbreakable group, so headings never wrap mid-word */
+      .x-uw { display: inline-block; white-space: nowrap; }
+      .u.rng { accent-color: #a87a26; } .u.rng.nt { accent-color: #e0b25a; }
+      .wipe.mat { background: rgba(247,243,230,.9); border: 1px solid rgba(20,20,19,.12); box-shadow: 0 18px 40px rgba(0,0,0,.18); -webkit-backdrop-filter: none; backdrop-filter: none; }
+      .wipe.mat.nt { background: rgba(43,38,33,.9); border-color: rgba(243,237,226,.16); }
+      .wipe.track { background: #edece2; border-color: rgba(20,20,19,.12); } .wipe.track.nt { background: #24201b; border-color: rgba(243,237,226,.16); }
+      .wipe.bartrack { background: rgba(20,20,19,.12); overflow: hidden; } .wipe.bartrack.nt { background: rgba(243,237,226,.16); }
+      .wipe.barfill { background: #141413; } .wipe.barfill.nt { background: #f3ede2; }
+      html.xf .wipe { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
     </style>
   </head>
   <body>
