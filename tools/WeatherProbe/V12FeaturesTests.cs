@@ -1,0 +1,737 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Threading;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using IslandX;
+using IslandX.Contracts;
+using IslandX.Core;
+using IslandX.Providers;
+using IslandX.Settings;
+
+namespace WeatherProbe;
+
+/// <summary>
+/// v1.2.0 新增 3 项特性离线自检与 2× DPI 离屏截图：
+/// 1) AppConfig 剪贴板/文件板留存枚举与 AGY 隐藏账号键持久化、脱敏与分区重置；
+/// 2) ShelfStore 独立动态留存时长（1h / 5h / 7d / 永不过期 / 退出清空）与启动 Load 校验；
+/// 3) AgyQuotaProvider 5 账号移除、活跃号自动补位、全移除安全退化与一键恢复；
+/// 4) IslandWindow 后台听歌右侧 32×32 律动小球显隐、让位给 AGY 旋转球、恢复与点击切回音乐；
+/// 5) SettingsWindow 模块页 5 账号删除/恢复条与双留存滑动条（中英切换 + 零溢出）。
+/// </summary>
+internal static class V12FeaturesTests
+{
+    private sealed class StubActivityProvider(string id) : IIslandProvider
+    {
+        public string Id { get; } = id;
+        public event Action<IslandActivity?>? ActivityChanged;
+        public Task StartAsync() => Task.CompletedTask;
+        public void Stop() { }
+        public void Emit(IslandActivity? activity) => ActivityChanged?.Invoke(activity);
+    }
+
+    public static (int Passed, int Failed) Run()
+    {
+        Console.WriteLine("=== v1.2.0 新特性自检（右侧音乐律动小球 / 中转站留存 / AGY 账号移出与恢复）===");
+
+        var passed = 0;
+        var failed = 0;
+
+        void RunCase(string name, Func<(bool Ok, string Detail)> body)
+        {
+            try
+            {
+                var (ok, detail) = body();
+                if (ok)
+                {
+                    passed++;
+                    Console.WriteLine($"  ✓ {name}");
+                }
+                else
+                {
+                    failed++;
+                    Console.WriteLine($"  ✗ {name} —— {detail}");
+                }
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                Console.WriteLine($"  ✗ {name} —— {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        // 1. AppConfig 留存时长 + HiddenAgyAccountKeys 持久化、脱敏与 ResetSection(Modules)
+        RunCase("AppConfig: 剪贴板/文件板留存档位与隐藏 AGY 账号键往返持久化、拒绝邮箱键、ResetSection(Modules) 恢复", () =>
+        {
+            var dir = CreateTempDir("v12-cfg");
+            try
+            {
+                var cfgPath = Path.Combine(dir, "config.json");
+                var cfg = new AppConfig
+                {
+                    PersistencePathOverride = cfgPath,
+                    ClipboardRetention = ClipboardRetentionMode.SevenDays,
+                    FilesRetention = FilesRetentionMode.ClearOnExit,
+                };
+
+                if (cfg.HideAgyAccount("user@example.com"))
+                    return (false, "包含 @ 的邮箱字符串不应被接受为隐藏账号键");
+                if (cfg.HideAgyAccount("dir/evil"))
+                    return (false, "包含路径分隔符的字符串不应被接受");
+                if (!cfg.HideAgyAccount("k-acct-2") || !cfg.HideAgyAccount("k-acct-5"))
+                    return (false, "正常不透明账号键隐藏失败");
+                if (cfg.HideAgyAccount("k-acct-2"))
+                    return (false, "重复隐藏同账号键不应返回 changed=true");
+
+                cfg.Save();
+                var loaded = AppConfig.LoadFromFile(cfgPath);
+                if (loaded.ClipboardRetention != ClipboardRetentionMode.SevenDays
+                    || loaded.FilesRetention != FilesRetentionMode.ClearOnExit)
+                {
+                    return (false, $"留存档位回读异常: clip={loaded.ClipboardRetention} files={loaded.FilesRetention}");
+                }
+                if (loaded.HiddenAgyAccountCount != 2
+                    || !loaded.IsAgyAccountHidden("k-acct-2")
+                    || !loaded.IsAgyAccountHidden("k-acct-5")
+                    || loaded.IsAgyAccountHidden("k-acct-1"))
+                {
+                    return (false, $"隐藏账号键回读异常: count={loaded.HiddenAgyAccountCount}");
+                }
+
+                // 迁移旧版无盐隐藏键
+                if (!loaded.MigrateHiddenAgyAccountKey("k-acct-2", "k-acct-2-salted")
+                    || loaded.IsAgyAccountHidden("k-acct-2")
+                    || !loaded.IsAgyAccountHidden("k-acct-2-salted"))
+                {
+                    return (false, "MigrateHiddenAgyAccountKey 迁移失败");
+                }
+
+                // ResetSection(Modules) 恢复 5h 默认并清空隐藏账号
+                loaded.ResetSection(SettingsSection.Modules);
+                if (loaded.ClipboardRetention != ClipboardRetentionMode.FiveHours
+                    || loaded.FilesRetention != FilesRetentionMode.FiveHours
+                    || loaded.HiddenAgyAccountCount != 0)
+                {
+                    return (false, $"ResetSection(Modules) 未重置: clip={loaded.ClipboardRetention} files={loaded.FilesRetention} hidden={loaded.HiddenAgyAccountCount}");
+                }
+
+                // TTL 折算校验
+                if (AppConfig.GetClipboardRetentionTtl(ClipboardRetentionMode.Never) is not null
+                    || AppConfig.GetClipboardRetentionTtl(ClipboardRetentionMode.SevenDays) != TimeSpan.FromDays(7)
+                    || AppConfig.GetFilesRetentionTtl(FilesRetentionMode.ClearOnExit) is not null
+                    || AppConfig.GetFilesRetentionTtl(FilesRetentionMode.OneHour) != TimeSpan.FromHours(1))
+                {
+                    return (false, "TTL 折算不符合预期");
+                }
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 2. ShelfStore 独立动态留存时长（立即淘汰 + 长留存/永不过期重启保留）
+        RunCase("ShelfStore: 剪贴板与文件板独立动态留存时长（1h 立即淘汰、7d/永久重启保留、退出清空文件）", () =>
+        {
+            var dir = CreateTempDir("v12-shelf");
+            try
+            {
+                var t0 = new DateTime(2026, 12, 6, 8, 0, 0, DateTimeKind.Utc);
+                var now = t0;
+                var fakeFile = Path.Combine(dir, "sample.txt");
+                File.WriteAllText(fakeFile, "hello");
+
+                using (var store = new ShelfStore(dir, () => now))
+                {
+                    store.AddText("clip-item");
+                    store.AddFiles([fakeFile]);
+
+                    // 2 小时后：默认 5h 下两者都在；将剪贴板调为 1h，文件保持 5h -> 仅剪贴板立刻淘汰
+                    now = t0.AddHours(2);
+                    var evicted = store.SetRetention(TimeSpan.FromHours(1), TimeSpan.FromHours(5));
+                    if (evicted != 1 || store.Clipboard.Count != 0 || store.Files.Count != 1)
+                        return (false, $"剪贴板缩为 1h 后状态异常: evicted={evicted} clip={store.Clipboard.Count} files={store.Files.Count}");
+
+                    // 补写一条剪贴板并切成永不过期 + 退出清空（filesTtl=null）
+                    store.AddText("forever-clip");
+                    store.SetRetention(null, null);
+                    store.Save();
+                    store.Flush();
+                }
+
+                // 30 小时后重新加载：先 SetRetention(null, null) 再 Load -> 两条都必须保留
+                now = t0.AddHours(30);
+                using (var reloaded = new ShelfStore(dir, () => now))
+                {
+                    reloaded.SetRetention(null, null);
+                    reloaded.Load();
+                    if (reloaded.Clipboard.Count != 1 || reloaded.Files.Count != 1)
+                        return (false, $"30h 后永不过期/退出清空加载异常: clip={reloaded.Clipboard.Count} files={reloaded.Files.Count}");
+
+                    // 模拟 ClearOnExit 退出清空文件，保留剪贴板
+                    reloaded.ClearFiles();
+                    reloaded.Flush();
+                }
+
+                using (var afterExit = new ShelfStore(dir, () => now))
+                {
+                    afterExit.SetRetention(null, null);
+                    afterExit.Load();
+                    if (afterExit.Clipboard.Count != 1 || afterExit.Files.Count != 0)
+                        return (false, $"ClearOnExit 后回读异常: clip={afterExit.Clipboard.Count} files={afterExit.Files.Count}");
+                }
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 3. AgyQuotaProvider 5 账号隐藏过滤、活跃号补位、全隐藏退化与一键恢复
+        RunCase("AgyQuotaProvider: 5 账号移除活跃/备号立即过滤补位、全移除安全退化、恢复后 5 账号即刻回显", () =>
+        {
+            var dir = CreateTempDir("v12-agy-hide");
+            try
+            {
+                const long NowMs = 1_795_760_000_000L;
+                var syncDir = Path.Combine(dir, "sync");
+                var convDir = Path.Combine(dir, "conv");
+                Directory.CreateDirectory(syncDir);
+                Directory.CreateDirectory(convDir);
+
+                var samplesJson = $$"""
+                [
+                  { "id": "u1@t.local::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 1_000}}, "remainingFraction": 0.43 },
+                  { "id": "u2@t.local::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 2_000}}, "remainingFraction": 0.85 },
+                  { "id": "u3@t.local::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 5_000}}, "remainingFraction": 0.60 },
+                  { "id": "u4@t.local::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 8_000}}, "remainingFraction": 0.20 },
+                  { "id": "u5@t.local::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 12_000}}, "remainingFraction": 0.95 }
+                ]
+                """;
+                File.WriteAllText(Path.Combine(syncDir, "quota-samples.json"), samplesJson);
+
+                var hidden = new HashSet<string>(StringComparer.Ordinal);
+                using var provider = new AgyQuotaProvider([syncDir], convDir, clockMs: () => NowMs, isHostProcessAlive: () => false);
+                provider.SetHiddenAccountFilter(k => hidden.Contains(k));
+
+                var snap5 = provider.RefreshNowForTest();
+                if (snap5.Accounts.Count != 5)
+                    return (false, $"初始应有 5 个账号，实得 {snap5.Accounts.Count}");
+
+                var activeKey = snap5.Accounts.First(a => a.IsActive).AccountKey;
+                var standbyKey = snap5.Accounts.Last(a => !a.IsActive).AccountKey;
+
+                // 移除当前活跃号 + 1 个备号 -> 剩 3 个，自动补位新活跃号并更新顶层 Pools
+                hidden.Add(activeKey);
+                hidden.Add(standbyKey);
+                provider.NotifyHiddenAccountsChanged();
+
+                var snap3 = provider.CurrentSnapshot;
+                if (snap3 is null || snap3.Accounts.Count != 3 || !snap3.HasQuotaData)
+                    return (false, $"移除 2 个后应剩 3 个且 HasQuotaData=true，实得 count={snap3?.Accounts.Count} has={snap3?.HasQuotaData}");
+                if (snap3.Accounts.Any(a => a.AccountKey == activeKey || a.AccountKey == standbyKey))
+                    return (false, "已移出的账号仍出现在 Accounts 中");
+                if (snap3.Accounts.Count(a => a.IsActive) != 1)
+                    return (false, "移除活跃号后未自动补位唯一活跃号");
+                if (provider.GetAccountAliasList().Count != 3)
+                    return (false, $"GetAccountAliasList 应返回 3，实得 {provider.GetAccountAliasList().Count}");
+
+                // 全部 5 个账号都移除 -> 安全退化为空态不崩溃
+                foreach (var a in snap5.Accounts) hidden.Add(a.AccountKey);
+                provider.NotifyHiddenAccountsChanged();
+                var snap0 = provider.CurrentSnapshot;
+                if (snap0 is null || snap0.Accounts.Count != 0 || snap0.HasQuotaData || snap0.Pools.Count != 0)
+                    return (false, $"全部移除后未安全退化: accts={snap0?.Accounts.Count} has={snap0?.HasQuotaData}");
+
+                // 一键恢复全部 -> 5 个账号立刻回来
+                hidden.Clear();
+                provider.NotifyHiddenAccountsChanged();
+                var snapRestored = provider.CurrentSnapshot;
+                if (snapRestored is null || snapRestored.Accounts.Count != 5 || !snapRestored.HasQuotaData)
+                    return (false, $"恢复后应回到 5 个账号，实得 {snapRestored?.Accounts.Count}");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 4. IslandWindow 右侧后台听歌律动小球状态机 + 让位 + 点击切回
+        RunCase("IslandWindow: 不在音乐页且侧边空闲时弹出右侧律动小球，AGY 运行时自动让位，停止后回显，点击切回音乐", () =>
+        {
+            return RunSta(() =>
+            {
+                var scheduler = new ActivityScheduler();
+                var mediaProv = new StubActivityProvider("media");
+                var agyProv = new StubActivityProvider(AgyQuotaProvider.ProviderKey);
+                scheduler.Register(mediaProv);
+                scheduler.Register(agyProv);
+
+                var win = new IslandWindow();
+                try
+                {
+                    win.BindScheduler(scheduler);
+                    var mediaAct = new IslandActivity
+                    {
+                        Id = "media:current",
+                        ProviderId = "media",
+                        Priority = ActivityPriority.Normal,
+                        Glyph = "\uE8D6",
+                        Title = "Better Not",
+                        Subtitle = "Louis The Child",
+                        AccentColor = Color.FromRgb(0xD8, 0xB0, 0x7A),
+                        IsPlaying = true,
+                        HasTransportControls = true,
+                        WantsMainSlot = true,
+                    };
+                    var agyAct = new IslandActivity
+                    {
+                        Id = "agy:live",
+                        ProviderId = AgyQuotaProvider.ProviderKey,
+                        Priority = ActivityPriority.Normal,
+                        Glyph = "\uE9D9",
+                        Title = "G4 Neon · XHigh",
+                        Subtitle = "G 5h 43% · 3h 2m (23:05)",
+                        AccentColor = Color.FromRgb(0x34, 0xC7, 0x59),
+                        WantsMainSlot = true,
+                    };
+
+                    mediaProv.Emit(mediaAct);
+                    agyProv.Emit(agyAct);
+                    scheduler.Pin(AgyQuotaProvider.ProviderKey, agyAct);
+                    win.SetActivityForTest(agyAct, agyRunningOverride: false, agyRunningCountOverride: 0);
+                    win.SetBackgroundMediaPulseForTest(
+                        playing: true,
+                        accent: Color.FromRgb(0xD8, 0xB0, 0x7A),
+                        spectrum: [0.86f, 0.44f, 0.56f, 0.42f, 0.64f, 0.30f]);
+                    StepFrames(win, 60);
+                    FlushDispatcher();
+
+                    var orbShown = win.IsMediaPulseOrbDisplayed && win.MediaSplitSpectrumBars.Opacity > 0.9;
+                    if (!orbShown)
+                        return (false, $"右侧律动小球未弹出: disp={win.IsMediaPulseOrbDisplayed} op={win.MediaSplitSpectrumBars.Opacity:F2}");
+
+                    // AGY 开始运行 -> 右侧槽位让给 AGY 旋转小球
+                    win.SetAgyRunningForTest(true, 1);
+                    StepFrames(win, 60);
+                    FlushDispatcher();
+                    var yieldedToAgy = win.IsAgySpinnerDisplayed && win.MediaSplitSpectrumBars.Opacity < 0.05;
+                    if (!yieldedToAgy)
+                        return (false, $"AGY 运行时律动小球未让位: agySpin={win.IsAgySpinnerDisplayed} pulseOp={win.MediaSplitSpectrumBars.Opacity:F2}");
+
+                    // AGY 结束运行 -> 右侧槽位丝滑回显音乐律动小球
+                    win.SetAgyRunningForTest(false, 0);
+                    StepFrames(win, 60);
+                    FlushDispatcher();
+                    var restoredOrb = win.IsMediaPulseOrbDisplayed && win.MediaSplitSpectrumBars.Opacity > 0.9;
+                    if (!restoredOrb)
+                        return (false, $"AGY 停止后律动小球未回显: disp={win.IsMediaPulseOrbDisplayed} op={win.MediaSplitSpectrumBars.Opacity:F2}");
+
+                    // 单击律动小球 -> 切回音乐页且小球收回
+                    win.ClickMediaPulseOrbForTest();
+                    FlushDispatcher();
+                    StepFrames(win, 60);
+                    FlushDispatcher();
+                    var backToMedia = string.Equals(scheduler.Peek()?.ProviderId, "media", StringComparison.Ordinal);
+                    var orbHiddenOnMedia = !win.IsMediaPulseOrbDisplayed && win.MediaSplitSpectrumBars.Opacity < 0.05;
+                    if (!backToMedia || !orbHiddenOnMedia)
+                        return (false, $"点击小球未切回音乐或未收起: main={scheduler.Peek()?.ProviderId} disp={win.IsMediaPulseOrbDisplayed} op={win.MediaSplitSpectrumBars.Opacity:F2}");
+
+                    return (true, "ok");
+                }
+                finally
+                {
+                    win.Close();
+                    scheduler.Dispose();
+                }
+            });
+        });
+
+        // 5. SettingsWindow 模块页：5 账号删除/恢复 + 双留存分段条 + 零溢出（中英双语）
+        RunCase("SettingsWindow: 模块页 5 账号逐项移出与一键恢复、剪贴板/文件板双留存滑动条生效且中英零溢出", () =>
+        {
+            return RunSta(() =>
+            {
+                var prevLang = Loc.Current;
+                Loc.SetLanguage(UiLanguage.Zh, notify: false);
+
+                var cfg = new AppConfig
+                {
+                    IsReadOnly = true,
+                    Language = UiLanguage.Zh,
+                    ShelfEnabled = true,
+                    ClipboardRetention = ClipboardRetentionMode.FiveHours,
+                    FilesRetention = FilesRetentionMode.FiveHours,
+                };
+                var allAccounts = new List<(string Key, int Index, string Alias)>
+                {
+                    ("k1", 1, "主号"),
+                    ("k2", 2, "副号"),
+                    ("k3", 3, ""),
+                    ("k4", 4, "测试"),
+                    ("k5", 5, ""),
+                };
+                var hidden = new HashSet<string>(StringComparer.Ordinal);
+                SettingsBridge? bridgeRef = null;
+                var bridge = new SettingsBridge
+                {
+                    Config = cfg,
+                    ToggleExpanded = () => { },
+                    Exit = () => { },
+                    SetDotMode = v => cfg.DotMode = v,
+                    SetShelfEnabled = v => { cfg.ShelfEnabled = v; bridgeRef?.NotifyChanged(); },
+                    SetClipboardRetention = m => { cfg.ClipboardRetention = m; bridgeRef?.NotifyChanged(); },
+                    SetFilesRetention = m => { cfg.FilesRetention = m; bridgeRef?.NotifyChanged(); },
+                    SetPulse = _ => { },
+                    SetAirPodsEarDetection = _ => { },
+                    SetLyrics = _ => { },
+                    SetLyricTranslation = _ => { },
+                    SetLyricOffset = _ => { },
+                    SetWeather = _ => { },
+                    SetLocation = (_, _, _) => { },
+                    HotkeyLabel = _ => "Ctrl+Alt+I",
+                    SetHotkey = (_, c) => c,
+                    SubscribeHotkeyFired = _ => { },
+                    UnsubscribeHotkeyFired = _ => { },
+                    SetAutoStart = _ => true,
+                    AutoStartEnabled = () => false,
+                    SetStartMenu = _ => true,
+                    StartMenuRegistered = () => false,
+                    OpenConfigFolder = () => { },
+                    IsProviderEnabled = _ => true,
+                    GetAgyAccountAliases = () => allAccounts.Where(a => !hidden.Contains(a.Key)).ToList(),
+                    SetAgyAccountAlias = (k, a) =>
+                    {
+                        var idx = allAccounts.FindIndex(x => x.Key == k);
+                        if (idx >= 0) allAccounts[idx] = (k, allAccounts[idx].Index, a);
+                    },
+                    GetHiddenAgyAccountCount = () => hidden.Count,
+                    HideAgyAccount = k => { hidden.Add(k); bridgeRef?.NotifyChanged(); },
+                    RestoreHiddenAgyAccounts = () => { hidden.Clear(); bridgeRef?.NotifyChanged(); },
+                    Providers =
+                    [
+                        new("power", "电源", _ => { }),
+                        new("volume", "音量", _ => { }),
+                        new("usb", "U 盘插拔", _ => { }),
+                        new("network", "网络状态", _ => { }),
+                    ],
+                };
+                bridgeRef = bridge;
+
+                var win = new SettingsWindow(bridge);
+                try
+                {
+                    win.SelectTabForTest(1);
+                    FlushDispatcher();
+
+                    var clipIndW = win.ClipRetentionSegRoot.Children.OfType<Border>().FirstOrDefault()?.Width ?? 0;
+                    var filesIndW = win.FilesRetentionSegRoot.Children.OfType<Border>().FirstOrDefault()?.Width ?? 0;
+                    if (clipIndW < 18 || filesIndW < 18)
+                        return (false, $"留存滑动胶囊宽度异常: clip={clipIndW:F1} files={filesIndW:F1}");
+
+                    var rmBtns = win.GetAgyRemoveButtonsForTest();
+                    if (rmBtns.Count != 5)
+                        return (false, $"5 个真实账号应渲染 5 个移出按钮，实得 {rmBtns.Count}");
+
+                    // 移出第 4、第 5 个账号
+                    rmBtns[4].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    FlushDispatcher();
+                    rmBtns = win.GetAgyRemoveButtonsForTest();
+                    rmBtns[3].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    FlushDispatcher();
+
+                    if (win.GetAgyAliasBoxesForTest().Count != 3 || win.AgyHiddenRestoreRow.Visibility != Visibility.Visible)
+                        return (false, $"移出 2 个后 UI 未更新: boxes={win.GetAgyAliasBoxesForTest().Count} restoreVis={win.AgyHiddenRestoreRow.Visibility}");
+
+                    var noOverflowZh = win.ContentScroll.ExtentHeight <= win.ContentScroll.ViewportHeight + 0.5;
+
+                    // 切英文校验双语与零溢出
+                    Loc.SetLanguage(UiLanguage.En);
+                    FlushDispatcher();
+                    var noOverflowEn = win.ContentScroll.ExtentHeight <= win.ContentScroll.ViewportHeight + 0.5;
+
+                    // 一键恢复全部 5 个账号
+                    win.AgyRestoreHiddenButtonForTest.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    FlushDispatcher();
+                    if (win.GetAgyAliasBoxesForTest().Count != 5 || win.AgyHiddenRestoreRow.Visibility != Visibility.Collapsed)
+                        return (false, $"全部恢复后 UI 未回到 5 账号: boxes={win.GetAgyAliasBoxesForTest().Count} restoreVis={win.AgyHiddenRestoreRow.Visibility}");
+
+                    // 切换留存档位通过 bridge 实时同步
+                    bridge.ApplyClipboardRetention(ClipboardRetentionMode.Never);
+                    bridge.ApplyFilesRetention(FilesRetentionMode.ClearOnExit);
+                    FlushDispatcher();
+                    if (cfg.ClipboardRetention != ClipboardRetentionMode.Never || cfg.FilesRetention != FilesRetentionMode.ClearOnExit)
+                        return (false, "留存档位写入未生效");
+
+                    return (noOverflowZh && noOverflowEn, $"overflow(zh={noOverflowZh}, en={noOverflowEn}, ext={win.ContentScroll.ExtentHeight:F1}, vp={win.ContentScroll.ViewportHeight:F1})");
+                }
+                finally
+                {
+                    win.Close();
+                    Loc.SetLanguage(prevLang, notify: false);
+                }
+            });
+        });
+
+        Console.WriteLine($"V12FeaturesTests 汇总：{passed} 通过，{failed} 失败");
+        return (passed, failed);
+    }
+
+    /// <summary>导出 v1.2.0 三项新特性的 2× DPI 离屏截图供人工目视验收。</summary>
+    public static bool RenderScreenshots(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        var (ok, detail) = RunSta(() =>
+        {
+            var prevLang = Loc.Current;
+            try
+            {
+                // 1) 右侧后台听歌律动小球（深色岛 & 浅色岛）
+                RenderMusicOrbShot(Path.Combine(outDir, "v12-music-orb-dark.png"), lightSurface: false);
+                RenderMusicOrbShot(Path.Combine(outDir, "v12-music-orb-light.png"), lightSurface: true);
+
+                // 2) SettingsWindow 模块页：5 账号含移出按钮 + 留存滑动条（中文）、移出 2 个显示恢复条（中文 & 英文）
+                RenderModulesSettingsShot(Path.Combine(outDir, "v12-modules-5accts-zh.png"), UiLanguage.Zh, hiddenCount: 0);
+                RenderModulesSettingsShot(Path.Combine(outDir, "v12-modules-hidden-zh.png"), UiLanguage.Zh, hiddenCount: 2);
+                RenderModulesSettingsShot(Path.Combine(outDir, "v12-modules-hidden-en.png"), UiLanguage.En, hiddenCount: 2);
+                return (true, "5 screenshots rendered");
+            }
+            finally
+            {
+                Loc.SetLanguage(prevLang, notify: false);
+            }
+        });
+
+        Console.WriteLine(ok ? $"✓ v1.2.0 截图导出完成：{outDir} ({detail})" : $"✗ v1.2.0 截图导出失败：{detail}");
+        return ok;
+    }
+
+    private static void RenderMusicOrbShot(string path, bool lightSurface)
+    {
+        var win = new IslandWindow();
+        try
+        {
+            win.SetSurfaceThemeMode(lightSurface ? SurfaceThemeMode.Light : SurfaceThemeMode.Dark);
+            win.SetLightSurfaceForTest(lightSurface, immediate: true);
+            var agyAct = new IslandActivity
+            {
+                Id = "agy:live",
+                ProviderId = AgyQuotaProvider.ProviderKey,
+                Priority = ActivityPriority.Normal,
+                Glyph = "\uE9D9",
+                Title = "G4 Neon · XHigh",
+                Subtitle = "G 5h 43% · 3h 2m (23:05)",
+                AccentColor = Color.FromRgb(0x34, 0xC7, 0x59),
+                WantsMainSlot = true,
+            };
+            win.SetActivityForTest(agyAct, agyRunningOverride: false, agyRunningCountOverride: 0);
+            win.SetBackgroundMediaPulseForTest(
+                playing: true,
+                accent: Color.FromRgb(0xD8, 0xB0, 0x7A),
+                spectrum: [0.90f, 0.42f, 0.54f, 0.40f, 0.68f, 0.28f]);
+            StepFrames(win, 75);
+            FlushDispatcher();
+
+            var root = (FrameworkElement)win.Content;
+            var w = win.Width > 0 ? win.Width : 880;
+            var h = 96.0;
+            root.Measure(new Size(w, win.Height > 0 ? win.Height : 200));
+            root.Arrange(new Rect(0, 0, w, win.Height > 0 ? win.Height : 200));
+            root.UpdateLayout();
+
+            // 居中裁剪包含主胶囊 + 右侧 32×32 律动小球的干净画幅
+            var cropW = 540;
+            var cropH = (int)h;
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                var bg = lightSurface
+                    ? new SolidColorBrush(Color.FromRgb(0x19, 0x1A, 0x1E))
+                    : new SolidColorBrush(Color.FromRgb(0xF6, 0xF4, 0xEC));
+                dc.DrawRectangle(bg, null, new Rect(0, 0, cropW, cropH));
+                var vb = new VisualBrush(root)
+                {
+                    Stretch = Stretch.None,
+                    AlignmentX = AlignmentX.Left,
+                    AlignmentY = AlignmentY.Top,
+                    ViewboxUnits = BrushMappingMode.Absolute,
+                    Viewbox = new Rect((w - cropW) / 2.0, 0, cropW, cropH),
+                };
+                dc.DrawRectangle(vb, null, new Rect(0, 0, cropW, cropH));
+            }
+
+            SaveVisualPng(dv, cropW, cropH, path);
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static void RenderModulesSettingsShot(string path, UiLanguage lang, int hiddenCount)
+    {
+        Loc.SetLanguage(lang, notify: false);
+        var cfg = new AppConfig
+        {
+            IsReadOnly = true,
+            Language = lang,
+            ShelfEnabled = true,
+            ClipboardRetention = ClipboardRetentionMode.FiveHours,
+            FilesRetention = FilesRetentionMode.ClearOnExit,
+        };
+        var all = new List<(string Key, int Index, string Alias)>
+        {
+            ("k1", 1, lang == UiLanguage.Zh ? "主号" : "Main"),
+            ("k2", 2, lang == UiLanguage.Zh ? "副号" : "Alt"),
+            ("k3", 3, ""),
+            ("k4", 4, lang == UiLanguage.Zh ? "工作" : "Work"),
+            ("k5", 5, ""),
+        };
+        var visible = all.Take(Math.Max(0, all.Count - hiddenCount)).ToList();
+        var bridge = new SettingsBridge
+        {
+            Config = cfg,
+            ToggleExpanded = () => { },
+            Exit = () => { },
+            SetDotMode = _ => { },
+            SetPulse = _ => { },
+            SetAirPodsEarDetection = _ => { },
+            SetLyrics = _ => { },
+            SetLyricTranslation = _ => { },
+            SetLyricOffset = _ => { },
+            SetWeather = _ => { },
+            SetLocation = (_, _, _) => { },
+            HotkeyLabel = _ => "Ctrl+Alt+I",
+            SetHotkey = (_, c) => c,
+            SubscribeHotkeyFired = _ => { },
+            UnsubscribeHotkeyFired = _ => { },
+            SetAutoStart = _ => true,
+            AutoStartEnabled = () => true,
+            SetStartMenu = _ => true,
+            StartMenuRegistered = () => true,
+            OpenConfigFolder = () => { },
+            IsProviderEnabled = _ => true,
+            GetAgyQuotaConnected = () => true,
+            GetAgyAccountAliases = () => visible,
+            SetAgyAccountAlias = (_, _) => { },
+            GetHiddenAgyAccountCount = () => hiddenCount,
+            Providers =
+            [
+                new("power", Loc.ProviderLabel("power", "Power"), _ => { }),
+                new("volume", Loc.ProviderLabel("volume", "Volume"), _ => { }),
+                new("usb", Loc.ProviderLabel("usb", "USB Drives"), _ => { }),
+                new("network", Loc.ProviderLabel("network", "Network"), _ => { }),
+            ],
+        };
+
+        var win = new SettingsWindow(bridge);
+        try
+        {
+            win.SelectTabForTest(1);
+            FlushDispatcher();
+            var root = (FrameworkElement)win.Content;
+            var w = (int)Math.Ceiling(win.Width);
+            var h = (int)Math.Ceiling(win.Height);
+            root.Measure(new Size(w, h));
+            root.Arrange(new Rect(0, 0, w, h));
+            root.UpdateLayout();
+
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x18, 0x1A, 0x20)), null, new Rect(0, 0, w + 40, h + 40));
+                dc.DrawRectangle(new VisualBrush(root) { Stretch = Stretch.None }, null, new Rect(20, 20, w, h));
+            }
+            SaveVisualPng(dv, w + 40, h + 40, path);
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static void SaveVisualPng(Visual visual, int widthDip, int heightDip, string path)
+    {
+        const double scale = 2.0;
+        var rtb = new RenderTargetBitmap(
+            (int)Math.Round(widthDip * scale),
+            (int)Math.Round(heightDip * scale),
+            96 * scale,
+            96 * scale,
+            PixelFormats.Pbgra32);
+        rtb.Render(visual);
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(path);
+        enc.Save(fs);
+    }
+
+    private static (bool Ok, string Detail) RunSta(Func<(bool Ok, string Detail)> body)
+    {
+        (bool Ok, string Detail) result = (false, "STA 未返回");
+        Exception? captured = null;
+        var sta = new Thread(() =>
+        {
+            try
+            {
+                if (Application.Current is null)
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    app.Resources["IconFont"] = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+                    app.Resources["UiFont"] = new FontFamily("Microsoft YaHei UI, Segoe UI");
+                }
+                result = body();
+            }
+            catch (Exception ex)
+            {
+                captured = ex;
+            }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        sta.Join();
+        if (captured is not null)
+            return (false, $"{captured.GetType().Name}: {captured.Message}");
+        return result;
+    }
+
+    private static void StepFrames(IslandWindow win, int frames)
+    {
+        for (var i = 0; i < frames; i++)
+            win.StepRenderFrameForTest(1.0 / 60.0);
+    }
+
+    private static void FlushDispatcher()
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(
+            DispatcherPriority.Background,
+            new DispatcherOperationCallback(_ => { frame.Continue = false; return null; }),
+            null);
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static string CreateTempDir(string prefix)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"{prefix}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void TryDeleteDir(string dir)
+    {
+        try { if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true); }
+        catch { }
+    }
+}

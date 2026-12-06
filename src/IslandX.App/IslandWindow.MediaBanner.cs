@@ -3,6 +3,7 @@ using System.Windows;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
+using IslandX.Contracts;
 using IslandX.Core;
 using IslandX.Providers;
 
@@ -29,6 +30,7 @@ public partial class IslandWindow
     private readonly SpringValue _mediaBannerArtOpacity = new(1, 620, 49.8);
 
     private MediaSessionProvider? _mediaProvider;
+    private Action<IslandActivity?>? _mediaActivityChangedHandler;
     private Action<MediaTrackBannerInfo>? _mediaTrackChangedHandler;
     private Action<MediaTrackBannerInfo>? _mediaTrackArtworkHandler;
     private DispatcherTimer? _mediaBannerTimer;
@@ -44,6 +46,18 @@ public partial class IslandWindow
     private RectangleGeometry? _mediaBannerClip;
     private double _lastMediaBannerClipW = -1;
     private double _lastMediaBannerClipHostW = -1;
+
+    // ===== 右侧后台听歌律动小球状态（不在音乐页且右侧槽位空闲时出现） =====
+    private static readonly float[] IdleMediaSplitSpectrum = [0f, 0f, 0f, 0f, 0f, 0f];
+    private bool _mediaPulseEnabled = true;
+    private bool _backgroundMediaPlaying;
+    private Color? _backgroundMediaAccent;
+    private bool _mediaPulseDisplayed;
+    private bool _mediaPulseHitWired;
+    private bool? _mediaPulseOverrideForTest;
+    private Color? _mediaPulseAccentOverrideForTest;
+    private Color? _lastAppliedMediaSplitAccent;
+    private bool _mediaSplitAccentInitialized;
 
     /// <summary>当前主岛体是否正展示歌曲页面（处于歌曲页时主胶囊已自带切歌驻留，无需在右侧重复弹歌名）。</summary>
     private bool IsOnMediaView =>
@@ -70,13 +84,32 @@ public partial class IslandWindow
     /// <summary>右侧切歌歌名横幅按歌名实测出的目标气泡宽度（DIP）。</summary>
     internal double MediaBannerBubbleWidth => _mediaBannerBubbleWidth;
 
-    /// <summary>由 App 在第二阶段后台初始化时注入媒体 Provider，监听后台切歌事件（传 null 解绑）。</summary>
+    /// <summary>右侧后台听歌律动小球当前是否处于显示态。</summary>
+    internal bool IsMediaPulseOrbDisplayed => _mediaPulseDisplayed;
+
+    /// <summary>右侧后台听歌律动小球内的频谱控件（供离线截图与几何测试读取）。</summary>
+    internal Rendering.SpectrumBars MediaSplitSpectrumBars => MediaSplitSpectrum;
+
+    /// <summary>由 App 同步音乐与频谱总开关：关掉频谱或音乐模块时同步收回右侧律动小球。</summary>
+    public void SetMediaPulseEnabled(bool enabled)
+    {
+        if (_mediaPulseEnabled == enabled) return;
+        _mediaPulseEnabled = enabled;
+        SyncMediaSplitPulseState();
+    }
+
+    /// <summary>由 App 在第二阶段后台初始化时注入媒体 Provider，监听后台切歌与播放状态（传 null 解绑）。</summary>
     public void BindMedia(MediaSessionProvider? provider)
     {
         UnbindMedia();
         if (provider is null) return;
 
         _mediaProvider = provider;
+        _mediaActivityChangedHandler = activity =>
+        {
+            if (_isClosed) return;
+            Dispatcher.BeginInvoke(() => OnBackgroundMediaActivityChanged(activity));
+        };
         _mediaTrackChangedHandler = info =>
         {
             if (_isClosed) return;
@@ -88,8 +121,13 @@ public partial class IslandWindow
             Dispatcher.BeginInvoke(() => OnMediaTrackArtworkUpdated(info));
         };
 
+        provider.ActivityChanged += _mediaActivityChangedHandler;
         provider.TrackChanged += _mediaTrackChangedHandler;
         provider.TrackArtworkUpdated += _mediaTrackArtworkHandler;
+        EnsureMediaSplitPulseHitWired();
+
+        if (_scheduler?.CurrentOf(MediaViewId) is { } existing)
+            OnBackgroundMediaActivityChanged(existing);
     }
 
     private void UnbindMedia()
@@ -97,16 +135,149 @@ public partial class IslandWindow
         StopMediaBannerTimer();
         if (_mediaProvider is not null)
         {
+            if (_mediaActivityChangedHandler is not null)
+                _mediaProvider.ActivityChanged -= _mediaActivityChangedHandler;
             if (_mediaTrackChangedHandler is not null)
                 _mediaProvider.TrackChanged -= _mediaTrackChangedHandler;
             if (_mediaTrackArtworkHandler is not null)
                 _mediaProvider.TrackArtworkUpdated -= _mediaTrackArtworkHandler;
         }
 
+        _mediaActivityChangedHandler = null;
         _mediaTrackChangedHandler = null;
         _mediaTrackArtworkHandler = null;
         _mediaProvider = null;
+        _backgroundMediaPlaying = false;
+        _backgroundMediaAccent = null;
     }
+
+    private void EnsureMediaSplitPulseHitWired()
+    {
+        if (_mediaPulseHitWired) return;
+        _mediaPulseHitWired = true;
+
+        MediaSplitPulseHitTarget.MouseLeftButtonDown += (_, e) => e.Handled = true;
+        MediaSplitPulseHitTarget.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            SwitchToMusicFromSplitPulseOrb();
+        };
+    }
+
+    private void SwitchToMusicFromSplitPulseOrb()
+    {
+        if (_isClosed || !_mediaPulseDisplayed) return;
+        SwitchToMusicOnFreshPlayback();
+        if (_scheduler is not null
+            && !string.Equals(_scheduler.Peek()?.ProviderId, MediaViewId, StringComparison.Ordinal)
+            && _scheduler.CurrentOf(MediaViewId) is { } mediaAct)
+        {
+            _scheduler.Pin(MediaViewId, mediaAct);
+        }
+    }
+
+    private void OnBackgroundMediaActivityChanged(IslandActivity? activity)
+    {
+        if (_isClosed) return;
+
+        var playing = activity?.IsPlaying == true;
+        var accent = activity?.AccentColor;
+        var changed = _backgroundMediaPlaying != playing || _backgroundMediaAccent != accent;
+        _backgroundMediaPlaying = playing;
+        _backgroundMediaAccent = accent;
+
+        if (changed)
+            SyncMediaSplitPulseState();
+    }
+
+    private bool ResolveBackgroundMediaPlaying()
+    {
+        if (_mediaPulseOverrideForTest is { } forced) return forced;
+        if (!_mediaPulseEnabled) return false;
+        if (_scheduler?.CurrentOf(MediaViewId) is { } current)
+            return current.IsPlaying;
+        return _backgroundMediaPlaying;
+    }
+
+    private Color? ResolveBackgroundMediaAccent()
+    {
+        if (_mediaPulseAccentOverrideForTest is { } forced) return forced;
+        if (_scheduler?.CurrentOf(MediaViewId) is { } current && current.AccentColor is { } c)
+            return c;
+        return _backgroundMediaAccent;
+    }
+
+    private void ApplyMediaSplitSpectrumAccent(bool force = false)
+    {
+        var resolved = ResolveSpectrumAccentForTheme(ResolveBackgroundMediaAccent());
+        if (!force && _mediaSplitAccentInitialized && _lastAppliedMediaSplitAccent == resolved)
+            return;
+
+        _mediaSplitAccentInitialized = true;
+        _lastAppliedMediaSplitAccent = resolved;
+        MediaSplitSpectrum.SetAccent(resolved);
+    }
+
+    private void SyncMediaSplitPulseState()
+    {
+        if (_isClosed) return;
+
+        if (_mediaPulseDisplayed)
+            ApplyMediaSplitSpectrumAccent();
+
+        var wantPulse = ShouldWantMediaPulseNow();
+        var synced = wantPulse == (_mediaPulseDisplayed && _mediaPulseOpacity.Target > 0.5 && _split.Target > 0.5);
+        if (!synced)
+        {
+            ApplyState(animate: true);
+        }
+        else if (wantPulse && !_renderHooked && IsMediaSplitPulsing)
+        {
+            HookRender();
+        }
+    }
+
+    private bool ShouldWantMediaPulseNow()
+    {
+        var state = ComputeState();
+        var specialBanner = _welcomeActive || _updateBannerActive || _bootGreetingActive;
+        var effectivePrivacy = EffectivePrivacyStatus;
+        var effectiveAgyRunning = ResolveAgyRunning();
+        var wantTransient = !specialBanner && _hasTransient
+            && (state == IslandVisualState.Pill || IsPrivacyTransient(_transient));
+        var muteHintActive = !specialBanner && !wantTransient && IsMuteHintActive;
+        var wantPrivacy = !specialBanner && !wantTransient && !muteHintActive && effectivePrivacy.AnyActive;
+        var wantMilestone = !specialBanner && !wantTransient && !wantPrivacy && _milestoneBannerActive && !IsViewingMilestoneOwner && state == IslandVisualState.Pill;
+        var wantMediaBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestone && _mediaBannerActive && !IsOnMediaView && state == IslandVisualState.Pill;
+        var wantAgyBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestone && !wantMediaBanner && effectiveAgyRunning && _agyBannerActive && state == IslandVisualState.Pill;
+        var wantAgySpinner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestone && !wantMediaBanner && effectiveAgyRunning && !wantAgyBanner && state == IslandVisualState.Pill;
+
+        return !specialBanner
+            && !wantTransient
+            && !wantPrivacy
+            && !wantMilestone
+            && !wantMediaBanner
+            && !wantAgyBanner
+            && !wantAgySpinner
+            && !IsOnMediaView
+            && state == IslandVisualState.Pill
+            && ResolveBackgroundMediaPlaying();
+    }
+
+    /// <summary>STA 测试入口：模拟后台听歌状态、封面主色与频谱快照，验证右侧律动小球显隐/让位/点击切回与 2× 渲染。</summary>
+    internal void SetBackgroundMediaPulseForTest(bool? playing, Color? accent = null, float[]? spectrum = null)
+    {
+        _mediaPulseOverrideForTest = playing;
+        _mediaPulseAccentOverrideForTest = accent;
+        if (spectrum is not null)
+            MediaSplitSpectrum.SetValues(spectrum);
+        EnsureMediaSplitPulseHitWired();
+        ApplyMediaSplitSpectrumAccent(force: true);
+        ApplyState(animate: true);
+    }
+
+    /// <summary>STA 测试入口：模拟单击右侧律动小球，验证一键切回音乐页。</summary>
+    internal void ClickMediaPulseOrbForTest() => SwitchToMusicFromSplitPulseOrb();
 
     /// <summary>STA 测试入口：模拟后台切到一首新歌，验证非歌曲页右侧弹歌名、歌曲页静默不弹等判据。</summary>
     internal void NotifyMediaTrackChangedForTest(MediaTrackBannerInfo info) => OnMediaTrackChanged(info);

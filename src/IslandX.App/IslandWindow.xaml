@@ -205,6 +205,36 @@
                     </Border.RenderTransform>
                 </Border>
 
+                <!-- Split 态右侧后台听歌律动小球（不在音乐页且右侧槽位空闲时弹出 32×32 独立球，内嵌 6 频段实时频谱条）。 -->
+                <r:SpectrumBars x:Name="MediaSplitSpectrum"
+                                Width="23" Height="16"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Top"
+                                Opacity="0"
+                                IsHitTestVisible="False">
+                    <r:SpectrumBars.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="MediaSplitPulseScale"/>
+                            <TranslateTransform x:Name="MediaSplitPulseShift"/>
+                        </TransformGroup>
+                    </r:SpectrumBars.RenderTransform>
+                </r:SpectrumBars>
+
+                <!-- 后台听歌律动小球透明交互热区（单击一键切回音乐主视图，仅律动小球可见时启用命中）。 -->
+                <Border x:Name="MediaSplitPulseHitTarget"
+                        Width="32" Height="32"
+                        CornerRadius="16"
+                        Background="#01FFFFFF"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Top"
+                        Cursor="Hand"
+                        IsHitTestVisible="False"
+                        Opacity="0">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="MediaSplitPulseHitShift"/>
+                    </Border.RenderTransform>
+                </Border>
+
                 <!-- Split 态右侧统一里程碑与快捷状态通知胶囊（整点 / 电量 -10% / 充电绿点 / AGY -10% / 备号回满 / 大写锁定 / 麦克风静音 / 亮度 / 下载完成 / 省电与勿扰回执）。 -->
                 <Grid x:Name="MilestoneSplitBannerHost"
                       Height="32"

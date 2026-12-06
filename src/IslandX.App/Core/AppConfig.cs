@@ -44,6 +44,27 @@ public enum SurfaceThemeMode
     Light,
 }
 
+/// <summary>剪贴板历史条目的保留时长。</summary>
+public enum ClipboardRetentionMode
+{
+    OneHour,
+    FiveHours,
+    TwelveHours,
+    OneDay,
+    SevenDays,
+    Never,
+}
+
+/// <summary>文件中转站条目的保留时长。</summary>
+public enum FilesRetentionMode
+{
+    OneHour,
+    FiveHours,
+    TwelveHours,
+    OneDay,
+    ClearOnExit,
+}
+
 /// <summary>设置窗口可恢复默认的分页。</summary>
 public enum SettingsSection
 {
@@ -76,6 +97,35 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
     /// <summary>剪贴板与文件中转站模块。默认启用，关闭后隐藏工具栏入口并停止剪贴板监听。</summary>
     public bool ShelfEnabled { get; set; } = true;
+
+    /// <summary>剪贴板历史留存时长。默认 5 小时。</summary>
+    public ClipboardRetentionMode ClipboardRetention { get; set; } = ClipboardRetentionMode.FiveHours;
+
+    /// <summary>文件中转站留存时长。默认 5 小时。</summary>
+    public FilesRetentionMode FilesRetention { get; set; } = FilesRetentionMode.FiveHours;
+
+    /// <summary>将剪贴板留存档位折算为 TTL；返回 <c>null</c> 表示永不过期。</summary>
+    public static TimeSpan? GetClipboardRetentionTtl(ClipboardRetentionMode mode) => mode switch
+    {
+        ClipboardRetentionMode.OneHour => TimeSpan.FromHours(1),
+        ClipboardRetentionMode.FiveHours => TimeSpan.FromHours(5),
+        ClipboardRetentionMode.TwelveHours => TimeSpan.FromHours(12),
+        ClipboardRetentionMode.OneDay => TimeSpan.FromHours(24),
+        ClipboardRetentionMode.SevenDays => TimeSpan.FromDays(7),
+        ClipboardRetentionMode.Never => null,
+        _ => TimeSpan.FromHours(5),
+    };
+
+    /// <summary>将文件中转站留存档位折算为 TTL；返回 <c>null</c> 表示不按定时器淘汰（退出时清空）。</summary>
+    public static TimeSpan? GetFilesRetentionTtl(FilesRetentionMode mode) => mode switch
+    {
+        FilesRetentionMode.OneHour => TimeSpan.FromHours(1),
+        FilesRetentionMode.FiveHours => TimeSpan.FromHours(5),
+        FilesRetentionMode.TwelveHours => TimeSpan.FromHours(12),
+        FilesRetentionMode.OneDay => TimeSpan.FromHours(24),
+        FilesRetentionMode.ClearOnExit => null,
+        _ => TimeSpan.FromHours(5),
+    };
 
     /// <summary>频谱随音乐律动。</summary>
     public bool PulseEnabled { get; set; } = true;
@@ -201,12 +251,16 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     }
 
     private Dictionary<string, string> _agyAccountAliases = new(StringComparer.Ordinal);
+    private List<string> _hiddenAgyAccountKeys = [];
 
     /// <summary>
     /// 只读快照：AgyQuotaProvider 的后台线程通过 <see cref="TryGetAgyAccountAlias"/> 读它，
     /// UI 线程每次改动别名后整体替换，读写两侧永远不碰同一个可变字典。
     /// </summary>
     private volatile FrozenDictionary<string, string> _agyAliasSnapshot = FrozenDictionary<string, string>.Empty;
+
+    /// <summary>只读快照：AgyQuotaProvider 后台线程据此过滤被用户移出的不透明账号键。</summary>
+    private volatile FrozenSet<string> _hiddenAgyKeySnapshot = FrozenSet<string>.Empty;
 
     /// <summary>
     /// AGY 账号本地短别名映射，键为不透明账号键哈希（绝不存储邮箱）。
@@ -222,6 +276,24 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             RefreshAgyAliasSnapshot();
         }
     }
+
+    /// <summary>
+    /// 被用户从设置页移出的 AGY 账号键（不透明哈希，绝不存储邮箱）。
+    /// 运行时改动请走 <see cref="HideAgyAccount"/> / <see cref="RestoreAllHiddenAgyAccounts"/>。
+    /// </summary>
+    public List<string> HiddenAgyAccountKeys
+    {
+        get => _hiddenAgyAccountKeys;
+        set
+        {
+            _hiddenAgyAccountKeys = SanitizeAccountKeyList(value);
+            RefreshHiddenAgyKeySnapshot();
+        }
+    }
+
+    /// <summary>当前被移出/隐藏的 AGY 账号数量。</summary>
+    [JsonIgnore]
+    public int HiddenAgyAccountCount => _hiddenAgyKeySnapshot.Count;
 
     /// <summary>
     /// AGY 账号键 HMAC 的本机随机盐（Base64，32 字节）。缺失时自动生成。
@@ -524,9 +596,15 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     {
         Providers ??= [];
         AgyAccountAliases = SanitizeAliases(AgyAccountAliases);
+        HiddenAgyAccountKeys = SanitizeAccountKeyList(HiddenAgyAccountKeys);
         if (!IsValidSalt(AgyAccountKeySalt))
             AgyAccountKeySalt = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         LyricOffsetMs = Math.Clamp(LyricOffsetMs, -1000, 1000);
+
+        if (!Enum.IsDefined(ClipboardRetention))
+            ClipboardRetention = ClipboardRetentionMode.FiveHours;
+        if (!Enum.IsDefined(FilesRetention))
+            FilesRetention = FilesRetentionMode.FiveHours;
 
         var latValid = Latitude is { } lat && double.IsFinite(lat) && lat is >= -90 and <= 90;
         var lonValid = Longitude is { } lon && double.IsFinite(lon) && lon is >= -180 and <= 180;
@@ -576,6 +654,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 MediaEnabled = true;
                 AirPodsEnabled = true;
                 ShelfEnabled = true;
+                ClipboardRetention = ClipboardRetentionMode.FiveHours;
+                FilesRetention = FilesRetentionMode.FiveHours;
                 WeatherEnabled = false;
                 lock (_gate)
                 {
@@ -583,6 +663,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                     Providers.Clear();
                     AgyAccountAliases.Clear();
                     RefreshAgyAliasSnapshot();
+                    _hiddenAgyAccountKeys.Clear();
+                    RefreshHiddenAgyKeySnapshot();
                 }
                 break;
 
@@ -692,6 +774,116 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
     private void RefreshAgyAliasSnapshot()
         => _agyAliasSnapshot = _agyAccountAliases.ToFrozenDictionary(StringComparer.Ordinal);
+
+    private void RefreshHiddenAgyKeySnapshot()
+        => _hiddenAgyKeySnapshot = _hiddenAgyAccountKeys.ToFrozenSet(StringComparer.Ordinal);
+
+    // ===== AGY 账号移出/恢复（线程安全访问，仅存不透明键） =====
+
+    /// <summary>后台线程安全：判断该不透明账号键是否已被用户移出。</summary>
+    public bool IsAgyAccountHidden(string? accountKey)
+        => !string.IsNullOrEmpty(accountKey) && _hiddenAgyKeySnapshot.Contains(accountKey);
+
+    /// <summary>移出一个 AGY 账号（同时清理其旧版无盐哈希键），并刷新只读快照。</summary>
+    public bool HideAgyAccount(string accountKey, string? legacyAccountKey = null)
+    {
+        var clean = SanitizeAccountKey(accountKey);
+        if (string.IsNullOrEmpty(clean)) return false;
+
+        lock (_gate)
+        {
+            var changed = false;
+            if (!string.IsNullOrEmpty(legacyAccountKey)
+                && !string.Equals(legacyAccountKey, clean, StringComparison.Ordinal))
+            {
+                changed |= _hiddenAgyAccountKeys.Remove(legacyAccountKey);
+            }
+
+            if (!_hiddenAgyAccountKeys.Contains(clean, StringComparer.Ordinal))
+            {
+                _hiddenAgyAccountKeys.Add(clean);
+                changed = true;
+            }
+
+            if (changed) RefreshHiddenAgyKeySnapshot();
+            return changed;
+        }
+    }
+
+    /// <summary>恢复单个被移出的 AGY 账号。</summary>
+    public bool UnhideAgyAccount(string accountKey, string? legacyAccountKey = null)
+    {
+        if (string.IsNullOrWhiteSpace(accountKey)) return false;
+
+        lock (_gate)
+        {
+            var removed = _hiddenAgyAccountKeys.Remove(accountKey.Trim());
+            if (!string.IsNullOrEmpty(legacyAccountKey))
+                removed |= _hiddenAgyAccountKeys.Remove(legacyAccountKey);
+            if (removed) RefreshHiddenAgyKeySnapshot();
+            return removed;
+        }
+    }
+
+    /// <summary>恢复全部被移出的 AGY 账号，返回恢复个数。</summary>
+    public int RestoreAllHiddenAgyAccounts()
+    {
+        lock (_gate)
+        {
+            var count = _hiddenAgyAccountKeys.Count;
+            if (count == 0) return 0;
+            _hiddenAgyAccountKeys.Clear();
+            RefreshHiddenAgyKeySnapshot();
+            return count;
+        }
+    }
+
+    /// <summary>将旧版无盐隐藏账号键迁移到新的 HMAC 键下。</summary>
+    public bool MigrateHiddenAgyAccountKey(string legacyAccountKey, string accountKey)
+    {
+        if (string.IsNullOrEmpty(legacyAccountKey) || string.IsNullOrEmpty(accountKey)
+            || string.Equals(legacyAccountKey, accountKey, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        lock (_gate)
+        {
+            if (!_hiddenAgyAccountKeys.Remove(legacyAccountKey)) return false;
+            if (!_hiddenAgyAccountKeys.Contains(accountKey, StringComparer.Ordinal))
+                _hiddenAgyAccountKeys.Add(accountKey);
+            RefreshHiddenAgyKeySnapshot();
+            return true;
+        }
+    }
+
+    private static string SanitizeAccountKey(string? rawKey)
+    {
+        if (string.IsNullOrWhiteSpace(rawKey)) return string.Empty;
+        var key = rawKey.Trim();
+        if (key.Length > 64
+            || key.Contains('@', StringComparison.Ordinal)
+            || key.Contains('/', StringComparison.Ordinal)
+            || key.Contains('\\', StringComparison.Ordinal))
+        {
+            return string.Empty;
+        }
+        return key;
+    }
+
+    private static List<string> SanitizeAccountKeyList(IEnumerable<string>? source)
+    {
+        var list = new List<string>();
+        if (source is null) return list;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in source)
+        {
+            var clean = SanitizeAccountKey(raw);
+            if (!string.IsNullOrEmpty(clean) && seen.Add(clean))
+                list.Add(clean);
+        }
+        return list;
+    }
 
     /// <summary>
     /// 清理 AGY 账号短别名：去除首尾空白、拒绝任何含 '@' 的输入、按字素簇截断至最多 6 个字符。

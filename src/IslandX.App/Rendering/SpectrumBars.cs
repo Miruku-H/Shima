@@ -12,15 +12,25 @@ namespace IslandX.Rendering;
 /// </summary>
 internal sealed class SpectrumBars : FrameworkElement
 {
-    private const double BarWidth = 3;
-    private const double BarGap = 2;
-    private const double MinBarHeight = 3;
+    private const double DefaultBarWidth = 3;
+    private const double DefaultBarGap = 2;
+    private const double DefaultMinBarHeight = 3;
 
     private float[] _values = [];
     private Brush? _brush;
 
+    /// <summary>单根频谱条宽度（DIP）。默认 3，右侧 32×32 分离小球可用更紧凑尺寸。</summary>
+    internal double BarWidth { get; set; } = DefaultBarWidth;
+
+    /// <summary>相邻频谱条间距（DIP）。</summary>
+    internal double BarGap { get; set; } = DefaultBarGap;
+
+    /// <summary>静止时的最小圆点高度（DIP）。</summary>
+    internal double MinBarHeight { get; set; } = DefaultMinBarHeight;
+
     /// <summary>条数由数据决定；控件宽度据此算出。</summary>
-    internal static double WidthFor(int bars) => bars <= 0 ? 0 : (bars * BarWidth) + ((bars - 1) * BarGap);
+    internal static double WidthFor(int bars, double barWidth = DefaultBarWidth, double barGap = DefaultBarGap)
+        => bars <= 0 ? 0 : (bars * barWidth) + ((bars - 1) * barGap);
 
     /// <summary>竖条的最大高度。</summary>
     internal double MaxBarHeight { get; set; } = 16;
@@ -52,7 +62,7 @@ internal sealed class SpectrumBars : FrameworkElement
     {
         if (_values.Length == 0 || _brush is null) return;
 
-        var totalWidth = WidthFor(_values.Length);
+        var totalWidth = WidthFor(_values.Length, BarWidth, BarGap);
         var startX = (RenderSize.Width - totalWidth) / 2;
         var centerY = RenderSize.Height / 2;
         var radius = BarWidth / 2;

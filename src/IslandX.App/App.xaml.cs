@@ -467,6 +467,10 @@ public partial class App : Application
         // 剪贴板历史与文件中转站：只在本机，不联网（ShelfStore 里没有任何 HttpClient）
         var shelf = new ShelfStore();
         _shelf = shelf;
+        // 必须在 Load() 之前应用用户留存时长，避免长留存（如 7 天 / 永不过期）在启动时被默认 5h 误清
+        shelf.SetRetention(
+            AppConfig.GetClipboardRetentionTtl(config.ClipboardRetention),
+            AppConfig.GetFilesRetentionTtl(config.FilesRetention));
         shelf.Load();
         island.BindShelf(shelf);
         island.SetShelfDropEnabled(_config?.ShelfEnabled ?? true);
@@ -486,6 +490,7 @@ public partial class App : Application
         // 解析器在 AgyQuotaProvider 的后台线程上调用：只读 AppConfig 的不可变别名快照，
         // 绝不碰 UI 线程会改动的那个字典
         agyQuota.SetAliasResolver(ResolveAgyAlias);
+        agyQuota.SetHiddenAccountFilter(IsAgyAccountHidden);
         RegisterToggleable(agyQuota, Loc.ProviderLabel(agyQuota.Id, "AGY Quota"));
         island.BindAgyQuota(agyQuota);
 
@@ -523,6 +528,30 @@ public partial class App : Application
             SetMedia = SetMedia,
             SetAirPodsEnabled = SetAirPodsEnabled,
             SetShelfEnabled = SetShelfEnabled,
+            SetClipboardRetention = mode =>
+            {
+                if (_config is not null)
+                {
+                    _config.ClipboardRetention = mode;
+                    _config.Save();
+                }
+                _shelf?.SetRetention(
+                    AppConfig.GetClipboardRetentionTtl(mode),
+                    AppConfig.GetFilesRetentionTtl(_config?.FilesRetention ?? FilesRetentionMode.FiveHours));
+                _bridge?.NotifyChanged();
+            },
+            SetFilesRetention = mode =>
+            {
+                if (_config is not null)
+                {
+                    _config.FilesRetention = mode;
+                    _config.Save();
+                }
+                _shelf?.SetRetention(
+                    AppConfig.GetClipboardRetentionTtl(_config?.ClipboardRetention ?? ClipboardRetentionMode.FiveHours),
+                    AppConfig.GetFilesRetentionTtl(mode));
+                _bridge?.NotifyChanged();
+            },
             SetLanguage = SetLanguage,
             IsProviderEnabled = IsEffectiveProviderEnabled,
             SetProviderEnabled = SetProviderEnabled,
@@ -643,6 +672,30 @@ public partial class App : Application
                 }
 
                 _agyQuota?.NotifyAliasesChanged();
+                _bridge?.NotifyChanged();
+            },
+
+            GetHiddenAgyAccountCount = () => _config?.HiddenAgyAccountCount ?? 0,
+            HideAgyAccount = accountKey =>
+            {
+                if (_config is not null && !string.IsNullOrWhiteSpace(accountKey))
+                {
+                    AgyQuotaParser.TryGetLegacyAccountKey(accountKey, out var legacyKey);
+                    _config.HideAgyAccount(accountKey, legacyKey);
+                    _config.Save();
+                }
+
+                _agyQuota?.NotifyHiddenAccountsChanged();
+                _bridge?.NotifyChanged();
+            },
+            RestoreHiddenAgyAccounts = () =>
+            {
+                if (_config is not null && _config.RestoreAllHiddenAgyAccounts() > 0)
+                {
+                    _config.Save();
+                }
+
+                _agyQuota?.NotifyHiddenAccountsChanged();
                 _bridge?.NotifyChanged();
             },
 
@@ -883,8 +936,11 @@ public partial class App : Application
 
     private void SyncAudioPulse()
     {
-        if (_config is not { } config || _audio is not { } audio) return;
-        if (config.MediaEnabled && config.PulseEnabled) audio.Start();
+        if (_config is not { } config) return;
+        var active = config.MediaEnabled && config.PulseEnabled;
+        _island?.SetMediaPulseEnabled(active);
+        if (_audio is not { } audio) return;
+        if (active) audio.Start();
         else audio.Stop();
     }
 
@@ -1292,6 +1348,9 @@ public partial class App : Application
                 ApplyShelfEnabledLive(config.ShelfEnabled);
                 ApplyWeatherEnabledLive(config.WeatherEnabled);
                 ApplyToggleableProvidersLive();
+                _shelf?.SetRetention(
+                    AppConfig.GetClipboardRetentionTtl(config.ClipboardRetention),
+                    AppConfig.GetFilesRetentionTtl(config.FilesRetention));
                 _agyQuota?.NotifyAliasesChanged();
                 _island?.RefreshPinnedWeatherPeek();
                 break;
@@ -1380,6 +1439,28 @@ public partial class App : Application
         }
 
         return null;
+    }
+
+    private bool IsAgyAccountHidden(string key)
+    {
+        if (_config is not { } config || string.IsNullOrEmpty(key)) return false;
+        if (config.IsAgyAccountHidden(key)) return true;
+
+        if (AgyQuotaParser.TryGetLegacyAccountKey(key, out var legacyKey)
+            && config.IsAgyAccountHidden(legacyKey))
+        {
+            if (!_isExiting)
+            {
+                _ = Dispatcher.InvokeAsync(() =>
+                {
+                    if (_isExiting || _config is not { } c) return;
+                    if (c.MigrateHiddenAgyAccountKey(legacyKey, key)) c.RequestSave();
+                });
+            }
+            return true;
+        }
+
+        return false;
     }
 
     private void OnUpdateSnapshotChanged(UpdateSnapshot snapshot)
@@ -1553,6 +1634,11 @@ public partial class App : Application
             (provider as IDisposable)?.Dispose();
         _toggleable.Clear();
         _power = null;
+
+        if (_config?.FilesRetention == FilesRetentionMode.ClearOnExit)
+        {
+            _shelf?.ClearFiles();
+        }
 
         _shelf?.Dispose();
         _shelf = null;

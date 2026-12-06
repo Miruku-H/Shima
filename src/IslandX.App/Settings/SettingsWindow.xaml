@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Shima Settings"
-        Width="810" Height="648"
+        Width="810" Height="668"
         WindowStyle="None"
         AllowsTransparency="True"
         Background="{x:Null}"
@@ -25,6 +25,65 @@
 
         <!-- ===== 文字 ===== -->
 
+        <!-- 紧凑小圆角删除按钮（AGY 账号移除） -->
+        <Style TargetType="Button" x:Key="AgyAccountRemoveButton">
+            <Setter Property="Width" Value="18"/>
+            <Setter Property="Height" Value="18"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="#FF9B988F"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                Background="{TemplateBinding Background}"
+                                CornerRadius="5"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="Sc" ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
+                            <TextBlock Text="&#xE711;"
+                                       FontFamily="{StaticResource IconFont}"
+                                       FontSize="8.5"
+                                       Foreground="{TemplateBinding Foreground}"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#1CD93838"/>
+                                <Setter Property="Foreground" Value="#FFB83232"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#2CD93838"/>
+                                <Setter Property="Foreground" Value="#FF9E2424"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Sc" Storyboard.TargetProperty="ScaleX" To="0.90" Duration="0:0:0.08"/>
+                                            <DoubleAnimation Storyboard.TargetName="Sc" Storyboard.TargetProperty="ScaleY" To="0.90" Duration="0:0:0.08"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="Sc" Storyboard.TargetProperty="ScaleX" To="1.0" Duration="0:0:0.14"/>
+                                            <DoubleAnimation Storyboard.TargetName="Sc" Storyboard.TargetProperty="ScaleY" To="1.0" Duration="0:0:0.14"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 顶部标题栏微标（等宽字号） -->
         <Style TargetType="TextBlock" x:Key="PageEyebrowStyle">
             <Setter Property="FontFamily" Value="{StaticResource MonoFont}"/>
             <Setter Property="FontSize" Value="10.5"/>
@@ -1162,6 +1221,24 @@
                                         <WrapPanel x:Name="AgyAliasesRow"
                                                    Orientation="Horizontal"
                                                    Margin="0,4,0,0"/>
+                                        <Grid x:Name="AgyHiddenRestoreRow" Margin="0,4,0,0" Visibility="Collapsed">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="AgyHiddenSummaryText"
+                                                       Text="1 removed account"
+                                                       FontFamily="{StaticResource UiFont}"
+                                                       FontSize="11"
+                                                       Foreground="#FF8B8981"
+                                                       VerticalAlignment="Center"/>
+                                            <Button x:Name="AgyRestoreHiddenButton" Grid.Column="1"
+                                                    Style="{StaticResource CompactPillButton}"
+                                                    Padding="9,2.5"
+                                                    FontSize="10.5"
+                                                    VerticalAlignment="Center"
+                                                    Content="Restore all"/>
+                                        </Grid>
                                     </StackPanel>
 
                                     <!-- AGY 独立额度同步工具状态与入口 -->
@@ -1270,6 +1347,52 @@
                                             </StackPanel>
                                         </Grid>
                                     </CheckBox>
+
+                                    <!-- 剪贴板与文件中转站独立留存时长 -->
+                                    <StackPanel x:Name="ShelfRetentionPanel" Margin="44,6,0,0">
+                                        <Grid Margin="0,0,0,5">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="ClipboardRetentionLabelText"
+                                                       Text="Clipboard retention"
+                                                       FontFamily="{StaticResource UiFont}"
+                                                       FontSize="11.5"
+                                                       FontWeight="Medium"
+                                                       Foreground="#FF3E3D39"
+                                                       VerticalAlignment="Center"/>
+                                            <Border Grid.Column="1"
+                                                    Background="#FFECE9DF"
+                                                    BorderBrush="#FFDCD8C9"
+                                                    BorderThickness="1"
+                                                    CornerRadius="8.5"
+                                                    Padding="2">
+                                                <Grid x:Name="ClipRetentionSegRoot"/>
+                                            </Border>
+                                        </Grid>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock x:Name="FilesRetentionLabelText"
+                                                       Text="File shelf retention"
+                                                       FontFamily="{StaticResource UiFont}"
+                                                       FontSize="11.5"
+                                                       FontWeight="Medium"
+                                                       Foreground="#FF3E3D39"
+                                                       VerticalAlignment="Center"/>
+                                            <Border Grid.Column="1"
+                                                    Background="#FFECE9DF"
+                                                    BorderBrush="#FFDCD8C9"
+                                                    BorderThickness="1"
+                                                    CornerRadius="8.5"
+                                                    Padding="2">
+                                                <Grid x:Name="FilesRetentionSegRoot"/>
+                                            </Border>
+                                        </Grid>
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
 

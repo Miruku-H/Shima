@@ -55,7 +55,7 @@ public partial class SettingsWindow : Window
     private UpdateSnapshot _currentUpdateSnapshot;
     private readonly CancellationTokenSource _closeCts = new();
     private readonly List<(string Id, string FallbackLabel, CheckBox Box, TextBlock LabelText)> _providerBoxes = [];
-    private readonly List<(string Key, int Index, TextBlock PrefixLabel, TextBox Box, TextBlock Placeholder)> _agyAliasInputs = [];
+    private readonly List<(string Key, int Index, TextBlock PrefixLabel, TextBox Box, TextBlock Placeholder, Button? RemoveBtn)> _agyAliasInputs = [];
     private string _agyAliasesSignature = string.Empty;
 
     /// <summary>
@@ -158,6 +158,18 @@ public partial class SettingsWindow : Window
             }
             RootGrid.UpdateLayout();
         }
+        else if (index == TabModules)
+        {
+            _clipRetSeg?.ApplyCurrent(animate: false);
+            _filesRetSeg?.ApplyCurrent(animate: false);
+            if (!IsLoaded)
+            {
+                var size = new Size(Width, Height);
+                RootGrid.Measure(size);
+                RootGrid.Arrange(new Rect(size));
+            }
+            RootGrid.UpdateLayout();
+        }
         else if (index == TabMusic)
         {
             _lyricSeg?.ApplyCurrent(animate: false);
@@ -197,6 +209,11 @@ public partial class SettingsWindow : Window
                 {
                     _langSeg?.ApplyCurrent(animate: false);
                     _themeSeg?.ApplyCurrent(animate: false);
+                }
+                else if (_activeTab == TabModules)
+                {
+                    _clipRetSeg?.ApplyCurrent(animate: false);
+                    _filesRetSeg?.ApplyCurrent(animate: false);
                 }
                 else if (_activeTab == TabMusic)
                 {
@@ -381,6 +398,11 @@ public partial class SettingsWindow : Window
             _langSeg?.Select(Loc.Current, animate: false, Dispatcher, () => _isClosed);
             _themeSeg?.Select(_bridge.SurfaceTheme, animate: false, Dispatcher, () => _isClosed);
         }
+        else if (index == TabModules)
+        {
+            _clipRetSeg?.Select(_bridge.Config.ClipboardRetention, animate: false, Dispatcher, () => _isClosed);
+            _filesRetSeg?.Select(_bridge.Config.FilesRetention, animate: false, Dispatcher, () => _isClosed);
+        }
         else if (index == TabMusic)
         {
             _lyricSeg?.Select(_bridge.Config.LyricTranslation, animate: false, Dispatcher, () => _isClosed);
@@ -424,6 +446,8 @@ public partial class SettingsWindow : Window
         BuildSegmentStrips();
         _langSeg?.Select(Loc.Current, animate: false, Dispatcher, () => _isClosed);
         _themeSeg?.Select(_bridge.SurfaceTheme, animate: false, Dispatcher, () => _isClosed);
+        _clipRetSeg?.Select(c.ClipboardRetention, animate: false, Dispatcher, () => _isClosed);
+        _filesRetSeg?.Select(c.FilesRetention, animate: false, Dispatcher, () => _isClosed);
         _lyricSeg?.Select(c.LyricTranslation, animate: false, Dispatcher, () => _isClosed);
 
         LatBox.Text = Fmt(c.Latitude);
@@ -495,6 +519,16 @@ public partial class SettingsWindow : Window
             if (_themeSeg is not null && _themeSeg.Current != surfaceTheme)
             {
                 _themeSeg.Select(surfaceTheme, animate: _activeTab == TabGeneral && IsLoaded, Dispatcher, () => _isClosed);
+            }
+
+            if (_clipRetSeg is not null && _clipRetSeg.Current != c.ClipboardRetention)
+            {
+                _clipRetSeg.Select(c.ClipboardRetention, animate: _activeTab == TabModules && IsLoaded, Dispatcher, () => _isClosed);
+            }
+
+            if (_filesRetSeg is not null && _filesRetSeg.Current != c.FilesRetention)
+            {
+                _filesRetSeg.Select(c.FilesRetention, animate: _activeTab == TabModules && IsLoaded, Dispatcher, () => _isClosed);
             }
 
             if (_lyricSeg is not null && _lyricSeg.Current != c.LyricTranslation)
@@ -610,11 +644,14 @@ public partial class SettingsWindow : Window
         ModuleAgyQuotaHintText.Text = Loc.Settings.ModuleAgyQuotaHint;
         AgyAliasesTitleText.Text = Loc.Settings.AgyAliasesTitle;
         AgyAliasesHintText.Text = Loc.Settings.AgyAliasesHint;
-        foreach (var (_, index, prefixLabel, _, placeholder) in _agyAliasInputs)
+        foreach (var (_, index, prefixLabel, _, placeholder, removeBtn) in _agyAliasInputs)
         {
             prefixLabel.Text = Loc.Island.AgyAccountShort(index);
             placeholder.Text = Loc.Settings.AgyAliasesPlaceholder;
+            if (removeBtn is not null) removeBtn.ToolTip = Loc.Settings.AgyAccountRemoveTooltip;
         }
+        AgyRestoreHiddenButton.Content = Loc.Settings.AgyRestoreHiddenButton;
+        SyncAgyHiddenRestoreRow();
         SyncAgySyncRow();
         ModuleWeatherLabelText.Text = Loc.Settings.ModuleWeatherLabel;
         ModuleWeatherBadgeText.Text = Loc.Settings.BadgeLocationNetwork;
@@ -623,6 +660,8 @@ public partial class SettingsWindow : Window
         ModuleAirPodsHintText.Text = Loc.Settings.ModuleAirPodsHint;
         ModuleShelfLabelText.Text = Loc.Settings.ModuleShelfLabel;
         ModuleShelfHintText.Text = Loc.Settings.ModuleShelfHint;
+        ClipboardRetentionLabelText.Text = Loc.Settings.ClipboardRetentionLabel;
+        FilesRetentionLabelText.Text = Loc.Settings.FilesRetentionLabel;
         SystemEventsSection.Text = Loc.Settings.SectionSystemEvents;
         foreach (var (id, fallback, _, labelText) in _providerBoxes)
         {
@@ -708,6 +747,14 @@ public partial class SettingsWindow : Window
         EarDetectionHint.Text = !airPodsOn
             ? Loc.Settings.EarDetectionNeedAirPodsHint
             : Loc.Settings.EarDetectionCardHint;
+
+        var shelfOn = _bridge.Config.ShelfEnabled;
+        ShelfRetentionPanel.Visibility = shelfOn ? Visibility.Visible : Visibility.Collapsed;
+        if (shelfOn && PageModules.Visibility == Visibility.Visible)
+        {
+            _clipRetSeg?.Select(_bridge.Config.ClipboardRetention, animate: false, Dispatcher, () => _isClosed);
+            _filesRetSeg?.Select(_bridge.Config.FilesRetention, animate: false, Dispatcher, () => _isClosed);
+        }
     }
 
     private void RefreshHotkeyIfIdle(HotkeyKind kind)
@@ -822,11 +869,39 @@ public partial class SettingsWindow : Window
         return list;
     }
 
+    internal IReadOnlyList<Button> GetAgyRemoveButtonsForTest()
+    {
+        var list = new List<Button>();
+        for (var i = 0; i < _agyAliasInputs.Count; i++)
+        {
+            if (_agyAliasInputs[i].RemoveBtn is { } btn) list.Add(btn);
+        }
+        return list;
+    }
+
+    internal Button AgyRestoreHiddenButtonForTest => AgyRestoreHiddenButton;
+
+    private void SyncAgyHiddenRestoreRow()
+    {
+        var hiddenCount = _bridge.HiddenAgyAccountCount;
+        if (hiddenCount > 0)
+        {
+            AgyHiddenSummaryText.Text = Loc.Settings.AgyHiddenAccountsSummary(hiddenCount);
+            AgyRestoreHiddenButton.Content = Loc.Settings.AgyRestoreHiddenButton;
+            AgyHiddenRestoreRow.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            AgyHiddenRestoreRow.Visibility = Visibility.Collapsed;
+        }
+    }
+
     private void SyncAgyAliases()
     {
         var bridgeAliases = _bridge.AgyAccountAliases;
+        var hiddenCount = _bridge.HiddenAgyAccountCount;
         var agyEnabled = AgyQuotaBox.IsChecked == true;
-        var shouldShow = agyEnabled || bridgeAliases.Count > 0;
+        var shouldShow = agyEnabled || bridgeAliases.Count > 0 || hiddenCount > 0;
 
         if (!shouldShow)
         {
@@ -835,8 +910,13 @@ public partial class SettingsWindow : Window
         }
 
         AgyAliasesPanel.Visibility = Visibility.Visible;
-        var effective = bridgeAliases.Count > 0 ? bridgeAliases : FallbackAliasSlots;
-        var sig = BuildAliasSignature(effective);
+        SyncAgyHiddenRestoreRow();
+
+        var isRealAccounts = bridgeAliases.Count > 0;
+        var effective = isRealAccounts
+            ? bridgeAliases
+            : (hiddenCount > 0 ? Array.Empty<(string Key, int Index, string Alias)>() : FallbackAliasSlots);
+        var sig = (isRealAccounts ? "R:" : "F:") + BuildAliasSignature(effective);
 
         if (string.Equals(sig, _agyAliasesSignature, StringComparison.Ordinal)
             && _agyAliasInputs.Count == effective.Count)
@@ -847,7 +927,7 @@ public partial class SettingsWindow : Window
                 for (var i = 0; i < effective.Count; i++)
                 {
                     var sanitized = SanitizeAliasInput(effective[i].Alias);
-                    var (_, _, _, box, placeholder) = _agyAliasInputs[i];
+                    var (_, _, _, box, placeholder, _) = _agyAliasInputs[i];
                     if (!box.IsKeyboardFocusWithin)
                     {
                         box.Text = sanitized;
@@ -868,6 +948,7 @@ public partial class SettingsWindow : Window
 
         var uiFont = ResolveUiFont();
         var compactStyle = TryFindResource("CompactAliasTextBox") as Style;
+        var removeStyle = TryFindResource("AgyAccountRemoveButton") as Style;
         var prefixBrush = Frozen(0xFF, 0x5E, 0x5D, 0x59);
         var placeholderBrush = Frozen(0xFF, 0x9B, 0x98, 0x8F);
 
@@ -883,7 +964,7 @@ public partial class SettingsWindow : Window
                 {
                     Orientation = Orientation.Horizontal,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, 10, 2),
+                    Margin = new Thickness(0, 0, isRealAccounts ? 8 : 10, 2),
                 };
 
                 var prefixLabel = new TextBlock
@@ -898,7 +979,7 @@ public partial class SettingsWindow : Window
 
                 var inputHost = new Grid
                 {
-                    Width = 68,
+                    Width = isRealAccounts ? 66 : 68,
                     Height = 26,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
@@ -959,8 +1040,28 @@ public partial class SettingsWindow : Window
                 itemPanel.Children.Add(prefixLabel);
                 itemPanel.Children.Add(inputHost);
 
+                Button? removeBtn = null;
+                if (isRealAccounts)
+                {
+                    removeBtn = new Button
+                    {
+                        Tag = capturedKey,
+                        ToolTip = Loc.Settings.AgyAccountRemoveTooltip,
+                        Margin = new Thickness(2, 0, 0, 0),
+                    };
+                    if (removeStyle is not null)
+                        removeBtn.Style = removeStyle;
+                    removeBtn.Click += (_, _) =>
+                    {
+                        if (_loading) return;
+                        _bridge.ApplyHideAgyAccount(capturedKey);
+                        SyncAgyAliases();
+                    };
+                    itemPanel.Children.Add(removeBtn);
+                }
+
                 AgyAliasesRow.Children.Add(itemPanel);
-                _agyAliasInputs.Add((key, index, prefixLabel, box, placeholder));
+                _agyAliasInputs.Add((key, index, prefixLabel, box, placeholder, removeBtn));
             }
         }
         finally
@@ -993,7 +1094,7 @@ public partial class SettingsWindow : Window
 
     private void CommitFocusedAliasBox()
     {
-        foreach (var (key, _, _, box, placeholder) in _agyAliasInputs)
+        foreach (var (key, _, _, box, placeholder, _) in _agyAliasInputs)
         {
             if (box.IsKeyboardFocusWithin)
             {
@@ -1370,6 +1471,12 @@ public partial class SettingsWindow : Window
             SyncAgySyncRow();
         });
         AgySyncToolButton.Click += (_, _) => _bridge.ApplyOpenAgySyncToolUrl();
+        AgyRestoreHiddenButton.Click += (_, _) =>
+        {
+            if (_loading) return;
+            _bridge.ApplyRestoreHiddenAgyAccounts();
+            SyncAgyAliases();
+        };
         Toggle(WeatherModuleBox, enabled =>
         {
             _bridge.SetWeather(enabled);
@@ -1380,7 +1487,21 @@ public partial class SettingsWindow : Window
             _bridge.SetAirPodsEnabled(enabled);
             UpdateDependentStates();
         });
-        Toggle(ShelfModuleBox, _bridge.SetShelfEnabled);
+        Toggle(ShelfModuleBox, enabled =>
+        {
+            _bridge.SetShelfEnabled(enabled);
+            UpdateDependentStates();
+        });
+        ClipRetentionSegRoot.SizeChanged += (_, _) =>
+        {
+            if (PageModules.Visibility == Visibility.Visible)
+                _clipRetSeg?.ApplyCurrent(animate: false);
+        };
+        FilesRetentionSegRoot.SizeChanged += (_, _) =>
+        {
+            if (PageModules.Visibility == Visibility.Visible)
+                _filesRetSeg?.ApplyCurrent(animate: false);
+        };
 
         // Page 3: 音乐与歌词
         EnableMediaQuickButton.Click += (_, _) =>
@@ -1749,12 +1870,35 @@ public partial class SettingsWindow : Window
         LyricTranslationMode.OriginalOnly,
     ];
 
+    private static readonly ClipboardRetentionMode[] ClipRetentionOptions =
+    [
+        ClipboardRetentionMode.OneHour,
+        ClipboardRetentionMode.FiveHours,
+        ClipboardRetentionMode.TwelveHours,
+        ClipboardRetentionMode.OneDay,
+        ClipboardRetentionMode.SevenDays,
+        ClipboardRetentionMode.Never,
+    ];
+
+    private static readonly FilesRetentionMode[] FilesRetentionOptions =
+    [
+        FilesRetentionMode.OneHour,
+        FilesRetentionMode.FiveHours,
+        FilesRetentionMode.TwelveHours,
+        FilesRetentionMode.OneDay,
+        FilesRetentionMode.ClearOnExit,
+    ];
+
     private const double SegFontSize = 12.5;
+    private const double CompactRetentionFontSize = 11.0;
     private static readonly Thickness DefaultSegPadding = new(14, 7, 14, 7);
     private static readonly Thickness CompactSegPadding = new(11, 6, 11, 6);
+    private static readonly Thickness RetentionSegPadding = new(8, 3.5, 8, 3.5);
 
     private SlidingSegmentStrip<UiLanguage>? _langSeg;
     private SlidingSegmentStrip<SurfaceThemeMode>? _themeSeg;
+    private SlidingSegmentStrip<ClipboardRetentionMode>? _clipRetSeg;
+    private SlidingSegmentStrip<FilesRetentionMode>? _filesRetSeg;
     private SlidingSegmentStrip<LyricTranslationMode>? _lyricSeg;
 
     private FontFamily ResolveUiFont()
@@ -1790,6 +1934,26 @@ public partial class SettingsWindow : Window
             uiFont,
             CompactSegPadding);
 
+        _clipRetSeg ??= new SlidingSegmentStrip<ClipboardRetentionMode>(
+            ClipRetentionSegRoot,
+            ClipRetentionOptions,
+            Loc.Settings.ClipboardRetentionOptionLabel,
+            picked => { if (!_loading) _bridge.ApplyClipboardRetention(picked); },
+            uiFont,
+            RetentionSegPadding,
+            CompactRetentionFontSize,
+            6.5);
+
+        _filesRetSeg ??= new SlidingSegmentStrip<FilesRetentionMode>(
+            FilesRetentionSegRoot,
+            FilesRetentionOptions,
+            Loc.Settings.FilesRetentionOptionLabel,
+            picked => { if (!_loading) _bridge.ApplyFilesRetention(picked); },
+            uiFont,
+            RetentionSegPadding,
+            CompactRetentionFontSize,
+            6.5);
+
         _lyricSeg ??= new SlidingSegmentStrip<LyricTranslationMode>(
             SegRoot,
             SegmentModes,
@@ -1805,13 +1969,18 @@ public partial class SettingsWindow : Window
     private void RefreshSegmentLabelsAndPosition(bool animate)
     {
         var generalVisible = PageGeneral.Visibility == Visibility.Visible;
+        var modulesVisible = PageModules.Visibility == Visibility.Visible && ShelfRetentionPanel.Visibility == Visibility.Visible;
         var musicVisible = PageMusic.Visibility == Visibility.Visible;
 
         _langSeg?.SyncCurrentSilently(Loc.Current);
         _themeSeg?.SyncCurrentSilently(_bridge.SurfaceTheme);
+        _clipRetSeg?.SyncCurrentSilently(_bridge.Config.ClipboardRetention);
+        _filesRetSeg?.SyncCurrentSilently(_bridge.Config.FilesRetention);
 
         _langSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
         _themeSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
+        _clipRetSeg?.RefreshLabelsAndLayout(modulesVisible, animate: false, Dispatcher, () => _isClosed, () => PageModules.Visibility == Visibility.Visible && ShelfRetentionPanel.Visibility == Visibility.Visible);
+        _filesRetSeg?.RefreshLabelsAndLayout(modulesVisible, animate: false, Dispatcher, () => _isClosed, () => PageModules.Visibility == Visibility.Visible && ShelfRetentionPanel.Visibility == Visibility.Visible);
         _lyricSeg?.RefreshLabelsAndLayout(musicVisible, animate: false, Dispatcher, () => _isClosed, () => PageMusic.Visibility == Visibility.Visible);
     }
 
@@ -1846,7 +2015,9 @@ public partial class SettingsWindow : Window
             Func<T, string> getLabel,
             Action<T> onSelected,
             FontFamily uiFont,
-            Thickness padding)
+            Thickness padding,
+            double fontSize = SegFontSize,
+            double cornerRadius = 7.5)
         {
             _root = root;
             _options = options;
@@ -1866,7 +2037,7 @@ public partial class SettingsWindow : Window
             {
                 Foreground = Frozen(0xFF, 0x14, 0x14, 0x13),
                 FontFamily = uiFont,
-                FontSize = SegFontSize,
+                FontSize = fontSize,
                 FontWeight = FontWeights.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
@@ -1878,7 +2049,7 @@ public partial class SettingsWindow : Window
                 Background = Frozen(0xFF, 0xFF, 0xFF, 0xFF),
                 BorderBrush = Frozen(0x14, 0x14, 0x14, 0x13),
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(7.5),
+                CornerRadius = new CornerRadius(cornerRadius),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 RenderTransform = _shift,
                 Effect = new System.Windows.Media.Effects.DropShadowEffect
@@ -1904,7 +2075,7 @@ public partial class SettingsWindow : Window
                     Text = label,
                     Foreground = lightBrush,
                     FontFamily = uiFont,
-                    FontSize = SegFontSize,
+                    FontSize = fontSize,
                     Margin = padding,
                 };
                 _lightLabels[i] = lightTb;
@@ -1914,7 +2085,7 @@ public partial class SettingsWindow : Window
                 {
                     Text = label,
                     FontFamily = uiFont,
-                    FontSize = SegFontSize,
+                    FontSize = fontSize,
                     Opacity = 0,
                 };
                 _hitLabels[i] = hitTb;

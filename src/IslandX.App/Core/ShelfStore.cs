@@ -63,10 +63,13 @@ public sealed class ShelfEntry
     /// <summary>是否为暂存的临时物理文件（淘汰时需物理删除）。</summary>
     public bool IsTemporary { get; init; } = false;
 
-    public bool IsExpired(DateTime? now = null)
+    public bool IsExpired(DateTime? now = null) => IsExpired(now, Ttl);
+
+    public bool IsExpired(DateTime? now, TimeSpan? ttl)
     {
+        if (ttl is not { } limit) return false;
         var current = ToUtc(now ?? DateTime.UtcNow);
-        return current - ToUtc(At) >= Ttl;
+        return current - ToUtc(At) >= limit;
     }
 
     /// <summary>Utc 原样返回；Local / Unspecified 按本机时区折算为 UTC。</summary>
@@ -132,6 +135,32 @@ public sealed class ShelfStore : IDisposable
     private readonly Timer _cleanupTimer;
     private readonly Lock _gate = new();
     private volatile bool _isDisposed;
+    private TimeSpan? _clipboardTtl = Ttl;
+    private TimeSpan? _filesTtl = Ttl;
+
+    /// <summary>当前剪贴板历史保留时长；<c>null</c> 表示永不过期。</summary>
+    public TimeSpan? ClipboardTtl { get { lock (_gate) return _clipboardTtl; } }
+
+    /// <summary>当前文件中转站保留时长；<c>null</c> 表示不按定时淘汰（退出时清空）。</summary>
+    public TimeSpan? FilesTtl { get { lock (_gate) return _filesTtl; } }
+
+    /// <summary>
+    /// 实时更新剪贴板历史与文件中转站的保留时长，并立即按新时长淘汰已超期条目。须在 UI 线程调用。
+    /// </summary>
+    public int SetRetention(TimeSpan? clipboardTtl, TimeSpan? filesTtl)
+    {
+        int removed;
+        lock (_gate)
+        {
+            _clipboardTtl = clipboardTtl is { } ct && ct > TimeSpan.Zero ? ct : null;
+            _filesTtl = filesTtl is { } ft && ft > TimeSpan.Zero ? ft : null;
+            removed = EvictExpiredLocked(Now());
+            if (removed > 0) SaveLocked();
+        }
+
+        if (removed > 0) RaiseChanged();
+        return removed;
+    }
 
     // ===== 防抖后台落盘 =====
     // 每次复制都同步写 shelf.json 会把磁盘 I/O 塞进 WM_CLIPBOARDUPDATE 处理里（UI 线程）。
@@ -861,7 +890,7 @@ public sealed class ShelfStore : IDisposable
         for (var i = Clipboard.Count - 1; i >= 0; i--)
         {
             var entry = Clipboard[i];
-            if (entry.IsExpired(now))
+            if (entry.IsExpired(now, _clipboardTtl))
             {
                 Clipboard.RemoveAt(i);
                 TryDeletePhysicalFile(entry);
@@ -872,7 +901,7 @@ public sealed class ShelfStore : IDisposable
         for (var i = Files.Count - 1; i >= 0; i--)
         {
             var entry = Files[i];
-            if (entry.IsExpired(now))
+            if (entry.IsExpired(now, _filesTtl))
             {
                 Files.RemoveAt(i);
                 TryDeletePhysicalFile(entry);
@@ -898,13 +927,14 @@ public sealed class ShelfStore : IDisposable
             }
 
             var nowUtc = now.Kind == DateTimeKind.Utc ? now : now.ToUniversalTime();
+            var tempSweepTtl = _clipboardTtl ?? Ttl;
             foreach (var file in Directory.EnumerateFiles(_tempDir, "clip-*.png"))
             {
                 try
                 {
                     var full = Path.GetFullPath(file);
                     if (active.Contains(full)) continue;
-                    if (nowUtc - File.GetLastWriteTimeUtc(full) >= Ttl)
+                    if (nowUtc - File.GetLastWriteTimeUtc(full) >= tempSweepTtl)
                     {
                         File.Delete(full);
                     }
@@ -1289,7 +1319,7 @@ public sealed class ShelfStore : IDisposable
                         IsTemporary = item.IsTemporary,
                     };
 
-                    if (entry.IsExpired(now))
+                    if (entry.IsExpired(now, _clipboardTtl))
                     {
                         dirty = true;
                         continue;
@@ -1316,7 +1346,7 @@ public sealed class ShelfStore : IDisposable
                         IsTemporary = item.IsTemporary,
                     };
 
-                    if (entry.IsExpired(now))
+                    if (entry.IsExpired(now, _clipboardTtl))
                     {
                         dirty = true;
                         TryDeletePhysicalFile(entry);
@@ -1358,7 +1388,7 @@ public sealed class ShelfStore : IDisposable
                         IsTemporary = item.IsTemporary,
                     };
 
-                    if (entry.IsExpired(now))
+                    if (entry.IsExpired(now, _filesTtl))
                     {
                         dirty = true;
                         TryDeletePhysicalFile(entry);

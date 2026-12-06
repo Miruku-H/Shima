@@ -33,6 +33,22 @@ public sealed class SettingsBridge
     public Action<bool> SetMedia { get; init; } = _ => { };
     public Action<bool> SetAirPodsEnabled { get; init; } = _ => { };
     public Action<bool> SetShelfEnabled { get; init; } = _ => { };
+    public Action<ClipboardRetentionMode>? SetClipboardRetention { get; set; }
+    public Action<FilesRetentionMode>? SetFilesRetention { get; set; }
+    public void ApplyClipboardRetention(ClipboardRetentionMode mode)
+    {
+        if (SetClipboardRetention is { } custom) { custom(mode); return; }
+        Config.ClipboardRetention = mode;
+        Config.Save();
+        NotifyChanged();
+    }
+    public void ApplyFilesRetention(FilesRetentionMode mode)
+    {
+        if (SetFilesRetention is { } custom) { custom(mode); return; }
+        Config.FilesRetention = mode;
+        Config.Save();
+        NotifyChanged();
+    }
     public Func<string, bool> IsProviderEnabled { get; init; } = _ => true;
     public Action<string, bool> SetProviderEnabled { get; init; } = (_, _) => { };
 
@@ -81,6 +97,29 @@ public sealed class SettingsBridge
     public Action<string, string>? SetAgyAccountAlias { get; set; }
     public IReadOnlyList<(string Key, int Index, string Alias)> AgyAccountAliases => GetAgyAccountAliases?.Invoke() ?? Array.Empty<(string, int, string)>();
     public void ApplyAgyAccountAlias(string accountKey, string alias) => SetAgyAccountAlias?.Invoke(accountKey, alias);
+
+    public Action<string>? HideAgyAccount { get; set; }
+    public Action? RestoreHiddenAgyAccounts { get; set; }
+    public Func<int>? GetHiddenAgyAccountCount { get; set; }
+    public int HiddenAgyAccountCount => GetHiddenAgyAccountCount?.Invoke() ?? Config.HiddenAgyAccountCount;
+    public void ApplyHideAgyAccount(string accountKey)
+    {
+        if (HideAgyAccount is { } custom) { custom(accountKey); return; }
+        if (Config.HideAgyAccount(accountKey))
+        {
+            Config.Save();
+            NotifyChanged();
+        }
+    }
+    public void ApplyRestoreHiddenAgyAccounts()
+    {
+        if (RestoreHiddenAgyAccounts is { } custom) { custom(); return; }
+        if (Config.RestoreAllHiddenAgyAccounts() > 0)
+        {
+            Config.Save();
+            NotifyChanged();
+        }
+    }
 
     // ===== 自动更新 =====
 

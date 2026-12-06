@@ -65,6 +65,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     private readonly FileSystemWatcher?[] _watchers;
     private FileSystemWatcher? _walWatcher;
+    private AgyQuotaSnapshot? _rawSnapshot;
     private AgyQuotaSnapshot? _currentSnapshot;
 
     private bool _baselineEstablished;
@@ -79,6 +80,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private readonly Dictionary<(string AccountKey, string PoolKey), ActiveDropState> _activePoolDropState = [];
     private IReadOnlyList<AgyAccountQuota> _lastKnownAccounts = [];
     private Func<string, string?>? _aliasResolver;
+    private Func<string, bool>? _hiddenAccountFilter;
 
     private bool _started;
     private bool _languageSubscribed;
@@ -159,9 +161,34 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         lock (_stateGate)
         {
             _aliasResolver = resolver;
-            if (_currentSnapshot is not null)
+            var source = _rawSnapshot ?? _currentSnapshot;
+            if (source is not null)
             {
-                updated = ApplyAliasesLocked(_currentSnapshot);
+                updated = ApplyAliasesLocked(source);
+                _currentSnapshot = updated;
+                _lastKnownAccounts = updated.Accounts;
+            }
+        }
+
+        if (!_disposed && updated is not null)
+            SnapshotChanged?.Invoke(updated);
+    }
+
+    /// <summary>
+    /// Registers a local-only predicate indicating whether an opaque account key has been hidden
+    /// by the user in Settings. Hidden accounts are excluded from island display &amp; alerts without
+    /// modifying any external plugin files.
+    /// </summary>
+    public void SetHiddenAccountFilter(Func<string, bool>? filter)
+    {
+        AgyQuotaSnapshot? updated = null;
+        lock (_stateGate)
+        {
+            _hiddenAccountFilter = filter;
+            var source = _rawSnapshot ?? _currentSnapshot;
+            if (source is not null)
+            {
+                updated = ApplyAliasesLocked(source);
                 _currentSnapshot = updated;
                 _lastKnownAccounts = updated.Accounts;
             }
@@ -179,9 +206,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         AgyQuotaSnapshot? updated = null;
         lock (_stateGate)
         {
-            if (_currentSnapshot is not null)
+            var source = _rawSnapshot ?? _currentSnapshot;
+            if (source is not null)
             {
-                updated = ApplyAliasesLocked(_currentSnapshot);
+                updated = ApplyAliasesLocked(source);
                 _currentSnapshot = updated;
                 _lastKnownAccounts = updated.Accounts;
             }
@@ -192,28 +220,40 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     }
 
     /// <summary>
-    /// Returns local account alias descriptors (<c>(OpaqueKey, Index, SanitizedAlias)</c>) for Settings UI.
+    /// Re-evaluates hidden-account filtering immediately after the user hides or restores accounts in Settings.
+    /// </summary>
+    public void NotifyHiddenAccountsChanged() => NotifyAliasesChanged();
+
+    /// <summary>
+    /// Returns local account alias descriptors (<c>(OpaqueKey, Index, SanitizedAlias)</c>) for visible accounts in Settings UI.
     /// Never exposes raw emails or paths.
     /// </summary>
     public IReadOnlyList<(string Key, int Index, string Alias)> GetAccountAliasList()
     {
         IReadOnlyList<AgyAccountQuota> accounts;
         Func<string, string?>? resolver;
+        Func<string, bool>? hiddenFilter;
         lock (_stateGate)
         {
             accounts = _currentSnapshot?.Accounts ?? _lastKnownAccounts;
             resolver = _aliasResolver;
+            hiddenFilter = _hiddenAccountFilter;
         }
 
         if (accounts.Count == 0)
         {
-            try
+            var hasRaw = false;
+            lock (_stateGate) hasRaw = _rawSnapshot is { Accounts.Count: > 0 };
+            if (!hasRaw)
             {
-                accounts = ReadBestQuotaSnapshot(_clockMs()).Accounts;
-            }
-            catch
-            {
-                accounts = [];
+                try
+                {
+                    accounts = ReadBestQuotaSnapshot(_clockMs()).Accounts;
+                }
+                catch
+                {
+                    accounts = [];
+                }
             }
         }
 
@@ -224,6 +264,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         foreach (var acct in accounts.OrderBy(a => a.Index))
         {
             if (string.IsNullOrEmpty(acct.AccountKey)) continue;
+            if (hiddenFilter?.Invoke(acct.AccountKey) == true) continue;
             var alias = SanitizeAlias(resolver?.Invoke(acct.AccountKey) ?? acct.Alias);
             list.Add((acct.AccountKey, acct.Index, alias));
         }
@@ -1743,8 +1784,11 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 };
             }
 
-            snapshot = EnrichSnapshotLocked(snapshot, nowMs);
+            var enrichedRaw = EnrichSnapshotLocked(snapshot, nowMs);
+            _rawSnapshot = enrichedRaw;
+            snapshot = ApplyAliasesLocked(enrichedRaw);
             _currentSnapshot = snapshot;
+            _lastKnownAccounts = snapshot.Accounts;
             var rawRunning = snapshot.Running.Count > 0 || snapshot.RunningTasks.Count > 0;
             (debouncedRunning, _, stopTimerDelayMs) = _runningDebounce.Update(rawRunning, nowMs);
             var notification = EvaluateNotificationsLocked(snapshot, nowMs, out milestones);
@@ -1898,18 +1942,104 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         if (snapshot.Accounts.Count == 0)
             return snapshot;
 
-        var updatedAccounts = new AgyAccountQuota[snapshot.Accounts.Count];
+        var visible = new List<AgyAccountQuota>(snapshot.Accounts.Count);
+        var activePreserved = false;
+        var anyHidden = false;
+
         for (var i = 0; i < snapshot.Accounts.Count; i++)
         {
             var acct = snapshot.Accounts[i];
+            if (!string.IsNullOrEmpty(acct.AccountKey) && _hiddenAccountFilter?.Invoke(acct.AccountKey) == true)
+            {
+                anyHidden = true;
+                continue;
+            }
+
             var alias = ResolveAliasOnlyLocked(acct.AccountKey, acct.Alias);
-            updatedAccounts[i] = acct with
+            var updated = acct with
             {
                 Alias = string.IsNullOrEmpty(alias) ? null : alias,
             };
+            if (updated.IsActive) activePreserved = true;
+            visible.Add(updated);
         }
 
-        return snapshot with { Accounts = updatedAccounts };
+        if (!anyHidden)
+        {
+            return snapshot with { Accounts = visible };
+        }
+
+        if (visible.Count == 0)
+        {
+            return snapshot with
+            {
+                Pools = [],
+                LowestWindow = null,
+                LowestPoolShortName = null,
+                OverallTone = AgyQuotaTone.Unknown,
+                HasQuotaData = false,
+                Accounts = [],
+                FiveHourEstimatedDepletion = null,
+            };
+        }
+
+        if (!activePreserved)
+        {
+            var bestIdx = 0;
+            var bestTs = visible[0].LastSampleAtMs ?? long.MinValue;
+            for (var i = 1; i < visible.Count; i++)
+            {
+                var ts = visible[i].LastSampleAtMs ?? long.MinValue;
+                if (ts > bestTs)
+                {
+                    bestTs = ts;
+                    bestIdx = i;
+                }
+            }
+
+            visible[bestIdx] = visible[bestIdx] with { IsActive = true };
+            var chosen = visible[bestIdx];
+            var (lowestWindow, lowestName, tone) = SummarizePoolsForSnapshot(chosen.Pools);
+            return snapshot with
+            {
+                Pools = chosen.Pools,
+                LowestWindow = lowestWindow,
+                LowestPoolShortName = lowestName,
+                OverallTone = tone,
+                HasQuotaData = chosen.Pools.Count > 0,
+                Accounts = visible,
+                FiveHourEstimatedDepletion = chosen.FiveHourEstimatedDepletion,
+            };
+        }
+
+        return snapshot with { Accounts = visible };
+    }
+
+    private static (AgyPoolWindow? LowestWindow, string? LowestPoolShortName, AgyQuotaTone OverallTone)
+        SummarizePoolsForSnapshot(IReadOnlyList<AgyPoolGroup> pools)
+    {
+        AgyPoolWindow? lowest = null;
+        string? lowestName = null;
+        var worstTone = AgyQuotaTone.Unknown;
+
+        foreach (var pool in pools)
+        {
+            foreach (var win in new[] { pool.Window5h, pool.WindowWeekly })
+            {
+                if (win is null) continue;
+                if (lowest is null || win.EffectiveFraction < lowest.EffectiveFraction)
+                {
+                    lowest = win;
+                    lowestName = pool.ShortName;
+                }
+
+                if (win.Tone == AgyQuotaTone.Critical) worstTone = AgyQuotaTone.Critical;
+                else if (win.Tone == AgyQuotaTone.Warning && worstTone != AgyQuotaTone.Critical) worstTone = AgyQuotaTone.Warning;
+                else if (win.Tone == AgyQuotaTone.Ok && worstTone == AgyQuotaTone.Unknown) worstTone = AgyQuotaTone.Ok;
+            }
+        }
+
+        return (lowest, lowestName, worstTone);
     }
 
     private string ResolveAliasOnlyLocked(string accountKey, string? existingAlias)

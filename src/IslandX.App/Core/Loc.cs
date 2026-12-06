@@ -175,6 +175,34 @@ public static class Loc
             "Local only · max 6 chars · never shows email",
             "仅存本地 · 最多 6 字 · 绝不展示邮箱");
         public static string AgyAliasesPlaceholder => Pick("e.g. Main", "如 主号");
+        public static string AgyAccountRemoveTooltip => Pick(
+            "Remove account from list (restorable)",
+            "从列表移出此账号（可随时恢复）");
+        public static string AgyHiddenAccountsSummary(int count) => Pick(
+            count == 1 ? "1 removed account" : $"{count} removed accounts",
+            $"已移出 {count} 个账号");
+        public static string AgyRestoreHiddenButton => Pick("Restore all", "全部恢复");
+        public static string ClipboardRetentionLabel => Pick("Clipboard retention", "剪贴板留存");
+        public static string FilesRetentionLabel => Pick("File shelf retention", "文件板留存");
+        public static string ClipboardRetentionOptionLabel(ClipboardRetentionMode mode) => mode switch
+        {
+            ClipboardRetentionMode.OneHour => "1h",
+            ClipboardRetentionMode.FiveHours => "5h",
+            ClipboardRetentionMode.TwelveHours => "12h",
+            ClipboardRetentionMode.OneDay => "24h",
+            ClipboardRetentionMode.SevenDays => Pick("7d", "7天"),
+            ClipboardRetentionMode.Never => Pick("Never", "永久"),
+            _ => "5h",
+        };
+        public static string FilesRetentionOptionLabel(FilesRetentionMode mode) => mode switch
+        {
+            FilesRetentionMode.OneHour => "1h",
+            FilesRetentionMode.FiveHours => "5h",
+            FilesRetentionMode.TwelveHours => "12h",
+            FilesRetentionMode.OneDay => "24h",
+            FilesRetentionMode.ClearOnExit => Pick("On exit", "退出清空"),
+            _ => "5h",
+        };
         public static string ModuleWeatherLabel => Pick("Weather & Rain Alerts", "天气与降水提醒");
         public static string ModuleWeatherHint => Pick(
             "Minute-level rain forecasts and severe weather warnings",
