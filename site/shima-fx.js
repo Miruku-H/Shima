@@ -341,6 +341,7 @@ const SCENE = (() => {
     x.drawImage(img, (W - dw) / 2, (H - dh) / 2, dw, dh);
     x.fillStyle = nt ? "rgba(20,18,15,.62)" : "rgba(246,244,236,.8)"; x.fillRect(0, 0, W, H);
     if (nt) for (const st of S.stars) { x.fillStyle = `rgba(236,240,255,${0.45 + 0.45 * ((st.ph * 7) % 1)})`; if (st.z > 1.5) { x.beginPath(); star4(x, st.x, st.y, 4); x.fill(); } else x.fillRect(st.x, st.y, st.z, st.z); }
+    if (!SHOW_CLOCK) return c; /* Shima: photo only, no dial rings or rays */
     x.lineWidth = 1; x.strokeStyle = nt ? "rgba(214,176,102,.2)" : "rgba(138,106,58,.14)";
     x.beginPath();
     for (let i = 1; i <= 9; i++) { const rr = R * (1.25 + i * 0.42); x.moveTo(cx + rr, cy); x.arc(cx, cy, rr, 0, TAU); }
