@@ -24,6 +24,8 @@ namespace IslandX
         private Action? _updateBannerOnDone;
         private UpdateInfo? _pendingUpdateAnimation;
         private Action? _pendingUpdateOnDone;
+        private string? _pendingVersionWelcome;
+        private Action? _pendingVersionWelcomeOnDone;
 
         /// <summary>点击「发现更新 / Update Available」胶囊时跳转设置窗口「关于」页，由 App 接线。</summary>
         public Action? OnOpenAboutSettings { get; set; }
@@ -31,6 +33,7 @@ namespace IslandX
         internal bool IsUpdateBannerActiveForTest => _updateBannerActive;
         internal bool HasPendingUpdateAnimationForTest => _pendingUpdateAnimation is not null;
         internal string UpdateBannerVersionForTest => UpdateView.VersionTag;
+        internal UpdateBannerMode UpdateBannerModeForTest => UpdateView.Mode;
 
         /// <summary>
         /// 播放「Update Available / 发现更新」启动胶囊动画（~3.6s）：
@@ -78,6 +81,7 @@ namespace IslandX
             _updateBannerActive = true;
             _updateBannerOnDone = onDone;
 
+            UpdateView.Mode = UpdateBannerMode.UpdateAvailable;
             UpdateView.IsLightSurface = _lightSurface.Current > 0.5;
             UpdateView.DisplayLanguage = Loc.Current;
             UpdateView.VersionTag = NormalizeUpdateVersionTag(info);
@@ -90,13 +94,78 @@ namespace IslandX
             UpdateView.Start(OnUpdateAvailableAnimationCompleted);
         }
 
+        /// <summary>
+        /// 播放升级后首次启动的「Welcome to vX.Y.Z」流体手写动画（~3.6s）：
+        /// 胶囊平滑舒展至 340 × 72，逐笔手写「Welcome to vX.Y.Z」并附带 -26° 丝光掠过与版本更新提示，
+        /// 点击可直达设置关于页，完播自动回弹并摘除渲染循环（0% 空闲 CPU）。
+        /// </summary>
+        public void PlayVersionWelcomeAnimation(string version, Action? onDone = null)
+        {
+            if (_isClosed || string.IsNullOrWhiteSpace(version)) return;
+
+            if (!Dispatcher.CheckAccess())
+            {
+                _ = Dispatcher.BeginInvoke(() => PlayVersionWelcomeAnimation(version, onDone));
+                return;
+            }
+
+            if (_isClosed) return;
+
+            var normalized = NormalizeRawVersionTag(version);
+
+            if (_welcomeActive || _activity?.Priority == ActivityPriority.Critical)
+            {
+                _pendingVersionWelcome = normalized;
+                _pendingVersionWelcomeOnDone = onDone;
+                return;
+            }
+
+            _pendingVersionWelcome = null;
+            _pendingVersionWelcomeOnDone = null;
+
+            DismissBootGreeting(applyState: false);
+            ClearCompetingOverlaysFor(OverlayTarget.StandardActivity);
+            if (_toolbarOpen) SetToolbarOpen(false);
+            if (_snapshotActive) EndContentTransition();
+
+            _expanded = false;
+            _collapseTimer.Stop();
+            _dotLeaveTimer.Stop();
+
+            if (_updateBannerActive)
+            {
+                UpdateView.Stop();
+            }
+
+            _updateBannerActive = true;
+            _updateBannerOnDone = onDone;
+
+            UpdateView.Mode = UpdateBannerMode.VersionWelcome;
+            UpdateView.IsLightSurface = _lightSurface.Current > 0.5;
+            UpdateView.DisplayLanguage = Loc.Current;
+            UpdateView.VersionTag = normalized;
+            UpdateView.Visibility = Visibility.Visible;
+            UpdateView.Opacity = 0.0;
+
+            _updateBannerOpacity.SnapTo(0);
+
+            ApplyState(animate: true);
+            UpdateView.Start(OnUpdateAvailableAnimationCompleted);
+        }
+
         private static string NormalizeUpdateVersionTag(UpdateInfo info)
         {
             var raw = !string.IsNullOrWhiteSpace(info.Tag) ? info.Tag.Trim() : info.Version.Trim();
-            if (string.IsNullOrWhiteSpace(raw)) return "v1.0.0";
-            return raw.StartsWith("v", StringComparison.OrdinalIgnoreCase)
-                ? "v" + raw[1..]
-                : "v" + raw;
+            return NormalizeRawVersionTag(raw);
+        }
+
+        private static string NormalizeRawVersionTag(string? raw)
+        {
+            var s = raw?.Trim() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(s)) return "v1.0.0";
+            return s.StartsWith("v", StringComparison.OrdinalIgnoreCase)
+                ? "v" + s[1..]
+                : "v" + s;
         }
 
         private void OnUpdateAvailableAnimationCompleted()
@@ -183,6 +252,27 @@ namespace IslandX
         {
             if (_isClosed || _welcomeActive || _updateBannerActive) return;
             if (_activity?.Priority == ActivityPriority.Critical) return;
+
+            if (_pendingVersionWelcome is { } pendingVer)
+            {
+                var vcb = _pendingVersionWelcomeOnDone;
+                _pendingVersionWelcome = null;
+                _pendingVersionWelcomeOnDone = null;
+
+                _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                {
+                    if (_isClosed) return;
+                    if (_welcomeActive || _activity?.Priority == ActivityPriority.Critical)
+                    {
+                        _pendingVersionWelcome = pendingVer;
+                        _pendingVersionWelcomeOnDone = vcb;
+                        return;
+                    }
+                    PlayVersionWelcomeAnimation(pendingVer, vcb);
+                });
+                return;
+            }
+
             if (_pendingUpdateAnimation is not { } pending) return;
 
             var cb = _pendingUpdateOnDone;
@@ -206,6 +296,8 @@ namespace IslandX
         {
             _pendingUpdateAnimation = null;
             _pendingUpdateOnDone = null;
+            _pendingVersionWelcome = null;
+            _pendingVersionWelcomeOnDone = null;
             StopUpdateAvailableAnimation(applyState: false, invokeOnDone: false);
             _updateBannerOpacity.SnapTo(0);
         }
@@ -215,6 +307,22 @@ namespace IslandX
 
         /// <summary>STA 截图与自检辅助：瞬切到更新动画的指定时刻、语言、版本号与深/浅岛面。</summary>
         internal void SnapUpdateForTest(double elapsedSeconds, bool lightSurface, UiLanguage language, string versionTag = "v1.1.0")
+        {
+            SnapUpdateBannerForTest(elapsedSeconds, lightSurface, language, versionTag, UpdateBannerMode.UpdateAvailable);
+        }
+
+        /// <summary>STA 截图与自检辅助：瞬切到升级后「Welcome to vX.Y.Z」动画指定时刻。</summary>
+        internal void SnapVersionWelcomeForTest(double elapsedSeconds, bool lightSurface, UiLanguage language, string versionTag = "v1.1.1")
+        {
+            SnapUpdateBannerForTest(elapsedSeconds, lightSurface, language, versionTag, UpdateBannerMode.VersionWelcome);
+        }
+
+        private void SnapUpdateBannerForTest(
+            double elapsedSeconds,
+            bool lightSurface,
+            UiLanguage language,
+            string versionTag,
+            UpdateBannerMode mode)
         {
             if (_isClosed) return;
 
@@ -228,9 +336,10 @@ namespace IslandX
             _expanded = false;
             _updateBannerActive = true;
             UpdateView.Stop();
+            UpdateView.Mode = mode;
             UpdateView.IsLightSurface = lightSurface;
             UpdateView.DisplayLanguage = language;
-            UpdateView.VersionTag = versionTag;
+            UpdateView.VersionTag = NormalizeRawVersionTag(versionTag);
             UpdateView.Visibility = Visibility.Visible;
             UpdateView.Opacity = 1.0;
 
@@ -243,6 +352,12 @@ namespace IslandX
 
 namespace IslandX.Rendering
 {
+    /// <summary>胶囊手写更新视图模式：发现新版本提示，或升级完成后的版本欢迎。</summary>
+    public enum UpdateBannerMode
+    {
+        UpdateAvailable,
+        VersionWelcome,
+    }
     /// <summary>
     /// 启动「Update Available / 发现更新」流体手写动画视图（目标胶囊 340 × 72 DIP）：
     /// 与 <see cref="ShimaWelcomeView"/> 同源视觉体系：
@@ -698,6 +813,242 @@ namespace IslandX.Rendering
             return CompileCalligraphySet(raw, ZhTargetScale, DarkZhPen);
         }
 
+        /// <summary>
+        /// 100% 原创流畅草书「Welcome to vX.Y.Z」动态贝塞尔路径集（约 9° 前倾）：
+        /// 1) 优雅大写草书 W；2) 连笔 e-l-c-o-m-e；3) 连笔 t-o + t 横画；
+        /// 4) 按版本号动态拼装手写体 v / 0-9 / . / -，自动缩放居中适配任意版本号长度。
+        /// </summary>
+        private static CalligraphySet BuildWelcomeVersionCalligraphy(string versionTag)
+        {
+            var raw = new List<(PathFigure Figure, double PauseAfter)>(16);
+
+            void AddStroke(Point start, double pauseAfter, params (double c1x, double c1y, double c2x, double c2y, double px, double py)[] cubics)
+            {
+                var fig = new PathFigure { StartPoint = start, IsClosed = false, IsFilled = false };
+                foreach (var (c1x, c1y, c2x, c2y, px, py) in cubics)
+                {
+                    fig.Segments.Add(new BezierSegment(
+                        new Point(c1x, c1y),
+                        new Point(c2x, c2y),
+                        new Point(px, py),
+                        isStroked: true));
+                }
+                raw.Add((fig, pauseAfter));
+            }
+
+            const double tinyLift = 4.5;
+            const double charLift = 4.0;
+            const double wordLift = 14.0;
+
+            // 1) 大写草书 W（X: 2..31, Y: 2..27）
+            AddStroke(new Point(2.4, 5.2), tinyLift,
+                (4.0, 2.4, 6.2, 2.0, 7.6, 3.0),
+                (6.4, 11.4, 5.8, 20.6, 6.8, 25.8),
+                (7.6, 27.6, 10.6, 26.2, 13.4, 18.8),
+                (14.8, 15.0, 16.2, 10.2, 17.4, 6.2),
+                (16.6, 13.2, 16.4, 21.0, 17.6, 25.8),
+                (18.6, 27.6, 21.8, 25.8, 24.8, 17.4),
+                (26.6, 12.2, 28.4, 6.6, 30.2, 2.4));
+
+            // 2) 连笔 e-l-c-o-m-e（X: 31..126, Y: 1.4..27.4）
+            AddStroke(new Point(31.2, 22.6), wordLift,
+                // e1
+                (35.4, 22.0, 40.6, 19.2, 40.8, 16.4),
+                (41.0, 13.8, 34.4, 13.6, 32.4, 20.4),
+                (31.2, 25.0, 34.2, 27.4, 39.2, 26.8),
+                (42.4, 26.4, 45.4, 23.6, 47.6, 19.6),
+
+                // l: 舒展高环
+                (50.4, 14.4, 53.2, 6.6, 53.8, 2.6),
+                (54.2, 0.8, 51.0, 1.0, 49.6, 5.2),
+                (47.4, 11.6, 45.8, 19.6, 45.6, 24.6),
+                (45.5, 26.8, 48.0, 27.4, 51.8, 25.4),
+
+                // c: 顶缘回绕左弧
+                (54.2, 23.8, 55.2, 21.4, 56.2, 19.0),
+                (57.8, 14.8, 61.6, 13.6, 65.2, 15.0),
+                (61.6, 13.6, 57.6, 15.0, 56.0, 20.6),
+                (54.8, 25.4, 58.6, 27.6, 63.8, 26.0),
+
+                // o: 圆腹闭合后轻挑连笔
+                (66.8, 24.8, 67.8, 22.4, 68.4, 20.4),
+                (69.6, 15.2, 74.0, 13.6, 77.6, 15.6),
+                (74.0, 13.6, 69.6, 15.2, 68.4, 20.4),
+                (67.4, 25.8, 72.4, 27.8, 76.2, 24.4),
+                (78.8, 21.8, 79.4, 17.4, 77.6, 15.6),
+                (79.6, 17.6, 82.0, 18.4, 84.4, 16.4),
+
+                // m: 三拱柔畅连笔
+                (85.2, 15.2, 86.0, 14.4, 86.4, 15.6),
+                (85.8, 19.4, 85.0, 23.2, 84.4, 26.4),
+                (85.6, 21.4, 87.6, 14.4, 91.2, 14.4),
+                (93.6, 14.4, 93.4, 19.4, 92.4, 26.4),
+                (93.6, 21.4, 95.8, 14.4, 99.4, 14.4),
+                (102.0, 14.4, 101.6, 20.0, 100.8, 24.8),
+                (100.4, 26.8, 102.6, 27.4, 106.4, 26.4),
+
+                // e2
+                (111.6, 25.4, 118.4, 21.4, 118.8, 17.2),
+                (119.2, 13.8, 112.0, 13.4, 109.6, 20.4),
+                (108.2, 24.8, 111.0, 27.4, 116.0, 27.0),
+                (119.2, 26.6, 121.6, 24.8, 123.4, 22.8));
+
+            // 3) 连笔 t-o（X: 133..163, Y: 5.8..27.4）
+            AddStroke(new Point(134.8, 25.8), tinyLift,
+                // t 竖干
+                (137.4, 22.2, 139.6, 13.4, 141.2, 6.2),
+                (139.8, 12.6, 138.6, 19.2, 137.8, 24.4),
+                (137.4, 26.6, 139.6, 27.4, 143.6, 26.2),
+                // o
+                (145.8, 25.0, 146.8, 22.6, 147.4, 20.6),
+                (148.6, 15.2, 153.2, 13.6, 156.8, 15.6),
+                (153.2, 13.6, 148.6, 15.2, 147.4, 20.6),
+                (146.4, 25.8, 151.4, 27.8, 155.4, 24.4),
+                (158.0, 21.8, 158.4, 17.2, 156.8, 15.6),
+                (158.4, 17.6, 160.4, 18.0, 162.4, 16.6));
+
+            // 4) t 横画
+            AddStroke(new Point(134.2, 12.8), wordLift,
+                (138.2, 12.2, 142.4, 11.7, 146.2, 11.4));
+
+            // 5) 动态手写版本号（v1.1.1 / v2.0.0 等任意版本号，同 9° 前倾单线手写风格）
+            var tag = string.IsNullOrWhiteSpace(versionTag) ? "v1.0.0" : versionTag.Trim();
+            var cursorX = 174.0;
+            for (var idx = 0; idx < tag.Length; idx++)
+            {
+                var ch = char.ToLowerInvariant(tag[idx]);
+                var pause = idx == tag.Length - 1 ? 0.0 : charLift;
+                cursorX += AppendHandwrittenVersionGlyph(AddStroke, cursorX, ch, pause);
+            }
+
+            var rawFigures = new PathFigureCollection(raw.Count);
+            foreach (var (fig, _) in raw) rawFigures.Add(fig);
+            var rawGeo = new PathGeometry(rawFigures);
+            var tinyPen = new Pen(Brushes.Black, 0.01);
+            tinyPen.Freeze();
+            var rawBounds = rawGeo.GetRenderBounds(tinyPen);
+
+            var maxDrawWidth = TargetPillWidth - 48.0;
+            var fitScale = rawBounds.Width > 1.0
+                ? Math.Min(EnTargetScale, maxDrawWidth / rawBounds.Width)
+                : EnTargetScale;
+
+            return CompileCalligraphySet(raw, fitScale, DarkEnPen);
+        }
+
+        private delegate void StrokeAdder(
+            Point start,
+            double pauseAfter,
+            params (double c1x, double c1y, double c2x, double c2y, double px, double py)[] cubics);
+
+        private static double AppendHandwrittenVersionGlyph(
+            StrokeAdder addStroke,
+            double x,
+            char ch,
+            double pauseAfter)
+        {
+            switch (ch)
+            {
+                case 'v':
+                    addStroke(new Point(x + 1.4, 14.2), pauseAfter,
+                        (x + 2.8, 19.2, x + 4.4, 24.6, x + 5.8, 26.8),
+                        (x + 7.4, 24.4, x + 10.6, 17.6, x + 12.8, 13.6));
+                    return 14.6;
+
+                case '.':
+                    addStroke(new Point(x + 2.0, 25.6), pauseAfter,
+                        (x + 2.4, 26.1, x + 2.8, 26.4, x + 3.2, 26.2));
+                    return 6.4;
+
+                case '-':
+                    addStroke(new Point(x + 1.6, 19.6), pauseAfter,
+                        (x + 4.4, 19.3, x + 7.2, 19.1, x + 9.6, 19.0));
+                    return 11.4;
+
+                case '0':
+                    addStroke(new Point(x + 9.4, 6.2), pauseAfter,
+                        (x + 4.8, 5.4, x + 1.6, 11.4, x + 1.4, 18.2),
+                        (x + 1.2, 24.8, x + 4.4, 27.6, x + 8.4, 26.6),
+                        (x + 12.6, 25.4, x + 14.8, 18.8, x + 14.6, 12.4),
+                        (x + 14.4, 7.6, x + 12.0, 5.8, x + 9.4, 6.2));
+                    return 16.6;
+
+                case '1':
+                    addStroke(new Point(x + 2.4, 10.2), pauseAfter,
+                        (x + 4.8, 8.6, x + 7.0, 6.8, x + 8.6, 5.4),
+                        (x + 7.4, 12.4, x + 6.0, 19.8, x + 4.8, 26.8));
+                    return 11.6;
+
+                case '2':
+                    addStroke(new Point(x + 3.0, 10.6), pauseAfter,
+                        (x + 4.6, 5.8, x + 12.4, 4.6, x + 13.4, 9.8),
+                        (x + 14.2, 14.2, x + 6.4, 20.4, x + 1.6, 26.6),
+                        (x + 5.8, 26.4, x + 10.2, 26.4, x + 13.8, 26.2));
+                    return 16.0;
+
+                case '3':
+                    addStroke(new Point(x + 3.4, 9.2), pauseAfter,
+                        (x + 5.6, 5.2, x + 13.6, 5.2, x + 13.4, 10.4),
+                        (x + 13.2, 13.8, x + 9.6, 15.6, x + 6.4, 16.0),
+                        (x + 10.6, 15.8, x + 13.6, 18.4, x + 12.4, 22.8),
+                        (x + 11.2, 27.0, x + 4.6, 28.0, x + 1.6, 24.6));
+                    return 15.6;
+
+                case '4':
+                    addStroke(new Point(x + 10.8, 5.6), 3.0,
+                        (x + 7.4, 10.8, x + 4.2, 15.4, x + 1.4, 19.6),
+                        (x + 5.8, 19.4, x + 10.6, 19.2, x + 14.2, 19.0));
+                    addStroke(new Point(x + 11.4, 6.0), pauseAfter,
+                        (x + 10.4, 12.8, x + 9.2, 20.0, x + 8.2, 26.8));
+                    return 16.0;
+
+                case '5':
+                    addStroke(new Point(x + 13.4, 6.2), pauseAfter,
+                        (x + 10.2, 6.2, x + 7.2, 6.4, x + 4.8, 6.6),
+                        (x + 4.2, 9.6, x + 3.6, 12.8, x + 3.0, 15.6),
+                        (x + 6.6, 13.8, x + 13.2, 15.2, x + 12.4, 21.4),
+                        (x + 11.6, 26.8, x + 4.8, 28.0, x + 1.6, 24.6));
+                    return 15.6;
+
+                case '6':
+                    addStroke(new Point(x + 12.4, 6.4), pauseAfter,
+                        (x + 7.8, 6.6, x + 3.2, 13.2, x + 1.8, 20.0),
+                        (x + 0.8, 25.4, x + 4.8, 27.8, x + 9.0, 26.4),
+                        (x + 12.8, 25.0, x + 13.2, 19.0, x + 9.8, 16.6),
+                        (x + 6.8, 14.6, x + 3.2, 16.8, x + 2.0, 20.2));
+                    return 15.6;
+
+                case '7':
+                    addStroke(new Point(x + 2.4, 6.6), pauseAfter,
+                        (x + 6.2, 6.4, x + 10.2, 6.2, x + 13.8, 6.0),
+                        (x + 10.6, 12.6, x + 7.4, 20.0, x + 5.0, 26.8));
+                    return 15.4;
+
+                case '8':
+                    addStroke(new Point(x + 9.4, 15.6), pauseAfter,
+                        (x + 13.4, 13.6, x + 14.2, 7.0, x + 9.6, 5.8),
+                        (x + 5.4, 4.8, x + 2.8, 9.8, x + 5.6, 14.0),
+                        (x + 8.4, 16.8, x + 13.0, 19.4, x + 11.6, 24.0),
+                        (x + 10.2, 27.6, x + 2.4, 27.8, x + 1.8, 22.8),
+                        (x + 1.2, 18.8, x + 5.6, 16.8, x + 9.4, 15.6));
+                    return 15.8;
+
+                case '9':
+                    addStroke(new Point(x + 12.6, 13.0), pauseAfter,
+                        (x + 11.4, 16.4, x + 6.0, 17.6, x + 3.6, 14.6),
+                        (x + 1.6, 11.8, x + 3.4, 6.4, x + 8.4, 5.8),
+                        (x + 13.0, 5.2, x + 14.0, 9.8, x + 12.6, 13.0),
+                        (x + 10.8, 18.4, x + 8.2, 23.4, x + 5.4, 26.8));
+                    return 15.8;
+
+                default:
+                    // 兜底小短连笔（如预发布字母）
+                    addStroke(new Point(x + 2.0, 20.0), pauseAfter,
+                        (x + 4.4, 18.0, x + 6.8, 21.0, x + 8.4, 19.4));
+                    return 10.0;
+            }
+        }
+
         private static CalligraphySet CompileCalligraphySet(
             List<(PathFigure Figure, double PauseAfter)> rawStrokes,
             double scale,
@@ -825,7 +1176,10 @@ namespace IslandX.Rendering
         private Action? _onCompleted;
         private bool _isLightSurface;
         private UiLanguage _language = UiLanguage.En;
+        private UpdateBannerMode _mode = UpdateBannerMode.UpdateAvailable;
         private string _versionTag = "v1.1.0";
+        private CalligraphySet? _welcomeVersionCalligraphy;
+        private string? _welcomeVersionCalligraphyTag;
         private bool _isRunning;
         private bool _hasActivated;
         private bool _completedFired;
@@ -838,6 +1192,7 @@ namespace IslandX.Rendering
         private double _cachedPpd = 1.0;
         private bool _cachedLightSurface;
         private UiLanguage _cachedLanguage;
+        private UpdateBannerMode _cachedMode;
         private string _cachedVersionTag = string.Empty;
         private double _cachedWidth = TargetPillWidth;
 
@@ -891,6 +1246,18 @@ namespace IslandX.Rendering
             }
         }
 
+        public UpdateBannerMode Mode
+        {
+            get => _mode;
+            set
+            {
+                if (_mode == value) return;
+                _mode = value;
+                _textDirty = true;
+                InvalidateVisual();
+            }
+        }
+
         public string VersionTag
         {
             get => _versionTag;
@@ -924,6 +1291,8 @@ namespace IslandX.Rendering
         internal static Rect GetZhBoundsForTest() => ZhCalligraphy.BoundsInTargetPill;
         internal static int GetEnStrokeCountForTest() => EnCalligraphy.Strokes.Length;
         internal static int GetZhStrokeCountForTest() => ZhCalligraphy.Strokes.Length;
+        internal static Rect GetWelcomeVersionBoundsForTest(string versionTag) => BuildWelcomeVersionCalligraphy(versionTag).BoundsInTargetPill;
+        internal static int GetWelcomeVersionStrokeCountForTest(string versionTag) => BuildWelcomeVersionCalligraphy(versionTag).Strokes.Length;
 
         public void Start(Action? onCompleted = null)
         {
@@ -1149,13 +1518,36 @@ namespace IslandX.Rendering
             }
         }
 
+        private CalligraphySet GetWelcomeVersionCalligraphy()
+        {
+            if (_welcomeVersionCalligraphy is not null
+                && string.Equals(_welcomeVersionCalligraphyTag, _versionTag, StringComparison.Ordinal))
+            {
+                return _welcomeVersionCalligraphy;
+            }
+
+            _welcomeVersionCalligraphyTag = _versionTag;
+            _welcomeVersionCalligraphy = BuildWelcomeVersionCalligraphy(_versionTag);
+            return _welcomeVersionCalligraphy;
+        }
+
         private void RenderCalligraphy(DrawingContext dc, double t)
         {
-            var isZh = _language == UiLanguage.Zh;
-            var set = isZh ? ZhCalligraphy : EnCalligraphy;
-            var pen = isZh
-                ? (_isLightSurface ? LightZhPen : DarkZhPen)
-                : (_isLightSurface ? LightEnPen : DarkEnPen);
+            CalligraphySet set;
+            Pen pen;
+            if (_mode == UpdateBannerMode.VersionWelcome)
+            {
+                set = GetWelcomeVersionCalligraphy();
+                pen = _isLightSurface ? LightEnPen : DarkEnPen;
+            }
+            else
+            {
+                var isZh = _language == UiLanguage.Zh;
+                set = isZh ? ZhCalligraphy : EnCalligraphy;
+                pen = isZh
+                    ? (_isLightSurface ? LightZhPen : DarkZhPen)
+                    : (_isLightSurface ? LightEnPen : DarkEnPen);
+            }
 
             var progress = StrokeProgressForTest;
             if (progress <= 0.0) return;
@@ -1251,6 +1643,7 @@ namespace IslandX.Rendering
                 && Math.Abs(_cachedPpd - ppd) <= 0.001
                 && _cachedLightSurface == _isLightSurface
                 && _cachedLanguage == _language
+                && _cachedMode == _mode
                 && string.Equals(_cachedVersionTag, _versionTag, StringComparison.Ordinal)
                 && Math.Abs(_cachedWidth - width) <= 0.01)
             {
@@ -1260,6 +1653,7 @@ namespace IslandX.Rendering
             _cachedPpd = ppd;
             _cachedLightSurface = _isLightSurface;
             _cachedLanguage = _language;
+            _cachedMode = _mode;
             _cachedVersionTag = _versionTag;
             _cachedWidth = width;
 
@@ -1269,8 +1663,20 @@ namespace IslandX.Rendering
             var badgeTypeface = new Typeface(UiFontFamily, FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
             var actionTypeface = new Typeface(UiFontFamily, FontStyles.Normal, FontWeights.Regular, FontStretches.Normal);
 
-            var actionLabel = _language == UiLanguage.Zh ? "点击查看更新" : "Click to update";
-            _badgeFt = new FormattedText(_versionTag, InvariantCulture, FlowDirection.LeftToRight, badgeTypeface, 9.8, badgeFg, ppd);
+            string badgeText;
+            string actionLabel;
+            if (_mode == UpdateBannerMode.VersionWelcome)
+            {
+                badgeText = "Shima";
+                actionLabel = _language == UiLanguage.Zh ? "已更新至新版本 · 点击查看详情" : "Updated · Click for what's new";
+            }
+            else
+            {
+                badgeText = _versionTag;
+                actionLabel = _language == UiLanguage.Zh ? "点击查看更新" : "Click to update";
+            }
+
+            _badgeFt = new FormattedText(badgeText, InvariantCulture, FlowDirection.LeftToRight, badgeTypeface, 9.8, badgeFg, ppd);
             _actionFt = new FormattedText(actionLabel, InvariantCulture, FlowDirection.LeftToRight, actionTypeface, 10.5, mutedFg, ppd);
 
             const double padX = 6.5;

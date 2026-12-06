@@ -157,9 +157,12 @@ public readonly record struct SemVer(int Major, int Minor, int Patch, string? Pr
 public sealed partial class UpdateService : IDisposable
 {
     public const string PrimaryManifestUrl = "https://shima.miruku.tech/update.json";
+    public const string FallbackReleaseManifestUrl = "https://github.com/Miruku-H/Shima/releases/latest/download/update.json";
+    public const string FallbackRawManifestUrl = "https://raw.githubusercontent.com/Miruku-H/Shima/main/site/update.json";
     public const string FallbackGithubReleaseUrl = "https://api.github.com/repos/Miruku-H/Shima/releases/latest";
     public const string ReleasesPageUrl = "https://github.com/Miruku-H/Shima/releases";
     public const string PreviewUpdateEnvVar = "ISLANDX_PREVIEW_UPDATE";
+    public const string PreviewWelcomeVersionEnvVar = "ISLANDX_PREVIEW_WELCOME_VER";
     public const string UpdateTempFolderName = "ShimaUpdate";
     public const int MaxBackups = 3;
 
@@ -625,7 +628,8 @@ public sealed partial class UpdateService : IDisposable
                 Environment.ProcessId,
                 targetExePath,
                 info.ExeSha256!,
-                _isAutoStartLaunch);
+                _isAutoStartLaunch,
+                _currentVersion);
 
             PublishSnapshot(CurrentSnapshot with { Status = UpdateStatus.Applying });
 
@@ -768,6 +772,7 @@ public sealed partial class UpdateService : IDisposable
             var targetExe = args[i + 2];
             var preserveAutoStart = false;
             string? expectedSha256 = null;
+            string? fromVersion = null;
 
             for (var j = i + 3; j < args.Length; j++)
             {
@@ -779,6 +784,11 @@ public sealed partial class UpdateService : IDisposable
                          && j + 1 < args.Length)
                 {
                     expectedSha256 = args[++j];
+                }
+                else if (string.Equals(args[j], "--from-version", StringComparison.OrdinalIgnoreCase)
+                         && j + 1 < args.Length)
+                {
+                    fromVersion = args[++j];
                 }
             }
 
@@ -796,7 +806,8 @@ public sealed partial class UpdateService : IDisposable
                 expectedSha256: expectedSha256,
                 oldPid: oldPid,
                 preserveAutoStart: preserveAutoStart,
-                maxBackups: MaxBackups);
+                maxBackups: MaxBackups,
+                fromVersion: fromVersion);
 
             if (!ok)
             {
@@ -831,6 +842,25 @@ public sealed partial class UpdateService : IDisposable
         return false;
     }
 
+    /// <summary>检测本次启动是否由自动更新刚替换重启（<c>--just-updated [fromVer]</c>）。</summary>
+    public static bool TryGetJustUpdatedFromVersion(string[]? args, out string? fromVersion)
+    {
+        fromVersion = null;
+        if (args is null || args.Length == 0) return false;
+
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (!string.Equals(args[i], "--just-updated", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                fromVersion = args[i + 1].Trim();
+            return true;
+        }
+
+        return false;
+    }
+
     internal static (bool Success, string? BackupPath, string? Error) ApplyUpdateCore(
         string stagedExePath,
         string targetExePath,
@@ -839,7 +869,8 @@ public sealed partial class UpdateService : IDisposable
         bool preserveAutoStart = false,
         int maxBackups = MaxBackups,
         Func<string, string>? hashTargetOverrideForTest = null,
-        Func<string, string[], bool>? launchCallbackOverride = null)
+        Func<string, string[], bool>? launchCallbackOverride = null,
+        string? fromVersion = null)
     {
         if (string.IsNullOrWhiteSpace(stagedExePath) || !File.Exists(stagedExePath))
             return (false, null, "staged_missing");
@@ -930,8 +961,10 @@ public sealed partial class UpdateService : IDisposable
             // 5. 备份轮转（最多保留 maxBackups 份，与 pack.ps1 保持一致）
             PruneBackups(fullTarget, maxBackups);
 
-            // 6. 重拉新版 exe 并传入 --cleanup-update
-            var relaunchArgs = new List<string>(3) { "--cleanup-update", fullStaged };
+            // 6. 重拉新版 exe 并传入 --cleanup-update 与 --just-updated
+            var relaunchArgs = new List<string>(5) { "--cleanup-update", fullStaged, "--just-updated" };
+            if (!string.IsNullOrWhiteSpace(fromVersion))
+                relaunchArgs.Add(SanitizeVersionToken(fromVersion));
             if (preserveAutoStart) relaunchArgs.Add("--autostart");
 
             var launched = launchCallbackOverride is not null
@@ -1549,29 +1582,40 @@ public sealed partial class UpdateService : IDisposable
 
     private async Task<(UpdateInfo? Info, string? Error)> FetchLatestUpdateInfoAsync(CancellationToken ct)
     {
+        // 依次尝试 3 个免 GitHub API 限流的静态清单源，最后回落 GitHub Releases API
+        string[] manifestUrls =
+        [
+            PrimaryManifestUrl,
+            FallbackReleaseManifestUrl,
+            FallbackRawManifestUrl,
+        ];
+
         string? primaryErr = null;
-        try
+        foreach (var manifestUrl in manifestUrls)
         {
-            var manifestJson = await FetchSmallTextAsync(PrimaryManifestUrl, acceptHeader: "application/json", ct)
-                .ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(manifestJson))
+            try
             {
-                var parsed = ParseManifestJson(manifestJson);
-                if (parsed is not null)
-                    return (parsed, null);
-                primaryErr = "invalid_manifest";
+                var manifestJson = await FetchSmallTextAsync(manifestUrl, acceptHeader: "application/json, text/plain, */*", ct)
+                    .ConfigureAwait(false);
+                if (!string.IsNullOrWhiteSpace(manifestJson))
+                {
+                    var parsed = ParseManifestJson(manifestJson);
+                    if (parsed is not null)
+                        return (parsed, null);
+                    primaryErr ??= "invalid_manifest";
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                primaryErr ??= ex.GetType().Name;
             }
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            primaryErr = ex.GetType().Name;
-        }
 
-        // 回落到 GitHub Releases API
+        // 最终回落到 GitHub Releases API
         try
         {
             var ghJson = await FetchSmallTextAsync(FallbackGithubReleaseUrl, acceptHeader: "application/vnd.github+json", ct)
@@ -2039,9 +2083,14 @@ public sealed partial class UpdateService : IDisposable
         return sb.Length > 0 ? sb.ToString() : "update";
     }
 
-    private static string[] BuildApplyHelperArgs(int pid, string targetExePath, string expectedSha256, bool preserveAutoStart)
+    private static string[] BuildApplyHelperArgs(
+        int pid,
+        string targetExePath,
+        string expectedSha256,
+        bool preserveAutoStart,
+        string? fromVersion = null)
     {
-        var list = new List<string>(6)
+        var list = new List<string>(8)
         {
             "--apply-update",
             pid.ToString(CultureInfo.InvariantCulture),
@@ -2049,6 +2098,11 @@ public sealed partial class UpdateService : IDisposable
             "--expected-sha256",
             expectedSha256,
         };
+        if (!string.IsNullOrWhiteSpace(fromVersion))
+        {
+            list.Add("--from-version");
+            list.Add(SanitizeVersionToken(fromVersion));
+        }
         if (preserveAutoStart)
             list.Add("--autostart");
         return [.. list];

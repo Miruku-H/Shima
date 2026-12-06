@@ -2,6 +2,20 @@
 
 本文件记录 **Shima**（基于开源项目 [fttawa/IslandX](https://github.com/fttawa/IslandX) MIT 版本演进）的主要新增能力、界面迭代与工程改进。
 
+## v1.1.1 — 2026-12-06
+
+升级欢迎手写动画、免限流更新回落链与官网实时版本同步。
+
+### 新增
+
+- **升级后首启手写「Welcome to vX.Y.Z」动画**：通过应用内自更新重启或手动升级至新版本后，灵动岛启动时自动以流体手写体逐笔写出 `Welcome to vX.Y.Z`（适配任意版本号与深/浅双主题），播完自动回弹并保持 0% 空闲 CPU。
+- **官网一键部署脚本**：新增 `tools/deploy-site.ps1`，发版后自动将 `site/` 与最新 `update.json` 部署到 `shima.miruku.tech`。
+
+### 修复
+
+- **免限流更新清单回落链**：`UpdateService` 依次尝试 `shima.miruku.tech/update.json`、`releases/latest/download/update.json` 与 `raw.githubusercontent.com/.../site/update.json`，彻底规避未认证 GitHub API 60 次/小时 403 限流及站点未部署时的 HTML 响应报错。
+- **官网下载链接与版本日期实时同步**：`site/index.html` 改为每次加载实时校验 `./update.json`（含免限流回落），同步更新版本号、发布日期与下载按钮地址，确保访客始终下载最新版本。
+
 ## v1.1.0 — 2026-12-06
 
 应用内零依赖自动更新、启动手写「发现更新」动画与独立额度同步插件支持。

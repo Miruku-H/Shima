@@ -72,8 +72,13 @@ internal static class UpdateUiTests
 
             var enOk = enStrokes >= 6 && CheckCalligraphyBounds(enBounds, 170.0);
             var zhOk = zhStrokes == 33 && CheckCalligraphyBounds(zhBounds, 130.0);
-            var ok = enOk && zhOk;
-            return (ok, $"en=({enOk},{enStrokes} strokes,{enBounds.Left:F1},{enBounds.Top:F1},{enBounds.Width:F1}x{enBounds.Height:F1}), zh=({zhOk},{zhStrokes} strokes,{zhBounds.Left:F1},{zhBounds.Top:F1},{zhBounds.Width:F1}x{zhBounds.Height:F1})");
+            var w1Bounds = ShimaUpdateView.GetWelcomeVersionBoundsForTest("v1.1.1");
+            var w2Bounds = ShimaUpdateView.GetWelcomeVersionBoundsForTest("v2.10.4");
+            var w1Strokes = ShimaUpdateView.GetWelcomeVersionStrokeCountForTest("v1.1.1");
+            var w1Ok = w1Strokes >= 10 && CheckCalligraphyBounds(w1Bounds, 160.0);
+            var w2Ok = CheckCalligraphyBounds(w2Bounds, 160.0);
+            var ok = enOk && zhOk && w1Ok && w2Ok;
+            return (ok, $"en=({enOk},{enStrokes} strokes,{enBounds.Width:F1}x{enBounds.Height:F1}), zh=({zhOk},{zhStrokes} strokes,{zhBounds.Width:F1}x{zhBounds.Height:F1}), welcomeV1=({w1Ok},{w1Strokes} strokes,{w1Bounds.Width:F1}x{w1Bounds.Height:F1}), welcomeV2=({w2Ok},{w2Bounds.Width:F1}x{w2Bounds.Height:F1})");
         });
 
         RunCase("ShimaUpdateView 时序、描边递增、Completed 仅触发一次与 0% CPU 摘除", () =>
@@ -522,6 +527,18 @@ internal static class UpdateUiTests
                 var (ok3, info3) = RenderIslandPng(win.IslandBody, Path.Combine(outDir, "update-zh-light.png"), 560, 140, 400, 112, scale: 2.0, darkDesktopBackdrop: true);
                 Console.WriteLine($"  {(ok3 ? "✓" : "✗")} update-zh-light.png ({info3})");
                 allOk &= ok3;
+
+                // 3b) Post-update "Welcome to v1.1.1" Dark (2x DPI)
+                win.SnapVersionWelcomeForTest(elapsedSeconds: 2.38, lightSurface: false, language: UiLanguage.Zh, versionTag: "v1.1.1");
+                var (okW1, infoW1) = RenderIslandPng(win.IslandBody, Path.Combine(outDir, "welcome-ver-dark.png"), 560, 140, 400, 112, scale: 2.0, darkDesktopBackdrop: false);
+                Console.WriteLine($"  {(okW1 ? "✓" : "✗")} welcome-ver-dark.png ({infoW1})");
+                allOk &= okW1;
+
+                // 3c) Post-update "Welcome to v1.1.1" Light (2x DPI, EN)
+                win.SnapVersionWelcomeForTest(elapsedSeconds: 2.38, lightSurface: true, language: UiLanguage.En, versionTag: "v1.1.1");
+                var (okW2, infoW2) = RenderIslandPng(win.IslandBody, Path.Combine(outDir, "welcome-ver-light.png"), 560, 140, 400, 112, scale: 2.0, darkDesktopBackdrop: true);
+                Console.WriteLine($"  {(okW2 ? "✓" : "✗")} welcome-ver-light.png ({infoW2})");
+                allOk &= okW2;
 
                 // 4) Settings About Page with Software Update card visible (2x DPI, ZH)
                 Loc.SetLanguage(UiLanguage.Zh, notify: false);

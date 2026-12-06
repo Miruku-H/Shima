@@ -161,6 +161,9 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>上次成功检查更新的 UTC 时间（用于 6 小时自动检查节流）。</summary>
     public DateTimeOffset? LastUpdateCheckUtc { get; set; }
 
+    /// <summary>上次启动时的应用版本号（用于升级后首启播发「Welcome to vX.Y.Z」动画）。</summary>
+    public string? LastLaunchedVersion { get; set; }
+
     /// <summary>深色桌面背景下自动平滑切换为白色亮面岛体，保持清晰可见。默认开启，与 SurfaceTheme 保持同步。</summary>
     public bool AdaptiveLightSurface
     {
@@ -489,6 +492,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         ExpandHotkey = NormalizeString(ExpandHotkey);
         DotHotkey = NormalizeString(DotHotkey);
         SkippedVersion = NormalizeString(SkippedVersion);
+        LastLaunchedVersion = NormalizeString(LastLaunchedVersion);
         if (PowerSaverRestoreThreshold is >= 100) PowerSaverRestoreThreshold = null;
 
         if (!Enum.IsDefined(LyricTranslation))

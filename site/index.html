@@ -1089,10 +1089,10 @@
               <span class="x-chip" data-i="ch5">完全本地运行</span>
             </div>
             <div class="x-btn-row" style="justify-content: center">
-              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="dl1"><span>下载 Windows 版 · <span data-ver>v1.0.1</span></span></a>
+              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-dl data-i="dl1"><span>下载 Windows 版 · <span data-ver>v1.1.1</span></span></a>
               <a class="x-pill-btn x-pill-btn--ghost x-btn-lg" href="https://github.com/Miruku-H/Shima" target="_blank" rel="noopener" data-i="dl2">在 GitHub 查看源码</a>
             </div>
-            <p class="x-mono x-hero__fine" data-i="herofine"><span data-ver>v1.0.1</span> · 2026 年 12 月 4 日 · 单个 exe，无需另装 .NET</p>
+            <p class="x-mono x-hero__fine" data-i="herofine"><span data-ver>v1.1.1</span> · <span data-date>2026 年 12 月 6 日</span> · 单个 exe，无需另装 .NET</p>
           </div>
           <div class="x-scr-wrap">
             <div class="x-scr" id="scr">
@@ -1405,7 +1405,7 @@
           <div class="x-narrow" style="text-align: center">
             <h2 class="x-h2 x-rev" data-i="dlH">让它浮在你的屏幕上。</h2>
             <div class="x-btn-row" style="justify-content: center; margin: 32px 0 16px">
-              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="dl1b"><span>下载 Windows 版 · <span data-ver>v1.0.1</span></span></a>
+              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-dl data-i="dl1b"><span>下载 Windows 版 · <span data-ver>v1.1.1</span></span></a>
             </div>
             <p class="x-mono" data-i="dlCap">Windows 10（1809 及以上）/ Windows 11 · x64 · 单个 exe · 无需另装 .NET</p>
             <div style="text-align: left; margin-top: 56px">
@@ -1427,7 +1427,6 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             <div class="x-credits">
               <div class="x-credit"><a class="x-ul" href="https://github.com/fttawa/IslandX" target="_blank" rel="noopener">fttawa/IslandX</a><span class="x-mono" data-i="cr1">以它为基础（MIT）：核心框架、弹簧引擎、G3 圆角与基础 Provider</span></div>
               <div class="x-credit"><a class="x-ul" href="https://github.com/WinIslandProject/WinIsland" target="_blank" rel="noopener">WinIsland</a><span class="x-mono" data-i="cr2">GPL-3.0 · 视觉风格的灵感来源，代码独立实现</span></div>
-              <div class="x-credit"><a class="x-ul" href="https://github.com/TeamFlos/phira" target="_blank" rel="noopener">Phira / prpr</a><span class="x-mono" data-i="cr3">GPL-3.0 · 评级阈值互通常量的参考</span></div>
             </div>
           </div>
         </section>
@@ -1493,9 +1492,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           nav1: "Features", nav2: "Design", nav3: "Privacy", nav4: "Download", navdl: "Download",
           sub: "A small, fluid Dynamic Island for Windows.",
           ch3: "Adapts to light and dark", ch4: "中文 · English", ch5: "Runs fully local",
-          dl1: "<span>Download for Windows · <span data-ver>v1.0.1</span></span>", dl2: "View source on GitHub", dl1b: "<span>Download for Windows · <span data-ver>v1.0.1</span></span>",
+          dl1: "<span>Download for Windows · <span data-ver>v1.1.1</span></span>", dl2: "View source on GitHub", dl1b: "<span>Download for Windows · <span data-ver>v1.1.1</span></span>",
           visit: "Visit the Cathedral →",
-          herofine: "<span data-ver>v1.0.1</span> · Dec 4, 2026 · One .exe, no .NET install needed",
+          herofine: "<span data-ver>v1.1.1</span> · <span data-date>Dec 6, 2026</span> · One .exe, no .NET install needed",
           statement: "Most of the time it's a quiet capsule at the top of your screen. When music starts, your AirPods case opens, or a file drifts close, it unfolds — then settles back. At rest it stops rendering altogether, so the CPU sits near zero.",
           f1: "Frame rate while morphing", f2: "CPU at rest", f3: "Continuous-curvature corners", f4: "original AirPods &amp; Beats icons",
           featEy: "Features", featH: "It appears only when you need it.",
@@ -1543,7 +1542,6 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           crEy: "Credits",
           cr1: "The foundation (MIT): core framework, spring engine, G3 corners and base providers",
           cr2: "GPL-3.0 · inspired the visual style; implemented independently",
-          cr3: "GPL-3.0 · reference for rating-threshold constants",
           lic: "MIT License · upstream core © 2026 fttawa; additions and changes in this version © 2026 Miruku-H."
         };
         var ZH = {};
@@ -3882,36 +3880,69 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
       })();
     </script>
     <script>
-      /* current-release labels prefer static /update.json, falling back to GitHub's latest release (cached 1h, fallback v1.0.2) */
+      /* current-release labels & download URLs always revalidate /update.json, falling back to raw GitHub manifest and Releases API */
       (function () {
-        var FALLBACK = "v1.0.2", KEY = "shima-latest", TTL = 3600000, ver = FALLBACK;
-        var paint = function () { [].slice.call(document.querySelectorAll("[data-ver]")).forEach(function (el) { el.textContent = ver; }); };
-        var use = function (v) { if (typeof v === "string" && /^v?\d/.test(v)) { ver = v.charAt(0) === "v" ? v : "v" + v; } paint(); };
-        var save = function (tag) { try { localStorage.setItem(KEY, JSON.stringify({ tag: tag, t: Date.now() })); } catch (e) { /* storage blocked */ } };
-        document.addEventListener("shima:lang", paint); /* language switches rewrite the labels */
-        var c = null;
-        try { c = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { c = null; }
-        if (c && c.tag && Date.now() - c.t < TTL) { use(c.tag); return; }
+        var FALLBACK = "v1.1.1", FALLBACK_ISO = "2026-12-06T05:30:00Z", FALLBACK_DL = "https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe";
+        var KEY = "shima-latest-v2", ver = FALLBACK, pubIso = FALLBACK_ISO, dlUrl = FALLBACK_DL;
+        var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        var fmtDate = function (iso) {
+          var d = new Date(iso || FALLBACK_ISO);
+          if (isNaN(d.getTime())) return "";
+          var isZh = (document.documentElement.lang || "").toLowerCase().indexOf("zh") === 0;
+          return isZh
+            ? d.getFullYear() + " 年 " + (d.getMonth() + 1) + " 月 " + d.getDate() + " 日"
+            : MONTHS[d.getMonth()] + " " + d.getDate() + ", " + d.getFullYear();
+        };
+        var paint = function () {
+          [].slice.call(document.querySelectorAll("[data-ver]")).forEach(function (el) { el.textContent = ver; });
+          var ds = fmtDate(pubIso);
+          if (ds) [].slice.call(document.querySelectorAll("[data-date]")).forEach(function (el) { el.textContent = ds; });
+          [].slice.call(document.querySelectorAll("a[data-dl], a[data-i='navdl']")).forEach(function (el) { el.setAttribute("href", dlUrl); });
+        };
+        var pickExeUrl = function (urls, tag) {
+          if (Array.isArray(urls)) {
+            for (var i = 0; i < urls.length; i++) {
+              if (typeof urls[i] === "string" && /\.exe(\?.*)?$/i.test(urls[i])) return urls[i];
+            }
+          }
+          return tag ? ("https://github.com/Miruku-H/Shima/releases/download/" + encodeURIComponent(tag) + "/Shima.exe") : FALLBACK_DL;
+        };
+        var apply = function (tag, iso, exeUrl) {
+          if (typeof tag === "string" && /^v?\d/.test(tag)) {
+            ver = tag.charAt(0) === "v" ? tag : "v" + tag;
+            if (typeof iso === "string" && iso) pubIso = iso;
+            dlUrl = exeUrl || pickExeUrl(null, ver);
+            try { localStorage.setItem(KEY, JSON.stringify({ tag: ver, iso: pubIso, dl: dlUrl, t: Date.now() })); } catch (e) {}
+          }
+          paint();
+        };
+        document.addEventListener("shima:lang", paint);
+        try {
+          var c = JSON.parse(localStorage.getItem(KEY) || "null");
+          if (c && c.tag) { ver = c.tag; if (c.iso) pubIso = c.iso; if (c.dl) dlUrl = c.dl; }
+        } catch (e) {}
         paint();
         if (!window.fetch) return;
-        fetch("./update.json", { cache: "no-cache" })
-          .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
-          .then(function (j) {
-            var tag = j && (j.tag || j.version);
-            if (!tag) throw new Error("no manifest tag");
-            save(tag);
-            use(tag);
-          })
+        var readManifest = function (url) {
+          return fetch(url, { cache: "no-cache" })
+            .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+            .then(function (j) {
+              var tag = j && (j.tag || j.version);
+              if (!tag) throw new Error("no manifest tag");
+              apply(tag, j.publishedAt || "", pickExeUrl(j.urls, tag));
+            });
+        };
+        readManifest("./update.json")
+          .catch(function () { return readManifest("https://raw.githubusercontent.com/Miruku-H/Shima/main/site/update.json"); })
           .catch(function () {
             return fetch("https://api.github.com/repos/Miruku-H/Shima/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
               .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
               .then(function (j) {
                 if (!j || !j.tag_name) throw new Error("no tag");
-                save(j.tag_name);
-                use(j.tag_name);
+                apply(j.tag_name, j.published_at || "", pickExeUrl(null, j.tag_name));
               });
           })
-          .catch(function () { use(FALLBACK); });
+          .catch(function () { paint(); });
       })();
     </script>
     <script>

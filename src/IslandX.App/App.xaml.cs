@@ -133,7 +133,8 @@ public partial class App : Application
             });
 
             _isAutoStartLaunch = AutoStart.IsAutoStartLaunch(e.Args);
-            InitializePrimaryInstance(startupSw, _isAutoStartLaunch);
+            var justUpdated = UpdateService.TryGetJustUpdatedFromVersion(e.Args, out _);
+            InitializePrimaryInstance(startupSw, _isAutoStartLaunch, justUpdated);
         }
         catch (Exception ex)
         {
@@ -194,7 +195,7 @@ public partial class App : Application
     /// 第一阶段（同步极速首帧）：仅加载轻量配置、创建岛体窗口与兜底时钟并立即 Show()，
     /// 不在首帧前阻塞等待蓝牙 WinRT、WASAPI、WinForms GDI+ 托盘或中转站磁盘 I/O。
     /// </summary>
-    private void InitializePrimaryInstance(Stopwatch startupSw, bool isAutoStartLaunch)
+    private void InitializePrimaryInstance(Stopwatch startupSw, bool isAutoStartLaunch, bool justUpdatedLaunch = false)
     {
         AutoStart.UpgradeCommandLineIfNeeded();
 
@@ -259,16 +260,44 @@ public partial class App : Application
 
         island.Show();
 
+        var currentAppVersion = UpdateService.GetCurrentAppVersion();
+        var previewWelcomeVer = Environment.GetEnvironmentVariable(UpdateService.PreviewWelcomeVersionEnvVar)?.Trim();
+        var upgradedFromPrevious = !config.IsReadOnly
+            && !string.IsNullOrWhiteSpace(config.LastLaunchedVersion)
+            && UpdateService.IsNewerVersion(currentAppVersion, config.LastLaunchedVersion);
+
         // 只读会话（config.json 被占用读不到）拿到的是默认值，HasSeenWelcome 恒为 false —— 不能据此重放欢迎引导
         if (!config.HasSeenWelcome && !config.IsReadOnly)
         {
             config.HasSeenWelcome = true;
+            config.LastLaunchedVersion = currentAppVersion;
             config.Save();
             island.PlayFirstLaunchWelcome();
         }
-        else if (isAutoStartLaunch)
+        else if (!string.IsNullOrWhiteSpace(previewWelcomeVer))
         {
-            island.PlayBootGreeting(DateTime.Now);
+            island.PlayVersionWelcomeAnimation(previewWelcomeVer);
+        }
+        else if (justUpdatedLaunch || upgradedFromPrevious)
+        {
+            if (!config.IsReadOnly)
+            {
+                config.LastLaunchedVersion = currentAppVersion;
+                config.Save();
+            }
+            island.PlayVersionWelcomeAnimation(currentAppVersion);
+        }
+        else
+        {
+            if (!config.IsReadOnly && !string.Equals(config.LastLaunchedVersion, currentAppVersion, StringComparison.Ordinal))
+            {
+                config.LastLaunchedVersion = currentAppVersion;
+                config.Save();
+            }
+            if (isAutoStartLaunch)
+            {
+                island.PlayBootGreeting(DateTime.Now);
+            }
         }
 
         _ = Dispatcher.BeginInvoke(

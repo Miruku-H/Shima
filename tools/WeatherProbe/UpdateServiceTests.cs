@@ -280,11 +280,60 @@ internal static class UpdateServiceTests
                 """;
                 var sumsTxt = $"{newExeSha}  Shima.exe\n{newBrSha}  Shima.exe.br\n";
 
+                var lastVerCfg = new AppConfig { AutoCheckUpdates = true, LastLaunchedVersion = "1.0.2" };
+                var testPath = Path.Combine(dir, "cfg-fallback.json");
+                lastVerCfg.SaveToFile(testPath);
+                var reloadedCfg = AppConfig.LoadFromFile(testPath);
+                if (reloadedCfg.LastLaunchedVersion != "1.0.2")
+                    return (false, $"LastLaunchedVersion roundtrip failed: {reloadedCfg.LastLaunchedVersion}");
+
+                // 测试主源返回 HTML（SPA 回退）且 api.github.com 403 限流时，免限流静态清单回落链路正常命中
+                var fallbackManifestJson = $$"""
+                {
+                  "version": "1.1.1",
+                  "tag": "v1.1.1",
+                  "publishedAt": "2026-12-06T05:30:00Z",
+                  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.1.1",
+                  "notesZh": "v1.1.1 免限流清单测试",
+                  "notesEn": "v1.1.1 rate-limit-free manifest test",
+                  "exeSha256": "{{newExeSha}}",
+                  "exeSize": {{newPayload.Length}},
+                  "urls": ["https://github.com/Miruku-H/Shima/releases/download/v1.1.1/Shima.exe"]
+                }
+                """;
+                using var fallbackHandler = new StubHttpHandler(req =>
+                {
+                    var u = req.RequestUri!.AbsoluteUri;
+                    if (u == UpdateService.PrimaryManifestUrl)
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<!doctype html><html>SPA fallback</html>", Encoding.UTF8, "text/html") };
+                    if (u == UpdateService.FallbackReleaseManifestUrl)
+                        return new HttpResponseMessage(HttpStatusCode.NotFound);
+                    if (u == UpdateService.FallbackRawManifestUrl)
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(fallbackManifestJson, Encoding.UTF8, "text/plain") };
+                    if (u == UpdateService.FallbackGithubReleaseUrl)
+                        return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                });
+                using var fallbackSvc = new UpdateService(
+                    new AppConfig(),
+                    () => { },
+                    currentVersionOverride: "1.0.2",
+                    clockUtc: () => DateTimeOffset.UtcNow,
+                    customHandler: fallbackHandler,
+                    targetExeOverride: null,
+                    stagingRootOverride: null,
+                    launchHelperOverride: null);
+                var fbSnap = fallbackSvc.CheckForUpdatesAsync(force: true).GetAwaiter().GetResult();
+                if (fbSnap.Status != UpdateStatus.Available || fbSnap.AvailableUpdate?.Version != "1.1.1")
+                    return (false, $"expected raw fallback v1.1.1, got status={fbSnap.Status} ver={fbSnap.AvailableUpdate?.Version} err={fbSnap.ErrorDetail}");
+
                 var mode = "normal";
                 using var handler = new StubHttpHandler(req =>
                 {
                     var u = req.RequestUri!.AbsoluteUri;
-                    if (u == UpdateService.PrimaryManifestUrl)
+                    if (u == UpdateService.PrimaryManifestUrl
+                        || u == UpdateService.FallbackReleaseManifestUrl
+                        || u == UpdateService.FallbackRawManifestUrl)
                         return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
                     if (u == UpdateService.FallbackGithubReleaseUrl)
                         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ghJson, Encoding.UTF8, "application/json") };
@@ -454,7 +503,7 @@ internal static class UpdateServiceTests
                 if (!File.ReadAllBytes(targetExe).AsSpan().SequenceEqual(oldBytes))
                     return (false, "target exe was not rolled back to original bytes");
 
-                // (b) 正常替换 -> 目标成为 newBytes、备份轮转至最多 3 份、保留 --autostart 与 --cleanup-update
+                // (b) 正常替换 -> 目标成为 newBytes、备份轮转至最多 3 份、保留 --autostart / --cleanup-update / --just-updated
                 string[]? relaunchArgs = null;
                 var (applyOk, _, applyErr) = UpdateService.ApplyUpdateCore(
                     stagedExePath: stagedExe,
@@ -464,7 +513,8 @@ internal static class UpdateServiceTests
                     preserveAutoStart: true,
                     maxBackups: 3,
                     hashTargetOverrideForTest: null,
-                    launchCallbackOverride: (_, a) => { relaunchArgs = a; return true; });
+                    launchCallbackOverride: (_, a) => { relaunchArgs = a; return true; },
+                    fromVersion: "1.0.2");
 
                 if (!applyOk) return (false, $"ApplyUpdateCore failed: {applyErr}");
                 if (!File.ReadAllBytes(targetExe).AsSpan().SequenceEqual(newBytes))
@@ -477,9 +527,11 @@ internal static class UpdateServiceTests
                     return (false, "oldest backup was not pruned");
                 if (relaunchArgs is null
                     || !Array.Exists(relaunchArgs, a => a == "--cleanup-update")
-                    || !Array.Exists(relaunchArgs, a => a == "--autostart"))
+                    || !Array.Exists(relaunchArgs, a => a == "--autostart")
+                    || !UpdateService.TryGetJustUpdatedFromVersion(relaunchArgs, out var parsedFromVer)
+                    || parsedFromVer != "1.0.2")
                 {
-                    return (false, "relaunch args missing --cleanup-update or --autostart");
+                    return (false, "relaunch args missing --cleanup-update, --autostart, or --just-updated 1.0.2");
                 }
 
                 // (c) --cleanup-update 目录隔离
