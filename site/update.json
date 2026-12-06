@@ -1,15 +1,15 @@
 {
-  "version": "1.1.0",
-  "tag": "v1.1.0",
-  "publishedAt": "2026-12-06T05:21:25Z",
-  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.1.0",
-  "notesZh": "应用内零依赖自动更新、启动手写「发现更新」动画与独立额度同步插件支持。\n\n### 新增\n\n- **零依赖应用内自动更新**：优先匿名读取静态版本清单（`shima.miruku.tech/update.json`），失败自动回落 GitHub Releases API；严格校验受信任 HTTPS 域名与 64 位 SHA-256；优先下载 Brotli 压缩包（`Shima.exe.br`）加速传输并回落原始 `Shima.exe`；通过零脚本自替换（`--apply-update` / `--cleanup-update`）实现原子替换、最多 3 份备份轮转与校验失败自动回滚；默认启动自动检查（零遥测），可在设置关于页随时关闭或手动检查。\n- **启动手写「发现更新 / Update Available」动画**：与首次启动 `Hello` 风格一致的中英双语矢量手写动画，点击即可直达关于页查看更新日志并一键更新；新增设置关于页更新卡片、更新动画预览与托盘更新入口。\n\n### 改进\n\n- **独立额度同步与 100% 满额池支持**：`AgyQuotaProvider` 同时监听 `shima-quota-sync`（主目录）与 `agy-powertools`（回落目录），按采样时间择优并同刻优先 `shima-quota-sync`；支持未消耗 100% 额度池（`resetTimeMs: null`）与 5h 回满提示；同步工具入口指向独立开源组件 [Miruku-H/shima-quota-sync](https://github.com/Miruku-H/shima-quota-sync)。\n- **发布流水线与官网同步**：发布工作流自动产出 `Shima.exe.br`、双产物 `SHA256SUMS.txt` 与 `update.json` 并同步官网清单；新增 `tools/release.ps1` 版本校验脚本；官网与说明文档同步更新隐私说明。",
-  "notesEn": "Zero-dependency auto-updater (Brotli/exe + strict SHA-256 verification + script-free in-place swap), fluid cursive \"Update Available\" launch animation (EN/ZH, dark/light), and native standalone shima-quota-sync support with full 100% pool fix.",
-  "exeSha256": "3bb60e840f9c4b84041dba96344dd8ef08ae56536769db900291878ee8a74f57",
-  "exeSize": 199867367,
+  "version": "1.1.1",
+  "tag": "v1.1.1",
+  "publishedAt": "2026-12-06T05:46:36Z",
+  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.1.1",
+  "notesZh": "升级欢迎手写动画、免限流更新回落链与官网实时版本同步。\n\n### 新增\n\n- **升级后首启手写「Welcome to vX.Y.Z」动画**：通过应用内自更新重启或手动升级至新版本后，灵动岛启动时自动以流体手写体逐笔写出 `Welcome to vX.Y.Z`（适配任意版本号与深/浅双主题），播完自动回弹并保持 0% 空闲 CPU。\n- **官网一键部署脚本**：新增 `tools/deploy-site.ps1`，发版后自动将 `site/` 与最新 `update.json` 部署到 `shima.miruku.tech`。\n\n### 修复\n\n- **免限流更新清单回落链**：`UpdateService` 依次尝试 `shima.miruku.tech/update.json`、`releases/latest/download/update.json` 与 `raw.githubusercontent.com/.../site/update.json`，彻底规避未认证 GitHub API 60 次/小时 403 限流及站点未部署时的 HTML 响应报错。\n- **官网下载链接与版本日期实时同步**：`site/index.html` 改为每次加载实时校验 `./update.json`（含免限流回落），同步更新版本号、发布日期与下载按钮地址，确保访客始终下载最新版本。",
+  "notesEn": "Post-update handwritten \"Welcome to vX.Y.Z\" launch animation (dark & light adaptive), rate-limit-free update manifest fallback chain, and live website release sync.",
+  "exeSha256": "95871a1f0a2cf9311d299a1f20f82e53c67ee81e588443c42d41611e85331473",
+  "exeSize": 199879655,
   "brSha256": null,
   "brSize": 0,
   "urls": [
-    "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe"
+    "https://github.com/Miruku-H/Shima/releases/download/v1.1.1/Shima.exe"
   ]
 }
