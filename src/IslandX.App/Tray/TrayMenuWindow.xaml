@@ -18,12 +18,16 @@
 
     <Window.Resources>
 
+        <!-- ===== 官网同源暖米黄宣纸色系与字体 ===== -->
+        <FontFamily x:Key="SerifFont">Georgia, Songti SC, STSong, Microsoft YaHei UI</FontFamily>
+        <FontFamily x:Key="MonoFont">Cascadia Mono, Consolas, Microsoft YaHei UI</FontFamily>
+
         <!-- ===== 菜单项图标与文字 ===== -->
-        <!-- 不硬编码 Foreground，使图标与文字自然继承父按钮/开关前景色（含危险项红字悬停） -->
+        <!-- 不硬编码 Foreground，使图标与文字自然继承父按钮/开关前景色（含危险项陶红悬停） -->
         <Style x:Key="MenuIcon" TargetType="TextBlock">
             <Setter Property="FontFamily" Value="{StaticResource IconFont}"/>
             <Setter Property="FontSize" Value="13"/>
-            <Setter Property="Opacity" Value="0.86"/>
+            <Setter Property="Opacity" Value="0.72"/>
             <Setter Property="Width" Value="18"/>
             <Setter Property="TextAlignment" Value="Center"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
@@ -39,15 +43,15 @@
 
         <Style x:Key="HairlineDivider" TargetType="Border">
             <Setter Property="Height" Value="1"/>
-            <Setter Property="Background" Value="#14FFFFFF"/>
+            <Setter Property="Background" Value="#FFE6E3D7"/>
             <Setter Property="Margin" Value="8,5,8,5"/>
         </Style>
 
-        <!-- ===== 可点击动作行 ===== -->
+        <!-- ===== 可点击动作行（暖米柔灰悬停 + 轻按弹性缩放） ===== -->
         <Style x:Key="MenuActionRow" TargetType="Button">
             <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
             <Setter Property="FontSize" Value="12.5"/>
-            <Setter Property="Foreground" Value="#F0FFFFFF"/>
+            <Setter Property="Foreground" Value="#FF141413"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -57,24 +61,44 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="PART_RowBg"
-                                CornerRadius="8"
+                                CornerRadius="9"
                                 Background="Transparent"
                                 Padding="10,0"
-                                MinHeight="34">
+                                MinHeight="34"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
                             <ContentPresenter VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#16FFFFFF"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#FFECE9DC"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#1AFFFFFF"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#FFECE9DC"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#24FFFFFF"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#FFE4E0D0"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="0.982" Duration="0:0:0.08"/>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0.982" Duration="0:0:0.08"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.14"/>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.14"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.38"/>
+                                <Setter Property="Opacity" Value="0.42"/>
                                 <Setter Property="Cursor" Value="Arrow"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -83,36 +107,54 @@
             </Setter>
         </Style>
 
-        <!-- ===== 发现更新高亮行（仅检测到可更新版本时显示，点击直达关于页） ===== -->
+        <!-- ===== 发现更新高亮行（暖纸上的青蓝胶囊卡片） ===== -->
         <Style x:Key="MenuUpdateRow" TargetType="Button" BasedOn="{StaticResource MenuActionRow}">
-            <Setter Property="Foreground" Value="#FFD8EBFF"/>
+            <Setter Property="Foreground" Value="#FF164BB0"/>
             <Setter Property="Margin" Value="0,0,0,4"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="PART_RowBg"
-                                CornerRadius="8"
-                                Background="#2060A5FA"
-                                BorderBrush="#4460A5FA"
+                                CornerRadius="9"
+                                Background="#FFEBF2FF"
+                                BorderBrush="#FFBDD4FA"
                                 BorderThickness="1"
                                 Padding="10,0"
-                                MinHeight="34">
+                                MinHeight="34"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
                             <ContentPresenter VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#3060A5FA"/>
-                                <Setter TargetName="PART_RowBg" Property="BorderBrush" Value="#6660A5FA"/>
-                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#FFDFEBFF"/>
+                                <Setter TargetName="PART_RowBg" Property="BorderBrush" Value="#FF99BFF8"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#3460A5FA"/>
-                                <Setter TargetName="PART_RowBg" Property="BorderBrush" Value="#7060A5FA"/>
-                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#FFDCE9FF"/>
+                                <Setter TargetName="PART_RowBg" Property="BorderBrush" Value="#FF8BB5F7"/>
+                                <Setter Property="Foreground" Value="#FF0F3A8D"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#4660A5FA"/>
-                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#FFD0E1FF"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="0.982" Duration="0:0:0.08"/>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0.982" Duration="0:0:0.08"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.14"/>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.14"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -120,31 +162,50 @@
             </Setter>
         </Style>
 
-        <!-- ===== 退出行（克制红调悬停） ===== -->
+        <!-- ===== 退出行（克制陶红调悬停） ===== -->
         <Style x:Key="MenuDangerRow" TargetType="Button" BasedOn="{StaticResource MenuActionRow}">
-            <Setter Property="Foreground" Value="#E6FF8B84"/>
+            <Setter Property="Foreground" Value="#FFB83B2C"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="PART_RowBg"
-                                CornerRadius="8"
+                                CornerRadius="9"
                                 Background="Transparent"
                                 Padding="10,0"
-                                MinHeight="34">
+                                MinHeight="34"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
                             <ContentPresenter VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#1FFF453A"/>
-                                <Setter Property="Foreground" Value="#FFFF6B63"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#18C23B2B"/>
+                                <Setter Property="Foreground" Value="#FFA3291B"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#29FF453A"/>
-                                <Setter Property="Foreground" Value="#FFFF6B63"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#1EC23B2B"/>
+                                <Setter Property="Foreground" Value="#FF9E2517"/>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#38FF453A"/>
-                                <Setter Property="Foreground" Value="#FFFF6B63"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#2BC23B2B"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="0.982" Duration="0:0:0.08"/>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="0.982" Duration="0:0:0.08"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleX)" To="1" Duration="0:0:0.14"/>
+                                            <DoubleAnimation Storyboard.TargetName="PART_RowBg" Storyboard.TargetProperty="(UIElement.RenderTransform).(ScaleTransform.ScaleY)" To="1" Duration="0:0:0.14"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -152,11 +213,11 @@
             </Setter>
         </Style>
 
-        <!-- ===== 迷你胶囊开关行（32×18 DIP，与设置页同一套黑白胶囊语言） ===== -->
+        <!-- ===== 迷你胶囊开关行（32×18 暖石轨 → 炭墨黑开态 + 柔白旋钮） ===== -->
         <Style x:Key="MenuToggleRow" TargetType="CheckBox">
             <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
             <Setter Property="FontSize" Value="12.5"/>
-            <Setter Property="Foreground" Value="#F0FFFFFF"/>
+            <Setter Property="Foreground" Value="#FF141413"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="VerticalContentAlignment" Value="Center"/>
             <Setter Property="Cursor" Value="Hand"/>
@@ -166,7 +227,7 @@
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
                         <Border x:Name="PART_RowBg"
-                                CornerRadius="8"
+                                CornerRadius="9"
                                 Background="Transparent"
                                 Padding="10,0"
                                 MinHeight="33">
@@ -178,24 +239,24 @@
 
                                 <ContentPresenter VerticalAlignment="Center" Margin="0,0,8,0"/>
 
-                                <!-- 32×18 迷你胶囊轨道 + 12×12 深色旋钮：
-                                     静态落位由 Trigger 决定，确保首次弹出与离线截图零错位；
-                                     用户点击时在 code-behind 做 FLIP 平滑滑动。 -->
                                 <Border x:Name="PART_Track"
                                         Grid.Column="1"
                                         Width="32" Height="18"
                                         CornerRadius="9"
-                                        Background="#36FFFFFF"
-                                        BorderBrush="#28FFFFFF"
+                                        Background="#26141413"
+                                        BorderBrush="#1A141413"
                                         BorderThickness="1"
                                         VerticalAlignment="Center">
                                     <Border x:Name="PART_Knob"
                                             Width="12" Height="12"
                                             CornerRadius="6"
-                                            Background="#FF0E0E13"
+                                            Background="#FFFAF9F5"
                                             HorizontalAlignment="Left"
                                             VerticalAlignment="Center"
                                             Margin="2,0,0,0">
+                                        <Border.Effect>
+                                            <DropShadowEffect Color="#141413" BlurRadius="3" ShadowDepth="1" Direction="270" Opacity="0.18"/>
+                                        </Border.Effect>
                                         <Border.RenderTransform>
                                             <TranslateTransform/>
                                         </Border.RenderTransform>
@@ -206,29 +267,29 @@
 
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="PART_Track" Property="Background" Value="#F0FFFFFF"/>
-                                <Setter TargetName="PART_Track" Property="BorderBrush" Value="#F0FFFFFF"/>
+                                <Setter TargetName="PART_Track" Property="Background" Value="#FF141413"/>
+                                <Setter TargetName="PART_Track" Property="BorderBrush" Value="#FF141413"/>
                                 <Setter TargetName="PART_Knob" Property="HorizontalAlignment" Value="Right"/>
                                 <Setter TargetName="PART_Knob" Property="Margin" Value="0,0,2,0"/>
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#16FFFFFF"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#FFECE9DC"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#1AFFFFFF"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#FFECE9DC"/>
                             </Trigger>
                             <MultiTrigger>
                                 <MultiTrigger.Conditions>
                                     <Condition Property="IsMouseOver" Value="True"/>
                                     <Condition Property="IsChecked" Value="False"/>
                                 </MultiTrigger.Conditions>
-                                <Setter TargetName="PART_Track" Property="BorderBrush" Value="#4DFFFFFF"/>
+                                <Setter TargetName="PART_Track" Property="BorderBrush" Value="#38141413"/>
                             </MultiTrigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="PART_RowBg" Property="Background" Value="#24FFFFFF"/>
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#FFE4E0D0"/>
                             </Trigger>
                             <Trigger Property="IsEnabled" Value="False">
-                                <Setter Property="Opacity" Value="0.38"/>
+                                <Setter Property="Opacity" Value="0.42"/>
                                 <Setter Property="Cursor" Value="Arrow"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
@@ -237,23 +298,23 @@
             </Setter>
         </Style>
 
-        <!-- ===== 外观三段胶囊按钮（Auto / Dark / Light） ===== -->
+        <!-- ===== 外观三段胶囊按钮（内凹米槽 + 官网同款纯白浮起滑块） ===== -->
         <Style x:Key="ThemePillButton" TargetType="RadioButton">
             <Setter Property="GroupName" Value="TraySurfaceTheme"/>
             <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
             <Setter Property="FontSize" Value="10.5"/>
             <Setter Property="FontWeight" Value="Medium"/>
-            <Setter Property="Foreground" Value="#A8FFFFFF"/>
+            <Setter Property="Foreground" Value="#FF5E5D59"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Height" Value="24"/>
-            <Setter Property="MinWidth" Value="32"/>
-            <Setter Property="Padding" Value="4,0"/>
+            <Setter Property="MinWidth" Value="34"/>
+            <Setter Property="Padding" Value="5,0"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
                         <Border x:Name="PART_Pill"
-                                CornerRadius="6"
+                                CornerRadius="6.5"
                                 Background="Transparent"
                                 BorderBrush="Transparent"
                                 BorderThickness="1"
@@ -262,17 +323,14 @@
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="PART_Pill" Property="Background" Value="#18FFFFFF"/>
-                                <Setter Property="Foreground" Value="#F0FFFFFF"/>
+                                <Setter Property="Foreground" Value="#FF141413"/>
                             </Trigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="PART_Pill" Property="Background" Value="#F0FFFFFF"/>
-                                <Setter Property="Foreground" Value="#FF0E0E13"/>
+                                <Setter Property="Foreground" Value="#FF141413"/>
                                 <Setter Property="FontWeight" Value="SemiBold"/>
                             </Trigger>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="PART_Pill" Property="BorderBrush" Value="#48FFFFFF"/>
-                                <Setter TargetName="PART_Pill" Property="BorderThickness" Value="1"/>
+                                <Setter TargetName="PART_Pill" Property="BorderBrush" Value="#40141413"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -280,36 +338,55 @@
             </Setter>
         </Style>
 
-        <!-- ===== 中转站并排快捷胶囊按钮 ===== -->
+        <!-- ===== 中转站并排快捷卡片按钮（柔白宣纸微抬卡） ===== -->
         <Style x:Key="ShelfPillButton" TargetType="Button">
             <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
             <Setter Property="FontSize" Value="12"/>
-            <Setter Property="Foreground" Value="#E8FFFFFF"/>
+            <Setter Property="Foreground" Value="#FF141413"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
                         <Border x:Name="PART_Pill"
-                                CornerRadius="8"
-                                Background="#0EFFFFFF"
-                                BorderBrush="#18FFFFFF"
+                                CornerRadius="9"
+                                Background="#FFFAF9F5"
+                                BorderBrush="#FFE5E2D6"
                                 BorderThickness="1"
-                                Height="34"
-                                Padding="8,0">
+                                Height="35"
+                                Padding="8,0"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <TranslateTransform Y="0"/>
+                            </Border.RenderTransform>
                             <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
                         </Border>
                         <ControlTemplate.Triggers>
                             <Trigger Property="IsKeyboardFocused" Value="True">
-                                <Setter TargetName="PART_Pill" Property="BorderBrush" Value="#48FFFFFF"/>
+                                <Setter TargetName="PART_Pill" Property="BorderBrush" Value="#66141413"/>
                             </Trigger>
                             <Trigger Property="IsMouseOver" Value="True">
-                                <Setter TargetName="PART_Pill" Property="Background" Value="#1EFFFFFF"/>
-                                <Setter TargetName="PART_Pill" Property="BorderBrush" Value="#30FFFFFF"/>
-                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                                <Setter TargetName="PART_Pill" Property="Background" Value="#FFFFFFFF"/>
+                                <Setter TargetName="PART_Pill" Property="BorderBrush" Value="#FFCFCBB9"/>
+                                <Trigger.EnterActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PART_Pill" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)" To="-1.2" Duration="0:0:0.15">
+                                                <DoubleAnimation.EasingFunction><CubicEase EasingMode="EaseOut"/></DoubleAnimation.EasingFunction>
+                                            </DoubleAnimation>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.EnterActions>
+                                <Trigger.ExitActions>
+                                    <BeginStoryboard>
+                                        <Storyboard>
+                                            <DoubleAnimation Storyboard.TargetName="PART_Pill" Storyboard.TargetProperty="(UIElement.RenderTransform).(TranslateTransform.Y)" To="0" Duration="0:0:0.15"/>
+                                        </Storyboard>
+                                    </BeginStoryboard>
+                                </Trigger.ExitActions>
                             </Trigger>
                             <Trigger Property="IsPressed" Value="True">
-                                <Setter TargetName="PART_Pill" Property="Background" Value="#28FFFFFF"/>
+                                <Setter TargetName="PART_Pill" Property="Background" Value="#FFECE9DC"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -319,7 +396,7 @@
 
     </Window.Resources>
 
-    <!-- 透明外边距用于完整承载柔光阴影，避免窗口边缘裁切阴影 -->
+    <!-- 透明外边距用于完整承载温润阴影，避免窗口边缘裁切 -->
     <Grid x:Name="RootHost" Background="{x:Null}">
         <Grid x:Name="MenuSurface"
               Width="260"
@@ -330,153 +407,188 @@
               Opacity="0">
             <Grid.RenderTransform>
                 <TransformGroup>
-                    <ScaleTransform x:Name="PopScale" ScaleX="0.96" ScaleY="0.96"/>
-                    <TranslateTransform x:Name="PopShift" Y="6"/>
+                    <ScaleTransform x:Name="PopScale" ScaleX="0.93" ScaleY="0.93"/>
+                    <TranslateTransform x:Name="PopShift" Y="8"/>
                 </TransformGroup>
             </Grid.RenderTransform>
 
             <!-- 轮廓层放进 Canvas：Canvas 上报 0×0 期望尺寸，避免 Path 几何与 SizeToContent="Height" 互相撑大 -->
             <Canvas IsHitTestVisible="False">
-                <Path x:Name="BackdropShadow" Fill="#CC08080C" IsHitTestVisible="False">
+                <Path x:Name="BackdropShadow" Fill="#FFE6E3D7" IsHitTestVisible="False">
                     <Path.Effect>
-                        <DropShadowEffect Color="#000000"
-                                          BlurRadius="16"
-                                          ShadowDepth="4"
+                        <DropShadowEffect Color="#28241C"
+                                          BlurRadius="20"
+                                          ShadowDepth="5"
                                           Direction="270"
-                                          Opacity="0.62"
+                                          Opacity="0.24"
                                           RenderingBias="Quality"/>
                     </Path.Effect>
                 </Path>
                 <Path x:Name="Backdrop"
-                      Fill="#F2111116"
-                      Stroke="#24FFFFFF"
+                      Fill="#FCF6F4EC"
+                      Stroke="#FFDAD6C8"
                       StrokeThickness="1"
                       IsHitTestVisible="False"/>
             </Canvas>
 
-            <!-- 外圆角 16 = 行圆角 8 + 内边距 8，严格同心曲率 -->
+            <!-- 外圆角 16 = 行圆角 9 + 内边距 8，柔和同心曲率 -->
             <StackPanel Margin="8">
 
-                <!-- ===== 顶栏：胶囊微徽标 + Shima + 实时状态胶囊 ===== -->
-                <Grid Margin="6,4,6,6">
-                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                        <Border Width="22" Height="11" CornerRadius="5.5"
-                                Background="#FF050508"
-                                BorderBrush="#45FFFFFF"
-                                BorderThickness="1"
-                                VerticalAlignment="Center">
-                            <Ellipse Width="3.5" Height="3.5"
-                                     Fill="#EBEEF6FF"
-                                     HorizontalAlignment="Left"
-                                     VerticalAlignment="Center"
-                                     Margin="3,0,0,0"/>
-                        </Border>
-                        <TextBlock x:Name="BrandTitleText"
-                                   Text="Shima"
-                                   FontFamily="{StaticResource UiFont}"
-                                   FontSize="13"
-                                   FontWeight="SemiBold"
-                                   Foreground="#F5FFFFFF"
-                                   VerticalAlignment="Center"
-                                   Margin="8,0,0,0"/>
-                    </StackPanel>
-
-                    <Border x:Name="StatePill"
-                            HorizontalAlignment="Right"
-                            VerticalAlignment="Center"
-                            CornerRadius="9"
-                            Background="#14FFFFFF"
-                            BorderBrush="#1AFFFFFF"
-                            BorderThickness="1"
-                            Padding="7,2.5">
+                <!-- ===== 顶栏品牌微卡：微呼吸迷你黑岛 + 衬线 Shima 島 + 状态徽章 ===== -->
+                <Border x:Name="HeaderCard"
+                        CornerRadius="11"
+                        Background="#FFFAF9F5"
+                        BorderBrush="#FFE6E3D7"
+                        BorderThickness="1"
+                        Padding="10,8"
+                        Margin="0,0,0,6">
+                    <Border.RenderTransform>
+                        <TranslateTransform x:Name="HeaderShift" Y="0"/>
+                    </Border.RenderTransform>
+                    <Grid>
                         <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                            <Ellipse x:Name="StatePillDot"
-                                     Width="5" Height="5"
-                                     Fill="#FF5EEAD4"
-                                     VerticalAlignment="Center"
-                                     Margin="0,0,5,0"/>
-                            <TextBlock x:Name="StatePillText"
-                                       Text="Pill"
-                                       FontFamily="{StaticResource UiFont}"
-                                       FontSize="10.5"
-                                       FontWeight="Medium"
-                                       Foreground="#CCFFFFFF"
-                                       VerticalAlignment="Center"/>
-                        </StackPanel>
-                    </Border>
-                </Grid>
+                            <!-- 会轻柔呼吸的迷你灵动岛实体微标 -->
+                            <Border x:Name="TrayMiniIsland"
+                                    Width="28" Height="14" CornerRadius="7"
+                                    Background="#FF141413"
+                                    VerticalAlignment="Center"
+                                    RenderTransformOrigin="0.5,0.5">
+                                <Border.RenderTransform>
+                                    <ScaleTransform x:Name="TrayMiniIslandScale" ScaleX="1" ScaleY="1"/>
+                                </Border.RenderTransform>
+                                <Grid>
+                                    <Border Width="9" Height="3.2" CornerRadius="1.6"
+                                            Background="#E8FAF9F5"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Center"
+                                            Margin="4,0,0,0"/>
+                                    <Ellipse x:Name="TrayMiniIslandDot"
+                                             Width="4" Height="4"
+                                             Fill="#FF34C759"
+                                             HorizontalAlignment="Right"
+                                             VerticalAlignment="Center"
+                                             Margin="0,0,4,0"/>
+                                </Grid>
+                            </Border>
 
-                <Border Height="1" Background="#12FFFFFF" Margin="6,1,6,5"/>
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                <TextBlock x:Name="BrandTitleText"
+                                           Text="Shima"
+                                           FontFamily="{StaticResource SerifFont}"
+                                           FontSize="14.5"
+                                           FontWeight="Normal"
+                                           Foreground="#FF141413"
+                                           VerticalAlignment="Center"/>
+                                <TextBlock Text="島"
+                                           FontFamily="{StaticResource SerifFont}"
+                                           FontSize="12"
+                                           Foreground="#FF8B8981"
+                                           VerticalAlignment="Center"
+                                           Margin="4,1,0,0"/>
+                            </StackPanel>
+                        </StackPanel>
+
+                        <Border x:Name="StatePill"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                CornerRadius="10"
+                                Background="#FFEEECE2"
+                                BorderBrush="#FFE1DDD0"
+                                BorderThickness="1"
+                                Padding="8,2.5">
+                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                <Ellipse x:Name="StatePillDot"
+                                         Width="5.5" Height="5.5"
+                                         Fill="#FF1F9D4D"
+                                         VerticalAlignment="Center"
+                                         Margin="0,0,5,0"/>
+                                <TextBlock x:Name="StatePillText"
+                                           Text="Pill"
+                                           FontFamily="{StaticResource MonoFont}"
+                                           FontSize="10"
+                                           FontWeight="Medium"
+                                           Foreground="#FF3E3D39"
+                                           VerticalAlignment="Center"/>
+                            </StackPanel>
+                        </Border>
+                    </Grid>
+                </Border>
 
                 <!-- ===== 岛体快捷控制 ===== -->
-                <Button x:Name="ToggleExpandButton" Style="{StaticResource MenuActionRow}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE740;"/>
-                        <TextBlock x:Name="ToggleExpandLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Expand / Collapse"/>
-                        <Border x:Name="ExpandHotkeyBadge" Grid.Column="2"
-                                CornerRadius="5"
-                                Background="#14FFFFFF"
-                                BorderBrush="#14FFFFFF"
-                                BorderThickness="1"
-                                Padding="6,1.5"
-                                Margin="6,0,0,0"
-                                VerticalAlignment="Center">
-                            <TextBlock x:Name="ExpandHotkeyText"
-                                       FontFamily="{StaticResource UiFont}"
-                                       FontSize="10"
-                                       Foreground="#8CFFFFFF"
-                                       VerticalAlignment="Center"/>
-                        </Border>
-                    </Grid>
-                </Button>
+                <StackPanel x:Name="ControlsSection">
+                    <StackPanel.RenderTransform>
+                        <TranslateTransform x:Name="ControlsShift" Y="0"/>
+                    </StackPanel.RenderTransform>
 
-                <CheckBox x:Name="DotModeToggle" Style="{StaticResource MenuToggleRow}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE8A7;"/>
-                        <TextBlock x:Name="DotModeLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Dot Mode"/>
-                        <Border x:Name="DotHotkeyBadge" Grid.Column="2"
-                                CornerRadius="5"
-                                Background="#12FFFFFF"
-                                BorderBrush="#12FFFFFF"
-                                BorderThickness="1"
-                                Padding="5,1.5"
-                                Margin="6,0,0,0"
-                                VerticalAlignment="Center">
-                            <TextBlock x:Name="DotHotkeyText"
-                                       FontFamily="{StaticResource UiFont}"
-                                       FontSize="10"
-                                       Foreground="#82FFFFFF"
-                                       MaxWidth="74"
-                                       TextTrimming="CharacterEllipsis"
-                                       VerticalAlignment="Center"/>
-                        </Border>
-                    </Grid>
-                </CheckBox>
+                    <Button x:Name="ToggleExpandButton" Style="{StaticResource MenuActionRow}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE740;"/>
+                            <TextBlock x:Name="ToggleExpandLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Expand / Collapse"/>
+                            <Border x:Name="ExpandHotkeyBadge" Grid.Column="2"
+                                    CornerRadius="5"
+                                    Background="#FFEEECE2"
+                                    BorderBrush="#FFE0DCD0"
+                                    BorderThickness="1"
+                                    Padding="6,1.5"
+                                    Margin="6,0,0,0"
+                                    VerticalAlignment="Center">
+                                <TextBlock x:Name="ExpandHotkeyText"
+                                           FontFamily="{StaticResource MonoFont}"
+                                           FontSize="9.5"
+                                           Foreground="#FF5E5D59"
+                                           VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                    </Button>
 
-                <Button x:Name="ResetPositionButton" Style="{StaticResource MenuActionRow}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE72C;"/>
-                        <TextBlock x:Name="ResetPositionLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Re-center Island"/>
-                    </Grid>
-                </Button>
+                    <CheckBox x:Name="DotModeToggle" Style="{StaticResource MenuToggleRow}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE8A7;"/>
+                            <TextBlock x:Name="DotModeLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Dot Mode"/>
+                            <Border x:Name="DotHotkeyBadge" Grid.Column="2"
+                                    CornerRadius="5"
+                                    Background="#FFEEECE2"
+                                    BorderBrush="#FFE0DCD0"
+                                    BorderThickness="1"
+                                    Padding="5,1.5"
+                                    Margin="6,0,0,0"
+                                    VerticalAlignment="Center">
+                                <TextBlock x:Name="DotHotkeyText"
+                                           FontFamily="{StaticResource MonoFont}"
+                                           FontSize="9.5"
+                                           Foreground="#FF5E5D59"
+                                           MaxWidth="74"
+                                           TextTrimming="CharacterEllipsis"
+                                           VerticalAlignment="Center"/>
+                            </Border>
+                        </Grid>
+                    </CheckBox>
+
+                    <Button x:Name="ResetPositionButton" Style="{StaticResource MenuActionRow}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE72C;"/>
+                            <TextBlock x:Name="ResetPositionLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Re-center Island"/>
+                        </Grid>
+                    </Button>
+                </StackPanel>
 
                 <Border Style="{StaticResource HairlineDivider}"/>
 
-                <!-- ===== 岛体外观三段快切（Auto / Dark / Light） ===== -->
+                <!-- ===== 岛体外观三段快切（官网同款内凹米槽 + 弹簧浮白滑块） ===== -->
                 <Grid x:Name="AppearanceRow" Margin="10,4,10,4" MinHeight="32">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -484,26 +596,47 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
-                        <TextBlock Style="{StaticResource MenuIcon}" Margin="0,0,8,0" Foreground="#F0FFFFFF" Text="&#xE793;"/>
-                        <TextBlock x:Name="AppearanceLabel" Style="{StaticResource MenuLabel}" Foreground="#F0FFFFFF" Text="Appearance"/>
+                        <TextBlock Style="{StaticResource MenuIcon}" Margin="0,0,8,0" Foreground="#FF141413" Text="&#xE793;"/>
+                        <TextBlock x:Name="AppearanceLabel" Style="{StaticResource MenuLabel}" Foreground="#FF141413" Text="Appearance"/>
                     </StackPanel>
                     <Border Grid.Column="2"
-                            CornerRadius="8"
-                            Background="#0FFFFFFF"
-                            BorderBrush="#16FFFFFF"
+                            CornerRadius="9"
+                            Background="#FFEAE7DC"
+                            BorderBrush="#FFDFDCD0"
                             BorderThickness="1"
-                            Padding="2"
+                            Padding="2.5"
                             VerticalAlignment="Center">
-                        <UniformGrid Rows="1" Columns="3">
-                            <RadioButton x:Name="ThemeAutoButton" Style="{StaticResource ThemePillButton}" Content="Auto"/>
-                            <RadioButton x:Name="ThemeDarkButton" Style="{StaticResource ThemePillButton}" Content="Dark"/>
-                            <RadioButton x:Name="ThemeLightButton" Style="{StaticResource ThemePillButton}" Content="Light"/>
-                        </UniformGrid>
+                        <Grid x:Name="ThemeSegHost">
+                            <!-- 弹簧滑动的纯白药丸滑块（位于文字底层） -->
+                            <Border x:Name="ThemeThumb"
+                                    CornerRadius="6.5"
+                                    Background="#FFFFFFFF"
+                                    BorderBrush="#14141413"
+                                    BorderThickness="1"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Stretch"
+                                    IsHitTestVisible="False">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#141413" BlurRadius="6" ShadowDepth="1.5" Direction="270" Opacity="0.10"/>
+                                </Border.Effect>
+                                <Border.RenderTransform>
+                                    <TranslateTransform x:Name="ThemeThumbShift" X="0"/>
+                                </Border.RenderTransform>
+                            </Border>
+                            <UniformGrid x:Name="ThemePillGrid" Rows="1" Columns="3">
+                                <RadioButton x:Name="ThemeAutoButton" Style="{StaticResource ThemePillButton}" Content="Auto"/>
+                                <RadioButton x:Name="ThemeDarkButton" Style="{StaticResource ThemePillButton}" Content="Dark"/>
+                                <RadioButton x:Name="ThemeLightButton" Style="{StaticResource ThemePillButton}" Content="Light"/>
+                            </UniformGrid>
+                        </Grid>
                     </Border>
                 </Grid>
 
                 <!-- ===== 快捷中转站（ShelfEnabled 为 false 时整段收起；仅文件启用时文件按钮整行铺满） ===== -->
                 <StackPanel x:Name="ShelfSection">
+                    <StackPanel.RenderTransform>
+                        <TranslateTransform x:Name="ShelfShift" Y="0"/>
+                    </StackPanel.RenderTransform>
                     <Border Style="{StaticResource HairlineDivider}" Margin="8,5,8,6"/>
 
                     <Grid Margin="2,0,2,1">
@@ -517,13 +650,14 @@
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock FontFamily="{StaticResource IconFont}"
                                            FontSize="12.5"
-                                           Opacity="0.88"
+                                           Opacity="0.76"
                                            Text="&#xE8C8;"
                                            VerticalAlignment="Center"/>
                                 <TextBlock x:Name="ClipboardShelfLabel"
                                            Text="Clipboard"
                                            FontFamily="{StaticResource UiFont}"
                                            FontSize="12"
+                                           FontWeight="Medium"
                                            VerticalAlignment="Center"
                                            Margin="6,0,0,0"/>
                             </StackPanel>
@@ -533,13 +667,14 @@
                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                 <TextBlock FontFamily="{StaticResource IconFont}"
                                            FontSize="12.5"
-                                           Opacity="0.88"
+                                           Opacity="0.76"
                                            Text="&#xE8B7;"
                                            VerticalAlignment="Center"/>
                                 <TextBlock x:Name="FilesShelfLabel"
                                            Text="File Shelf"
                                            FontFamily="{StaticResource UiFont}"
                                            FontSize="12"
+                                           FontWeight="Medium"
                                            VerticalAlignment="Center"
                                            Margin="6,0,0,0"/>
                             </StackPanel>
@@ -549,47 +684,53 @@
 
                 <Border Style="{StaticResource HairlineDivider}" Margin="8,6,8,5"/>
 
-                <!-- ===== 发现更新（无更新或已跳过时折叠隐藏）+ 设置与退出 ===== -->
-                <Button x:Name="UpdateAvailableButton"
-                        Style="{StaticResource MenuUpdateRow}"
-                        Visibility="Collapsed">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                            <ColumnDefinition Width="Auto"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource MenuIcon}" Foreground="#FF7CC2FF" Text="&#xE896;"/>
-                        <TextBlock x:Name="UpdateAvailableLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" FontWeight="Medium" Text="Update available…"/>
-                        <Ellipse Grid.Column="2"
-                                 Width="6" Height="6"
-                                 Fill="#FF60A5FA"
-                                 VerticalAlignment="Center"
-                                 Margin="6,0,0,0"/>
-                    </Grid>
-                </Button>
+                <!-- ===== 发现更新 + 设置与退出 ===== -->
+                <StackPanel x:Name="FooterSection">
+                    <StackPanel.RenderTransform>
+                        <TranslateTransform x:Name="FooterShift" Y="0"/>
+                    </StackPanel.RenderTransform>
 
-                <Button x:Name="SettingsButton" Style="{StaticResource MenuActionRow}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE713;"/>
-                        <TextBlock x:Name="SettingsButtonLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Settings…"/>
-                    </Grid>
-                </Button>
+                    <Button x:Name="UpdateAvailableButton"
+                            Style="{StaticResource MenuUpdateRow}"
+                            Visibility="Collapsed">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                                <ColumnDefinition Width="Auto"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource MenuIcon}" Foreground="#FF1D5FCC" Opacity="0.95" Text="&#xE896;"/>
+                            <TextBlock x:Name="UpdateAvailableLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" FontWeight="SemiBold" Text="Update available…"/>
+                            <Ellipse Grid.Column="2"
+                                     Width="6" Height="6"
+                                     Fill="#FF1D5FCC"
+                                     VerticalAlignment="Center"
+                                     Margin="6,0,0,0"/>
+                        </Grid>
+                    </Button>
 
-                <Button x:Name="ExitButton" Style="{StaticResource MenuDangerRow}">
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
-                            <ColumnDefinition Width="*"/>
-                        </Grid.ColumnDefinitions>
-                        <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE711;"/>
-                        <TextBlock x:Name="ExitButtonLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Quit Shima"/>
-                    </Grid>
-                </Button>
+                    <Button x:Name="SettingsButton" Style="{StaticResource MenuActionRow}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE713;"/>
+                            <TextBlock x:Name="SettingsButtonLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Settings…"/>
+                        </Grid>
+                    </Button>
+
+                    <Button x:Name="ExitButton" Style="{StaticResource MenuDangerRow}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE711;"/>
+                            <TextBlock x:Name="ExitButtonLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Quit Shima"/>
+                        </Grid>
+                    </Button>
+                </StackPanel>
 
             </StackPanel>
         </Grid>

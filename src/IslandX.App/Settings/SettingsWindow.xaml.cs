@@ -107,6 +107,8 @@ public partial class SettingsWindow : Window
         // 构造阶段先灌入配置与轮廓，确保无 Show() 的离屏布局测试也能立即看到完整状态
         LoadFromConfig();
         ApplyLocalization(animateSegments: false);
+        PositionNavActivePill(_activeTab, animate: false);
+        SyncLivePreviewIsland(animate: false);
         _loading = false;
         UpdateShape(Width, Height);
 
@@ -182,6 +184,8 @@ public partial class SettingsWindow : Window
         FitToWorkArea();
         UpdateShape();
         SyncFromBridgeCore();
+        PositionNavActivePill(_activeTab, animate: false);
+        PlayWindowEntranceAnimation();
 
         Dispatcher.BeginInvoke(
             DispatcherPriority.Loaded,
@@ -334,8 +338,10 @@ public partial class SettingsWindow : Window
         }
 
         var (title, subtitle) = Loc.Settings.PageMeta(index);
+        PageEyebrowText.Text = GetPageEyebrow(index);
         PageTitle.Text = title;
         PageSubtitle.Text = subtitle;
+        PositionNavActivePill(index, animate && changed && IsLoaded);
 
         ResetPageButton.Visibility = index == TabAbout ? Visibility.Collapsed : Visibility.Visible;
         if (changed)
@@ -348,16 +354,17 @@ public partial class SettingsWindow : Window
 
         if (animate && changed)
         {
-            var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(140))
+            var fade = new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(165))
             {
                 EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
             };
-            var slide = new DoubleAnimation(6, 0, TimeSpan.FromMilliseconds(140))
+            var slide = new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(210))
             {
-                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                EasingFunction = new BackEase { Amplitude = 0.16, EasingMode = EasingMode.EaseOut },
             };
             PagesHost.BeginAnimation(OpacityProperty, fade);
             PageShift.BeginAnimation(TranslateTransform.YProperty, slide);
+            AnimatePageCardsStagger(_pages[index]);
         }
         else
         {
@@ -365,6 +372,7 @@ public partial class SettingsWindow : Window
             PageShift.BeginAnimation(TranslateTransform.YProperty, null);
             PagesHost.Opacity = 1;
             PageShift.Y = 0;
+            ResetPageCardsTransform(_pages[index]);
         }
 
         // 分段选择器在初始 Collapsed 页首次切入时 ActualWidth 刚产生，必须重新定位滑动白胶囊
@@ -518,6 +526,7 @@ public partial class SettingsWindow : Window
             }
 
             SyncAgyAliases();
+            SyncLivePreviewIsland(animate: IsLoaded && _activeTab == TabGeneral);
             SyncAgySyncRow();
             SyncUpdateCard(_bridge.UpdateSnapshot);
             UpdateDependentStates();
@@ -680,6 +689,8 @@ public partial class SettingsWindow : Window
         AboutWebsiteButtonText.Text = Loc.Settings.AboutLinkWebsite;
         AboutLicenseButtonText.Text = Loc.Settings.AboutLinkLicense;
 
+        PageEyebrowText.Text = GetPageEyebrow(_activeTab);
+        SyncLivePreviewIsland(animate: false);
         UpdateDependentStates();
         RefreshSegmentLabelsAndPosition(animateSegments);
     }
@@ -733,10 +744,10 @@ public partial class SettingsWindow : Window
 
         var uiFont = ResolveUiFont();
         var iconFont = ResolveIconFont();
-        var cellBg = Frozen(0x0D, 0xFF, 0xFF, 0xFF);
-        var cellBorder = Frozen(0x10, 0xFF, 0xFF, 0xFF);
-        var glyphBrush = Frozen(0xB8, 0xFF, 0xFF, 0xFF);
-        var labelBrush = Frozen(0xED, 0xFF, 0xFF, 0xFF);
+        var cellBg = Frozen(0xFF, 0xF2, 0xEF, 0xE5);
+        var cellBorder = Frozen(0xFF, 0xE4, 0xE1, 0xD5);
+        var glyphBrush = Frozen(0xFF, 0x5E, 0x5D, 0x59);
+        var labelBrush = Frozen(0xFF, 0x14, 0x14, 0x13);
 
         foreach (var provider in _bridge.Providers)
         {
@@ -857,8 +868,8 @@ public partial class SettingsWindow : Window
 
         var uiFont = ResolveUiFont();
         var compactStyle = TryFindResource("CompactAliasTextBox") as Style;
-        var prefixBrush = Frozen(0x8F, 0xFF, 0xFF, 0xFF);
-        var placeholderBrush = Frozen(0x4D, 0xFF, 0xFF, 0xFF);
+        var prefixBrush = Frozen(0xFF, 0x5E, 0x5D, 0x59);
+        var placeholderBrush = Frozen(0xFF, 0x9B, 0x98, 0x8F);
 
         _syncingAliases = true;
         try
@@ -1013,17 +1024,25 @@ public partial class SettingsWindow : Window
         return info.LengthInTextElements <= 6 ? cleaned : info.SubstringByTextElements(0, 6);
     }
 
-    private static readonly Brush SyncConnectedDotBrush = Frozen(0xFF, 0x34, 0xC7, 0x59);
-    private static readonly Brush SyncLocalOnlyDotBrush = Frozen(0xFF, 0x64, 0x74, 0x8B);
-    private static readonly Brush SyncConnectedTextBrush = Frozen(0xE8, 0xD2, 0xFA, 0xDF);
-    private static readonly Brush SyncLocalOnlyTextBrush = Frozen(0x94, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush FooterIdleDotBrush = Frozen(0x80, 0x34, 0xC7, 0x59);
-    private static readonly Brush FooterIdleTextBrush = Frozen(0x66, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush FeedbackOkBrush = Frozen(0xFF, 0x5C, 0xE0, 0x7B);
-    private static readonly Brush UpdateBlueDotBrush = Frozen(0xFF, 0x60, 0xA5, 0xFA);
-    private static readonly Brush UpdateAmberDotBrush = Frozen(0xFF, 0xFF, 0x9F, 0x0A);
-    private static readonly Brush UpdateRedDotBrush = Frozen(0xFF, 0xFF, 0x45, 0x3A);
-    private static readonly Brush UpdateBlueNoteBrush = Frozen(0xD8, 0xBF, 0xDB, 0xFE);
+    private static readonly Brush SyncConnectedDotBrush = Frozen(0xFF, 0x1F, 0x9D, 0x4D);
+    private static readonly Brush SyncLocalOnlyDotBrush = Frozen(0xFF, 0x8B, 0x89, 0x81);
+    private static readonly Brush SyncConnectedTextBrush = Frozen(0xFF, 0x16, 0x61, 0x34);
+    private static readonly Brush SyncLocalOnlyTextBrush = Frozen(0xFF, 0x5E, 0x5D, 0x59);
+    private static readonly Brush FooterIdleDotBrush = Frozen(0xFF, 0x1F, 0x9D, 0x4D);
+    private static readonly Brush FooterIdleTextBrush = Frozen(0xFF, 0x74, 0x72, 0x6A);
+    private static readonly Brush FeedbackOkBrush = Frozen(0xFF, 0x1F, 0x9D, 0x4D);
+    private static readonly Brush UpdateBlueDotBrush = Frozen(0xFF, 0x1D, 0x5F, 0xCC);
+    private static readonly Brush UpdateAmberDotBrush = Frozen(0xFF, 0xB8, 0x6B, 0x09);
+    private static readonly Brush UpdateRedDotBrush = Frozen(0xFF, 0xC2, 0x3B, 0x2B);
+    private static readonly Brush UpdateBlueNoteBrush = Frozen(0xFF, 0x16, 0x4B, 0xB0);
+    private static readonly Brush PreviewDarkIslandBg = Frozen(0xFF, 0x14, 0x14, 0x13);
+    private static readonly Brush PreviewDarkIslandBorder = Frozen(0x28, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush PreviewDarkTitleFg = Frozen(0xFF, 0xFA, 0xF9, 0xF5);
+    private static readonly Brush PreviewDarkBadgeFg = Frozen(0x9E, 0xFA, 0xF9, 0xF5);
+    private static readonly Brush PreviewLightIslandBg = Frozen(0xFF, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush PreviewLightIslandBorder = Frozen(0xFF, 0xDC, 0xD8, 0xCA);
+    private static readonly Brush PreviewLightTitleFg = Frozen(0xFF, 0x14, 0x14, 0x13);
+    private static readonly Brush PreviewLightBadgeFg = Frozen(0xFF, 0x68, 0x66, 0x60);
 
     private void OnUpdateSnapshotChanged(UpdateSnapshot snapshot)
     {
@@ -1321,8 +1340,17 @@ public partial class SettingsWindow : Window
             if (PageGeneral.Visibility == Visibility.Visible)
                 _themeSeg?.ApplyCurrent(animate: false);
         };
-        Toggle(DotModeBox, _bridge.SetDotMode);
-        ResetPositionButton.Click += (_, _) => _bridge.ResetPosition();
+        Toggle(DotModeBox, enabled =>
+        {
+            _bridge.SetDotMode(enabled);
+            SyncLivePreviewIsland(animate: true);
+        });
+        LivePreviewStage.MouseLeftButtonUp += (_, _) => PlayLivePreviewPulse();
+        ResetPositionButton.Click += (_, _) =>
+        {
+            _bridge.ResetPosition();
+            PlayLivePreviewPulse();
+        };
         AutoStartBox.Checked += (_, _) => CommitAutoStart(true);
         AutoStartBox.Unchecked += (_, _) => CommitAutoStart(false);
         StartMenuBox.Checked += (_, _) => CommitStartMenu(true);
@@ -1338,6 +1366,7 @@ public partial class SettingsWindow : Window
         {
             _bridge.SetProviderEnabled(AgyQuotaProviderId, enabled);
             SyncAgyAliases();
+            SyncLivePreviewIsland(animate: IsLoaded && _activeTab == TabGeneral);
             SyncAgySyncRow();
         });
         AgySyncToolButton.Click += (_, _) => _bridge.ApplyOpenAgySyncToolUrl();
@@ -1835,10 +1864,10 @@ public partial class SettingsWindow : Window
 
             _indicatorLabel = new TextBlock
             {
-                Foreground = Frozen(0xFF, 0x0F, 0x0F, 0x13),
+                Foreground = Frozen(0xFF, 0x14, 0x14, 0x13),
                 FontFamily = uiFont,
                 FontSize = SegFontSize,
-                FontWeight = FontWeights.Medium,
+                FontWeight = FontWeights.SemiBold,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -1846,17 +1875,27 @@ public partial class SettingsWindow : Window
             _shift = new TranslateTransform();
             _indicator = new Border
             {
-                Background = Frozen(0xED, 0xFF, 0xFF, 0xFF),
-                CornerRadius = new CornerRadius(8),
+                Background = Frozen(0xFF, 0xFF, 0xFF, 0xFF),
+                BorderBrush = Frozen(0x14, 0x14, 0x14, 0x13),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(7.5),
                 HorizontalAlignment = HorizontalAlignment.Left,
                 RenderTransform = _shift,
+                Effect = new System.Windows.Media.Effects.DropShadowEffect
+                {
+                    Color = Color.FromRgb(0x14, 0x14, 0x13),
+                    BlurRadius = 6,
+                    ShadowDepth = 1.5,
+                    Direction = 270,
+                    Opacity = 0.10,
+                },
                 Child = _indicatorLabel,
             };
 
             _hitRow = new StackPanel { Orientation = Orientation.Horizontal };
             _hitLabels = new TextBlock[options.Length];
 
-            var lightBrush = Frozen(0xA6, 0xFF, 0xFF, 0xFF);
+            var lightBrush = Frozen(0xFF, 0x68, 0x66, 0x60);
             for (var i = 0; i < options.Length; i++)
             {
                 var label = getLabel(options[i]);
@@ -2398,8 +2437,169 @@ public partial class SettingsWindow : Window
     }
 
     /// <summary>正常状态用近白（与整页同一档），出错才上色。</summary>
-    private static readonly Brush OkBrush = Frozen(0xC4, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush BadBrush = Frozen(0xE8, 0xF2, 0xA0, 0xA0);
+    private static string GetPageEyebrow(int index)
+    {
+        var isZh = Loc.Current == UiLanguage.Zh;
+        return index switch
+        {
+            TabGeneral => isZh ? "01 · 通用与外观" : "01 · GENERAL & APPEARANCE",
+            TabModules => isZh ? "02 · 功能模块" : "02 · MODULES & SIGNALS",
+            TabMusic => isZh ? "03 · 音乐与歌词" : "03 · SOUND & LYRICS",
+            TabWeather => isZh ? "04 · 天气与位置" : "04 · FORECAST & AREA",
+            TabHotkeys => isZh ? "05 · 全局热键" : "05 · SHORTCUTS",
+            TabAbout => isZh ? "06 · 版本与致谢" : "06 · COLOPHON & UPDATES",
+            _ => "SHIMA",
+        };
+    }
+
+    private void PositionNavActivePill(int index, bool animate)
+    {
+        if (index < 0 || index >= _navButtons.Length) return;
+        const double stepY = 43.0; // NavPill Height 39 + Margin Bottom 4
+        var targetY = index * stepY;
+
+        if (!animate)
+        {
+            NavActivePillShift.BeginAnimation(TranslateTransform.YProperty, null);
+            NavActivePillShift.Y = targetY;
+            return;
+        }
+
+        var slide = new DoubleAnimation
+        {
+            To = targetY,
+            Duration = TimeSpan.FromMilliseconds(240),
+            EasingFunction = new BackEase { Amplitude = 0.22, EasingMode = EasingMode.EaseOut },
+        };
+        NavActivePillShift.BeginAnimation(TranslateTransform.YProperty, slide);
+    }
+
+    private void PlayWindowEntranceAnimation()
+    {
+        var fade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(165))
+        {
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        var scale = new DoubleAnimation(0.972, 1.0, TimeSpan.FromMilliseconds(220))
+        {
+            EasingFunction = new BackEase { Amplitude = 0.16, EasingMode = EasingMode.EaseOut },
+        };
+        RootGrid.BeginAnimation(OpacityProperty, fade);
+        WindowScale.BeginAnimation(ScaleTransform.ScaleXProperty, scale);
+        WindowScale.BeginAnimation(ScaleTransform.ScaleYProperty, scale);
+
+        // 侧栏迷你岛开窗轻柔呼吸一次（播完静止 = 0% 空闲 CPU）
+        var breath = new DoubleAnimationUsingKeyFrames { BeginTime = TimeSpan.FromMilliseconds(130) };
+        breath.KeyFrames.Add(new EasingDoubleKeyFrame(1.08, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(210)))
+        {
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut },
+        });
+        breath.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(460)))
+        {
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+        });
+        SidebarMiniIslandScale.BeginAnimation(ScaleTransform.ScaleXProperty, breath);
+        SidebarMiniIslandScale.BeginAnimation(ScaleTransform.ScaleYProperty, breath);
+    }
+
+    private static void AnimatePageCardsStagger(FrameworkElement page)
+    {
+        if (page is not Panel panel) return;
+        var idx = 0;
+        var ease = new BackEase { Amplitude = 0.14, EasingMode = EasingMode.EaseOut };
+        foreach (UIElement child in panel.Children)
+        {
+            if (child is not Border card || card.Visibility != Visibility.Visible) continue;
+            if (card.RenderTransform is not TranslateTransform tt || tt.IsFrozen)
+            {
+                tt = new TranslateTransform();
+                card.RenderTransform = tt;
+            }
+            var delay = TimeSpan.FromMilliseconds(idx * 34);
+            var lift = new DoubleAnimation(10.0, 0.0, TimeSpan.FromMilliseconds(220))
+            {
+                BeginTime = delay,
+                EasingFunction = ease,
+            };
+            tt.BeginAnimation(TranslateTransform.YProperty, lift);
+            idx++;
+        }
+    }
+
+    private static void ResetPageCardsTransform(FrameworkElement page)
+    {
+        if (page is not Panel panel) return;
+        foreach (UIElement child in panel.Children)
+        {
+            if (child is Border card && card.RenderTransform is TranslateTransform tt && !tt.IsFrozen)
+            {
+                tt.BeginAnimation(TranslateTransform.YProperty, null);
+                tt.Y = 0;
+            }
+        }
+    }
+
+    private void SyncLivePreviewIsland(bool animate)
+    {
+        var theme = _bridge.SurfaceTheme;
+        var dotMode = _bridge.Config.DotMode;
+        var isLight = theme == SurfaceThemeMode.Light;
+
+        PreviewMiniIsland.Background = isLight ? PreviewLightIslandBg : PreviewDarkIslandBg;
+        PreviewMiniIsland.BorderBrush = isLight ? PreviewLightIslandBorder : PreviewDarkIslandBorder;
+        PreviewMiniTitle.Foreground = isLight ? PreviewLightTitleFg : PreviewDarkTitleFg;
+        PreviewMiniBadge.Foreground = isLight ? PreviewLightBadgeFg : PreviewDarkBadgeFg;
+        PreviewMiniDot.Fill = dotMode ? UpdateBlueDotBrush : SyncConnectedDotBrush;
+        PreviewMiniBadge.Text = theme switch
+        {
+            SurfaceThemeMode.Dark => Loc.Settings.SurfaceDark,
+            SurfaceThemeMode.Light => Loc.Settings.SurfaceLight,
+            _ => Loc.Settings.SurfaceAuto,
+        };
+
+        SidebarMiniIsland.Background = isLight ? PreviewLightIslandBg : PreviewDarkIslandBg;
+        SidebarMiniIsland.BorderBrush = isLight ? PreviewLightIslandBorder : null;
+        SidebarMiniIsland.BorderThickness = isLight ? new Thickness(1) : new Thickness(0);
+        SidebarMiniIslandDot.Background = dotMode ? UpdateBlueDotBrush : SyncConnectedDotBrush;
+
+        var targetW = dotMode ? 104.0 : 172.0;
+        var targetH = dotMode ? 12.0 : 32.0;
+        PreviewMiniIsland.CornerRadius = new CornerRadius(targetH * 0.5);
+        PreviewMiniContent.Visibility = dotMode ? Visibility.Collapsed : Visibility.Visible;
+
+        if (!animate || !IsLoaded)
+        {
+            PreviewMiniIsland.BeginAnimation(WidthProperty, null);
+            PreviewMiniIsland.BeginAnimation(HeightProperty, null);
+            PreviewMiniIsland.Width = targetW;
+            PreviewMiniIsland.Height = targetH;
+            return;
+        }
+
+        var spring = new BackEase { Amplitude = 0.28, EasingMode = EasingMode.EaseOut };
+        PreviewMiniIsland.BeginAnimation(WidthProperty, new DoubleAnimation(targetW, TimeSpan.FromMilliseconds(260)) { EasingFunction = spring });
+        PreviewMiniIsland.BeginAnimation(HeightProperty, new DoubleAnimation(targetH, TimeSpan.FromMilliseconds(240)) { EasingFunction = spring });
+        PlayLivePreviewPulse();
+    }
+
+    private void PlayLivePreviewPulse()
+    {
+        if (!IsLoaded) return;
+        var pulse = new DoubleAnimationUsingKeyFrames();
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1.06, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(120)))
+        {
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut },
+        });
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(320)))
+        {
+            EasingFunction = new BackEase { Amplitude = 0.30, EasingMode = EasingMode.EaseOut },
+        });
+        PreviewMiniIslandScale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
+        PreviewMiniIslandScale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
+    }
+
+    private static readonly Brush OkBrush = Frozen(0xFF, 0x17, 0x6B, 0x37);
+    private static readonly Brush BadBrush = Frozen(0xFF, 0xB8, 0x3B, 0x2C);
 
     private static void Status(TextBlock target, string text, bool ok)
     {

@@ -34,8 +34,11 @@ public partial class TrayMenuWindow : Window
     private const int MdtEffectiveDpi = 0;
 
     private static readonly Thickness ShadowMargin = new(16, 12, 16, 20);
-    private static readonly Brush PillDotBrush = Frozen(0xFF, 0x5E, 0xEA, 0xD4);
-    private static readonly Brush DotModeDotBrush = Frozen(0xFF, 0x7C, 0xB8, 0xFF);
+    private static readonly Brush PillDotBrush = Frozen(0xFF, 0x1F, 0x9D, 0x4D);
+    private static readonly Brush DotModeDotBrush = Frozen(0xFF, 0x1D, 0x5F, 0xCC);
+    private static readonly Brush MiniIslandDarkBg = Frozen(0xFF, 0x14, 0x14, 0x13);
+    private static readonly Brush MiniIslandLightBg = Frozen(0xFF, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush MiniIslandLightBorder = Frozen(0xFF, 0xD8, 0xD4, 0xC6);
 
     private readonly SettingsBridge _bridge;
     private readonly Action _bridgeChangedHandler;
@@ -102,9 +105,9 @@ public partial class TrayMenuWindow : Window
         StopEntranceAnimations();
         MenuSurface.Opacity = 0.0;
         MenuSurface.RenderTransformOrigin = isUpperRegion ? new Point(0.5, 0.0) : new Point(0.5, 1.0);
-        PopScale.ScaleX = 0.96;
-        PopScale.ScaleY = 0.96;
-        PopShift.Y = isUpperRegion ? -6.0 : 6.0;
+        PopScale.ScaleX = 0.93;
+        PopScale.ScaleY = 0.93;
+        PopShift.Y = isUpperRegion ? -8.0 : 8.0;
 
         SyncFromBridge();
 
@@ -165,6 +168,7 @@ public partial class TrayMenuWindow : Window
         RootHost.UpdateLayout();
 
         UpdateShape(GetCurrentCardSize(new Size(CardWidth, Math.Max(120.0, size.Height - ShadowMargin.Top - ShadowMargin.Bottom))));
+        PositionThemeThumb(_bridge.SurfaceTheme, animate: false);
         RootHost.UpdateLayout();
         return size;
     }
@@ -329,13 +333,14 @@ public partial class TrayMenuWindow : Window
         ThemeAutoButton.Click += (_, _) => OnThemePillClicked(SurfaceThemeMode.Auto);
         ThemeDarkButton.Click += (_, _) => OnThemePillClicked(SurfaceThemeMode.Dark);
         ThemeLightButton.Click += (_, _) => OnThemePillClicked(SurfaceThemeMode.Light);
+        ThemePillGrid.SizeChanged += (_, _) => PositionThemeThumb(_bridge.SurfaceTheme, animate: false);
     }
 
     private void OnThemePillClicked(SurfaceThemeMode mode)
     {
         if (_syncing) return;
         _bridge.ApplySurfaceTheme(mode);
-        UpdateAppearanceSelection(_bridge.SurfaceTheme);
+        UpdateAppearanceSelection(_bridge.SurfaceTheme, animateThumb: true);
     }
 
     private void WireToggle(CheckBox box, Action<bool> onChanged)
@@ -449,7 +454,7 @@ public partial class TrayMenuWindow : Window
             SetHotkeyBadge(DotHotkeyBadge, DotHotkeyText, _bridge.HotkeyLabel(HotkeyKind.Dot));
 
             DotModeToggle.IsChecked = cfg.DotMode;
-            UpdateAppearanceSelection(_bridge.SurfaceTheme);
+            UpdateAppearanceSelection(_bridge.SurfaceTheme, animateThumb: false);
 
             if (!cfg.ShelfEnabled)
             {
@@ -471,17 +476,64 @@ public partial class TrayMenuWindow : Window
         }
     }
 
-    private void UpdateAppearanceSelection(SurfaceThemeMode mode)
+    private void UpdateAppearanceSelection(SurfaceThemeMode mode, bool animateThumb = false)
     {
         ThemeAutoButton.IsChecked = mode == SurfaceThemeMode.Auto;
         ThemeDarkButton.IsChecked = mode == SurfaceThemeMode.Dark;
         ThemeLightButton.IsChecked = mode == SurfaceThemeMode.Light;
+        UpdateMiniIslandAppearance(mode);
+        PositionThemeThumb(mode, animateThumb);
+    }
+
+    private void UpdateMiniIslandAppearance(SurfaceThemeMode mode)
+    {
+        var isLight = mode == SurfaceThemeMode.Light;
+        TrayMiniIsland.Background = isLight ? MiniIslandLightBg : MiniIslandDarkBg;
+        TrayMiniIsland.BorderBrush = isLight ? MiniIslandLightBorder : null;
+        TrayMiniIsland.BorderThickness = isLight ? new Thickness(1) : new Thickness(0);
+    }
+
+    private void PositionThemeThumb(SurfaceThemeMode mode, bool animate)
+    {
+        var idx = mode switch
+        {
+            SurfaceThemeMode.Dark => 1,
+            SurfaceThemeMode.Light => 2,
+            _ => 0,
+        };
+
+        var totalW = ThemePillGrid.ActualWidth;
+        if (totalW < 12)
+        {
+            ThemeThumb.Width = 0;
+            return;
+        }
+
+        var cellW = totalW / 3.0;
+        var targetX = idx * cellW;
+        ThemeThumb.Width = Math.Max(1.0, cellW);
+
+        if (!animate || _suppressAnimations || !IsVisible)
+        {
+            ThemeThumbShift.BeginAnimation(TranslateTransform.XProperty, null);
+            ThemeThumbShift.X = targetX;
+            return;
+        }
+
+        var slide = new DoubleAnimation
+        {
+            To = targetX,
+            Duration = TimeSpan.FromMilliseconds(240),
+            EasingFunction = new BackEase { Amplitude = 0.24, EasingMode = EasingMode.EaseOut },
+        };
+        ThemeThumbShift.BeginAnimation(TranslateTransform.XProperty, slide);
     }
 
     private void UpdateStatePill(bool dotMode)
     {
         StatePillText.Text = dotMode ? Loc.Tray.StateDotMode : Loc.Tray.StatePillMode;
         StatePillDot.Fill = dotMode ? DotModeDotBrush : PillDotBrush;
+        TrayMiniIslandDot.Fill = dotMode ? DotModeDotBrush : PillDotBrush;
     }
 
     private static void SetHotkeyBadge(Border badge, TextBlock label, string? hotkey)
@@ -516,52 +568,106 @@ public partial class TrayMenuWindow : Window
         PopScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         PopScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
         PopShift.BeginAnimation(TranslateTransform.YProperty, null);
+        TrayMiniIslandScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+        TrayMiniIslandScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        TrayMiniIslandScale.ScaleX = 1.0;
+        TrayMiniIslandScale.ScaleY = 1.0;
+
+        foreach (var (el, shift) in GetCascadeSections())
+        {
+            el.BeginAnimation(OpacityProperty, null);
+            shift.BeginAnimation(TranslateTransform.YProperty, null);
+            el.Opacity = 1.0;
+            shift.Y = 0.0;
+        }
     }
+
+    private (UIElement Element, TranslateTransform Shift)[] GetCascadeSections() =>
+    [
+        (HeaderCard, HeaderShift),
+        (ControlsSection, ControlsShift),
+        (ShelfSection, ShelfShift),
+        (FooterSection, FooterShift),
+    ];
 
     private void PlayPopInAnimation(bool isUpperRegion)
     {
         if (_suppressAnimations) return;
 
-        var duration = TimeSpan.FromMilliseconds(155);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        var springEase = new BackEase { Amplitude = 0.22, EasingMode = EasingMode.EaseOut };
+        var fadeEase = new CubicEase { EasingMode = EasingMode.EaseOut };
 
         // 透明度绝不过冲，避免高亮闪烁
         var fade = new DoubleAnimation
         {
             From = 0.0,
             To = 1.0,
-            Duration = duration,
-            EasingFunction = ease,
+            Duration = TimeSpan.FromMilliseconds(145),
+            EasingFunction = fadeEase,
         };
 
         var scaleX = new DoubleAnimation
         {
-            From = 0.96,
+            From = 0.93,
             To = 1.0,
-            Duration = duration,
-            EasingFunction = ease,
+            Duration = TimeSpan.FromMilliseconds(225),
+            EasingFunction = springEase,
         };
 
         var scaleY = new DoubleAnimation
         {
-            From = 0.96,
+            From = 0.93,
             To = 1.0,
-            Duration = duration,
-            EasingFunction = ease,
+            Duration = TimeSpan.FromMilliseconds(225),
+            EasingFunction = springEase,
         };
 
         var slide = new DoubleAnimation
         {
-            From = isUpperRegion ? -6.0 : 6.0,
+            From = isUpperRegion ? -8.0 : 8.0,
             To = 0.0,
-            Duration = duration,
-            EasingFunction = ease,
+            Duration = TimeSpan.FromMilliseconds(225),
+            EasingFunction = springEase,
         };
 
         MenuSurface.BeginAnimation(OpacityProperty, fade);
         PopScale.BeginAnimation(ScaleTransform.ScaleXProperty, scaleX);
         PopScale.BeginAnimation(ScaleTransform.ScaleYProperty, scaleY);
         PopShift.BeginAnimation(TranslateTransform.YProperty, slide);
+
+        // 分组微级联上浮（每段错峰 22ms，总长 < 250ms，丝滑有韵律）
+        var dir = isUpperRegion ? -4.5 : 4.5;
+        var sections = GetCascadeSections();
+        for (var i = 0; i < sections.Length; i++)
+        {
+            var (el, shift) = sections[i];
+            if (el.Visibility != Visibility.Visible) continue;
+            var delay = TimeSpan.FromMilliseconds(i * 22);
+            var rowShift = new DoubleAnimation
+            {
+                From = dir,
+                To = 0.0,
+                BeginTime = delay,
+                Duration = TimeSpan.FromMilliseconds(185),
+                EasingFunction = fadeEase,
+            };
+            shift.BeginAnimation(TranslateTransform.YProperty, rowShift);
+        }
+
+        // 顶栏迷你灵动岛温柔单次呼吸（仅弹出时触发一次，播完静止 = 0% 空闲 CPU）
+        var miniBreath = new DoubleAnimationUsingKeyFrames { BeginTime = TimeSpan.FromMilliseconds(120) };
+        miniBreath.KeyFrames.Add(new EasingDoubleKeyFrame(1.09, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(220)))
+        {
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseOut },
+        });
+        miniBreath.KeyFrames.Add(new EasingDoubleKeyFrame(1.0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(480)))
+        {
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+        });
+        TrayMiniIslandScale.BeginAnimation(ScaleTransform.ScaleXProperty, miniBreath);
+        TrayMiniIslandScale.BeginAnimation(ScaleTransform.ScaleYProperty, miniBreath);
+
+        PositionThemeThumb(_bridge.SurfaceTheme, animate: false);
     }
 
     private void AnimateSwitchKnob(CheckBox toggle, bool turnedOn)
