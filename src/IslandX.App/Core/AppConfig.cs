@@ -234,7 +234,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// 只读时 <see cref="Save"/> 不落盘，避免用默认值覆盖用户真实配置。
     /// </summary>
     [JsonIgnore]
-    public bool IsReadOnly { get; private set; }
+    public bool IsReadOnly { get; internal set; }
 
     /// <summary>
     /// 展开/收起热键，形如 "Ctrl+Alt+I"。为空表示用内置候选列表自动挑一个。
@@ -302,7 +302,26 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     private static string Directory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandX");
 
-    private static string FilePath => Path.Combine(Directory, "config.json");
+    internal static string DefaultFilePath => Path.Combine(Directory, "config.json");
+
+    /// <summary>
+    /// 测试进程保护开关：开启后，任何尝试写入用户真实 <see cref="DefaultFilePath"/>
+    /// （%APPDATA%\IslandX\config.json）的保存调用都会在落盘前立即抛出
+    /// <see cref="InvalidOperationException"/>，杜绝自检或探针覆盖真实用户配置。
+    /// </summary>
+    internal static bool BlockDefaultPathWritesForTests { get; set; }
+
+    /// <summary>
+    /// 单实例持久化路径覆写（仅测试用）。非空时 <see cref="Save"/> / <see cref="RequestSave"/>
+    /// / <see cref="Flush"/> 均写往该隔离文件而非 <see cref="DefaultFilePath"/>。
+    /// </summary>
+    [JsonIgnore]
+    internal string? PersistencePathOverride { get; set; }
+
+    private static string FilePath => DefaultFilePath;
+
+    private string ResolvePersistencePath()
+        => string.IsNullOrWhiteSpace(PersistencePathOverride) ? FilePath : PersistencePathOverride;
 
     public static AppConfig Load()
     {
@@ -380,7 +399,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     {
         // 这次写入覆盖了所有待写改动，挂起的防抖保存可以作废
         Interlocked.Exchange(ref _saveDirty, 0);
-        SaveToFile(FilePath);
+        SaveToFile(ResolvePersistencePath());
     }
 
     /// <summary>
@@ -394,6 +413,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             LogReadOnlySkip();
             return;
         }
+
+        EnsureNotWritingBlockedDefaultPath(ResolvePersistencePath());
 
         lock (_saveTimerGate)
         {
@@ -421,7 +442,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         }
 
         if (Interlocked.Exchange(ref _saveDirty, 0) != 0)
-            SaveToFile(FilePath);
+            SaveToFile(ResolvePersistencePath());
     }
 
     private void OnSaveTimer()
@@ -430,7 +451,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
         // 后台线程不做 Normalize：它会改写字段，可能和 UI 线程正在进行的多字段赋值交错
         // （比如经纬度刚写了一半就被判成"不成对"清空）。加载时总会再规范化一次
-        SaveToFile(FilePath, normalize: false);
+        SaveToFile(ResolvePersistencePath(), normalize: false);
     }
 
     internal void SaveToFile(string path) => SaveToFile(path, normalize: true);
@@ -442,6 +463,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             LogReadOnlySkip();
             return;
         }
+
+        EnsureNotWritingBlockedDefaultPath(path);
 
         try
         {
@@ -462,6 +485,31 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         {
             // 磁盘满 / 权限不足 —— 配置丢了不影响本次运行
             Diag.Log($"[config] 保存 config.json 失败: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    private static void EnsureNotWritingBlockedDefaultPath(string path)
+    {
+        if (!BlockDefaultPathWritesForTests) return;
+
+        string normalizedTarget;
+        string normalizedDefault;
+        try
+        {
+            normalizedTarget = Path.GetFullPath(path);
+            normalizedDefault = Path.GetFullPath(DefaultFilePath);
+        }
+        catch
+        {
+            normalizedTarget = path;
+            normalizedDefault = DefaultFilePath;
+        }
+
+        if (string.Equals(normalizedTarget, normalizedDefault, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"Blocked write to real user config '{DefaultFilePath}' in test mode. " +
+                "Set AppConfig.PersistencePathOverride to an isolated temp path or set IsReadOnly = true.");
         }
     }
 

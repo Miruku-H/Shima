@@ -23,6 +23,9 @@ using Windows.Devices.Geolocation;
 
 Console.OutputEncoding = System.Text.Encoding.UTF8;
 
+// 全局防写护栏：任何自检或探针都不得覆盖用户真实的 %APPDATA%\IslandX\config.json
+AppConfig.BlockDefaultPathWritesForTests = true;
+
 // 判据自检先跑。它不需要网络也不需要定位，却能覆盖最容易出错的那一环 ——
 // "该提醒时没提醒"在界面上的表现是**什么都没发生**，事后根本无从归因。
 // 放在最前面还有个用处：链路探测挂了的时候，至少知道判据本身是好的。
@@ -362,6 +365,11 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("UpdateUiTests", () => WeatherProbe.UpdateUiTests.Run().Item2 == 0),
     };
 
+    var realCfgPath = AppConfig.DefaultFilePath;
+    var realCfgExistedBefore = File.Exists(realCfgPath);
+    var realCfgBytesBefore = realCfgExistedBefore ? File.ReadAllBytes(realCfgPath) : null;
+    var realCfgMtimeBefore = realCfgExistedBefore ? File.GetLastWriteTimeUtc(realCfgPath) : (DateTime?)null;
+
     var failedSuites = new List<string>();
     foreach (var (suiteName, runSuite) in selfTestSuites)
     {
@@ -379,8 +387,19 @@ if (args.Contains("--selftest") || args.Length == 0)
         Console.WriteLine();
     }
 
+    var realCfgExistedAfter = File.Exists(realCfgPath);
+    var realCfgUntouched = realCfgExistedBefore == realCfgExistedAfter
+        && (!realCfgExistedBefore
+            || (realCfgBytesBefore!.AsSpan().SequenceEqual(File.ReadAllBytes(realCfgPath))
+                && realCfgMtimeBefore == File.GetLastWriteTimeUtc(realCfgPath)));
+    if (!realCfgUntouched)
+    {
+        Console.WriteLine("  ✗ 隔离护栏告警：自检期间用户真实 %APPDATA%\\IslandX\\config.json 发生了变化！");
+        failedSuites.Add("RealUserConfigIsolationGuard");
+    }
+
     Console.WriteLine("=================================================");
-    Console.WriteLine($"自检汇总：{selfTestSuites.Length - failedSuites.Count}/{selfTestSuites.Length} 个套件通过");
+    Console.WriteLine($"自检汇总：{selfTestSuites.Length - failedSuites.Count}/{selfTestSuites.Length} 个套件通过（真实用户 config.json 零污染={realCfgUntouched}）");
     foreach (var name in failedSuites)
         Console.WriteLine($"  ✗ {name}");
     Console.WriteLine("=================================================");

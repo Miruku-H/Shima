@@ -19,6 +19,9 @@ internal static class Program
 
     public static int Main(string[] args)
     {
+        // 全局防写护栏：探针绝不允许覆盖用户真实的 %APPDATA%\IslandX\config.json
+        AppConfig.BlockDefaultPathWritesForTests = true;
+
         if (args.Any(a => a.Equals("--sniff", StringComparison.OrdinalIgnoreCase)))
         {
             int seconds = 15;

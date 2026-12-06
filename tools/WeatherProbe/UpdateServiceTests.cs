@@ -314,8 +314,10 @@ internal static class UpdateServiceTests
                         return new HttpResponseMessage(HttpStatusCode.Forbidden);
                     return new HttpResponseMessage(HttpStatusCode.NotFound);
                 });
+                var fbCfgPath = Path.Combine(dir, "cfg-raw-fallback.json");
+                var fbCfg = new AppConfig { PersistencePathOverride = fbCfgPath };
                 using var fallbackSvc = new UpdateService(
-                    new AppConfig(),
+                    fbCfg,
                     () => { },
                     currentVersionOverride: "1.0.2",
                     clockUtc: () => DateTimeOffset.UtcNow,
@@ -324,8 +326,11 @@ internal static class UpdateServiceTests
                     stagingRootOverride: null,
                     launchHelperOverride: null);
                 var fbSnap = fallbackSvc.CheckForUpdatesAsync(force: true).GetAwaiter().GetResult();
+                fbCfg.Flush();
                 if (fbSnap.Status != UpdateStatus.Available || fbSnap.AvailableUpdate?.Version != "1.1.1")
                     return (false, $"expected raw fallback v1.1.1, got status={fbSnap.Status} ver={fbSnap.AvailableUpdate?.Version} err={fbSnap.ErrorDetail}");
+                if (!File.Exists(fbCfgPath) || AppConfig.LoadFromFile(fbCfgPath).LastUpdateCheckUtc is null)
+                    return (false, "fallbackSvc did not persist LastUpdateCheckUtc to isolated config");
 
                 var mode = "normal";
                 using var handler = new StubHttpHandler(req =>
@@ -375,7 +380,8 @@ internal static class UpdateServiceTests
                 });
 
                 var nowUtc = new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
-                var cfg = new AppConfig();
+                var e2eCfgPath = Path.Combine(dir, "cfg-e2e.json");
+                var cfg = new AppConfig { PersistencePathOverride = e2eCfgPath };
                 var shutdownCalled = false;
                 string? launchedPath = null;
                 string[]? launchedArgs = null;
@@ -391,64 +397,75 @@ internal static class UpdateServiceTests
                     launchHelperOverride: (p, a) => { launchedPath = p; launchedArgs = a; return true; },
                     isAutoStartLaunch: true);
 
-                // 1) 主清单 503 -> 回落 GitHub API + SHA256SUMS
-                var snap = svc.CheckForUpdatesAsync(force: false).GetAwaiter().GetResult();
-                if (snap.Status != UpdateStatus.Available || !snap.HasUpdate || snap.AvailableUpdate?.Version != "1.1.0")
-                    return (false, $"fallback check failed: status={snap.Status} ver={snap.AvailableUpdate?.Version}");
-                if (snap.AvailableUpdate.ExeSha256 != newExeSha || snap.AvailableUpdate.BrSha256 != newBrSha)
-                    return (false, "SHA256SUMS hashes not merged");
-
-                // 2) 6 小时节流（force:false 不应发新请求）
-                var reqCountBefore = handler.RequestedUris.Count;
-                nowUtc = nowUtc.AddHours(2);
-                _ = svc.CheckForUpdatesAsync(force: false).GetAwaiter().GetResult();
-                if (handler.RequestedUris.Count != reqCountBefore)
-                    return (false, "6h throttle did not suppress second auto check");
-
-                // 3) 跳过此版本与清除跳过
-                svc.SkipCurrentUpdate();
-                if (svc.CurrentSnapshot.HasUpdate || !svc.CurrentSnapshot.IsSkipped || cfg.SkippedVersion != "1.1.0")
-                    return (false, "SkipCurrentUpdate state wrong");
-                svc.ClearSkippedVersion();
-                if (!svc.CurrentSnapshot.HasUpdate || svc.CurrentSnapshot.IsSkipped)
-                    return (false, "ClearSkippedVersion failed");
-
-                // 4) 重定向至非白名单域名 -> 拦截且不残留临时文件
-                mode = "bad-redirect";
-                var redirSnap = svc.DownloadAndApplyUpdateAsync().GetAwaiter().GetResult();
-                if (redirSnap.Status != UpdateStatus.Error || redirSnap.ErrorCode != "untrusted_url")
-                    return (false, $"expected untrusted_url, got {redirSnap.Status}/{redirSnap.ErrorCode}");
-                if (Directory.Exists(stageDir) && Directory.GetFiles(stageDir).Length != 0)
-                    return (false, "leftover temp files after redirect block");
-
-                // 5) 篡改响应 -> 校验失败并清理临时文件
-                mode = "tamper";
-                var tamperSnap = svc.DownloadAndApplyUpdateAsync().GetAwaiter().GetResult();
-                if (tamperSnap.Status != UpdateStatus.Error || tamperSnap.ErrorCode != "hash_mismatch")
-                    return (false, $"expected hash_mismatch, got {tamperSnap.Status}/{tamperSnap.ErrorCode}");
-                if (Directory.GetFiles(stageDir).Length != 0)
-                    return (false, "leftover temp files after hash mismatch");
-
-                // 6) 正常下载 .br -> 校验解压 -> 启动自替换进程并请求退出
-                mode = "normal";
-                var okSnap = svc.DownloadAndApplyUpdateAsync().GetAwaiter().GetResult();
-                if (okSnap.Status != UpdateStatus.Applying || !shutdownCalled || launchedPath is null || launchedArgs is null)
-                    return (false, $"apply launch failed: status={okSnap.Status} shutdown={shutdownCalled}");
-                if (!File.Exists(launchedPath) || UpdateService.ComputeFileSha256(launchedPath) != newExeSha)
-                    return (false, "staged exe missing or hash mismatch");
-                if (!Array.Exists(launchedArgs, a => a == "--apply-update")
-                    || !Array.Exists(launchedArgs, a => a == "--autostart")
-                    || !Array.Exists(launchedArgs, a => a == newExeSha))
+                try
                 {
-                    return (false, $"unexpected helper args: {string.Join(' ', launchedArgs)}");
+                    // 1) 主清单 503 -> 回落 GitHub API + SHA256SUMS
+                    var snap = svc.CheckForUpdatesAsync(force: false).GetAwaiter().GetResult();
+                    if (snap.Status != UpdateStatus.Available || !snap.HasUpdate || snap.AvailableUpdate?.Version != "1.1.0")
+                        return (false, $"fallback check failed: status={snap.Status} ver={snap.AvailableUpdate?.Version}");
+                    if (snap.AvailableUpdate.ExeSha256 != newExeSha || snap.AvailableUpdate.BrSha256 != newBrSha)
+                        return (false, "SHA256SUMS hashes not merged");
+
+                    // 2) 6 小时节流（force:false 不应发新请求）
+                    var reqCountBefore = handler.RequestedUris.Count;
+                    nowUtc = nowUtc.AddHours(2);
+                    _ = svc.CheckForUpdatesAsync(force: false).GetAwaiter().GetResult();
+                    if (handler.RequestedUris.Count != reqCountBefore)
+                        return (false, "6h throttle did not suppress second auto check");
+
+                    // 3) 跳过此版本与清除跳过（且只落盘到隔离临时路径）
+                    svc.SkipCurrentUpdate();
+                    if (svc.CurrentSnapshot.HasUpdate || !svc.CurrentSnapshot.IsSkipped || cfg.SkippedVersion != "1.1.0")
+                        return (false, "SkipCurrentUpdate state wrong");
+                    if (!File.Exists(e2eCfgPath) || AppConfig.LoadFromFile(e2eCfgPath).SkippedVersion != "1.1.0")
+                        return (false, "SkipCurrentUpdate did not persist to isolated config");
+                    svc.ClearSkippedVersion();
+                    if (!svc.CurrentSnapshot.HasUpdate || svc.CurrentSnapshot.IsSkipped)
+                        return (false, "ClearSkippedVersion failed");
+                    if (AppConfig.LoadFromFile(e2eCfgPath).SkippedVersion is not null)
+                        return (false, "ClearSkippedVersion did not clear isolated config");
+
+                    // 4) 重定向至非白名单域名 -> 拦截且不残留临时文件
+                    mode = "bad-redirect";
+                    var redirSnap = svc.DownloadAndApplyUpdateAsync().GetAwaiter().GetResult();
+                    if (redirSnap.Status != UpdateStatus.Error || redirSnap.ErrorCode != "untrusted_url")
+                        return (false, $"expected untrusted_url, got {redirSnap.Status}/{redirSnap.ErrorCode}");
+                    if (Directory.Exists(stageDir) && Directory.GetFiles(stageDir).Length != 0)
+                        return (false, "leftover temp files after redirect block");
+
+                    // 5) 篡改响应 -> 校验失败并清理临时文件
+                    mode = "tamper";
+                    var tamperSnap = svc.DownloadAndApplyUpdateAsync().GetAwaiter().GetResult();
+                    if (tamperSnap.Status != UpdateStatus.Error || tamperSnap.ErrorCode != "hash_mismatch")
+                        return (false, $"expected hash_mismatch, got {tamperSnap.Status}/{tamperSnap.ErrorCode}");
+                    if (Directory.GetFiles(stageDir).Length != 0)
+                        return (false, "leftover temp files after hash mismatch");
+
+                    // 6) 正常下载 .br -> 校验解压 -> 启动自替换进程并请求退出
+                    mode = "normal";
+                    var okSnap = svc.DownloadAndApplyUpdateAsync().GetAwaiter().GetResult();
+                    if (okSnap.Status != UpdateStatus.Applying || !shutdownCalled || launchedPath is null || launchedArgs is null)
+                        return (false, $"apply launch failed: status={okSnap.Status} shutdown={shutdownCalled}");
+                    if (!File.Exists(launchedPath) || UpdateService.ComputeFileSha256(launchedPath) != newExeSha)
+                        return (false, "staged exe missing or hash mismatch");
+                    if (!Array.Exists(launchedArgs, a => a == "--apply-update")
+                        || !Array.Exists(launchedArgs, a => a == "--autostart")
+                        || !Array.Exists(launchedArgs, a => a == newExeSha))
+                    {
+                        return (false, $"unexpected helper args: {string.Join(' ', launchedArgs)}");
+                    }
+
+                    // 7) 预览更新不可覆盖真实 exe
+                    var preview = UpdateService.CreatePreviewUpdateInfo("9.9.9", "1.0.2");
+                    if (!preview.IsPreview || preview.CanDirectInstall || preview.Version != "9.9.9")
+                        return (false, "preview UpdateInfo invalid");
+
+                    return (true, "ok");
                 }
-
-                // 7) 预览更新不可覆盖真实 exe
-                var preview = UpdateService.CreatePreviewUpdateInfo("9.9.9", "1.0.2");
-                if (!preview.IsPreview || preview.CanDirectInstall || preview.Version != "9.9.9")
-                    return (false, "preview UpdateInfo invalid");
-
-                return (true, "ok");
+                finally
+                {
+                    cfg.Flush();
+                }
             }
             finally
             {
@@ -755,6 +772,120 @@ internal static class UpdateServiceTests
             {
                 TryDeleteDir(dir);
             }
+        });
+
+        // 11. 真实用户 config.json 防写隔离护栏回归
+        RunCase("AppConfig: 测试进程强制拦截真实 %APPDATA%\\IslandX\\config.json 写盘，IsReadOnly 与 PersistencePathOverride 正常工作", () =>
+        {
+            if (!AppConfig.BlockDefaultPathWritesForTests)
+                return (false, "WeatherProbe 未开启 AppConfig.BlockDefaultPathWritesForTests 防写护栏");
+
+            var defaultPath = AppConfig.DefaultFilePath;
+            var existedBefore = File.Exists(defaultPath);
+            var bytesBefore = existedBefore ? File.ReadAllBytes(defaultPath) : null;
+            var mtimeBefore = existedBefore ? File.GetLastWriteTimeUtc(defaultPath) : (DateTime?)null;
+
+            // (a) 未隔离的 new AppConfig() 无论同步 Save / 防抖 RequestSave / 显式 SaveToFile(DefaultFilePath) 都必须被拦截
+            var bare = new AppConfig { LyricsEnabled = false };
+            var blockedSave = false;
+            try { bare.Save(); }
+            catch (InvalidOperationException) { blockedSave = true; }
+            if (!blockedSave) return (false, "bare.Save() 未拦截对真实 config.json 的写入");
+
+            var blockedReq = false;
+            try { bare.RequestSave(); }
+            catch (InvalidOperationException) { blockedReq = true; }
+            if (!blockedReq) return (false, "bare.RequestSave() 未在落盘/起定时器前拦截");
+
+            var blockedDirect = false;
+            try { bare.SaveToFile(defaultPath); }
+            catch (InvalidOperationException) { blockedDirect = true; }
+            if (!blockedDirect) return (false, "bare.SaveToFile(DefaultFilePath) 未拦截");
+
+            // 大小写与相对路径变体也必须识别为同一路径并拦截
+            var defaultVariant = Path.Combine(
+                Path.GetDirectoryName(defaultPath)!,
+                ".",
+                Path.GetFileName(defaultPath).ToUpperInvariant());
+            var blockedVariant = false;
+            try { bare.SaveToFile(defaultVariant); }
+            catch (InvalidOperationException) { blockedVariant = true; }
+            if (!blockedVariant) return (false, "路径变体未被识别拦截");
+
+            // (a2) UpdateService 误传未隔离的 new AppConfig() 时，CheckForUpdatesAsync 必须在写盘前拦截
+            var fakeManifest = $$"""
+            {
+              "version": "9.9.9",
+              "tag": "v9.9.9",
+              "publishedAt": "2026-12-06T10:00:00Z",
+              "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v9.9.9",
+              "exeSha256": "{{new string('a', 64)}}",
+              "exeSize": 1024,
+              "urls": ["https://github.com/Miruku-H/Shima/releases/download/v9.9.9/Shima.exe"]
+            }
+            """;
+            using var guardHandler = new StubHttpHandler(_ =>
+                new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(fakeManifest, Encoding.UTF8, "application/json"),
+                });
+            using var guardSvc = new UpdateService(
+                new AppConfig(),
+                () => { },
+                currentVersionOverride: "1.0.2",
+                clockUtc: () => DateTimeOffset.UtcNow,
+                customHandler: guardHandler,
+                targetExeOverride: null,
+                stagingRootOverride: null,
+                launchHelperOverride: null);
+            var blockedUpdateCheck = false;
+            try { _ = guardSvc.CheckForUpdatesAsync(force: true).GetAwaiter().GetResult(); }
+            catch (InvalidOperationException) { blockedUpdateCheck = true; }
+            if (!blockedUpdateCheck) return (false, "UpdateService.CheckForUpdatesAsync 未拦截对真实 config.json 的 RequestSave");
+
+            // (b) IsReadOnly = true 安全静默跳过，不抛错、不写盘
+            var ro = new AppConfig { IsReadOnly = true, LyricsEnabled = true };
+            ro.Save();
+            ro.RequestSave();
+            ro.Flush();
+
+            // (c) PersistencePathOverride 正常落盘到隔离临时文件
+            var dir = CreateTempDir("shima-cfg-iso");
+            try
+            {
+                var isoPath = Path.Combine(dir, "isolated-config.json");
+                var iso = new AppConfig
+                {
+                    PersistencePathOverride = isoPath,
+                    LyricsEnabled = true,
+                    Language = UiLanguage.Zh,
+                };
+                iso.RequestSave();
+                iso.Flush();
+
+                if (!File.Exists(isoPath)) return (false, "PersistencePathOverride 未写入隔离文件");
+                var reloaded = AppConfig.LoadFromFile(isoPath);
+                if (!reloaded.LyricsEnabled || reloaded.Language != UiLanguage.Zh)
+                    return (false, $"隔离文件回读不符: lyrics={reloaded.LyricsEnabled} lang={reloaded.Language}");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+
+            // (d) 确认真实 config.json 字节与时间戳毫发无损
+            var existedAfter = File.Exists(defaultPath);
+            if (existedBefore != existedAfter)
+                return (false, $"真实 config.json 存在状态改变: {existedBefore} -> {existedAfter}");
+            if (existedBefore)
+            {
+                var bytesAfter = File.ReadAllBytes(defaultPath);
+                var mtimeAfter = File.GetLastWriteTimeUtc(defaultPath);
+                if (!bytesBefore!.AsSpan().SequenceEqual(bytesAfter) || mtimeBefore != mtimeAfter)
+                    return (false, "真实 config.json 内容或修改时间发生变化");
+            }
+
+            return (true, "ok");
         });
 
         Console.WriteLine($"UpdateServiceTests 汇总：{passed} 通过，{failed} 失败");
