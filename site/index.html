@@ -1044,6 +1044,13 @@
       .wipe.track { background: #edece2; border-color: rgba(20,20,19,.12); } .wipe.track.nt { background: #24201b; border-color: rgba(243,237,226,.16); }
       .wipe.bartrack { background: rgba(20,20,19,.12); overflow: hidden; } .wipe.bartrack.nt { background: rgba(243,237,226,.16); }
       .wipe.barfill { background: #141413; } .wipe.barfill.nt { background: #f3ede2; }
+      /* the always-dark bands (.x-dark, e.g. #privacy) keep light text on either side (owner, 2026-12-06) */
+      .x-dark .u.t1, .x-dark .u.t1.nt { color: #faf7ee; }
+      .x-dark .u.t2, .x-dark .u.t2.nt { color: rgba(243,241,233,.68); }
+      .x-dark .x-eyebrow .u.t2, .x-dark .x-eyebrow .u.t2.nt { color: rgba(240,220,180,.65); }
+      /* the header keeps its frosted glass, so the text scrolling under it never shows through */
+      .x-nav.wipe.mat { -webkit-backdrop-filter: saturate(1.4) blur(18px); backdrop-filter: saturate(1.4) blur(18px); background: rgba(247,243,230,.86); }
+      .x-nav.wipe.mat.nt { background: rgba(30,27,23,.86); }
       html.xf .wipe { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
     </style>
   </head>
@@ -1463,7 +1470,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
     </div>
     <dialog class="x-lb" id="lb" aria-label="Real screenshot"><button type="button" class="x-lb__x" id="lb-x" aria-label="Close"><span><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 2.5l9 9M11.5 2.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></span></button><div id="lb-fig"></div></dialog>
     <script src="hark.js"></script>
-    <script src="shima-fx.js?v=20261206b" defer></script>
+    <script src="shima-fx.js?v=20261206c" defer></script>
     <script>
       /* reload always starts at the top, so the hero intro replays */
       (function () {

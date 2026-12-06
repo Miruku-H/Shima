@@ -181,7 +181,7 @@ const UI = (() => {
     regText(document.body);
     ["#cap-a", "#cap-b"].forEach((s) => mark(q(s), "t2")); /* the tour caption: rewritten as it plays, so it turns whole */
     /* surfaces the shader draws day / night with the field */
-    [".x-nav", ".x-shot", ".x-demo", "#privacy", ".x-foot"].forEach((s) => qa(s).forEach((e) => { if (!e.closest(SKIP)) faces(e, "mat"); }));
+    [".x-nav", ".x-shot", ".x-demo", ".x-foot"] /* #privacy stays the page's always-dark band (owner, 2026-12-06: readability) */.forEach((s) => qa(s).forEach((e) => { if (!e.closest(SKIP)) faces(e, "mat"); }));
     qa(".x-barrow__track").forEach((e) => faces(e, "bartrack"));
   }
   function build() {
