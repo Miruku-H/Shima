@@ -1,15 +1,15 @@
 {
-  "version": "1.1.1",
-  "tag": "v1.1.1",
-  "publishedAt": "2026-12-06T05:46:36Z",
-  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.1.1",
-  "notesZh": "升级欢迎手写动画、免限流更新回落链与官网实时版本同步。\n\n### 新增\n\n- **升级后首启手写「Welcome to vX.Y.Z」动画**：通过应用内自更新重启或手动升级至新版本后，灵动岛启动时自动以流体手写体逐笔写出 `Welcome to vX.Y.Z`（适配任意版本号与深/浅双主题），播完自动回弹并保持 0% 空闲 CPU。\n- **官网一键部署脚本**：新增 `tools/deploy-site.ps1`，发版后自动将 `site/` 与最新 `update.json` 部署到 `shima.miruku.tech`。\n\n### 修复\n\n- **免限流更新清单回落链**：`UpdateService` 依次尝试 `shima.miruku.tech/update.json`、`releases/latest/download/update.json` 与 `raw.githubusercontent.com/.../site/update.json`，彻底规避未认证 GitHub API 60 次/小时 403 限流及站点未部署时的 HTML 响应报错。\n- **官网下载链接与版本日期实时同步**：`site/index.html` 改为每次加载实时校验 `./update.json`（含免限流回落），同步更新版本号、发布日期与下载按钮地址，确保访客始终下载最新版本。",
-  "notesEn": "Post-update handwritten \"Welcome to vX.Y.Z\" launch animation (dark & light adaptive), rate-limit-free update manifest fallback chain, and live website release sync.",
-  "exeSha256": "95871a1f0a2cf9311d299a1f20f82e53c67ee81e588443c42d41611e85331473",
-  "exeSize": 199879655,
+  "version": "1.2.0",
+  "tag": "v1.2.0",
+  "publishedAt": "2026-12-06T12:40:54Z",
+  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.2.0",
+  "notesZh": "暖米黄宣纸风托盘菜单与设置中心全面重塑、后台听歌右侧音乐律动小球、剪贴板/中转站独立留存时长与 AGY 账号移出/恢复。\n\n### 新增\n\n- **后台听歌右侧音乐律动小球**：正在播放音乐、主岛不在音乐页且右侧槽位空闲时，自动弹出 32×32 独立黑/白自适应圆球，内嵌 6 频段封面主色实时频谱律动条；右侧有 AGY 旋转球、隐私点或横幅时自动让位；单击小球一键切回音乐页。\n- **剪贴板与文件中转站独立留存时长**：在「设置 → 功能模块」新增两组暖米黄滑动档位条，支持独立设置剪贴板留存（1h / 5h / 12h / 24h / 7 天 / 永久）与文件中转站留存（1h / 5h / 12h / 24h / 退出清空）。\n- **AGY 账号移出与一键恢复**：设置页支持逐项移出多余 AGY 账号（仅存本地不可逆盐哈希，移出活跃号自动补位），并可随时一键全部恢复。\n- **暖米黄宣纸风托盘菜单与设置中心重塑**：托盘右键菜单与设置中心全 6 页升级为官网同款常驻暖米黄宣纸质感与流体弹簧动效。\n\n### 修复\n\n- **测试配置零污染护栏**：探针与自检全局禁止覆写用户真实 config.json，杜绝重置歌词等个人设置。",
+  "notesEn": "Warm-cream editorial redesign for Tray Menu & Settings, right-side background music spectrum orb (click to jump back to music), independent Clipboard & File Shelf retention durations, and restorable AGY account removal.",
+  "exeSha256": "ea6e5d774333644893fadce36044d5a5d1515758aafbf83b323a74da875a3b18",
+  "exeSize": 199920615,
   "brSha256": null,
   "brSize": 0,
   "urls": [
-    "https://github.com/Miruku-H/Shima/releases/download/v1.1.1/Shima.exe"
+    "https://github.com/Miruku-H/Shima/releases/download/v1.2.0/Shima.exe"
   ]
 }
