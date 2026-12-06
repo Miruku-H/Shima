@@ -3,7 +3,19 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Shima 島 — a minimal, fluid Dynamic Island for Windows</title>
+    <title>Shima 島 — a minimal Dynamic Island for Windows</title>
+    <meta name="theme-color" content="#f6f4ec" id="theme-color" />
+    <script>
+      /* Day / Night before first paint: follows the system (the header switch was removed 2026-12-06); one transition style is drawn at random per visit */
+      (function () {
+        var d = document.documentElement, n = false, mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
+        n = !!(mq && mq.matches); try { localStorage.removeItem("shima-theme"); } catch (e) { /* storage blocked */ }
+        var v = n ? "1" : "0";
+        d.style.setProperty("--x-vm", v); d.style.setProperty("--x-tv", v); d.style.setProperty("--x-st", v);
+        if (n) d.classList.add("x-night");
+        var m = document.getElementById("theme-color"); if (m) m.setAttribute("content", n ? "#14120f" : "#f6f4ec");
+      })();
+    </script>
     <link rel="icon" href="/favicon.ico" sizes="any" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
@@ -584,10 +596,10 @@
       .xi.is-over .xi-drop__b { display: inline; font-weight: 600; }
       .xi-pm { margin: -2px 0 6px; font-size: 12px; line-height: 16px; color: rgba(var(--fg), var(--a3)); }
       /* clipboard demo: a paper file card to drag onto the island */
-      .x-board { position: absolute; right: 16px; bottom: 16px; z-index: 3; display: flex; align-items: center; gap: 10px; min-height: 44px; max-width: calc(100% - 76px); margin: 0; padding: 9px 14px 9px 9px; border: 1px solid rgba(20,20,19,.08); border-radius: 12px; background: #f7f3e6; color: var(--ink); font-family: var(--ui); text-align: left; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 6px 16px rgba(0,0,0,.24); transform: rotate(-3deg); will-change: transform; transition: box-shadow .25s; }
+      .x-board { position: absolute; right: 16px; bottom: 16px; z-index: 3; display: flex; align-items: center; gap: 10px; min-height: 44px; max-width: calc(100% - 76px); margin: 0; padding: 9px 14px 9px 9px; border: 1px solid rgba(20,20,19,.08); border-radius: 12px; background: var(--x-card); color: var(--ink); font-family: var(--ui); text-align: left; cursor: grab; touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 6px 16px rgba(0,0,0,.24); transform: rotate(-3deg); will-change: transform; transition: box-shadow .25s; }
       .x-board.is-lift { cursor: grabbing; box-shadow: 0 2px 5px rgba(0,0,0,.22), 0 20px 44px rgba(0,0,0,.42); }
       .x-board:focus-visible { outline: 2px solid #60a5fa; outline-offset: 3px; }
-      .x-board__ic { flex: none; width: 32px; height: 38px; border-radius: 6px; background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,19,.1); display: flex; align-items: center; justify-content: center; color: #b8553a; }
+      .x-board__ic { flex: none; width: 32px; height: 38px; border-radius: 6px; background: var(--x-card-ic); box-shadow: inset 0 0 0 1px var(--x-line); display: flex; align-items: center; justify-content: center; color: var(--x-card-acc); }
       .x-board__ic svg { display: block; }
       .x-board__tx { min-width: 0; }
       .x-board__tx b { display: block; font-size: 13px; font-weight: 600; line-height: 17px; }
@@ -598,18 +610,18 @@
       .x-desk[data-demo="clip"] .x-desk-note.is-on { transform: none; }
       @media (max-width: 480px) { .x-board { right: 12px; bottom: 12px; padding-right: 12px; } .x-board__arrow { left: -40px; top: -36px; width: 44px; height: 40px; } }
       /* drag-out: shelf entries, the lifted copy and the desktop files it lands as */
-      .x-board__tx small.x-board__out { margin-top: 2px; color: #6b5f48; }
+      .x-board__tx small.x-board__out { margin-top: 2px; color: var(--x-card-sub); }
       .x-board__tx small.x-board__out[hidden] { display: none; }
       .xi-files .xi-file { cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; outline: none; transition: box-shadow .2s; }
       .xi-files .xi-file:focus-visible { box-shadow: inset 0 0 0 2px #60a5fa; }
       .xi-files .xi-file.is-lifted { opacity: .35; }
       .xi-row .xi-3.is-hint { color: rgba(var(--fg),.92); }
-      .x-dfile { position: absolute; left: 0; top: 0; z-index: 2; width: 92px; min-height: 44px; margin: 0; padding: 8px 8px 7px; border: 1px solid rgba(20,20,19,.08); border-radius: 10px; background: #f7f3e6; color: var(--ink); font-family: var(--ui); text-align: center; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 5px 14px rgba(0,0,0,.26); will-change: transform, opacity; transition: box-shadow .25s; }
+      .x-dfile { position: absolute; left: 0; top: 0; z-index: 2; width: 92px; min-height: 44px; margin: 0; padding: 8px 8px 7px; border: 1px solid rgba(20,20,19,.08); border-radius: 10px; background: var(--x-card); color: var(--ink); font-family: var(--ui); text-align: center; cursor: grab; touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; box-shadow: 0 1px 2px rgba(0,0,0,.2), 0 5px 14px rgba(0,0,0,.26); will-change: transform, opacity; transition: box-shadow .25s; }
       .x-dfile.is-lift { z-index: 6; cursor: grabbing; box-shadow: 0 2px 5px rgba(0,0,0,.22), 0 18px 40px rgba(0,0,0,.42); }
       .x-dfile:focus-visible { outline: 2px solid #60a5fa; outline-offset: 3px; }
-      .x-dfile__ic { display: flex; align-items: center; justify-content: center; width: 30px; height: 34px; margin: 0 auto 6px; border-radius: 6px; background: #fff; box-shadow: inset 0 0 0 1px rgba(20,20,19,.1); color: #b8553a; }
+      .x-dfile__ic { display: flex; align-items: center; justify-content: center; width: 30px; height: 34px; margin: 0 auto 6px; border-radius: 6px; background: var(--x-card-ic); box-shadow: inset 0 0 0 1px var(--x-line); color: var(--x-card-acc); }
       .x-dfile b { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; font-size: 12px; font-weight: 600; line-height: 15px; overflow-wrap: anywhere; }
-      .x-dfile small { display: block; margin-top: 1px; font-size: 12px; line-height: 15px; color: #6b5f48; font-variant-numeric: tabular-nums; }
+      .x-dfile small { display: block; margin-top: 1px; font-size: 12px; line-height: 15px; color: var(--x-card-sub); font-variant-numeric: tabular-nums; }
       .xi-item .xi-ib--sw { box-shadow: inset 0 0 0 1px rgba(var(--fg),.22); }
       .xi-item .xi-tx span { font-variant-numeric: tabular-nums; }
       .xi-list .xi-item .xi-tx b { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; word-break: break-word; }
@@ -638,7 +650,7 @@
       .xi-wel .w2 { font-size: 22px; filter: blur(8px); }
       .xi-wel .w3 { transform: translateY(8px); }
       .xi-wel .w3 b { font-size: 22px; font-weight: 600; letter-spacing: .02em; line-height: 24px; }
-      .xi-wel .w3 small { font-size: 12px; color: rgba(var(--fg), var(--a3)); }
+      .xi-wel .w3 small { font-size: 12px; color: rgba(var(--fg), var(--a2)); }
       .xi-clk-l { font-size: 36px; font-weight: 300; line-height: 44px; letter-spacing: .01em; }
       .xi-roll { display: inline-flex; font-variant-numeric: tabular-nums; }
       .xi-roll > span { position: relative; display: inline-block; overflow: hidden; height: 1.3em; line-height: 1.3em; }
@@ -676,14 +688,19 @@
       .x-keys kbd { font-family: var(--mono); }
       /* feature demos */
       .x-dw { width: 100%; display: grid; gap: 12px; }
-      .x-desk { position: relative; border-radius: 20px; overflow: hidden; background: radial-gradient(120% 90% at 15% 0%, #fbf3e6 0%, rgba(251,243,230,0) 60%), radial-gradient(90% 80% at 100% 100%, #e3e8f3 0%, rgba(227,232,243,0) 60%), linear-gradient(160deg, #f4efe4, #ebe6da); border: 1px solid var(--hair); }
+      /* demo stages are small Windows desktops: the hero's day wallpaper under a soft cream veil (the island and notes stay readable);
+         the night wallpaper under a dark veil sits on ::before and crossfades in with --x-vm. --x-wp-d / --x-wp-n are set from the hero images once loaded. */
+      .x-desk { position: relative; border-radius: 20px; overflow: hidden; background: linear-gradient(180deg, rgb(250 246 236 / .38), rgb(246 240 228 / .58)), var(--x-wp-d, none) 50% 60% / cover no-repeat, radial-gradient(120% 90% at 15% 0%, #fbf3e6 0%, rgba(251,243,230,0) 60%), radial-gradient(90% 80% at 100% 100%, #dfe9ef 0%, rgba(223,233,239,0) 60%), linear-gradient(160deg, #eef0ea, #e3e6de); border: 1px solid var(--hair); }
       /* the dark desk is an overlay that crossfades over the light one (gradients cannot transition), 400ms ease-in-out like the island */
       .x-desk { isolation: isolate; transition: border-color .4s cubic-bezier(.45,.05,.35,1); }
-      .x-desk::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; background: radial-gradient(110% 90% at 20% 0%, #2a2f3a 0%, rgba(42,47,58,0) 60%), radial-gradient(90% 80% at 100% 100%, #1d2230 0%, rgba(29,34,48,0) 60%), #14161b; opacity: 0; transition: opacity .4s cubic-bezier(.45,.05,.35,1); }
+      .x-desk::before { content: ""; position: absolute; inset: 0; z-index: -1; border-radius: inherit; pointer-events: none; background: linear-gradient(180deg, rgb(11 12 30 / .28), rgb(11 12 30 / .5)), var(--x-wp-n, none) 50% 60% / cover no-repeat, radial-gradient(110% 90% at 20% 0%, #262a48 0%, rgba(38,42,72,0) 60%), radial-gradient(90% 80% at 100% 100%, #1c1838 0%, rgba(28,24,56,0) 60%), #0b0c1e; opacity: var(--x-vm); transition: opacity .4s cubic-bezier(.45,.05,.35,1); }
       .x-desk--dark { border-color: #22252c; }
       .x-desk--dark::before { opacity: 1; }
-      .x-desk--split { background: linear-gradient(160deg, #f6f1e6, #ece6d8); }
-      .x-split-dark { position: absolute; top: 0; bottom: 0; right: 0; left: 50%; background: radial-gradient(100% 90% at 80% 10%, #2b303b, #121419); }
+      /* section 06 keeps one light and one dark half (that is the demo); the whole stage follows the theme:
+         the light half is the day wallpaper, dimmed by a dusk veil at night; the dark half is the night wallpaper */
+      .x-desk--split { background: linear-gradient(180deg, rgb(250 246 236 / .3), rgb(246 240 228 / .48)), var(--x-wp-d, none) 30% 60% / cover no-repeat, linear-gradient(160deg, #eef0ea, #e3e6de); }
+      .x-desk--split::before { background: linear-gradient(180deg, rgb(28 24 48 / .34), rgb(20 18 36 / .42)); }
+      .x-split-dark { position: absolute; top: 0; bottom: 0; right: 0; left: 50%; z-index: 0; background: linear-gradient(180deg, rgb(11 12 30 / .3), rgb(11 12 30 / .45)), var(--x-wp-n, none) 80% 30% / cover no-repeat, radial-gradient(100% 90% at 80% 10%, #262a48, #0b0c1e); }
       .x-divider { position: absolute; top: 0; bottom: 0; left: 50%; width: 44px; margin-left: -22px; border: 0; background: transparent; cursor: ew-resize; touch-action: none; z-index: 3; padding: 0; }
       @media (prefers-reduced-motion: reduce) { .x-desk, .x-desk::before, .x-split-dark, .x-divider { transition: none; } }
       .x-divider i { position: absolute; left: 21px; top: 0; bottom: 0; width: 2px; background: rgba(255,255,255,.7); box-shadow: 0 0 0 1px rgba(20,20,19,.12); }
@@ -758,7 +775,7 @@
       /* one black split bubble right of the island: 32px tall, 32 / 48 / 64px wide for 1 / 2 / 3 dots (IslandWindow.AudioDevices.cs) */
       .xi-cap { position: absolute; left: 0; top: 0; width: 32px; height: 32px; border-radius: 16px; background: #000; box-shadow: inset 0 0 0 1px rgba(255,255,255,.19), 0 4px 12px rgba(0,0,0,.18); opacity: 0; visibility: hidden; pointer-events: none; will-change: transform, opacity, width; }
       .xi-cap i { position: absolute; left: 50%; top: 50%; width: 9px; height: 9px; margin: -4.5px 0 0 -4.5px; border-radius: 50%; opacity: 0; will-change: transform, opacity; }
-      .xi-live { position: absolute; left: -10000px; top: 0; width: auto; height: auto; overflow: visible; white-space: nowrap; }
+      .xi-live { position: absolute; left: -10000px; top: 0; width: auto; height: auto; overflow: visible; white-space: nowrap; color: #fff; background: #161615; }
       .xi-pl .xi-num, .xi-pl .xi-bf { transition: color .35s, fill .35s; }
     </style>
     <style>
@@ -768,9 +785,31 @@
       .x-hero__fine { margin: 16px 0 0; }
       .x-scr-wrap { max-width: 1168px; margin: 56px auto 0; padding: 0 24px; }
       .x-scr { position: relative; max-width: 1120px; margin: 0 auto; padding: 7px; border-radius: 26px; background: #161615; box-shadow: 0 1px 0 rgba(255,255,255,.06) inset, 0 40px 80px -36px rgba(20,20,19,.38), 0 0 0 1px rgba(20,20,19,.12); }
-      .x-scr__in { position: relative; aspect-ratio: 16 / 10; border-radius: 19px; overflow: hidden; background: #d9c3a0; isolation: isolate; -webkit-mask-image: -webkit-radial-gradient(white, black); }
+      .x-scr__in { position: relative; aspect-ratio: 16 / 10; border-radius: 19px; overflow: hidden; background: #9ec3d6; background: color-mix(in oklab, #0b0c1e calc(var(--x-vm) * 100%), #9ec3d6); isolation: isolate; -webkit-mask-image: -webkit-radial-gradient(white, black); }
       @supports not (aspect-ratio: 1 / 1) { .x-scr__in { height: 0; padding-top: 62.5%; } }
-      .x-scr__wall { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; object-fit: cover; }
+      /* wallpaper: a box with the photo's own shape, height-filling and centred, so sparkles and the glow stay pinned to the scene at any frame ratio */
+      .x-wall { position: absolute; top: 0; bottom: 0; left: 50%; z-index: 0; height: 100%; width: 100%; min-width: 100%; aspect-ratio: 1584 / 672; transform: translate3d(-50%, 0, 0) scale(1.04); transform-origin: 50% 30%; pointer-events: none; }
+      @supports (aspect-ratio: 1 / 1) { .x-wall { width: auto; } }
+      .x-scr__wall { position: absolute; inset: 0; width: 100%; height: 100%; max-width: none; object-fit: cover; object-position: 50% 60%; }
+      .x-scr__night { display: none; opacity: var(--x-vm); }
+      .x-wall__glow, .x-wall__sps--n { display: none; }
+      .x-night .x-scr__night, .x-wall.x-nl .x-scr__night, .x-night .x-wall__glow, .x-wall.x-nl .x-wall__glow, .x-night .x-wall__sps--n, .x-wall.x-nl .x-wall__sps--n { display: block; }
+      .x-wall__glow { position: absolute; left: 78.3%; top: 26%; width: 36%; height: 52%; transform: translate(-50%, -50%); opacity: var(--x-vm); mix-blend-mode: screen; }
+      .x-wall__glow::before { content: ""; position: absolute; inset: 0; border-radius: 50%; background: radial-gradient(closest-side, rgb(184 120 255 / .42), rgb(150 84 240 / .16) 58%, rgb(150 84 240 / 0)); opacity: .5; }
+      .x-wall__sps { position: absolute; inset: 0; opacity: calc(1 - var(--x-vm)); }
+      .x-wall__sps--n { opacity: var(--x-vm); }
+      .x-wall__sps i { position: absolute; left: var(--x); top: var(--y); width: calc(clamp(9px, 1.25vw, 16px) * var(--s)); aspect-ratio: 1; transform: translate(-50%, -50%) scale(.2); opacity: 0; background: radial-gradient(circle, #fff 0 14%, rgb(255 255 255 / 0) 30%), linear-gradient(90deg, rgb(255 248 224 / 0), rgb(255 248 224 / .95) 50%, rgb(255 248 224 / 0)) center / 100% 10% no-repeat, linear-gradient(180deg, rgb(255 248 224 / 0), rgb(255 248 224 / .95) 50%, rgb(255 248 224 / 0)) center / 10% 100% no-repeat; }
+      .x-wall__sps--n i { background: radial-gradient(circle, #fff 0 14%, rgb(255 255 255 / 0) 30%), linear-gradient(90deg, rgb(226 200 255 / 0), rgb(236 216 255 / .95) 50%, rgb(226 200 255 / 0)) center / 100% 10% no-repeat, linear-gradient(180deg, rgb(226 200 255 / 0), rgb(236 216 255 / .95) 50%, rgb(226 200 255 / 0)) center / 10% 100% no-repeat; }
+      @keyframes x-kb { from { transform: translate3d(-50%, 0, 0) scale(1.04); } to { transform: translate3d(calc(-50% - 7px), -4px, 0) scale(1.08); } }
+      @keyframes x-spk { 0%, 62%, 100% { opacity: 0; transform: translate(-50%, -50%) scale(.2); } 76% { opacity: 1; transform: translate(-50%, -50%) scale(1); } 88% { opacity: .35; transform: translate(-50%, -50%) scale(.55); } }
+      @keyframes x-pulse { from { opacity: .45; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: no-preference) {
+        .x-wall { animation: x-kb 40s ease-in-out infinite alternate; will-change: transform; }
+        .x-wall__sps i { animation: x-spk 4.6s ease-in-out var(--d) infinite; }
+        .x-wall__glow::before { animation: x-pulse 6.5s ease-in-out infinite alternate; }
+        .x-scr__in.x-off .x-wall, .x-scr__in.x-off .x-wall__sps i, .x-scr__in.x-off .x-wall__glow::before { animation-play-state: paused; }
+      }
+      @media (prefers-reduced-motion: reduce) { .x-wall__sps { display: none !important; } .x-wall__glow::before { opacity: .7; } }
       .xi-mount.x-scr__isl { position: absolute; left: 50%; top: 0; width: 100%; height: calc(100% - 36px); transform-origin: 50% 0; overflow: hidden; z-index: 2; }
       .x-scr .xi .xi-svg { transition: filter .35s ease; }
       .x-scr .xi.is-exp .xi-svg { filter: drop-shadow(0 10px 22px rgba(0,0,0,.2)); }
@@ -805,6 +844,10 @@
       .x-tbar__clock { display: flex; flex-direction: column; align-items: flex-end; line-height: 1.1; font-family: "Segoe UI Variable Text", "Segoe UI", var(--ui); font-size: 12px; color: #1f1f1e; font-variant-numeric: tabular-nums; }
       .x-tbar__clock b { font-weight: 400; }
       /* caption + controls */
+      .x-scr-visit { display: flex; justify-content: flex-end; max-width: 1120px; margin: 2px auto -18px; }
+      .x-scr-visit a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 6px; font-family: var(--mono); font-size: 12px; letter-spacing: .02em; color: var(--gray); text-decoration: none; transition: color .2s ease; }
+      .x-scr-visit a:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 3px; }
+      .x-scr-visit a:focus-visible { outline: 2px solid var(--ink); outline-offset: -4px; border-radius: 8px; }
       .x-tour-cap { position: relative; height: 20px; margin: 18px auto 0; text-align: center; font-family: var(--mono); font-size: 12px; letter-spacing: .02em; color: var(--gray); }
       .x-tour-cap span { position: absolute; left: 0; right: 0; top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding: 0 8px; opacity: 0; transform: translateY(3px); transition: opacity .45s ease, transform .55s var(--spring); }
       .x-tour-cap span.is-on { opacity: 1; transform: none; }
@@ -857,6 +900,152 @@
       }
       @media (prefers-reduced-motion: reduce) { .x-tour-cap span, .x-scr .xi .xi-svg { transition: none; } }
     </style>
+    <style>
+      /* ===== Day / Night (ported from Cathedral's crossfade): one eased mix --x-vm, 0 = day, 1 = night.
+         While a fade runs, the engine writes every themed token on :root, interpolated in OKLCH; text follows the same mix.
+         The rules below are the first-paint values the pre-paint script picks from --x-vm. ===== */
+      :root { --x-vm: 0; --x-tv: 0; --x-st: 0; --x-m: var(--x-vm); --x-t: var(--x-tv); --x-bg-top: #f6f4ec; --x-bg-bot: #f6f4ec; }
+      html:root.x-night { --x-bg-top: #14120f; --x-bg-bot: #1d1915; }
+      html:root:not(.x-night) { color-scheme: light; }
+      html:root.x-night { color-scheme: dark; }
+      @supports (color: color-mix(in oklab, red 50%, blue)) {
+        :root {
+          --x-card: color-mix(in oklab, #2b2621 calc(var(--x-m) * 100%), #f7f3e6);
+          --x-card-sub: color-mix(in oklab, #b8ab93 calc(var(--x-m) * 100%), #6b5f48);
+          --x-card-ic: color-mix(in oklab, #3a332b calc(var(--x-m) * 100%), #ffffff);
+          --x-card-acc: color-mix(in oklab, #e48f70 calc(var(--x-m) * 100%), #b8553a);
+          --cream: color-mix(in oklab, #14120f calc(var(--x-m) * 100%), #f6f4ec);
+          --cream-2: color-mix(in oklab, #1d1a16 calc(var(--x-m) * 100%), #faf9f5);
+          --ink: color-mix(in oklab, #f3ede2 calc(var(--x-t) * 100%), #141413);
+          --gray: color-mix(in oklab, #a69d8f calc(var(--x-t) * 100%), #5e5d59);
+          --hair: color-mix(in oklab, rgb(243 237 226 / .12) calc(var(--x-m) * 100%), #e8e6dc);
+          --x-line: color-mix(in oklab, rgb(243 237 226 / .16) calc(var(--x-m) * 100%), rgb(20 20 19 / .12));
+          --x-well: color-mix(in oklab, #24201b calc(var(--x-m) * 100%), #edece2);
+          --x-paper: color-mix(in oklab, #342e27 calc(var(--x-m) * 100%), #ffffff);
+          --x-gold: color-mix(in oklab, #e0b25a calc(var(--x-m) * 100%), #a87a26);
+          --x-rim: color-mix(in oklab, rgb(255 255 255 / .08) calc(var(--x-m) * 100%), rgb(255 255 255 / 0));
+        }
+        .x-nav { background: color-mix(in oklab, var(--cream) 78%, transparent); }
+        .x-barrow__track { background: color-mix(in oklab, var(--ink) 11%, transparent); }
+        a.x-ul { text-decoration-color: color-mix(in oklab, var(--ink) 32%, transparent); }
+        ::selection { background: color-mix(in oklab, var(--x-gold) 32%, transparent); color: var(--ink); }
+        .x-sw i { background: color-mix(in oklab, #4a443b calc(var(--x-m) * 100%), #d6d3c8); }
+        .x-sw[aria-checked="true"] i { background: color-mix(in oklab, var(--x-gold) calc(var(--x-m) * 100%), var(--ink)); }
+        .x-desk { box-shadow: inset 0 1px 0 var(--x-rim); }
+        .x-board__arrow { color: color-mix(in oklab, var(--ink) 55%, transparent); }
+        .x-shot { box-shadow: 0 24px 60px rgb(20 20 19 / .08), inset 0 1px 0 var(--x-rim); }
+        .x-lb__x span { background: color-mix(in oklab, var(--ink) 88%, transparent); color: var(--cream-2); box-shadow: 0 0 0 1px var(--x-line), 0 6px 18px -6px rgb(0 0 0 / .45); }
+        .x-lb__x:hover span { background: var(--ink); }
+        /* the Windows mock's taskbar goes dark at night, as Windows does */
+        .x-tbar { --x-tbi: color-mix(in oklab, rgb(243 237 226 / .88) calc(var(--x-vm) * 100%), rgb(31 31 30 / .82)); background: color-mix(in oklab, rgb(30 28 25 / .84) calc(var(--x-vm) * 100%), rgb(238 236 232 / .82)); border-top-color: color-mix(in oklab, rgb(255 255 255 / .08) calc(var(--x-vm) * 100%), rgb(255 255 255 / .5)); color: var(--x-tbi); }
+        .x-tbar svg { fill: var(--x-tbi); }
+        .x-tbar svg.o { fill: none; stroke: var(--x-tbi); }
+        .x-tbar svg.o .f { fill: var(--x-tbi); }
+        .x-tbar__clock { color: var(--x-tbi); }
+        .x-tbar__ic.is-run::after { background: color-mix(in oklab, var(--x-tbi) 55%, transparent); }
+        /* black islands stay black; a faint rim lets them read on the night page */
+        .x-scr { box-shadow: 0 1px 0 rgb(255 255 255 / .06) inset, 0 40px 80px -36px rgb(0 0 0 / .38), 0 0 0 1px color-mix(in oklab, rgb(255 255 255 / .09) calc(var(--x-vm) * 100%), rgb(20 20 19 / .12)); }
+        @media (max-width: 640px) { .x-scr { box-shadow: 0 18px 36px -22px rgb(0 0 0 / .35), 0 0 0 1px color-mix(in oklab, rgb(255 255 255 / .09) calc(var(--x-vm) * 100%), rgb(20 20 19 / .12)); } }
+      }
+      @supports not (color: color-mix(in oklab, red 50%, blue)) {
+        :root { --x-line: rgba(20,20,19,.12); --x-well: #edece2; --x-paper: #fff; --x-gold: #a87a26; --x-rim: rgba(255,255,255,0); --x-card: #f7f3e6; --x-card-sub: #6b5f48; --x-card-ic: #fff; --x-card-acc: #b8553a; }
+        html.x-night { --cream: #14120f; --cream-2: #1d1a16; --ink: #f3ede2; --gray: #a69d8f; --hair: rgba(243,237,226,.12); --x-line: rgba(243,237,226,.16); --x-well: #24201b; --x-paper: #342e27; --x-gold: #e0b25a; --x-rim: rgba(255,255,255,.08); --x-card: #2b2621; --x-card-sub: #b8ab93; --x-card-ic: #3a332b; --x-card-acc: #e48f70; }
+        html.x-night .x-nav { background: rgba(20,18,15,.8); }
+        .x-board__arrow { color: var(--gray); }
+        html.x-night .x-barrow__track { background: rgba(243,237,226,.11); }
+        html.x-night .x-tbar { background: rgba(30,28,25,.84); color: #eee; }
+      }
+      html { background: var(--cream); }
+      body, .x-hero { background: transparent; }
+      .x-lang { background: var(--x-well); border-color: var(--x-line); }
+      .x-lang__thumb { background: var(--x-paper); }
+      .x-seg { border-color: var(--x-line); background: var(--cream-2); }
+      .x-mini { background: var(--cream-2); }
+      .x-dctl .x-seg, .x-hero-ctl .x-seg { border-color: var(--hair); }
+      .x-mini { border-color: var(--x-line); }
+      .x-mini:hover { background: var(--x-paper); }
+      .x-case { background: var(--x-paper); border-color: var(--x-line); }
+      .x-thumb[aria-expanded="true"] { border-color: var(--ink); }
+      /* real screenshots: the one matching the theme comes first (light by day, dark by night); where a row has both, the other is quieter */
+      .x-thumbs > span:first-child { order: 0; }
+      .x-thumb { order: 2; transition: transform .35s var(--spring), opacity .3s ease; }
+      html:not(.x-night) .x-thumb[data-tone="light"], html.x-night .x-thumb[data-tone="dark"] { order: 1; }
+      .x-thumbs:has([data-tone="light"]):has([data-tone="dark"]) .x-thumb[data-tone] { opacity: .7; }
+      html:not(.x-night) .x-thumbs .x-thumb[data-tone="light"], html.x-night .x-thumbs .x-thumb[data-tone="dark"], .x-thumbs .x-thumb[data-tone]:hover, .x-thumbs .x-thumb[data-tone]:focus-visible { opacity: 1; }
+      /* ::backdrop does not inherit custom properties in every engine: plain colours only */
+      .x-lb[open]::backdrop, .x-lb.is-on::backdrop { background: rgba(20,20,19,.6); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); }
+      html.x-night .x-lb[open]::backdrop, html.x-night .x-lb.is-on::backdrop { background: rgba(0,0,0,.7); }
+      #corner-shape { fill: var(--ink); }
+      /* colour transitions would chase the per-frame tween and lag it; the engine drives colour while a switch runs */
+      .x-nav { transition: border-color .3s ease; }
+      html.x-fading .x-pill-btn, html.x-fading .x-seg button, html.x-fading .x-toggle button, html.x-fading .x-mini, html.x-fading .x-sw i, html.x-fading .x-desk, html.x-fading .x-desk::before, html.x-fading .x-lang button { transition: none; }
+      .x-mini-island, .x-code { box-shadow: 0 0 0 1px var(--x-rim); }
+      #privacy.x-dark { box-shadow: inset 0 1px 0 var(--x-rim), inset 0 -1px 0 var(--x-rim); }
+
+      /* the switch: pill track, round knob, sun turning into moon */
+      .x-dn[hidden] { display: none !important; }
+      .x-dn { position: relative; flex: none; width: 56px; height: 44px; margin: 0 -4px; padding: 0; border: 0; background: transparent; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+      .x-dn__track { position: absolute; left: 2px; right: 2px; top: 7px; height: 30px; border-radius: 999px; background: var(--x-well); box-shadow: inset 0 1px 3px rgb(20 20 19 / .08), inset 0 0 0 1px var(--x-line); }
+      .x-dn__knob { position: absolute; top: 3px; left: 3px; width: 24px; height: 24px; border-radius: 50%; background: var(--x-paper); color: var(--x-gold); box-shadow: 0 1px 2px rgb(0 0 0 / .14), 0 3px 8px rgb(0 0 0 / .1); transform: translate3d(calc(var(--x-vm) * 22px), 0, 0); will-change: transform; }
+      .x-dn__knob svg { position: absolute; left: 5px; top: 5px; width: 14px; height: 14px; }
+      .x-dn__sun { opacity: calc(1 - var(--x-vm)); transform: rotate(calc(var(--x-vm) * 90deg)) scale(calc(1 - var(--x-vm) * .35)); }
+      .x-dn__moon { opacity: var(--x-vm); transform: rotate(calc((var(--x-vm) - 1) * 90deg)) scale(calc(.65 + var(--x-vm) * .35)); }
+      .x-dn:focus-visible { outline: none; }
+      .x-dn:focus-visible .x-dn__track { box-shadow: 0 0 0 2px var(--ink); }
+
+      /* night sky behind the page */
+      /* page background on its own fixed layer, so scrolling never repaints it (Cathedral's .x-bg) */
+      .x-nightbg { position: fixed; inset: 0; z-index: -1; pointer-events: none; background: linear-gradient(180deg, var(--x-bg-top), var(--x-bg-bot)); }
+      /* glow layers: static radial gradients, no blur filter; only opacity changes, set from the engine during a fade */
+      .x-glow { position: fixed; inset: 0; z-index: -1; pointer-events: none; will-change: opacity; }
+      .x-glow--sun { background: radial-gradient(55vmax 55vmax at 85% 0%, rgb(232 150 60 / .14), transparent 62%), radial-gradient(40vmax 40vmax at 70% 10%, rgb(255 200 120 / .12), transparent 60%); opacity: calc(1 - var(--x-vm)); }
+      .x-glow--moon { background: radial-gradient(50vmax 50vmax at 15% 0%, rgb(150 140 255 / .14), transparent 60%), radial-gradient(45vmax 45vmax at 90% 100%, rgb(160 100 240 / .1), transparent 60%); opacity: var(--x-vm); }
+      .x-stars { position: fixed; left: 0; right: 0; top: 0; height: 36vh; z-index: -1; pointer-events: none; }
+      .x-stars i { position: absolute; width: 2px; height: 2px; opacity: clamp(0, calc((var(--x-st) - var(--d)) * 7), 1); }
+      .x-stars i.b { width: 3px; height: 3px; }
+      .x-stars i::after { content: ""; position: absolute; inset: 0; border-radius: 50%; background: #f1dfb6; box-shadow: 0 0 6px 1px rgb(224 178 90 / .5); animation: x-tw var(--tw, 5s) ease-in-out var(--dl, 0s) infinite alternate; }
+      html:not(.x-night):not(.x-fading) .x-stars i::after { animation-play-state: paused; }
+      @keyframes x-tw { from { opacity: .4; } to { opacity: 1; } }
+      @media (prefers-reduced-motion: reduce) { .x-stars { display: none !important; } }
+
+      /* ===== Six crossfades (shima-fx.js, from Cathedral v189): the day and night photos on a fixed #gl behind the page,
+         the hand's ray and dust on #glfx above it. Shown only once WebGL is running (html.x-fx); otherwise the plain fade stays. ===== */
+      #gl, #glfx { position: fixed; left: 0; top: 0; width: 100vw; height: 100vh; pointer-events: none; display: none; }
+      #gl { z-index: -1; }
+      #glfx { z-index: 70; }
+      html.x-fx #gl, html.x-fx #glfx { display: block; }
+      html.x-fx .x-nightbg { display: none; }
+      /* Cathedral v189 scene rules (cathedral-v189-scene.css) in Shima's day and night colours. shima-fx.js marks text
+         units (.u .fl .t1 .t2), controls (.coin .knobu .chipu .rng) and surfaces (.wipe .mat .track .bartrack .barfill);
+         each turns to its night face (.nt) as the scene reaches it. While a fade runs (html.xf) the surfaces are painted
+         by the shader, so the page's own are cleared. */
+      .fl { display: inline-block; transform-origin: 50% 55%; }
+      .u.t1 { color: #141413; } .u.t1.nt { color: #f3ede2; }
+      .u.t2 { color: #5e5d59; } .u.t2.nt { color: #a69d8f; }
+      .u.coin { background: #141413; color: #f6f4ec; } .u.coin.nt { background: #f3ede2; color: #14120f; }
+      .u.knobu { background: #141413; color: #f6f4ec; z-index: 1; box-shadow: 0 6px 18px -6px rgb(0 0 0 / .35); transform: translate3d(0,0,0); }
+      .u.knobu.nt { background: #f3ede2; color: #14120f; }
+      .u.knobu svg { transform-origin: center; }
+      .u.knobu .s { opacity: 1; transform: none; } .u.knobu .m { opacity: 0; transform: rotate(-90deg) scale(.65); }
+      /* chips and key caps are .chipu, not .chip, so Hark's own .chip never styles them */
+      .u.chipu { border-color: rgba(20,20,19,.12); color: #5e5d59; }
+      .u.chipu.nt { border-color: rgba(243,237,226,.16); color: #a69d8f; }
+      .u.chipu.on { background: #141413; color: #f6f4ec; }
+      .u.chipu.on.nt { background: #f3ede2; color: #14120f; }
+      /* the pressed half of a segmented control turns like the cathedral's .chip.on */
+      .x-seg .u[aria-pressed="true"], .x-toggle .u[aria-pressed="true"] { background: #141413; color: #f6f4ec; }
+      .x-seg .u.nt[aria-pressed="true"], .x-toggle .u.nt[aria-pressed="true"] { background: #f3ede2; color: #14120f; }
+      .x-lang .u[aria-pressed="true"] { color: #141413; } .x-lang .u.nt[aria-pressed="true"] { color: #f3ede2; }
+      /* a Latin word split by letter stays one unbreakable group, so headings never wrap mid-word */
+      .x-uw { display: inline-block; white-space: nowrap; }
+      .u.rng { accent-color: #a87a26; } .u.rng.nt { accent-color: #e0b25a; }
+      .wipe.mat { background: rgba(247,243,230,.9); border: 1px solid rgba(20,20,19,.12); box-shadow: 0 18px 40px rgba(0,0,0,.18); -webkit-backdrop-filter: none; backdrop-filter: none; }
+      .wipe.mat.nt { background: rgba(43,38,33,.9); border-color: rgba(243,237,226,.16); }
+      .wipe.track { background: #edece2; border-color: rgba(20,20,19,.12); } .wipe.track.nt { background: #24201b; border-color: rgba(243,237,226,.16); }
+      .wipe.bartrack { background: rgba(20,20,19,.12); overflow: hidden; } .wipe.bartrack.nt { background: rgba(243,237,226,.16); }
+      .wipe.barfill { background: #141413; } .wipe.barfill.nt { background: #f3ede2; }
+      html.xf .wipe { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
+    </style>
   </head>
   <body>
     <div class="page" id="top">
@@ -864,7 +1053,7 @@
         <div class="x-nav__in">
           <a class="x-brand" href="#top">Shima 島</a>
           <nav class="x-navlinks">
-            <a href="#features" data-i="nav1">特性</a>
+            <a href="#features" data-i="nav1">功能</a>
             <a href="#craft" data-i="nav2">设计</a>
             <a href="#privacy" data-i="nav3">隐私</a>
             <a href="#download" data-i="nav4">下载</a>
@@ -874,6 +1063,7 @@
             <button type="button" id="lang-zh" aria-pressed="false">中文</button>
             <button type="button" id="lang-en" aria-pressed="true">EN</button>
           </div>
+          <button type="button" class="x-dn" id="dn" hidden role="switch" aria-checked="false" aria-label="Day / Night"><span class="x-dn__track" aria-hidden="true"><span class="x-dn__knob"><svg class="x-dn__sun" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="7" cy="7" r="2.6" fill="currentColor" stroke="none"/><path d="M7 .9v1.5M7 11.6v1.5M.9 7h1.5M11.6 7h1.5M2.7 2.7l1 1M10.3 10.3l1 1M2.7 11.3l1-1M10.3 3.7l1-1"/></svg><svg class="x-dn__moon" viewBox="0 0 14 14"><path d="M11.6 9.2A5.2 5.2 0 0 1 4.8 2.4a5.2 5.2 0 1 0 6.8 6.8z" fill="currentColor"/></svg></span></span></button>
           <a class="x-pill-btn" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="navdl">下载</a>
         </div>
       </header>
@@ -883,24 +1073,40 @@
         <section class="x-hero" id="hero">
           <div class="x-hero__copy x-wrap">
             <h1 data-i="h1">画面の上に、静かに浮かぶ小さな島。</h1>
-            <p class="x-hero__sub" data-i="sub">Windows 桌面上的极简流体灵动岛</p>
+            <p class="x-hero__sub" data-i="sub">Windows 桌面上，一座会呼吸的灵动岛。</p>
             <div class="x-chips">
-              <span class="x-chip">Windows 10 / 11 (x64)</span>
+              <span class="x-chip">Windows 10 / 11 · x64</span>
               <span class="x-chip">.NET 10</span>
-              <span class="x-chip" data-i="ch3">黑 / 白自适应</span>
-              <span class="x-chip" data-i="ch4">中 / 英双语</span>
-              <span class="x-chip" data-i="ch5">100% 本地优先</span>
+              <span class="x-chip" data-i="ch3">随背景切换黑白</span>
+              <span class="x-chip" data-i="ch4">中文 · English</span>
+              <span class="x-chip" data-i="ch5">完全本地运行</span>
             </div>
             <div class="x-btn-row" style="justify-content: center">
-              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="dl1">下载 <span data-ver>v1.0.1</span> for Windows</a>
+              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="dl1"><span>下载 Windows 版 · <span data-ver>v1.0.1</span></span></a>
               <a class="x-pill-btn x-pill-btn--ghost x-btn-lg" href="https://github.com/Miruku-H/Shima" target="_blank" rel="noopener" data-i="dl2">在 GitHub 查看源码</a>
             </div>
-            <p class="x-mono x-hero__fine" data-i="herofine"><span data-ver>v1.0.1</span> · 2026-12-04 · 单文件，免安装 .NET 运行时</p>
+            <p class="x-mono x-hero__fine" data-i="herofine"><span data-ver>v1.0.1</span> · 2026 年 12 月 4 日 · 单个 exe，无需另装 .NET</p>
           </div>
           <div class="x-scr-wrap">
             <div class="x-scr" id="scr">
               <div class="x-scr__in" id="scr-in">
-                <img class="x-scr__wall" src="shima-hero.png" alt="日落时分静海中的一座小岛" id="hero-img" />
+                <div class="x-wall" id="hero-wall">
+                  <img class="x-scr__wall x-scr__day" src="shima-hero-day.jpg" alt="泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" id="hero-img" fetchpriority="high" />
+                  <img class="x-scr__wall x-scr__night" src="shima-hero-night.jpg" alt="" aria-hidden="true" loading="lazy" decoding="async" id="hero-img-night" />
+                  <span class="x-wall__glow" aria-hidden="true"></span>
+                  <span class="x-wall__sps" aria-hidden="true">
+                    <i style="--x:48.2%;--y:68.4%;--d:0s;--s:1"></i>
+                    <i style="--x:53.1%;--y:71.2%;--d:-1.3s;--s:.8"></i>
+                    <i style="--x:57.4%;--y:67.6%;--d:-2.6s;--s:1.15"></i>
+                    <i style="--x:60.6%;--y:74.4%;--d:-3.4s;--s:.9"></i>
+                    <i style="--x:55.2%;--y:77.2%;--d:-0.7s;--s:.75"></i>
+                  </span>
+                  <span class="x-wall__sps x-wall__sps--n" aria-hidden="true">
+                    <i style="--x:76.8%;--y:72.5%;--d:-1.9s;--s:.9"></i>
+                    <i style="--x:79.4%;--y:81%;--d:-3.1s;--s:1.1"></i>
+                    <i style="--x:77.6%;--y:89.5%;--d:-0.4s;--s:.8"></i>
+                  </span>
+                </div>
                 <div class="xi-mount x-scr__isl" id="hero-isl"></div>
                 <div class="x-tbar" aria-hidden="true">
                   <div class="x-tbar__apps">
@@ -921,6 +1127,7 @@
                 </div>
               </div>
             </div>
+            <p class="x-scr-visit"><a href="https://miruku.tech/" target="_blank" rel="noopener" data-i="visit">前往教堂 →</a></p>
             <p class="x-tour-cap" aria-live="off"><span id="cap-a"></span><span id="cap-b"></span></p>
             <div class="x-hero-ctl">
               <div class="x-seg" role="group" aria-label="Island theme" id="hero-theme">
@@ -937,7 +1144,7 @@
         <!-- 2 STATEMENT -->
         <section class="x-sec" id="statement">
           <div class="x-wrap">
-            <p class="x-statement" id="statement-text" data-i-words="statement">平时是一颗安静的胶囊。音乐响起、耳机开盖、文件拖近时，它以弹簧形变自然展开。空闲时自动摘除渲染，CPU 约 0%。</p>
+            <p class="x-statement" id="statement-text" data-i-words="statement">平时，它只是屏幕顶端一颗安静的胶囊。音乐响起、耳机盒打开、文件靠近时，它才顺势舒展开来。不用的时候，它连渲染都会停下，CPU 几乎为零。</p>
           </div>
         </section>
 
@@ -946,10 +1153,10 @@
           <div class="x-wrap">
             <hr class="x-hair" style="margin-bottom: 56px" />
             <div class="x-figs" id="figs">
-              <div class="x-fig x-rev"><p class="x-fig__n" data-count="200" data-suffix="fps">200fps</p><p class="x-fig__l" data-i="f1">形变期快段帧率</p></div>
-              <div class="x-fig x-rev"><p class="x-fig__n" data-count="0" data-prefix="~" data-suffix="%">~0%</p><p class="x-fig__l" data-i="f2">空闲 CPU</p></div>
+              <div class="x-fig x-rev"><p class="x-fig__n" data-count="200" data-suffix="fps">200fps</p><p class="x-fig__l" data-i="f1">形变时的帧率</p></div>
+              <div class="x-fig x-rev"><p class="x-fig__n" data-count="0" data-prefix="~" data-suffix="%">~0%</p><p class="x-fig__l" data-i="f2">空闲时 CPU</p></div>
               <div class="x-fig x-rev"><p class="x-fig__n" data-count="3" data-prefix="G">G3</p><p class="x-fig__l" data-i="f3">连续曲率圆角</p></div>
-              <div class="x-fig x-rev"><p class="x-fig__n" data-count="16">16</p><p class="x-fig__l" data-i="f4">款 AirPods / Beats 原创矢量图标</p></div>
+              <div class="x-fig x-rev"><p class="x-fig__n" data-count="16">16</p><p class="x-fig__l" data-i="f4">款原创 AirPods / Beats 图标</p></div>
             </div>
           </div>
         </section>
@@ -957,44 +1164,44 @@
         <!-- 4 FEATURES -->
         <section class="x-sec" id="features" style="padding-top: 40px">
           <div class="x-wrap">
-            <p class="x-eyebrow" data-i="featEy">特性</p>
+            <p class="x-eyebrow" data-i="featEy">功能</p>
             <h2 class="x-h2 x-rev" data-i="featH">它只在你需要时出现。</h2>
             <div class="x-tell" id="tell">
               <div class="x-tell__steps">
                 <div class="x-step" data-step="0">
                   <p class="x-mono">01</p>
                   <h3 class="x-h3" data-i="aT">音乐</h3>
-                  <p class="x-lead" data-i="aP">播放控制、进度条点击与拖拽 Seek、逐句歌词与译文、WASAPI 六频段频谱律动。</p>
+                  <p class="x-lead" data-i="aP">播放控制、可点可拖的进度条、逐句歌词与翻译，还有随 WASAPI 跳动的六段频谱。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="1">
                   <p class="x-mono">02</p>
                   <h3 class="x-h3">AirPods</h3>
-                  <p class="x-lead" data-i="bP">原生 BLE 开盖弹窗、左右耳与充电盒三栏电量、入耳检测：摘下自动暂停，60 秒内重戴自动恢复。</p>
+                  <p class="x-lead" data-i="bP">打开充电盒就弹出原生 BLE 卡片，左耳、右耳、充电盒电量一目了然。摘下耳机自动暂停，60 秒内戴回自动续播。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="2">
                   <p class="x-mono">03</p>
                   <h3 class="x-h3" data-i="cT">Antigravity 额度</h3>
-                  <p class="x-lead" data-i="cP">双池 5h / 7d 额度与见底预估、倒计时、多账号短别名。纯本地只读解析，绝不展示邮箱。</p>
+                  <p class="x-lead" data-i="cP">同时显示 5 小时与 7 天两个额度池，附用完时间预估和倒计时，多个账号用短别名区分。只在本地只读解析，从不显示邮箱。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="3">
                   <p class="x-mono">04</p>
                   <h3 class="x-h3" data-i="dT">剪贴板与中转站</h3>
-                  <p class="x-lead" data-i="dP">左键回填、右键复制、拖出投放；拖入文件暂存，5 小时自动清理。</p>
+                  <p class="x-lead" data-i="dP">左键贴回，右键复制，也能直接拖出去用。文件拖进来暂存，5 小时后自动清空。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="4">
                   <p class="x-mono">05</p>
                   <h3 class="x-h3" data-i="eT">系统感知</h3>
-                  <p class="x-lead" data-i="eP">摄像头（绿）/ 麦克风（橙）/ 定位（蓝）分体隐私指示点、一键省电、U 盘与网络轻提示、天气与降水。</p>
+                  <p class="x-lead" data-i="eP">摄像头、麦克风、定位各有一颗指示点（绿、橙、蓝），一键省电，U 盘与网络变化轻声提示，还有天气与降水。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="5">
                   <p class="x-mono">06</p>
-                  <h3 class="x-h3" data-i="fT">深 / 浅自适应</h3>
-                  <p class="x-lead" data-i="fP">实时采样屏幕顶部明暗：浅底黑岛，深底白岛。</p>
+                  <h3 class="x-h3" data-i="fT">随背景变色</h3>
+                  <p class="x-lead" data-i="fP">实时读取屏幕顶部的明暗：亮背景上是黑岛，暗背景上是白岛。</p>
                   <div class="x-step__vis"></div>
                 </div>
               </div>
@@ -1005,12 +1212,12 @@
                       <div class="x-desk" data-demo="music" style="height: 236px"></div>
                       <div class="x-dctl">
                         <div class="x-seg" role="group" aria-label="Island color">
-                          <button type="button" aria-pressed="true" data-mt="dark" data-i="tDark">深色岛</button>
-                          <button type="button" aria-pressed="false" data-mt="light" data-i="tLight">浅色岛</button>
+                          <button type="button" aria-pressed="true" data-mt="dark" data-i="tDark">黑色岛</button>
+                          <button type="button" aria-pressed="false" data-mt="light" data-i="tLight">白色岛</button>
                         </div>
-                        <span class="x-dhint" data-i="hMusic">点击岛屿展开 · 拖动进度条</span>
+                        <span class="x-dhint" data-i="hMusic">点击岛屿展开 · 试试拖动进度条</span>
                       </div>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb"><img src="music-dark.png" alt="深色音乐岛：播放控制与频谱" loading="lazy" /></button><button type="button" class="x-thumb"><img src="music-white.png" alt="浅色音乐岛：播放控制与频谱" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb" data-tone="dark"><img src="music-dark.png" alt="深色音乐岛：播放控制与频谱" loading="lazy" /></button><button type="button" class="x-thumb" data-tone="light"><img src="music-white.png" alt="浅色音乐岛：播放控制与频谱" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="1">
@@ -1021,29 +1228,29 @@
                         <button type="button" class="x-mini" id="pods-rm" data-i="podsRm">摘下左耳</button>
                         <button type="button" class="x-mini" id="pods-back" data-i="podsBack">60 秒内戴回</button>
                       </div>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb"><img src="airpods-dark.png" alt="AirPods 开盖弹窗，左右耳与充电盒电量" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="airpods-dark.png" alt="AirPods 开盖弹窗，左右耳与充电盒电量" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="2">
                     <div class="x-dw">
                       <div class="x-desk" data-demo="agy" style="height: 440px"></div>
-                      <div class="x-thumbs"><span data-i="demoData">演示数据 · 切换 Alt / Main</span><button type="button" class="x-thumb"><img src="agy-quota-dark.png" alt="Antigravity 双池额度卡片" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="demoData">演示数据 · 可切换 Alt / Main</span><button type="button" class="x-thumb"><img src="agy-quota-dark.png" alt="Antigravity 双池额度卡片" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="3">
                     <div class="x-dw">
-                      <div class="x-desk x-desk--dark" data-demo="clip" style="height: 460px"><button type="button" class="x-board" id="clip-board"><svg class="x-board__arrow" viewBox="0 0 50 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M46 40C34 36 20 26 9 9" stroke-dasharray="3 4"/><path d="M7.5 6.5 8.6 15M7.5 6.5l8 3"/></svg><span class="x-board__ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3.5H7.2a1.7 1.7 0 0 0-1.7 1.7v13.6a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V8z"/><path d="M14 3.5V8h4.5"/><path d="M9 13h6M9 16.5h4"/></svg></span><span class="x-board__tx"><b data-i="brdL">拖我到岛上</b><small id="clip-board-f">Shima-notes.pdf · 1.2 MB</small><small class="x-board__out" id="clip-board-o" data-i="brdO" hidden>也可以把文件拖出来</small></span></button></div>
+                      <div class="x-desk" data-demo="clip" style="height: 460px"><button type="button" class="x-board" id="clip-board"><svg class="x-board__arrow" viewBox="0 0 50 44" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M46 40C34 36 20 26 9 9" stroke-dasharray="3 4"/><path d="M7.5 6.5 8.6 15M7.5 6.5l8 3"/></svg><span class="x-board__ic"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3.5H7.2a1.7 1.7 0 0 0-1.7 1.7v13.6a1.7 1.7 0 0 0 1.7 1.7h9.6a1.7 1.7 0 0 0 1.7-1.7V8z"/><path d="M14 3.5V8h4.5"/><path d="M9 13h6M9 16.5h4"/></svg></span><span class="x-board__tx"><b data-i="brdL">把我拖到岛上</b><small id="clip-board-f">Shima-notes.pdf · 1.2 MB</small><small class="x-board__out" id="clip-board-o" data-i="brdO" hidden>文件也能拖出来</small></span></button></div>
                       <div class="x-dctl">
                         <div class="x-seg" role="group" aria-label="View">
                           <button type="button" aria-pressed="true" data-cv="clip" data-i="vClip">剪贴板</button>
                           <button type="button" aria-pressed="false" data-cv="shelf" data-i="vShelf">中转站</button>
                         </div>
-                        <button type="button" class="x-mini" data-sample="https://github.com/Miruku-H/Shima" data-i="smpLink">复制链接</button>
+                        <button type="button" class="x-mini" data-sample="https://github.com/Miruku-H/Shima" data-i="smpLink">复制一个链接</button>
                         <button type="button" class="x-mini" data-sample="#D97757"><i class="x-sw-dot" style="background: #d97757"></i>#D97757</button>
                         <button type="button" class="x-mini" data-sample="画面の上に、静かに浮かぶ小さな島。" data-i="smpText">复制一句话</button>
                       </div>
-                      <p class="x-dhint" data-i="hClip">在页面任意处复制文字也会记录 · 把文件拖到岛上暂存 · 仅在你的浏览器内</p>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb"><img src="clipboard-white.png" alt="剪贴板历史卡片" loading="lazy" /></button><button type="button" class="x-thumb"><img src="files-shelf.png" alt="文件中转站" loading="lazy" /></button></div>
+                      <p class="x-dhint" data-i="hClip">在本页任何地方复制文字都会被记下 · 把文件拖到岛上暂存 · 一切只在你的浏览器里</p>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb" data-tone="light"><img src="clipboard-white.png" alt="剪贴板历史卡片" loading="lazy" /></button><button type="button" class="x-thumb"><img src="files-shelf.png" alt="文件中转站" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="4">
@@ -1056,14 +1263,14 @@
                         <button type="button" class="x-sw" role="switch" aria-checked="false" id="sys-saver"><i></i><span data-i="pSave">省电</span></button>
                         <button type="button" class="x-mini" id="sys-usb" data-i="usb">插入 U 盘</button>
                       </div>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb"><img src="privacy-dots.png" alt="分体隐私指示点" loading="lazy" /></button><button type="button" class="x-thumb"><img src="battery-powersaver.png" alt="一键省电" loading="lazy" /></button><button type="button" class="x-thumb"><img src="weather-chart.png" alt="天气与降水图表" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="privacy-dots.png" alt="分体隐私指示点" loading="lazy" /></button><button type="button" class="x-thumb"><img src="battery-powersaver.png" alt="一键省电" loading="lazy" /></button><button type="button" class="x-thumb"><img src="weather-chart.png" alt="天气与降水图表" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="5">
                     <div class="x-dw">
                       <div class="x-desk x-desk--split" data-demo="adapt" style="height: 190px"><div class="x-split-dark" id="split-dark"></div><button type="button" class="x-divider" id="split-div" aria-label="Drag the divider"><i></i></button></div>
-                      <p class="x-dhint" data-i="hAdapt">拖动岛屿或分割线，跨过明暗交界</p>
-                      <div class="x-thumbs"><span data-i="realShot">真机截图</span><button type="button" class="x-thumb"><img src="capsule-white-dock.png" alt="深色背景上的白色胶囊" loading="lazy" /></button></div>
+                      <p class="x-dhint" data-i="hAdapt">拖动岛屿或分界线，让它越过明暗交界</p>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="capsule-white-dock.png" alt="深色背景上的白色胶囊" loading="lazy" /></button></div>
                     </div>
                   </div>
                 </div>
@@ -1079,11 +1286,11 @@
             <h2 class="x-h2 x-rev" data-i="intH">一只手，就够了。</h2>
             <table class="x-table x-rev">
               <tbody>
-                <tr><td><span class="x-key" data-i="k1">悬停</span></td><td data-i="v1">胶囊轻微呼吸放大</td></tr>
-                <tr><td><span class="x-key" data-i="k2">左键点击</span></td><td data-i="v2">展开 / 收起详情卡片</td></tr>
-                <tr><td><span class="x-key" data-i="k3">右键点击</span></td><td data-i="v3">底部视图工具栏，切换 音乐 / 天气 / 时钟 / 电池 / AGY / 剪贴板 / 中转站</td></tr>
-                <tr><td><span class="x-key" data-i="k4">拖入文件</span></td><td data-i="v4">展开文件中转站</td></tr>
-                <tr><td><span class="x-key">Ctrl+Alt+I</span></td><td data-i="v5">全局展开 / 收起（可自定义）</td></tr>
+                <tr><td><span class="x-key" data-i="k1">悬停</span></td><td data-i="v1">胶囊轻轻呼吸</td></tr>
+                <tr><td><span class="x-key" data-i="k2">左键</span></td><td data-i="v2">展开或收起卡片</td></tr>
+                <tr><td><span class="x-key" data-i="k3">右键</span></td><td data-i="v3">底部视图栏：音乐、天气、时钟、电池、AGY、剪贴板、中转站</td></tr>
+                <tr><td><span class="x-key" data-i="k4">拖入文件</span></td><td data-i="v4">打开中转站</td></tr>
+                <tr><td><span class="x-key">Ctrl+Alt+I</span></td><td data-i="v5">全局展开或收起（快捷键可改）</td></tr>
                 <tr><td><span class="x-key">Ctrl+Alt+D</span></td><td data-i="v6">切换灵动点模式</td></tr>
               </tbody>
             </table>
@@ -1100,7 +1307,7 @@
               <div class="x-two x-rev">
                 <div>
                   <h3 class="x-h3" data-i="g3T">G3 连续曲率圆角</h3>
-                  <p class="x-lead" data-i="g3P">普通圆角在圆弧与直线交接处曲率突变，眼睛能看出那道“接缝”；G3 让曲率及其变化率都平滑过渡。每个角由「七次多项式混合曲线(30%) → 真圆弧(55°) → 镜像混合曲线(30%)」构成。</p>
+                  <p class="x-lead" data-i="g3P">普通圆角在圆弧接上直线的地方，曲率会突然跳变，眼睛看得出那道接缝。G3 让曲率和它的变化率都平滑过渡：每个角由一段七次多项式过渡曲线（30%）、一段 55° 真圆弧、再一段镜像过渡曲线（30%）组成。</p>
                   <div class="x-toggle" role="group" aria-label="Corner type">
                     <button type="button" aria-pressed="false" data-corner="plain" data-i="cPlain">普通圆角</button>
                     <button type="button" aria-pressed="true" data-corner="g3" data-i="cG3">G3 连续曲率</button>
@@ -1108,7 +1315,7 @@
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: stretch">
                   <div class="x-shot" style="display: flex; align-items: center"><img src="g3-corner-4x.png" alt="G3 圆角曲率构成示意" loading="lazy" /></div>
-                  <div class="x-demo"><svg width="150" height="110" viewBox="0 0 150 110" aria-hidden="true"><path id="corner-shape" fill="#141413" style="transition: d .7s var(--spring)" /></svg></div>
+                  <div class="x-demo"><svg width="150" height="110" viewBox="0 0 150 110" aria-hidden="true"><path id="corner-shape" style="transition: d .7s var(--spring)" /></svg></div>
                 </div>
               </div>
               <!-- springs -->
@@ -1122,14 +1329,14 @@
                 </div>
                 <div>
                   <h3 class="x-h3" data-i="spT">错峰弹簧</h3>
-                  <p class="x-lead" data-i="spP">宽 / 高 / 圆角刻意用不同弹簧参数；变大时宽先冲出去、高慢半拍（水先铺开再涌起），变小时高先塌、宽慢半拍。</p>
+                  <p class="x-lead" data-i="spP">宽、高、圆角各用一套弹簧参数。变大时宽度先冲出去，高度慢半拍跟上，像水先铺开再涌起；变小时高度先塌，宽度随后收拢。</p>
                   <div style="overflow-x: auto">
                     <table class="x-table" style="min-width: 420px">
                       <tbody>
-                        <tr><td class="x-mono" data-i="s0" style="width: auto"></td><td class="x-mono" data-i="s0a">宽超调</td><td class="x-mono" data-i="s0b">高超调</td><td class="x-mono" data-i="s0c">宽到位</td><td class="x-mono" data-i="s0d">高到位</td><td class="x-mono" data-i="s0e">先后</td></tr>
-                        <tr><td data-i="s1">灵动点 → 胶囊（入场）</td><td class="x-mono">12.0%</td><td class="x-mono">8.8%</td><td class="x-mono">138ms</td><td class="x-mono">159ms</td><td class="x-mono" data-i="s1e">宽先到 21ms</td></tr>
-                        <tr><td data-i="s2">胶囊 → 卡片（变大）</td><td class="x-mono">7.7%</td><td class="x-mono">2.0%</td><td class="x-mono">160ms</td><td class="x-mono">231ms</td><td class="x-mono" data-i="s2e">宽先到 71ms</td></tr>
-                        <tr><td data-i="s3">卡片 → 胶囊（变小）</td><td class="x-mono">0.1%</td><td class="x-mono">3.9%</td><td class="x-mono">280ms</td><td class="x-mono">177ms</td><td class="x-mono" data-i="s3e">高先到 103ms</td></tr>
+                        <tr><td class="x-mono" data-i="s0" style="width: auto"></td><td class="x-mono" data-i="s0a">宽度超调</td><td class="x-mono" data-i="s0b">高度超调</td><td class="x-mono" data-i="s0c">宽度到位</td><td class="x-mono" data-i="s0d">高度到位</td><td class="x-mono" data-i="s0e">领先</td></tr>
+                        <tr><td data-i="s1">灵动点 → 胶囊（出现）</td><td class="x-mono">12.0%</td><td class="x-mono">8.8%</td><td class="x-mono">138ms</td><td class="x-mono">159ms</td><td class="x-mono" data-i="s1e">宽度领先 21ms</td></tr>
+                        <tr><td data-i="s2">胶囊 → 卡片（展开）</td><td class="x-mono">7.7%</td><td class="x-mono">2.0%</td><td class="x-mono">160ms</td><td class="x-mono">231ms</td><td class="x-mono" data-i="s2e">宽度领先 71ms</td></tr>
+                        <tr><td data-i="s3">卡片 → 胶囊（收起）</td><td class="x-mono">0.1%</td><td class="x-mono">3.9%</td><td class="x-mono">280ms</td><td class="x-mono">177ms</td><td class="x-mono" data-i="s3e">高度领先 103ms</td></tr>
                       </tbody>
                     </table>
                   </div>
@@ -1138,23 +1345,23 @@
               <!-- performance -->
               <div class="x-rev">
                 <h3 class="x-h3" data-i="pfT">性能</h3>
-                <p class="x-lead" data-i="pfP">每一轮优化后的进程 CPU 占用。</p>
+                <p class="x-lead" data-i="pfP">每一轮优化之后的进程 CPU 占用。</p>
                 <div class="x-bars" id="bars">
                   <div class="x-barrow"><span data-i="b1">初版</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="65"></div></div><span class="x-barrow__v">179fps · 65%</span></div>
-                  <div class="x-barrow"><span data-i="b2">仅限帧</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="26"></div></div><span class="x-barrow__v">90fps 55fps · 26%</span></div>
-                  <div class="x-barrow"><span data-i="b3">零布局 + 限帧</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="20"></div></div><span class="x-barrow__v">144fps 65fps · 20%</span></div>
-                  <div class="x-barrow"><span data-i="b4">移除环境光晕</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="17.4"></div></div><span class="x-barrow__v">65fps · 17.4%</span></div>
-                  <div class="x-barrow"><span data-i="b5">去掉限帧 + 放宽静止阈值</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="27.2"></div></div><span class="x-barrow__v">190fps · 27.2%</span></div>
-                  <div class="x-barrow"><span data-i="b6">vsync 分频 + 尾段降帧 + 窗口瘦身</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="16.6"></div></div><span class="x-barrow__v">105fps · 16.6%</span></div>
-                  <div class="x-barrow"><span data-i="b7"><b style="font-weight: 600">最终</b> 跟满回调 + 频谱重画限流</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="19.3"></div></div><span class="x-barrow__v">200fps · 19.3%</span></div>
+                  <div class="x-barrow"><span data-i="b2">仅加帧率上限</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="26"></div></div><span class="x-barrow__v">90fps 55fps · 26%</span></div>
+                  <div class="x-barrow"><span data-i="b3">零布局 + 帧率上限</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="20"></div></div><span class="x-barrow__v">144fps 65fps · 20%</span></div>
+                  <div class="x-barrow"><span data-i="b4">去掉环境光晕</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="17.4"></div></div><span class="x-barrow__v">65fps · 17.4%</span></div>
+                  <div class="x-barrow"><span data-i="b5">去掉帧率上限，放宽静止判定</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="27.2"></div></div><span class="x-barrow__v">190fps · 27.2%</span></div>
+                  <div class="x-barrow"><span data-i="b6">vsync 分频、收尾降帧、窗口瘦身</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="16.6"></div></div><span class="x-barrow__v">105fps · 16.6%</span></div>
+                  <div class="x-barrow"><span data-i="b7"><b style="font-weight: 600">最终</b> 跟满刷新回调，频谱限流重绘</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="19.3"></div></div><span class="x-barrow__v">200fps · 19.3%</span></div>
                 </div>
-                <p class="x-mono" style="margin-top: 20px" data-i="pfNote">上限约 200fps 来自 WPF 分层窗口呈现路径每帧固定约 5ms。</p>
+                <p class="x-mono" style="margin-top: 20px" data-i="pfNote">约 200fps 的上限来自 WPF 分层窗口的呈现路径，每帧固定约 5ms。</p>
               </div>
               <!-- no glow -->
               <div class="x-rev" style="text-align: center; padding-top: 16px">
                 <div class="x-mini-island" style="margin: 0 auto 28px; width: 180px; height: 40px; border-radius: 20px"></div>
                 <h3 class="x-h3" data-i="ngT">不发光</h3>
-                <p class="x-lead" style="margin: 0 auto" data-i="ngP">岛体是纯黑胶囊，没有外发光。真机上的灵动岛都不发光，靠形状和内容说话。</p>
+                <p class="x-lead" style="margin: 0 auto" data-i="ngP">岛体就是一颗纯黑胶囊，没有外发光。真正的灵动岛不会发光，它靠形状和内容说话。</p>
               </div>
             </div>
           </div>
@@ -1166,9 +1373,9 @@
             <p class="x-eyebrow" data-i="prEy">隐私</p>
             <h2 class="x-h2 x-rev" data-i="prH" style="margin-bottom: 64px">你的桌面，只属于你。</h2>
             <div class="x-priv">
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">核心本地处理 · 零遥测</h3><p data-i="pr1P">配置、剪贴板、中转站记录只留在本地。</p></div>
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">联网功能默认关闭</h3><p data-i="pr2P">逐句歌词、降水预报与气象预警需显式开启。</p></div>
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr3T">不读凭据</h3><p data-i="pr3P">AGY 模块只解析本地用量，绝不展示账号邮箱。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">本地处理 · 零遥测</h3><p data-i="pr1P">设置、剪贴板和中转站记录，都只留在你的电脑上。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">联网功能默认关闭</h3><p data-i="pr2P">逐句歌词、降水预报和气象预警，都要你亲手打开。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr3T">不碰凭据</h3><p data-i="pr3P">AGY 模块只读取本地用量，从不显示账号邮箱。</p></div>
             </div>
           </div>
         </section>
@@ -1182,7 +1389,7 @@
                 <img src="settings-general-zh.png" alt="Shima 设置中心，常规页" loading="lazy" style="border-radius: 0" />
               </div>
             </div>
-            <p class="x-mono" style="text-align: center; margin-top: 24px" data-i="setCap">设置中心 · 中 / 英实时切换，无需重启</p>
+            <p class="x-mono" style="text-align: center; margin-top: 24px" data-i="setCap">设置中心 · 中英文即时切换，无需重启</p>
           </div>
         </section>
 
@@ -1191,11 +1398,11 @@
           <div class="x-narrow" style="text-align: center">
             <h2 class="x-h2 x-rev" data-i="dlH">让它浮在你的屏幕上。</h2>
             <div class="x-btn-row" style="justify-content: center; margin: 32px 0 16px">
-              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="dl1b">下载 <span data-ver>v1.0.1</span> for Windows</a>
+              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="dl1b"><span>下载 Windows 版 · <span data-ver>v1.0.1</span></span></a>
             </div>
-            <p class="x-mono" data-i="dlCap">Windows 10 1809+ / Windows 11 x64 · 单文件 · 无需安装 .NET 运行时</p>
+            <p class="x-mono" data-i="dlCap">Windows 10（1809 及以上）/ Windows 11 · x64 · 单个 exe · 无需另装 .NET</p>
             <div style="text-align: left; margin-top: 56px">
-              <p class="x-mono" style="margin-bottom: 10px" data-i="buildCap">从源码构建（.NET 10 SDK x64）</p>
+              <p class="x-mono" style="margin-bottom: 10px" data-i="buildCap">从源码构建（需 .NET 10 SDK，x64）</p>
               <div class="x-code">
                 <button class="x-copy" type="button" id="copy" data-i="copy">复制</button>
 <pre id="code">dotnet build IslandX.slnx -c Release
@@ -1211,9 +1418,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           <div class="x-narrow">
             <p class="x-eyebrow" data-i="crEy">致谢</p>
             <div class="x-credits">
-              <div class="x-credit"><a class="x-ul" href="https://github.com/fttawa/IslandX" target="_blank" rel="noopener">fttawa/IslandX</a><span class="x-mono" data-i="cr1">基于此项目（MIT）：上游核心框架、弹簧引擎、G3 圆角与基础 Provider</span></div>
-              <div class="x-credit"><a class="x-ul" href="https://github.com/WinIslandProject/WinIsland" target="_blank" rel="noopener">WinIsland</a><span class="x-mono" data-i="cr2">GPL-3.0 · 视觉风格启发，独立实现</span></div>
-              <div class="x-credit"><a class="x-ul" href="https://github.com/TeamFlos/phira" target="_blank" rel="noopener">Phira / prpr</a><span class="x-mono" data-i="cr3">GPL-3.0 · 评级阈值互操作常量参照</span></div>
+              <div class="x-credit"><a class="x-ul" href="https://github.com/fttawa/IslandX" target="_blank" rel="noopener">fttawa/IslandX</a><span class="x-mono" data-i="cr1">以它为基础（MIT）：核心框架、弹簧引擎、G3 圆角与基础 Provider</span></div>
+              <div class="x-credit"><a class="x-ul" href="https://github.com/WinIslandProject/WinIsland" target="_blank" rel="noopener">WinIsland</a><span class="x-mono" data-i="cr2">GPL-3.0 · 视觉风格的灵感来源，代码独立实现</span></div>
+              <div class="x-credit"><a class="x-ul" href="https://github.com/TeamFlos/phira" target="_blank" rel="noopener">Phira / prpr</a><span class="x-mono" data-i="cr3">GPL-3.0 · 评级阈值互通常量的参考</span></div>
             </div>
           </div>
         </section>
@@ -1227,13 +1434,36 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             <a href="https://github.com/Miruku-H/Shima/blob/main/docs/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
             <a href="https://github.com/Miruku-H/Shima/blob/main/docs/DESIGN.md" target="_blank" rel="noopener">Design notes</a>
           </nav>
-          <p class="x-mono" data-i="lic">License MIT — 上游核心代码 © 2026 fttawa；本版本新增与修改部分 © 2026 Miruku-H。</p>
+          <p class="x-mono" data-i="lic">MIT 许可 · 上游核心代码 © 2026 fttawa，本版本的新增与修改 © 2026 Miruku-H。</p>
           <p class="x-closing">画面の上に、静かに浮かぶ小さな島。</p>
         </div>
       </footer>
     </div>
+    <canvas id="gl" aria-hidden="true"></canvas><canvas id="glfx" aria-hidden="true"></canvas>
+    <div class="x-nightbg" aria-hidden="true"></div>
+    <div class="x-glow x-glow--sun" id="glowSun" aria-hidden="true"></div>
+    <div class="x-glow x-glow--moon" id="glowMoon" aria-hidden="true"></div>
+    <div class="x-stars" aria-hidden="true">
+      <i style="left:8%;top:30%;--d:0;--tw:5.2s;--dl:-1s" class="b"></i>
+      <i style="left:17%;top:52%;--d:.06;--tw:6.1s;--dl:-3s"></i>
+      <i style="left:29%;top:38%;--d:.12;--tw:4.6s;--dl:-2s" class="b"></i>
+      <i style="left:41%;top:62%;--d:.18;--tw:5.8s;--dl:-4s"></i>
+      <i style="left:55%;top:44%;--d:.24;--tw:4.9s;--dl:-1.5s" class="b"></i>
+      <i style="left:68%;top:70%;--d:.3;--tw:6.4s;--dl:-2.5s"></i>
+      <i style="left:80%;top:40%;--d:.36;--tw:5.1s;--dl:-3.5s" class="b"></i>
+      <i style="left:92%;top:58%;--d:.42;--tw:5.6s;--dl:-.5s"></i>
+      <i style="left:4%;top:12%;--d:.48;--tw:6.8s;--dl:-2s"></i>
+      <i style="left:23%;top:16%;--d:.53;--tw:5.4s;--dl:-4.5s"></i>
+      <i style="left:36%;top:84%;--d:.58;--tw:6.2s;--dl:-1s"></i>
+      <i style="left:49%;top:20%;--d:.63;--tw:4.8s;--dl:-3s"></i>
+      <i style="left:62%;top:14%;--d:.68;--tw:6.6s;--dl:-.8s"></i>
+      <i style="left:74%;top:88%;--d:.72;--tw:5.3s;--dl:-2.2s"></i>
+      <i style="left:86%;top:18%;--d:.76;--tw:6s;--dl:-4s"></i>
+      <i style="left:97%;top:30%;--d:.8;--tw:5.7s;--dl:-1.2s"></i>
+    </div>
     <dialog class="x-lb" id="lb" aria-label="Real screenshot"><button type="button" class="x-lb__x" id="lb-x" aria-label="Close"><span><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 2.5l9 9M11.5 2.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></span></button><div id="lb-fig"></div></dialog>
     <script src="hark.js"></script>
+    <script src="shima-fx.js" defer></script>
     <script>
       /* reload always starts at the top, so the hero intro replays */
       (function () {
@@ -1254,66 +1484,67 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         /* ---------- i18n ---------- */
         var EN = {
           nav1: "Features", nav2: "Design", nav3: "Privacy", nav4: "Download", navdl: "Download",
-          sub: "A minimal, fluid Dynamic Island for the Windows desktop.",
-          ch3: "Black / white adaptive", ch4: "Chinese / English", ch5: "100% local-first",
-          dl1: "Download <span data-ver>v1.0.1</span> for Windows", dl2: "View source on GitHub", dl1b: "Download <span data-ver>v1.0.1</span> for Windows",
-          herofine: "<span data-ver>v1.0.1</span> · 2026-12-04 · Single file, no .NET runtime to install",
-          statement: "A quiet capsule most of the time. When music plays, your AirPods case opens or a file is dragged near, it springs open with fluid motion. Idle, it detaches from rendering entirely — CPU sits at ~0%.",
-          f1: "Morph frame rate", f2: "Idle CPU", f3: "Continuous-curvature corners", f4: "Original AirPods &amp; Beats icons",
-          featEy: "Features", featH: "Six things, one small island.",
-          aT: "Music", aP: "Playback controls, click &amp; drag seek, line-by-line lyrics with translation, WASAPI 6-band spectrum.",
-          bP: "Native BLE lid-open popup, three-part battery for left, right and case, and in-ear detection: pauses on removal, resumes if you put them back within 60s.",
-          cT: "Antigravity quota", cP: "Dual-pool 5h / 7d quota with run-out estimate, countdowns and short account aliases. 100% local, read-only parsing; never shows your email.",
-          dT: "Clipboard &amp; File Shelf", dP: "Click to paste back, right-click to copy, drag out to drop. Drop files in to park them; they're auto-cleared after 5 hours.",
-          eT: "System awareness", eP: "Split privacy dots for camera (green), microphone (orange) and location (blue), one-tap power saver, USB &amp; network hints, weather and precipitation.",
-          fT: "Dark / light adaptive", fP: "Samples the brightness behind the top of the screen: a black island on light, a white island on dark.",
-          tDark: "Dark island", tLight: "Light island",
-          thAuto: "Auto", thDark: "Dark", thLight: "Light", simAgy: "Simulate AGY run",
-          rcHint: "Click to expand · right-click to switch view", kI: "Expand", kD: "Dot mode", tapHint: "Tap to expand · long-press to switch view",
-          hMusic: "Click the island · drag the progress bar", realShot: "Real screenshot",
-          caseOpen: "Open the case", podsRm: "Remove left bud", podsBack: "Put it back",
-          demoData: "Demo data · switch Alt / Main", vClip: "Clipboard", vShelf: "File Shelf", brdL: "Drag me onto the island", brdO: "Drag files back out",
-          smpLink: "Copy a link", smpText: "Copy a sentence",
-          hClip: "Copying text anywhere on this page is recorded too · drop files on the island to shelve them · stays in your browser",
-          pCam: "Camera", pMic: "Microphone", pLoc: "Location", pSave: "Power saver", usb: "Plug in USB",
-          hAdapt: "Drag the island or the divider across the light / dark edge",
-          intEy: "Interaction", intH: "Every gesture, at a glance.",
-          k1: "Hover", k2: "Left click", k3: "Right click", k4: "Drag a file in",
-          v1: "The capsule gently breathes", v2: "Expand / collapse the card", v3: "Bottom toolbar for Music / Weather / Clock / Battery / AGY / Clipboard / Shelf", v4: "Opens the File Shelf", v5: "Global expand / collapse (rebindable)", v6: "Toggle dot mode",
-          craftEy: "Design", craftH: "Every trade-off has a reason.",
+          sub: "A small, fluid Dynamic Island for Windows.",
+          ch3: "Adapts to light and dark", ch4: "中文 · English", ch5: "Runs fully local",
+          dl1: "<span>Download for Windows · <span data-ver>v1.0.1</span></span>", dl2: "View source on GitHub", dl1b: "<span>Download for Windows · <span data-ver>v1.0.1</span></span>",
+          visit: "Visit the Cathedral →",
+          herofine: "<span data-ver>v1.0.1</span> · Dec 4, 2026 · One .exe, no .NET install needed",
+          statement: "Most of the time it's a quiet capsule at the top of your screen. When music starts, your AirPods case opens, or a file drifts close, it unfolds — then settles back. At rest it stops rendering altogether, so the CPU sits near zero.",
+          f1: "Frame rate while morphing", f2: "CPU at rest", f3: "Continuous-curvature corners", f4: "original AirPods &amp; Beats icons",
+          featEy: "Features", featH: "It appears only when you need it.",
+          aT: "Music", aP: "Playback controls, a seek bar you can click or drag, line-by-line lyrics with translation, and a six-band WASAPI spectrum.",
+          bP: "Open the case and a native BLE card shows left, right and case battery. Take a bud out and music pauses; put it back within 60 seconds and it plays on.",
+          cT: "Antigravity quota", cP: "Both the 5-hour and 7-day pools, with a run-out estimate and countdowns; multiple accounts get short aliases. Parsed locally and read-only — your email never appears.",
+          dT: "Clipboard &amp; Shelf", dP: "Click to paste back, right-click to copy, or drag an item straight out. Drop files in to park them; they clear themselves after 5 hours.",
+          eT: "System awareness", eP: "Separate dots for camera, mic and location (green, orange, blue), one-tap power saver, gentle USB and network notices, plus weather and rain.",
+          fT: "Light or dark, on its own", fP: "It reads the brightness at the top of your screen: a black island over light, a white one over dark.",
+          tDark: "Black island", tLight: "White island",
+          thAuto: "Auto", thDark: "Dark", thLight: "Light", simAgy: "Simulate an AGY run",
+          rcHint: "Click to expand · right-click to change view", kI: "Expand", kD: "Dot", tapHint: "Tap to expand · press and hold to change view",
+          hMusic: "Click the island · try dragging the seek bar", realShot: "Actual screenshot",
+          caseOpen: "Open the case", podsRm: "Take out the left bud", podsBack: "Put it back within 60s",
+          demoData: "Sample data · switch Alt / Main", vClip: "Clipboard", vShelf: "Shelf", brdL: "Drag me onto the island", brdO: "Files drag back out, too",
+          smpLink: "Copy a link", smpText: "Copy a line",
+          hClip: "Copy any text on this page and it's kept · drop files on the island to park them · nothing leaves your browser",
+          pCam: "Camera", pMic: "Mic", pLoc: "Location", pSave: "Power saver", usb: "Plug in a USB drive",
+          hAdapt: "Drag the island or the divider across the light–dark line",
+          intEy: "Interaction", intH: "One hand is all it takes.",
+          k1: "Hover", k2: "Click", k3: "Right-click", k4: "Drag in a file",
+          v1: "The capsule breathes softly", v2: "Open or close the card", v3: "A view bar: Music, Weather, Clock, Battery, AGY, Clipboard, Shelf", v4: "Opens the Shelf", v5: "Open or close from anywhere (rebindable)", v6: "Switch to dot mode",
+          craftEy: "Design", craftH: "Every choice has a reason.",
           g3T: "G3 continuous-curvature corners",
-          g3P: "A plain rounded corner jumps in curvature where the arc meets the straight edge, and the eye can see that seam. G3 keeps both the curvature and its rate of change smooth. Each corner is a degree-7 polynomial blend curve (30%) → a true circular arc (55°) → a mirrored blend curve (30%).",
-          cPlain: "Plain rounded", cG3: "G3 continuous",
+          g3P: "On an ordinary rounded corner, curvature jumps where the arc meets the straight edge, and your eye catches the seam. G3 smooths both the curvature and how fast it changes: each corner is a degree-7 blend curve (30%), a true 55° arc, then a mirrored blend (30%).",
+          cPlain: "Ordinary", cG3: "G3 continuous",
           spT: "Staggered springs",
-          spP: "Width, height and radius use deliberately different spring settings. Growing, width shoots out first and height follows half a beat later — water spreads, then swells. Shrinking, height collapses first and width follows.",
+          spP: "Width, height and corner radius each get their own spring. Growing, width leads and height follows half a beat behind, like water spreading, then swelling. Shrinking, height drops first and width follows.",
           replay: "Replay",
-          s0a: "W overshoot", s0b: "H overshoot", s0c: "W settled", s0d: "H settled", s0e: "Lead",
-          s1: "Dot → capsule (enter)", s2: "Capsule → card (grow)", s3: "Card → capsule (shrink)",
-          s1e: "Width first 21ms", s2e: "Width first 71ms", s3e: "Height first 103ms",
-          pfT: "Performance", pfP: "Process CPU after each optimization pass.",
-          b1: "Initial", b2: "Frame cap only", b3: "Zero layout + frame cap", b4: "Ambient glow removed", b5: "Cap removed + looser idle threshold", b6: "vsync divider + tail frame drop + slimmer window", b7: "<b style=\"font-weight:600\">Final</b> full-rate callbacks + throttled spectrum redraw",
-          pfNote: "The ~200fps ceiling comes from the WPF layered-window present path, a fixed ~5ms per frame.",
-          ngT: "No glow", ngP: "The island is a pure black capsule with no outer glow. Real Dynamic Islands don't glow; shape and content do the talking.",
+          s0a: "Width overshoot", s0b: "Height overshoot", s0c: "Width settles", s0d: "Height settles", s0e: "Lead",
+          s1: "Dot → capsule (appear)", s2: "Capsule → card (expand)", s3: "Card → capsule (collapse)",
+          s1e: "Width leads by 21ms", s2e: "Width leads by 71ms", s3e: "Height leads by 103ms",
+          pfT: "Performance", pfP: "Process CPU after each round of optimization.",
+          b1: "First build", b2: "Frame cap only", b3: "Zero layout + frame cap", b4: "Ambient glow removed", b5: "No frame cap, looser idle threshold", b6: "vsync divider, tail-frame drop, slimmer window", b7: "<b style=\"font-weight:600\">Final</b> full-rate callbacks, throttled spectrum redraw",
+          pfNote: "The ~200fps ceiling is the WPF layered-window present path: a fixed ~5ms per frame.",
+          ngT: "No glow", ngP: "The island is a plain black capsule with no outer glow. A real Dynamic Island doesn't glow; its shape and content do the talking.",
           prEy: "Privacy", prH: "Your desktop stays yours.",
-          pr1T: "Local-first, zero telemetry", pr1P: "Settings, clipboard and File Shelf history stay on your machine.",
-          pr2T: "Network features off by default", pr2P: "Line-by-line lyrics, precipitation forecasts and weather alerts must be turned on explicitly.",
-          pr3T: "No credentials read", pr3P: "The AGY module only parses local usage and never shows account emails.",
-          setCap: "Settings · switch Chinese / English live, no restart",
+          pr1T: "Local, no telemetry", pr1P: "Settings, clipboard and Shelf history never leave your PC.",
+          pr2T: "Online features start off", pr2P: "Synced lyrics, rain forecasts and weather alerts stay off until you turn them on.",
+          pr3T: "No credentials touched", pr3P: "The AGY module reads local usage only and never shows an account email.",
+          setCap: "Settings · switch 中文 / English instantly, no restart",
           dlH: "Let it float on your screen.",
-          dlCap: "Windows 10 1809+ / Windows 11 x64 · Single file · No .NET runtime to install",
-          buildCap: "Build from source (.NET 10 SDK x64)", copy: "Copy",
+          dlCap: "Windows 10 (1809+) or 11 · x64 · one .exe · no .NET install needed",
+          buildCap: "Build from source (.NET 10 SDK, x64)", copy: "Copy",
           crEy: "Credits",
-          cr1: "Built on it (MIT): upstream core framework, spring engine, G3 corners and base Providers",
-          cr2: "GPL-3.0 · visual style inspiration, independent implementation",
-          cr3: "GPL-3.0 · reference for rating-threshold interop constants",
-          lic: "License MIT — upstream core code © 2026 fttawa; additions and changes in this version © 2026 Miruku-H."
+          cr1: "The foundation (MIT): core framework, spring engine, G3 corners and base providers",
+          cr2: "GPL-3.0 · inspired the visual style; implemented independently",
+          cr3: "GPL-3.0 · reference for rating-threshold constants",
+          lic: "MIT License · upstream core © 2026 fttawa; additions and changes in this version © 2026 Miruku-H."
         };
         var ZH = {};
         $$("[data-i]").forEach(function (el) { ZH[el.dataset.i] = el.innerHTML; });
         var stEl = $("#statement-text");
         ZH.statement = stEl.textContent;
-        var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — Windows 桌面上的极简流体灵动岛", alt: "日落时分静海中的一座小岛" },
-                  en: { date: "Wed, Dec 2", copied: "Copied", title: "Shima 島 — a minimal, fluid Dynamic Island for Windows", alt: "A small island in a still sea at sunset" } };
+        var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — Windows 上的极简灵动岛", alt: "泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" },
+                  en: { date: "Wed, Dec 2", copied: "Copied", title: "Shima 島 — a minimal Dynamic Island for Windows", alt: "A Gothic cathedral on a small island in a lagoon: at golden hour by day, under a starry sky with a violet black hole by night" } };
 
         function splitWords() {
           var txt = lang === "zh" ? ZH.statement : EN.statement;
@@ -1550,14 +1781,23 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         };
         var lbOpen = function (im) {
           if (lbBusy && lbFin) lbFin(); /* a close still animating: finish it now so this tap opens */
-          if (lb.open) return;
+          if (lb.open) { /* already open: show this screenshot in place */
+            if (lbSrc === im) return;
+            if (lbSrc && lbSrc.parentNode) lbSrc.parentNode.setAttribute("aria-expanded", "false");
+            lbSrc = im; lbFig.innerHTML = "";
+            var sw = lbImg = im.cloneNode(); sw.removeAttribute("loading"); sw.classList.add("is-fade");
+            lbFig.appendChild(sw);
+            if (im.parentNode) im.parentNode.setAttribute("aria-expanded", "true");
+            return;
+          }
           lbSrc = im; lbFig.innerHTML = "";
           var c = lbImg = im.cloneNode(); c.removeAttribute("loading");
           var rm = RMlb.matches; if (rm) c.classList.add("is-fade");
           lbFig.appendChild(c);
           lbX.setAttribute("aria-label", lang === "zh" ? "关闭" : "Close");
           lbLock(true);
-          if (lb.showModal) lb.showModal(); else lb.setAttribute("open", "");
+          if (lb.showModal) { try { lb.showModal(); } catch (e) { lb.setAttribute("open", ""); } } else lb.setAttribute("open", "");
+          lb.classList.add("is-on"); /* backdrop and close button show at once; the image still flies out of its thumbnail */
           var start = function () {
             if (!rm) { c.style.transform = lbFrom(); c.style.borderRadius = "7px"; void c.offsetWidth; c.classList.add("is-fly"); }
             var went = false, go = function () { if (went) return; went = true; lb.classList.add("is-on"); if (!rm) { c.style.transform = ""; c.style.borderRadius = ""; } };
@@ -1891,6 +2131,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         }
         Island.views = {};
         Island.all = [];
+        window.__shimaIslands = Island.all;
+        /* auto islands follow the page: light island by day, black island at night */
+        var pageLight = function () { return !document.documentElement.classList.contains("x-night"); };
         Island.lang = lng;
         var IP = Island.prototype;
         IP.timer = function (k, ms, fn) { clearTimeout(this.timers[k]); if (fn) this.timers[k] = setTimeout(fn, ms); };
@@ -2921,10 +3164,10 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           window.addEventListener("resize", fitScreen);
           if ("ResizeObserver" in window) new ResizeObserver(fitScreen).observe(scrIn);
 
-          var autoL = false, bubLayout = null, tourReady = null;
+          var bubLayout = null, tourReady = null;
           var isl = new Island(host, {
             views: ["music", "weather", "clock", "battery", "airpods"], initial: "music", welcome: true, hotkeys: true, top: 12,
-            autoLight: function () { return autoL; },
+            autoLight: pageLight,
             onApply: function (i) { i.root.classList.toggle("is-exp", i.mode === "expanded"); if (bubLayout) bubLayout(); },
             onReady: function () { setTimeout(function () { if (tourReady) tourReady(); }, 0); }
           });
@@ -3044,18 +3287,44 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           };
           tray(); setInterval(tray, 10000); document.addEventListener("shima:lang", tray);
 
-          var sample = function () {
-            try {
-              var c = document.createElement("canvas"), x = c.getContext("2d"), iw = heroImg.naturalWidth, ih = heroImg.naturalHeight;
-              if (!iw) return;
-              c.width = 40; c.height = 10; x.drawImage(heroImg, iw * 0.3, 0, iw * 0.4, ih * 0.12, 0, 0, 40, 10);
-              var d = x.getImageData(0, 0, 40, 10).data, s = 0;
-              for (var i = 0; i < d.length; i += 4) s += 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
-              autoL = s / (d.length / 4) / 255 < 0.42; /* dark sky → light island */
-            } catch (e) { autoL = false; }
-            if (isl.theme === "auto") isl.setTheme("auto");
-          };
-          if (heroImg && heroImg.complete) sample(); else if (heroImg) heroImg.addEventListener("load", sample);
+          /* wallpaper: the night layer joins only once night is needed or the page is idle; its drift pauses off-screen */
+          (function () {
+            var wall = document.getElementById("hero-wall"), root = document.documentElement;
+            if (!wall) return;
+            var nl = false, mo = null;
+            var needNight = function () {
+              if (nl) return; nl = true; wall.classList.add("x-nl");
+              var ni = document.getElementById("hero-img-night"); if (ni) ni.loading = "eager"; /* the stages need it even when the hero is scrolled away */
+              if (mo) { mo.disconnect(); mo = null; }
+            };
+            if (root.classList.contains("x-night")) needNight();
+            else {
+              var dn = document.getElementById("dn");
+              if (dn) { dn.addEventListener("pointerdown", needNight); dn.addEventListener("click", needNight); }
+              if ("MutationObserver" in window) {
+                mo = new MutationObserver(function () { if (parseFloat(root.style.getPropertyValue("--x-vm")) > 0) needNight(); });
+                mo.observe(root, { attributes: true, attributeFilter: ["style", "class"] });
+              }
+              var idle = function () { if ("requestIdleCallback" in window) requestIdleCallback(needNight, { timeout: 4000 }); else setTimeout(needNight, 2500); };
+              if (document.readyState === "complete") idle(); else window.addEventListener("load", idle);
+            }
+            if ("IntersectionObserver" in window) {
+              new IntersectionObserver(function (es) { scrIn.classList.toggle("x-off", !es[0].isIntersecting); }).observe(scrIn);
+            }
+            /* the demo stages reuse the hero's two wallpapers, already in the page: hand each loaded image to the stage backdrops */
+            var stages = [].slice.call(document.querySelectorAll(".x-desk, .x-split-dark"));
+            var feed = function (img, prop) {
+              var put = function () {
+                var src = img.currentSrc || img.src; if (!src || !img.naturalWidth) return;
+                var v = 'url("' + src.replace(/"/g, "%22") + '")';
+                stages.forEach(function (el) { el.style.setProperty(prop, v); });
+              };
+              if (img.complete && img.naturalWidth) put(); else img.addEventListener("load", put);
+            };
+            if (heroImg) feed(heroImg, "--x-wp-d");
+            var nightImg = document.getElementById("hero-img-night");
+            if (nightImg) feed(nightImg, "--x-wp-n");
+          })();
           [].slice.call(document.querySelectorAll("#hero-theme [data-ht]")).forEach(function (b, _, all) {
             b.addEventListener("click", function () {
               all.forEach(function (o) { o.setAttribute("aria-pressed", o === b ? "true" : "false"); });
@@ -3085,7 +3354,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         function heroMusic() { return window.shimaHero && window.shimaHero.views.music; }
         guard("music", deskOf("music"), function () {
           var mMount = deskMount("music");
-          if (mMount) mMount.parentNode._isl = new Island(mMount, { views: ["music"], initial: "music", top: 18, theme: "dark" });
+          if (mMount) mMount.parentNode._isl = new Island(mMount, { views: ["music"], initial: "music", top: 18, theme: "auto", autoLight: pageLight });
         });
 
         guard("pods", deskOf("pods"), function () {
@@ -3405,7 +3674,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           var sDw = sMount.closest(".x-dw"), sLayout = null, saverOn = false;
           var sCount = function () { var n = 0; (PRIV || []).forEach(function (p) { if (caps[p[0]] && caps[p[0]].on) n++; }); return n; };
           var sResv = function () { var n = sCount(); return n ? BGAP + BH + PITCH * (n - 1) : 0; };
-          var sIsl = new Island(sMount, { views: ["clock", "battery"], initial: "clock", top: 18, theme: "dark", reserve: sResv, onApply: function () { if (sLayout) sLayout(); } });
+          var sIsl = new Island(sMount, { views: ["clock", "battery"], initial: "clock", top: 18, theme: "auto", autoLight: pageLight, reserve: sResv, onApply: function () { if (sLayout) sLayout(); } });
           /* privacy indicators: ONE split bubble, 10px right of the island, 32px tall; width 32 + 16 × (count − 1).
              9px dots on a 16px pitch, centred: x = (slot − (count − 1) / 2) × 16. Every motion on the same spring (320, 35.8). */
           var bv = sIsl.views.battery, BGAP = 10, BH = 32, PITCH = 16, SK = 320, SD = 35.8;
@@ -3478,7 +3747,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         if (adMount) {
           var adDesk = adMount.parentNode, split = 0.5, pos = 0.5, adReady = false, adMw = 0, dr = null;
           adMount.style.zIndex = 4; adMount.style.pointerEvents = "none";
-          var aIsl = new Island(adMount, { views: ["clock"], initial: "clock", top: 18, onApply: function () { if (adReady) adPlace(aIsl.mw !== adMw); } });
+          var aIsl = new Island(adMount, { views: ["clock"], initial: "clock", top: 18, theme: "auto", autoLight: pageLight, onTheme: function () { adLight(); }, onApply: function () { if (adReady) adPlace(aIsl.mw !== adMw); } });
           var adLight = function () { aIsl.L.setTarget(aIsl.mw / 2 + aIsl.X.t > split * aIsl.mw ? 1 : 0); };
           var adPlace = function (snap) {
             var mw = aIsl.mw, lim = Math.max(0, mw / 2 - aIsl.W.t / 2 - 8), x = clamp(pos * mw - mw / 2, -lim, lim);
@@ -3565,6 +3834,33 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             });
           });
         });
+
+        /* page day/night: every island still on "auto" snaps to the new look (inside the View Transition), and
+           a section desk with no explicit 黑色岛/白色岛 pick follows the page too */
+        var syncPage = function () {
+          var light = pageLight();
+          Island.all.forEach(function (i) {
+            if (i.theme !== "auto") return;
+            i.setTheme(i.theme, true);
+            if (i.opts.onTheme) i.opts.onTheme(i);
+            try { i.render(); } catch (e) {}
+          });
+          [].slice.call(document.querySelectorAll(".x-dctl .x-seg")).forEach(function (g) {
+            var desk = g.closest(".x-dw"); desk = desk && desk.querySelector(".x-desk");
+            if (!desk || !desk._isl || desk._isl.theme !== "auto") return;
+            var bs = [].slice.call(g.querySelectorAll("button[data-mt]")); if (!bs.length) return;
+            desk.classList.toggle("x-desk--dark", light);
+            bs.forEach(function (o) { o.setAttribute("aria-pressed", (o.dataset.mt === "light") === light ? "true" : "false"); });
+          });
+        };
+        syncPage();
+        if ("MutationObserver" in window) {
+          var lastNight = document.documentElement.classList.contains("x-night");
+          new MutationObserver(function () {
+            var n = document.documentElement.classList.contains("x-night");
+            if (n === lastNight) return; lastNight = n; syncPage();
+          }).observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+        }
         var wired = function (b) { return /^(pods|sys)-/.test(b.id || "") || !!b.dataset.sample || !!b.dataset.cv || !!b.dataset.priv; };
         [].slice.call(document.querySelectorAll(".x-dctl .x-sw, .x-dctl .x-case")).filter(function (b) { return !wired(b); }).forEach(function (b) {
           var a = b.classList.contains("x-sw") ? "aria-checked" : "aria-pressed";
@@ -3598,6 +3894,182 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             use(j.tag_name);
           })
           .catch(function () { use(FALLBACK); });
+      })();
+    </script>
+    <script>
+      /* ===== Day / Night: the Cathedral crossfade, ported. One fade per switch: a linear mix over |Δ| × 3 s (a mid-fade
+         reversal starts from where it is), shown through smoothstep; every themed token, text included, is interpolated in
+         OKLCH and written on :root, only while a fade runs. Reduced motion: the switch lands at once. ===== */
+      (function () {
+        var root = document.documentElement, btn = document.getElementById("dn");
+        if (!btn) return;
+        var meta = document.getElementById("theme-color");
+        var glowSun = document.getElementById("glowSun"), glowMoon = document.getElementById("glowMoon");
+        var reduceMQ = window.matchMedia("(prefers-reduced-motion: reduce)");
+        var FADE_TIME = 3.0;
+        var clock = function () { return performance.now() / 1000; };
+
+        /* sRGB hex -> OKLCH, and back. Interpolating in OKLCH keeps midpoints bright and saturated instead of muddy grey. */
+        var toLin = function (c) { return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); };
+        var toSrgb = function (c) { return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055; };
+        function hexToOklch(hex) {
+          var h = hex.replace("#", "");
+          var n = function (i) { return parseInt(h.slice(i, i + 2), 16) / 255; };
+          var r = toLin(n(0)), g = toLin(n(2)), b = toLin(n(4)), a = h.length === 8 ? n(6) : 1;
+          var l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+          var m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+          var s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+          var L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+          var A = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+          var B = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+          return { L: L, C: Math.hypot(A, B), H: Math.atan2(B, A), a: a };
+        }
+        function oklchToCss(o) {
+          var A = o.C * Math.cos(o.H), B = o.C * Math.sin(o.H);
+          var l = Math.pow(o.L + 0.3963377774 * A + 0.2158037573 * B, 3);
+          var m = Math.pow(o.L - 0.1055613458 * A - 0.0638541728 * B, 3);
+          var s = Math.pow(o.L - 0.0894841775 * A - 1.291485548 * B, 3);
+          var ch = function (v) { return Math.round(Math.min(1, Math.max(0, toSrgb(v))) * 255); };
+          var r = ch(4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s);
+          var g = ch(-1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s);
+          var b = ch(-0.0041960863 * l - 0.7034186147 * m + 1.707614701 * s);
+          return "rgb(" + r + " " + g + " " + b + " / " + o.a.toFixed(3) + ")";
+        }
+        function mixOklch(p, q, t) {
+          /* a near-grey colour has no meaningful hue: borrow the other end's so the path doesn't swing through a random hue */
+          var h1 = p.C < 0.02 ? q.H : p.H, h2 = q.C < 0.02 ? p.H : q.H;
+          var dh = h2 - h1;
+          if (dh > Math.PI) dh -= 2 * Math.PI;
+          else if (dh < -Math.PI) dh += 2 * Math.PI;
+          return { L: p.L + (q.L - p.L) * t, C: p.C + (q.C - p.C) * t, H: h1 + dh * t, a: p.a + (q.a - p.a) * t };
+        }
+
+        /* [token, day, night]: Shima's two palettes */
+        var THEME = [
+          ["--x-bg-top", "#f6f4ec", "#14120f"],
+          ["--x-bg-bot", "#f6f4ec", "#1d1915"],
+          ["--cream", "#f6f4ec", "#14120f"],
+          ["--cream-2", "#faf9f5", "#1d1a16"],
+          ["--hair", "#e8e6dc", "#f3ede21f"],
+          ["--x-line", "#1414131f", "#f3ede229"],
+          ["--x-well", "#edece2", "#24201b"],
+          ["--x-paper", "#ffffff", "#342e27"],
+          ["--x-rim", "#ffffff00", "#ffffff14"],
+          ["--x-card", "#f7f3e6", "#2b2621"],
+          ["--x-card-ic", "#ffffff", "#3a332b"],
+          ["--ink", "#141413", "#f3ede2"],
+          ["--gray", "#5e5d59", "#a69d8f"],
+          ["--x-gold", "#a87a26", "#e0b25a"],
+          ["--x-card-sub", "#6b5f48", "#b8ab93"],
+          ["--x-card-acc", "#b8553a", "#e48f70"]
+        ].map(function (t) { return { name: t[0], d: hexToOklch(t[1]), n: hexToOklch(t[2]) }; });
+        var smooth01 = function (t) { return t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t); };
+
+        var lastVm = -1;
+        function applyTheme(vm) {
+          if (Math.abs(vm - lastVm) < 1e-4) return;
+          lastVm = vm;
+          var s = root.style;
+          for (var i = 0; i < THEME.length; i++) s.setProperty(THEME[i].name, oklchToCss(mixOklch(THEME[i].d, THEME[i].n, vm)));
+          var v = vm.toFixed(4);
+          s.setProperty("--x-vm", v); s.setProperty("--x-tv", v); s.setProperty("--x-st", v);
+          /* glows: opacity only, set on the layers themselves */
+          if (glowSun) glowSun.style.opacity = (1 - vm).toFixed(3);
+          if (glowMoon) glowMoon.style.opacity = vm.toFixed(3);
+          var n = vm >= 0.5;
+          if (n !== root.classList.contains("x-night")) {
+            root.classList.toggle("x-night", n);
+            if (meta) meta.setAttribute("content", n ? "#14120f" : "#f6f4ec");
+          }
+        }
+
+        /* the fade: a linear mix on its own clock (Cathedral runs it on the audio clock) */
+        var init = root.classList.contains("x-night") ? 1 : 0;
+        var fade = { from: init, to: init, t0: 0, dur: 0 };
+        function currentMix() {
+          var f = fade, t = clock();
+          if (f.dur <= 0 || t >= f.t0 + f.dur) return f.to;
+          if (t <= f.t0) return f.from;
+          return f.from + ((f.to - f.from) * (t - f.t0)) / f.dur;
+        }
+        function setMode(mode) {
+          var target = mode === "night" ? 1 : 0, from = currentMix();
+          var dur = Math.max(0.05, Math.abs(target - from) * FADE_TIME);
+          fade = { from: from, to: target, t0: clock() + 0.001, dur: dur };
+        }
+
+        /* visualMix: eased per fade. Each new fade (including a mid-fade reversal) starts from the current visual value */
+        var vis = { fade: null, from: init, to: init }, visualMix = init;
+        function visualState() {
+          var f = fade;
+          if (f !== vis.fade) vis = { fade: f, from: visualMix, to: f.to };
+          if (reduceMQ.matches || f.dur <= 0) return { vm: f.to, done: true };
+          var p = (clock() - f.t0) / f.dur;
+          if (p >= 1) return { vm: vis.to, done: true };
+          return { vm: vis.from + (vis.to - vis.from) * smooth01(p), done: false };
+        }
+
+        /* theme loop: runs only while a fade is in progress; idle frames write nothing */
+        var themeRaf = 0;
+        function themeTick() {
+          themeRaf = 0;
+          if (document.hidden) return;
+          var st = visualState();
+          visualMix = st.vm;
+          applyTheme(st.vm);
+          root.classList.toggle("x-fading", !st.done);
+          if (!st.done) themeRaf = requestAnimationFrame(themeTick);
+        }
+        function kickTheme() {
+          if (!themeRaf && !document.hidden) themeRaf = requestAnimationFrame(themeTick);
+        }
+
+        /* labels follow the page language */
+        function label() {
+          var l = (root.lang || "").indexOf("zh") === 0 ? "白天 / 黑夜" : "Day / Night";
+          btn.setAttribute("aria-label", l); btn.title = l;
+        }
+        document.addEventListener("shima:lang", label);
+        label();
+        btn.setAttribute("aria-checked", init ? "true" : "false");
+
+        btn.addEventListener("click", function () {
+          var night = btn.getAttribute("aria-checked") !== "true";
+          btn.setAttribute("aria-checked", String(night));
+          try { localStorage.setItem("shima-theme", night ? "night" : "day"); } catch (e) { /* storage blocked: the choice lasts this visit */ }
+          if (window.ShimaFX && window.ShimaFX.go(night)) return; /* the six crossfades, when WebGL runs */
+          setMode(night ? "night" : "day");
+          kickTheme();
+        });
+
+        /* no saved choice: follow the system as it changes */
+        var sys = window.matchMedia("(prefers-color-scheme: dark)");
+        var onSys = function (e) {
+          btn.setAttribute("aria-checked", e.matches ? "true" : "false");
+          if (window.ShimaFX && window.ShimaFX.go(e.matches)) return;
+          setMode(e.matches ? "night" : "day"); kickTheme();
+        };
+        if (sys.addEventListener) sys.addEventListener("change", onSys); else if (sys.addListener) sys.addListener(onSys);
+
+        document.addEventListener("visibilitychange", function () {
+          if (document.hidden) { if (themeRaf) cancelAnimationFrame(themeRaf); themeRaf = 0; return; }
+          kickTheme();
+        });
+        if (reduceMQ.addEventListener) reduceMQ.addEventListener("change", kickTheme);
+
+        /* shared with shima-fx.js: it writes the page tokens through applyTheme while its own fade runs,
+           and hands the mix back here so a later plain fade starts from where it ended */
+        window.ShimaTheme = {
+          apply: applyTheme,
+          mix: function () { return themeRaf ? visualState().vm : visualMix; },
+          sync: function (v) {
+            if (themeRaf) cancelAnimationFrame(themeRaf);
+            themeRaf = 0; root.classList.remove("x-fading");
+            fade = { from: v, to: v, t0: 0, dur: 0 }; vis = { fade: fade, from: v, to: v }; visualMix = v;
+          }
+        };
+
+        applyTheme(init);
       })();
     </script>
   </body>
