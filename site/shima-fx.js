@@ -294,6 +294,7 @@ const SCENE = (() => {
   const ROMAN = ["XII", "I", "II", "III", "IIII", "V", "VI", "VII", "VIII", "IX", "X", "XI"];
   const MOTTO = "HORA · FVGIT · LVX · MANET · SOL · ET · LVNA · LAVDATE · ";
   const SERIF = '"Cormorant Garamond", "Cormorant", "EB Garamond", Garamond, "Times New Roman", serif';
+  const SHOW_CLOCK = false;
   const NAMES = ["", "Campana", "Vitrum", "Horologium", "Navis", "Incensum", "Eclipsis"];
   const sm = (x) => (x <= 0 ? 0 : x >= 1 ? 1 : x * x * (3 - 2 * x));
   const ease = (p) => 0.5 - 0.5 * Math.cos(Math.PI * clamp(p));
@@ -971,6 +972,8 @@ const SCENE = (() => {
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       spriteProg(true);
     }
+    /* Shima (owner, 2026-12-06): no clock behind the page, only the photo. Gears, pendulum, dial, rings, hand and motto are not drawn. */
+    if (SHOW_CLOCK) {
     S.gears.forEach((gg, i) => sprite(...L(T.gears[i]), gg.x, gg.y, gg.dir * (v * TAU * 1.5 + AU.gear) * (30 / gg.n)));
     { const a = Math.sin(v * Math.PI * 16) * 0.22 * sm(v / 0.05) * (1 - sm((v - 0.95) / 0.05)) + (AU.calm ? 0 : AU.live * (0.1 + 0.06 * AU.bass) * Math.sin(Math.PI * AU.beats)), top = cy + R * 1.06, h = R * 1.25;
       sprite(T.pend, null, cx - Math.sin(a) * h / 2, top + Math.cos(a) * h / 2, a); }
@@ -995,6 +998,7 @@ const SCENE = (() => {
         const a = -Math.PI / 2 + AU.spin * 0.6 + (i / 72) * TAU, len = R * (0.018 + 0.12 * AU.spec[i]), rr = r0 + len / 2;
         spriteWH(T.tick, cx + Math.cos(a) * rr, cy + Math.sin(a) * rr, a, len, Math.max(1.5, R * 0.007), q * 0.85);
       }
+    }
     }
     if (F.xf && T.sDay) { const [dx, dy] = UI.shift(); sprite(...L([T.sDay, T.sNight]), T.sDay.ox + T.sDay.w / 2 + dx, T.sDay.oy + T.sDay.h / 2 + dy, 0); }
   }
