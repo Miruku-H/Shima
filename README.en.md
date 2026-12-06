@@ -22,6 +22,9 @@ A personal evolution of [fttawa/IslandX](https://github.com/fttawa/IslandX) (MIT
 
 Shima lives at the top center of your screen as a quiet capsule. When music plays, your AirPods case opens, or a file is dragged near, it springs open with fluid physics-based motion. When idle, it detaches from rendering entirely — CPU usage sits at ~0%.
 
+> [!NOTE]
+> **Lyrics & weather are off by default**: For privacy, live lyrics (which look up track names on `music.163.com`) and weather/rain forecasts never connect automatically. To enable lyrics on first run, **right-click the system tray icon → Settings → Music & Lyrics → enable Show live lyrics** (and **Weather** for forecasts).
+
 ## Highlights
 
 - **Fluid form** — G3 continuous-curvature corners (squircle), staggered spring morphing, rolling-digit clock, seamless marquee
@@ -71,9 +74,6 @@ Shima lives at the top center of your screen as a quiet capsule. When music play
 ## Getting started
 
 Download the single-file build from [Releases](../../releases) and run it — no .NET runtime installation needed (Windows 10 1809+ / Windows 11 x64).
-
-> [!NOTE]
-> **Lyrics & weather are off by default**: For privacy, live lyrics (which look up track names on `music.163.com`) and weather/rain forecasts never connect automatically. To enable lyrics on first run, **right-click the system tray icon → Settings → Music & Lyrics → enable Show live lyrics** (and **Weather** for forecasts).
 
 To build from source you need the **.NET 10 SDK (x64)**:
 
