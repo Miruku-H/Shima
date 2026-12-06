@@ -48,9 +48,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private static readonly Color ToneWarningColor = Color.FromRgb(0xFF, 0xD6, 0x0A);
     private static readonly Color ToneCriticalColor = Color.FromRgb(0xFF, 0x45, 0x3A);
 
-    private readonly string _pluginDataDir;
-    private readonly string _quotaSamplesPath;
-    private readonly string _accountTimelinePath;
+    private readonly string[] _pluginDataDirs;
     private readonly string _conversationsDir;
     private readonly Func<long> _clockMs;
     private readonly AgyUsageReader _usageReader;
@@ -65,7 +63,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private readonly Timer _toastRestoreTimer;
     private readonly RunningDebounceState _runningDebounce = new(StopDebounceMs);
 
-    private FileSystemWatcher? _watcher;
+    private readonly FileSystemWatcher?[] _watchers;
     private FileSystemWatcher? _walWatcher;
     private AgyQuotaSnapshot? _currentSnapshot;
 
@@ -119,8 +117,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             if (string.IsNullOrWhiteSpace(userProfileDir)) return false;
 
             var agyRoot = Path.Combine(userProfileDir, ".gemini", "antigravity");
+            var shimaSyncDir = Path.Combine(agyRoot, "plugin_data", "shima-quota-sync");
             var powertoolsDir = Path.Combine(agyRoot, "plugin_data", "agy-powertools");
-            return Directory.Exists(powertoolsDir) || Directory.Exists(agyRoot);
+            return Directory.Exists(shimaSyncDir) || Directory.Exists(powertoolsDir) || Directory.Exists(agyRoot);
         }
         catch
         {
@@ -206,11 +205,11 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             resolver = _aliasResolver;
         }
 
-        if (accounts.Count == 0 && File.Exists(_quotaSamplesPath))
+        if (accounts.Count == 0)
         {
             try
             {
-                accounts = AgyQuotaParser.ParseFromFiles(_quotaSamplesPath, _accountTimelinePath, _clockMs()).Accounts;
+                accounts = ReadBestQuotaSnapshot(_clockMs()).Accounts;
             }
             catch
             {
@@ -373,9 +372,15 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     public AgyQuotaProvider()
         : this(
-            pluginDataDir: Path.Combine(
-                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-                ".gemini", "antigravity", "plugin_data", "agy-powertools"),
+            pluginDataDirs:
+            [
+                Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    ".gemini", "antigravity", "plugin_data", "shima-quota-sync"),
+                Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                    ".gemini", "antigravity", "plugin_data", "agy-powertools"),
+            ],
             conversationsDir: Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 ".gemini", "antigravity", "conversations"),
@@ -389,10 +394,31 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         string conversationsDir,
         Func<long>? clockMs = null,
         Func<bool>? isHostProcessAlive = null)
+        : this(
+            pluginDataDirs: [pluginDataDir],
+            conversationsDir: conversationsDir,
+            clockMs: clockMs,
+            isHostProcessAlive: isHostProcessAlive)
     {
-        _pluginDataDir = pluginDataDir;
-        _quotaSamplesPath = Path.Combine(pluginDataDir, "quota-samples.json");
-        _accountTimelinePath = Path.Combine(pluginDataDir, "account-timeline.json");
+    }
+
+    internal AgyQuotaProvider(
+        IReadOnlyList<string> pluginDataDirs,
+        string conversationsDir,
+        Func<long>? clockMs = null,
+        Func<bool>? isHostProcessAlive = null)
+    {
+        var dirs = new List<string>(pluginDataDirs?.Count ?? 0);
+        if (pluginDataDirs is not null)
+        {
+            foreach (var dir in pluginDataDirs)
+            {
+                if (!string.IsNullOrWhiteSpace(dir))
+                    dirs.Add(dir);
+            }
+        }
+        _pluginDataDirs = [.. dirs];
+        _watchers = new FileSystemWatcher?[_pluginDataDirs.Length];
         _conversationsDir = conversationsDir;
         _clockMs = clockMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _usageReader = new AgyUsageReader(isHostProcessAlive);
@@ -1067,7 +1093,15 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         lock (_stateGate)
         {
             started = _started;
-            needWatcher = _watcher is null;
+            needWatcher = false;
+            for (var i = 0; i < _watchers.Length; i++)
+            {
+                if (_watchers[i] is null)
+                {
+                    needWatcher = true;
+                    break;
+                }
+            }
             needWalWatcher = _walWatcher is null;
         }
 
@@ -1119,57 +1153,72 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     private void TryAttachWatcher()
     {
-        if (_disposed || string.IsNullOrWhiteSpace(_pluginDataDir) || !Directory.Exists(_pluginDataDir))
+        if (_disposed || _pluginDataDirs.Length == 0)
             return;
 
-        lock (_stateGate)
+        for (var i = 0; i < _pluginDataDirs.Length; i++)
         {
-            if (_disposed || !_started || _watcher is not null) return;
-        }
-
-        FileSystemWatcher? watcher = null;
-        try
-        {
-            watcher = new FileSystemWatcher(_pluginDataDir, "*.json")
-            {
-                NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
-                IncludeSubdirectories = false,
-                EnableRaisingEvents = true,
-            };
-
-            watcher.Changed += OnFileEvent;
-            watcher.Created += OnFileEvent;
-            watcher.Renamed += OnFileRenamed;
-            watcher.Error += OnWatcherError;
+            var dir = _pluginDataDirs[i];
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
+                continue;
 
             lock (_stateGate)
             {
-                if (_disposed || !_started || _watcher is not null)
-                {
-                    DisposeWatcher(watcher);
-                    return;
-                }
-                _watcher = watcher;
-                watcher = null;
+                if (_disposed || !_started) return;
+                if (_watchers[i] is not null) continue;
             }
-        }
-        catch
-        {
-            if (watcher is not null) DisposeWatcher(watcher);
+
+            FileSystemWatcher? watcher = null;
+            try
+            {
+                watcher = new FileSystemWatcher(dir, "*.json")
+                {
+                    NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName | NotifyFilters.CreationTime,
+                    IncludeSubdirectories = false,
+                    EnableRaisingEvents = true,
+                };
+
+                watcher.Changed += OnFileEvent;
+                watcher.Created += OnFileEvent;
+                watcher.Renamed += OnFileRenamed;
+                watcher.Error += OnWatcherError;
+
+                lock (_stateGate)
+                {
+                    if (_disposed || !_started || _watchers[i] is not null)
+                    {
+                        DisposeWatcher(watcher);
+                        continue;
+                    }
+                    _watchers[i] = watcher;
+                    watcher = null;
+                }
+            }
+            catch
+            {
+                if (watcher is not null) DisposeWatcher(watcher);
+            }
         }
     }
 
     private void DetachWatcher()
     {
-        FileSystemWatcher? watcher;
+        FileSystemWatcher?[] toDispose;
         lock (_stateGate)
         {
-            watcher = _watcher;
-            _watcher = null;
+            toDispose = new FileSystemWatcher?[_watchers.Length];
+            for (var i = 0; i < _watchers.Length; i++)
+            {
+                toDispose[i] = _watchers[i];
+                _watchers[i] = null;
+            }
         }
 
-        if (watcher is not null)
-            DisposeWatcher(watcher);
+        foreach (var watcher in toDispose)
+        {
+            if (watcher is not null)
+                DisposeWatcher(watcher);
+        }
     }
 
     private void DisposeWatcher(FileSystemWatcher watcher)
@@ -1277,7 +1326,24 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     private void OnWatcherError(object sender, ErrorEventArgs e)
     {
-        DetachWatcher();
+        FileSystemWatcher? errored = null;
+        lock (_stateGate)
+        {
+            for (var i = 0; i < _watchers.Length; i++)
+            {
+                if (ReferenceEquals(_watchers[i], sender))
+                {
+                    errored = _watchers[i];
+                    _watchers[i] = null;
+                    break;
+                }
+            }
+        }
+
+        if (errored is not null)
+            DisposeWatcher(errored);
+        else
+            DetachWatcher();
     }
 
     private void OnWalFileEvent(object sender, FileSystemEventArgs e)
@@ -1597,11 +1663,54 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         }
     }
 
+    /// <summary>
+    /// 按优先级读取所有本地额度目录（优先 shima-quota-sync，回落 agy-powertools），
+    /// 选取采样时间戳更新的有效源；时间戳相同时优先靠前的目录（shima-quota-sync）。
+    /// </summary>
+    private AgyQuotaSnapshot ReadBestQuotaSnapshot(long nowMs)
+    {
+        AgyQuotaSnapshot? best = null;
+        var bestFreshness = long.MinValue;
+
+        for (var i = 0; i < _pluginDataDirs.Length; i++)
+        {
+            var dir = _pluginDataDirs[i];
+            if (string.IsNullOrWhiteSpace(dir)) continue;
+
+            var samplesPath = Path.Combine(dir, "quota-samples.json");
+            if (!File.Exists(samplesPath)) continue;
+
+            var timelinePath = Path.Combine(dir, "account-timeline.json");
+            var candidate = AgyQuotaParser.ParseFromFiles(samplesPath, timelinePath, nowMs);
+            if (!candidate.HasQuotaData) continue;
+
+            var freshness = GetSourceFreshnessMs(candidate);
+            if (best is null || freshness > bestFreshness)
+            {
+                best = candidate;
+                bestFreshness = freshness;
+            }
+        }
+
+        return best ?? AgyQuotaParser.CreateEmptySnapshot(nowMs);
+    }
+
+    private static long GetSourceFreshnessMs(AgyQuotaSnapshot snapshot)
+    {
+        var maxTs = snapshot.LastQuotaSyncMs ?? 0L;
+        foreach (var acct in snapshot.Accounts)
+        {
+            if (acct.LastSampleAtMs is { } ts && ts > maxTs)
+                maxTs = ts;
+        }
+        return maxTs;
+    }
+
     private AgyQuotaSnapshot ExecuteSingleRefresh(bool requireStarted = false)
     {
         var refreshStartTicks = Stopwatch.GetTimestamp();
         var nowMs = _clockMs();
-        var quotaSnapshot = AgyQuotaParser.ParseFromFiles(_quotaSamplesPath, _accountTimelinePath, nowMs);
+        var quotaSnapshot = ReadBestQuotaSnapshot(nowMs);
         var usageSummary = _usageReader.ReadUsage(_conversationsDir, nowMs);
         var snapshot = AgyQuotaParser.MergeUsage(quotaSnapshot, usageSummary, nowMs);
 
@@ -2219,8 +2328,11 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             var newCycleRefilled = curr.ResetTimeMs is { } currReset
                 && currReset > prevReset
                 && curr.EffectiveFraction >= RefillCompleteThreshold;
+            var untouchedFullRefilled = nowMs >= prevReset
+                && curr.ResetTimeMs is null
+                && curr.EffectiveFraction >= RefillCompleteThreshold;
 
-            if ((clockReset || newCycleRefilled) && _alertedRefillCycles.Add((curr.BucketId, prevReset)))
+            if ((clockReset || newCycleRefilled || untouchedFullRefilled) && _alertedRefillCycles.Add((curr.BucketId, prevReset)))
             {
                 refillHit ??= (pool, curr, prevReset);
             }

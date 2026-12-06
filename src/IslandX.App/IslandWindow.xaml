@@ -659,7 +659,7 @@
                             Padding="16,20"
                             Visibility="Collapsed">
                         <TextBlock x:Name="AgyQuotaEmptyText"
-                                   Text="Waiting for agy-powertools quota cache..."
+                                   Text="Waiting for quota sync cache..."
                                    FontFamily="{StaticResource UiFont}"
                                    FontSize="12"
                                    Foreground="#80FFFFFF"
@@ -1393,6 +1393,15 @@
                                         VerticalAlignment="Center"
                                         Visibility="Collapsed"
                                         IsHitTestVisible="False"/>
+
+                    <!-- ===== 启动发现更新手写胶囊视图（340 × 72，支持 En/Zh 双语手写与点击进入关于页）===== -->
+                    <r:ShimaUpdateView x:Name="UpdateView"
+                                       Width="340"
+                                       Height="72"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"
+                                       Visibility="Collapsed"
+                                       IsHitTestVisible="False"/>
                 </Grid>
             </Grid>
             </Grid>

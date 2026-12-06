@@ -82,6 +82,53 @@ public sealed class SettingsBridge
     public IReadOnlyList<(string Key, int Index, string Alias)> AgyAccountAliases => GetAgyAccountAliases?.Invoke() ?? Array.Empty<(string, int, string)>();
     public void ApplyAgyAccountAlias(string accountKey, string alias) => SetAgyAccountAlias?.Invoke(accountKey, alias);
 
+    // ===== 自动更新 =====
+
+    public Func<bool>? GetAutoCheckUpdates { get; set; }
+    public Action<bool>? SetAutoCheckUpdates { get; set; }
+    public bool AutoCheckUpdates => GetAutoCheckUpdates?.Invoke() ?? Config.AutoCheckUpdates;
+    public void ApplyAutoCheckUpdates(bool enabled)
+    {
+        if (SetAutoCheckUpdates is { } custom)
+        {
+            custom(enabled);
+            return;
+        }
+
+        Config.AutoCheckUpdates = enabled;
+        Config.Save();
+        NotifyChanged();
+    }
+
+    public Func<UpdateSnapshot>? GetUpdateSnapshot { get; set; }
+    public UpdateSnapshot UpdateSnapshot => GetUpdateSnapshot?.Invoke() ?? UpdateSnapshot.CreateIdle(UpdateService.GetCurrentAppVersion());
+
+    public event Action<UpdateSnapshot>? UpdateSnapshotChanged;
+    public void NotifyUpdateSnapshotChanged(UpdateSnapshot snapshot) => UpdateSnapshotChanged?.Invoke(snapshot);
+
+    public Func<CancellationToken, Task<UpdateSnapshot>>? CheckForUpdatesAsync { get; set; }
+    public Task<UpdateSnapshot> ApplyCheckForUpdatesAsync(CancellationToken ct = default)
+        => CheckForUpdatesAsync?.Invoke(ct) ?? Task.FromResult(UpdateSnapshot);
+
+    public Func<CancellationToken, Task<UpdateSnapshot>>? DownloadAndApplyUpdateAsync { get; set; }
+    public Task<UpdateSnapshot> ApplyDownloadAndApplyUpdateAsync(CancellationToken ct = default)
+        => DownloadAndApplyUpdateAsync?.Invoke(ct) ?? Task.FromResult(UpdateSnapshot);
+
+    public Action? CancelUpdateDownload { get; set; }
+    public void ApplyCancelUpdateDownload() => CancelUpdateDownload?.Invoke();
+
+    public Action? SkipCurrentUpdate { get; set; }
+    public void ApplySkipCurrentUpdate() => SkipCurrentUpdate?.Invoke();
+
+    public Action? PreviewUpdateAnimation { get; set; }
+    public void ApplyPreviewUpdateAnimation() => PreviewUpdateAnimation?.Invoke();
+
+    public Action? OpenReleasePage { get; set; }
+    public void ApplyOpenReleasePage() => OpenReleasePage?.Invoke();
+
+    public Action? OpenAboutSettings { get; set; }
+    public void ApplyOpenAboutSettings() => OpenAboutSettings?.Invoke();
+
     /// <summary>
     /// 切换界面语言（可选：不强制 required，避免宿主尚未接线时破坏编译；
     /// 未注入时由 <see cref="ApplyLanguage"/> 直接写回 Config、更新 <see cref="Loc"/> 并通知刷新）。

@@ -39,6 +39,7 @@ public partial class TrayMenuWindow : Window
 
     private readonly SettingsBridge _bridge;
     private readonly Action _bridgeChangedHandler;
+    private readonly Action<UpdateSnapshot> _updateSnapshotChangedHandler;
     private readonly Action<UiLanguage> _languageChangedHandler;
 
     private bool _syncing;
@@ -71,8 +72,10 @@ public partial class TrayMenuWindow : Window
         InitializeComponent();
 
         _bridgeChangedHandler = OnBridgeChanged;
+        _updateSnapshotChangedHandler = OnUpdateSnapshotChanged;
         _languageChangedHandler = OnLanguageChanged;
         _bridge.Changed += _bridgeChangedHandler;
+        _bridge.UpdateSnapshotChanged += _updateSnapshotChangedHandler;
         Loc.Changed += _languageChangedHandler;
 
         WireInteractions();
@@ -255,6 +258,7 @@ public partial class TrayMenuWindow : Window
         _isClosing = true;
         _openGeneration++;
         _bridge.Changed -= _bridgeChangedHandler;
+        _bridge.UpdateSnapshotChanged -= _updateSnapshotChangedHandler;
         Loc.Changed -= _languageChangedHandler;
         base.OnClosed(e);
     }
@@ -293,6 +297,15 @@ public partial class TrayMenuWindow : Window
         {
             HideMenu();
             _bridge.OpenFilesShelf();
+        };
+
+        UpdateAvailableButton.Click += (_, _) =>
+        {
+            HideMenu();
+            if (_bridge.OpenAboutSettings is not null)
+                _bridge.ApplyOpenAboutSettings();
+            else
+                SettingsWindowHost.Show(_bridge, 5);
         };
 
         SettingsButton.Click += (_, _) =>
@@ -372,6 +385,36 @@ public partial class TrayMenuWindow : Window
         ApplyLocalization();
     }
 
+    private void OnUpdateSnapshotChanged(UpdateSnapshot snapshot)
+    {
+        if (_isClosed || _isClosing) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (!_isClosed && !_isClosing) UpdateUpdateRow(snapshot);
+            });
+            return;
+        }
+
+        UpdateUpdateRow(snapshot);
+    }
+
+    private void UpdateUpdateRow(UpdateSnapshot snapshot)
+    {
+        if (_isClosed) return;
+        if (snapshot.HasUpdate && snapshot.AvailableUpdate is { } info)
+        {
+            var tag = !string.IsNullOrWhiteSpace(info.Tag) ? info.Tag : $"v{info.Version}";
+            UpdateAvailableLabel.Text = Loc.Tray.UpdateAvailableItem(tag);
+            UpdateAvailableButton.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            UpdateAvailableButton.Visibility = Visibility.Collapsed;
+        }
+    }
+
     internal void ApplyLocalization()
     {
         if (_isClosed) return;
@@ -389,6 +432,7 @@ public partial class TrayMenuWindow : Window
         SettingsButtonLabel.Text = Loc.Tray.SettingsItem;
         ExitButtonLabel.Text = Loc.Tray.QuitShima;
         UpdateStatePill(_bridge.Config.DotMode);
+        UpdateUpdateRow(_bridge.UpdateSnapshot);
     }
 
     private void SyncFromBridge()

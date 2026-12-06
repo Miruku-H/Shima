@@ -12,7 +12,9 @@ namespace IslandX;
 public partial class App : Application
 {
     private const string MediaProviderId = "media";
-    private const string AgySyncToolRepoUrl = "https://github.com/Miruku-H/islandx-agy-quota-sync";
+    private const string AgySyncToolRepoUrl = "https://github.com/Miruku-H/shima-quota-sync";
+    private const int AutoUpdateCheckDelayMs = 8_000;
+    private const int PreviewUpdateCheckDelayMs = 1_500;
 
     private SingleInstanceGuard? _singleInstance;
     private IslandWindow? _island;
@@ -35,7 +37,9 @@ public partial class App : Application
     private AudioPulse? _audio;
     private ShelfStore? _shelf;
     private AppConfig? _config;
+    private UpdateService? _updateService;
     private SettingsBridge? _bridge;
+    private bool _isAutoStartLaunch;
     private readonly CancellationTokenSource _shutdownCts = new();
 
     /// <summary>歌词偏移滑块的提交防抖（落盘 + 通知设置页），见 <see cref="ScheduleLyricOffsetCommit"/>。</summary>
@@ -60,6 +64,14 @@ public partial class App : Application
         // 诊断日志（ISLANDX_DIAG=1 才开，见 tools/diag.ps1）。
         // 尽可能早 —— 卡死也可能发生在启动阶段
         Diag.Start();
+
+        // 零脚本自动更新自替换（--apply-update）与暂存清理（--cleanup-update）：
+        // 必须在单实例锁与任意 WPF 窗口之前处理，避免旧实例锁冲突或阻塞替换。
+        if (UpdateService.TryHandleUpdateCliArgs(e.Args, out var updateExitCode))
+        {
+            Shutdown(updateExitCode);
+            return;
+        }
 
         // 卡住时 UI 线程自己写不了日志，只有别的线程能。看门狗补的就是这个缺口
         Diag.StartWatchdog(Dispatcher);
@@ -120,7 +132,8 @@ public partial class App : Application
                 });
             });
 
-            InitializePrimaryInstance(startupSw, AutoStart.IsAutoStartLaunch(e.Args));
+            _isAutoStartLaunch = AutoStart.IsAutoStartLaunch(e.Args);
+            InitializePrimaryInstance(startupSw, _isAutoStartLaunch);
         }
         catch (Exception ex)
         {
@@ -224,6 +237,11 @@ public partial class App : Application
         {
             if (_bridge is { } b)
                 Settings.SettingsWindowHost.Show(b, 3);
+        };
+        island.OnOpenAboutSettings = () =>
+        {
+            if (_bridge is { } b)
+                Settings.SettingsWindowHost.Show(b, 5);
         };
 
         // 同步预热兜底时钟，让首帧即具备时间活动数据
@@ -454,6 +472,13 @@ public partial class App : Application
         _weather = weather;
         scheduler.Register(weather);
 
+        var updateService = new UpdateService(
+            config,
+            requestShutdown: () => Dispatcher.BeginInvoke(() => Shutdown(0)),
+            isAutoStartLaunch: _isAutoStartLaunch);
+        updateService.SnapshotChanged += OnUpdateSnapshotChanged;
+        _updateService = updateService;
+
         // 托盘与设置窗口共用这一个对象。两处各接一遍的话，加一个开关就得改两处，
         // 而漏改的那处不会有编译错误 —— 只会表现为"从一处改了、另一处没跟着变"
         var bridge = new SettingsBridge
@@ -592,6 +617,42 @@ public partial class App : Application
                 _bridge?.NotifyChanged();
             },
 
+            GetAutoCheckUpdates = () => _config?.AutoCheckUpdates ?? true,
+            SetAutoCheckUpdates = enabled =>
+            {
+                if (_config is not null)
+                {
+                    _config.AutoCheckUpdates = enabled;
+                    _config.Save();
+                }
+                _bridge?.NotifyChanged();
+            },
+            GetUpdateSnapshot = () => _updateService?.CurrentSnapshot
+                ?? UpdateSnapshot.CreateIdle(UpdateService.GetCurrentAppVersion()),
+            CheckForUpdatesAsync = ct => _updateService?.CheckForUpdatesAsync(force: true, ct)
+                ?? Task.FromResult(UpdateSnapshot.CreateIdle(UpdateService.GetCurrentAppVersion())),
+            DownloadAndApplyUpdateAsync = ct => _updateService?.DownloadAndApplyUpdateAsync(ct)
+                ?? Task.FromResult(UpdateSnapshot.CreateIdle(UpdateService.GetCurrentAppVersion())),
+            CancelUpdateDownload = () => _updateService?.CancelDownload(),
+            SkipCurrentUpdate = () =>
+            {
+                _updateService?.SkipCurrentUpdate();
+                _tray?.RefreshMenuState();
+                _bridge?.NotifyChanged();
+            },
+            PreviewUpdateAnimation = () =>
+            {
+                var info = _updateService?.CurrentSnapshot.AvailableUpdate
+                    ?? UpdateService.CreatePreviewUpdateInfo();
+                _island?.PlayUpdateAvailableAnimation(info);
+            },
+            OpenReleasePage = () => _updateService?.OpenReleasePage(),
+            OpenAboutSettings = () =>
+            {
+                if (_bridge is { } b)
+                    Settings.SettingsWindowHost.Show(b, 5);
+            },
+
             SetLocation = (lat, lon, region) =>
             {
                 if (_config is not null)
@@ -713,6 +774,13 @@ public partial class App : Application
         {
             var useLive = agyQuotaDemo.Equals("live", StringComparison.OrdinalIgnoreCase);
             _island?.ShowAgyQuotaDemo(useLive);
+        }
+
+        // 启动延迟更新检查：仅匿名读取静态版本清单（零遥测），开启自动检查或设置 ISLANDX_PREVIEW_UPDATE 时触发
+        var hasPreviewEnv = UpdateService.TryCreatePreviewUpdateFromEnvironment() is not null;
+        if (config.AutoCheckUpdates || hasPreviewEnv)
+        {
+            ScheduleDeferredUpdateCheck(hasPreviewEnv ? PreviewUpdateCheckDelayMs : AutoUpdateCheckDelayMs);
         }
 
         var fullMs = startupSw.ElapsedMilliseconds;
@@ -1186,6 +1254,7 @@ public partial class App : Application
                 Loc.SetLanguage(config.Language);
                 _island?.SetSurfaceThemeMode(config.SurfaceTheme);
                 _island?.SetDotMode(config.DotMode);
+                _updateService?.ClearSkippedVersion();
                 break;
 
             case SettingsSection.Modules:
@@ -1284,6 +1353,52 @@ public partial class App : Application
         return null;
     }
 
+    private void OnUpdateSnapshotChanged(UpdateSnapshot snapshot)
+    {
+        if (_isExiting) return;
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (_isExiting) return;
+            _bridge?.NotifyUpdateSnapshotChanged(snapshot);
+            _tray?.RefreshMenuState();
+        });
+    }
+
+    private void ScheduleDeferredUpdateCheck(int delayMs)
+    {
+        var token = _shutdownCts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(delayMs, token).ConfigureAwait(false);
+                if (_isExiting || token.IsCancellationRequested || _updateService is not { } svc)
+                    return;
+
+                var snap = await svc.CheckForUpdatesAsync(force: false, token).ConfigureAwait(false);
+                if (_isExiting || token.IsCancellationRequested)
+                    return;
+
+                if (snap.HasUpdate && snap.AvailableUpdate is { } info)
+                {
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        if (_isExiting) return;
+                        _island?.PlayUpdateAvailableAnimation(info);
+                    });
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                // 正常退出取消
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[update] 启动后台检查异常: {ex.GetType().Name}");
+            }
+        }, token);
+    }
+
     private static void OpenAgySyncToolUrl()
     {
         try
@@ -1353,6 +1468,13 @@ public partial class App : Application
 
         _shutdownCts.Cancel();
         _shutdownCts.Dispose();
+
+        if (_updateService is not null)
+        {
+            _updateService.SnapshotChanged -= OnUpdateSnapshotChanged;
+            _updateService.Dispose();
+            _updateService = null;
+        }
 
         _earDetection?.Dispose();
         _earDetection = null;

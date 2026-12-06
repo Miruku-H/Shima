@@ -1,0 +1,752 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Net;
+using System.Net.Http;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using IslandX.Core;
+using IslandX.Providers;
+
+namespace WeatherProbe;
+
+internal static class UpdateServiceTests
+{
+    private sealed class StubHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    {
+        public List<Uri> RequestedUris { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (request.RequestUri is not null) RequestedUris.Add(request.RequestUri);
+            return Task.FromResult(responder(request));
+        }
+    }
+
+    public static bool Run()
+    {
+        Console.WriteLine("=== UpdateService / Quota 双目录与 100% 满额池离线自检 ===");
+
+        var passed = 0;
+        var failed = 0;
+
+        void RunCase(string name, Func<(bool Ok, string Detail)> body)
+        {
+            try
+            {
+                var (ok, detail) = body();
+                if (ok)
+                {
+                    passed++;
+                    Console.WriteLine($"  ✓ {name}");
+                }
+                else
+                {
+                    failed++;
+                    Console.WriteLine($"  ✗ {name} —— {detail}");
+                }
+            }
+            catch (Exception ex)
+            {
+                failed++;
+                Console.WriteLine($"  ✗ {name} —— {ex.GetType().Name}: {ex.Message}");
+            }
+        }
+
+        // 1. SemVer 解析与比较
+        RunCase("SemVer: 标准版本、v 前缀、预发布优先级、build 元数据与非法格式拦截", () =>
+        {
+            if (!UpdateService.IsNewerVersion("1.1.0", "1.0.2")) return (false, "1.1.0 > 1.0.2 failed");
+            if (!UpdateService.IsNewerVersion("v2.0.0", "1.9.9")) return (false, "v2.0.0 > 1.9.9 failed");
+            if (UpdateService.IsNewerVersion("1.0.2", "1.0.2")) return (false, "same version marked newer");
+            if (UpdateService.IsNewerVersion("1.0.1", "1.0.2")) return (false, "older version marked newer");
+            if (UpdateService.CompareVersions("v1.1.0+abc", "1.1.0+def") != 0) return (false, "build metadata not ignored");
+            if (UpdateService.CompareVersions("1.1.0", "1.1.0-beta.1") <= 0) return (false, "stable must beat prerelease");
+            if (UpdateService.CompareVersions("1.1.0-alpha.2", "1.1.0-alpha.10") >= 0) return (false, "numeric prerelease ordering failed");
+            if (UpdateService.CompareVersions("1.1.0-1", "1.1.0-alpha") >= 0) return (false, "numeric prerelease must sort before alpha");
+
+            string?[] bad = [null, "", "abc", "1", "1.2.3-", "1.2.3-a..b", "1.2.3-bad/char"];
+            foreach (var b in bad)
+            {
+                if (UpdateService.TryParseSemVer(b, out _))
+                    return (false, $"accepted invalid semver '{b}'");
+            }
+
+            return (true, "ok");
+        });
+
+        // 2. URL 主机白名单校验
+        RunCase("URL Allowlist: 仅允许四个受信任 HTTPS 主机，拒绝 HTTP/伪造子域/凭据/非默认端口/非白名单", () =>
+        {
+            string[] good =
+            [
+                "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe.br",
+                "https://objects.githubusercontent.com/github-production-release-asset-123/Shima.exe",
+                "https://release-assets.githubusercontent.com/asset/Shima.exe.br",
+                "https://shima.miruku.tech/update.json",
+            ];
+            foreach (var u in good)
+            {
+                if (!UpdateService.IsTrustedDownloadUrl(u))
+                    return (false, $"rejected valid url: {u}");
+            }
+
+            string?[] bad =
+            [
+                null,
+                "",
+                "http://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe",
+                "https://evil.com/Shima.exe",
+                "https://github.com.evil.com/Shima.exe",
+                "https://evil-github.com/Shima.exe",
+                "https://user:pass@github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe",
+                "https://github.com:8443/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe",
+                "file:///C:/Windows/System32/cmd.exe",
+            ];
+            foreach (var u in bad)
+            {
+                if (UpdateService.IsTrustedDownloadUrl(u))
+                    return (false, $"accepted untrusted url: {u}");
+            }
+
+            return (true, "ok");
+        });
+
+        // 3. update.json 与 GitHub Releases JSON 解析
+        RunCase("Manifest & GitHub Releases JSON 解析：过滤非信任 URL、优先 .br、支持 SHA256SUMS 与拒绝草稿/预发布", () =>
+        {
+            var exeHash = new string('a', 64);
+            var brHash = new string('B', 64);
+            var manifestJson = $$"""
+            {
+              "version": "1.1.0",
+              "tag": "v1.1.0",
+              "publishedAt": "2026-12-06T10:00:00Z",
+              "releaseUrl": "https://evil.example/fake",
+              "notesZh": "中文更新说明",
+              "notesEn": "English release notes",
+              "exeSha256": "{{exeHash}}",
+              "exeSize": 190000000,
+              "brSha256": "{{brHash}}",
+              "brSize": 61000000,
+              "urls": [
+                "https://evil.com/Shima.exe.br",
+                "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe",
+                "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe.br"
+              ]
+            }
+            """;
+
+            var parsed = UpdateService.ParseManifestJson(manifestJson);
+            if (parsed is null) return (false, "ParseManifestJson returned null");
+            if (parsed.Version != "1.1.0" || parsed.Tag != "v1.1.0") return (false, $"ver/tag={parsed.Version}/{parsed.Tag}");
+            if (parsed.ExeSha256 != exeHash || parsed.BrSha256 != brHash.ToLowerInvariant()) return (false, "hash normalization failed");
+            if (!parsed.ReleaseUrl.StartsWith("https://github.com/Miruku-H/Shima/releases/tag/", StringComparison.Ordinal))
+                return (false, $"untrusted releaseUrl was not sanitized: {parsed.ReleaseUrl}");
+            if (parsed.Urls.Count != 2 || !parsed.Urls[0].EndsWith(".br", StringComparison.OrdinalIgnoreCase))
+                return (false, $"urls ordering/filtering failed: {string.Join(", ", parsed.Urls)}");
+            if (parsed.GetLocalizedNotes(isZh: true) != "中文更新说明" || parsed.GetLocalizedNotes(isZh: false) != "English release notes")
+                return (false, "localized notes failed");
+
+            var ghJson = $$"""
+            {
+              "tag_name": "v1.2.0",
+              "draft": false,
+              "prerelease": false,
+              "published_at": "2026-12-07T08:00:00Z",
+              "html_url": "https://github.com/Miruku-H/Shima/releases/tag/v1.2.0",
+              "body": "Release body",
+              "assets": [
+                {
+                  "name": "Shima.exe",
+                  "size": 192000000,
+                  "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v1.2.0/Shima.exe"
+                },
+                {
+                  "name": "Shima.exe.br",
+                  "size": 60000000,
+                  "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v1.2.0/Shima.exe.br",
+                  "digest": "sha256:{{brHash}}"
+                },
+                {
+                  "name": "SHA256SUMS.txt",
+                  "size": 160,
+                  "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v1.2.0/SHA256SUMS.txt"
+                }
+              ]
+            }
+            """;
+
+            var ghParsed = UpdateService.ParseGithubReleaseJson(ghJson, out var sumsUrl);
+            if (ghParsed is null) return (false, "ParseGithubReleaseJson returned null");
+            if (ghParsed.Version != "1.2.0" || ghParsed.BrSha256 != brHash.ToLowerInvariant()) return (false, "gh fields wrong");
+            if (sumsUrl is null || !sumsUrl.EndsWith("SHA256SUMS.txt", StringComparison.Ordinal)) return (false, "missing SHA256SUMS asset url");
+
+            var (sumExe, sumBr) = UpdateService.ParseSha256Sums($"{exeHash}  Shima.exe\n{brHash}  Shima.exe.br\n");
+            if (sumExe != exeHash || sumBr != brHash.ToLowerInvariant())
+                return (false, $"ParseSha256Sums failed: exe={sumExe}, br={sumBr}");
+
+            var draftJson = """{"tag_name":"v9.0.0","draft":true,"prerelease":false,"assets":[]}""";
+            var preJson = """{"tag_name":"v9.0.0-rc.1","draft":false,"prerelease":true,"assets":[]}""";
+            if (UpdateService.ParseGithubReleaseJson(draftJson, out _) is not null
+                || UpdateService.ParseGithubReleaseJson(preJson, out _) is not null)
+            {
+                return (false, "draft or prerelease was not rejected");
+            }
+
+            return (true, "ok");
+        });
+
+        // 4. Brotli 往返解压 + SHA-256 通过与篡改拦截
+        RunCase("Brotli + SHA-256: 正常压缩包校验解压一致，篡改 .br / 解压后哈希不符 / 缺失哈希均拦截", () =>
+        {
+            var dir = CreateTempDir("shima-upd-br");
+            try
+            {
+                var payload = BuildSyntheticPePayload(seed: 42, size: 128 * 1024);
+                var exeSha = ComputeSha256Hex(payload);
+                var brBytes = CompressBrotli(payload);
+                var brSha = ComputeSha256Hex(brBytes);
+
+                var brPath = Path.Combine(dir, "Shima.exe.br");
+                var outExePath = Path.Combine(dir, "Shima.exe");
+                File.WriteAllBytes(brPath, brBytes);
+
+                var (ok, errCode, errDetail) = UpdateService.VerifyAndDecompressBrotliToExe(brPath, brSha, exeSha, outExePath);
+                if (!ok) return (false, $"valid brotli failed: {errCode} {errDetail}");
+                if (!File.ReadAllBytes(outExePath).AsSpan().SequenceEqual(payload))
+                    return (false, "decompressed bytes differ from original");
+
+                // 篡改期望的 exe 哈希 -> 必须拒绝
+                var wrongExeSha = new string('0', 64);
+                var outExe2 = Path.Combine(dir, "Shima-bad-exe.exe");
+                var (ok2, err2, _) = UpdateService.VerifyAndDecompressBrotliToExe(brPath, brSha, wrongExeSha, outExe2);
+                if (ok2 || err2 != "hash_mismatch") return (false, $"expected hash_mismatch on exe tamper, got ok={ok2} err={err2}");
+
+                // 篡改 .br 字节 -> 必须拒绝
+                var tamperedBr = (byte[])brBytes.Clone();
+                tamperedBr[^1] ^= 0xFF;
+                var tamperedPath = Path.Combine(dir, "tampered.br");
+                File.WriteAllBytes(tamperedPath, tamperedBr);
+                var (ok3, err3, _) = UpdateService.VerifyAndDecompressBrotliToExe(tamperedPath, brSha, exeSha, Path.Combine(dir, "out3.exe"));
+                if (ok3 || err3 != "hash_mismatch") return (false, $"expected hash_mismatch on br tamper, got ok={ok3} err={err3}");
+
+                // 缺失哈希 -> 必须拒绝
+                var (ok4, err4, _) = UpdateService.VerifyAndDecompressBrotliToExe(brPath, "", exeSha, Path.Combine(dir, "out4.exe"));
+                if (ok4 || err4 != "hash_missing") return (false, $"expected hash_missing, got ok={ok4} err={err4}");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 5. 端到端离线检查 + 回落 + 下载校验 + 重定向防逃逸 + 节流与跳过 + 预览只读
+        RunCase("UpdateService 端到端离线流：主清单失败回落 GitHub+SHA256SUMS、流式下载校验、拦截恶意重定向与 6h 节流", () =>
+        {
+            var dir = CreateTempDir("shima-upd-e2e");
+            try
+            {
+                var targetDir = Path.Combine(dir, "app");
+                var stageDir = Path.Combine(dir, "stage");
+                Directory.CreateDirectory(targetDir);
+                var targetExe = Path.Combine(targetDir, "Shima.exe");
+                File.WriteAllBytes(targetExe, BuildSyntheticPePayload(seed: 1, size: 4096));
+
+                var newPayload = BuildSyntheticPePayload(seed: 99, size: 64 * 1024);
+                var newExeSha = ComputeSha256Hex(newPayload);
+                var newBrBytes = CompressBrotli(newPayload);
+                var newBrSha = ComputeSha256Hex(newBrBytes);
+
+                var ghJson = $$"""
+                {
+                  "tag_name": "v1.1.0",
+                  "draft": false,
+                  "prerelease": false,
+                  "html_url": "https://github.com/Miruku-H/Shima/releases/tag/v1.1.0",
+                  "body": "Update 1.1.0",
+                  "assets": [
+                    { "name": "Shima.exe.br", "size": {{newBrBytes.Length}}, "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe.br" },
+                    { "name": "Shima.exe", "size": {{newPayload.Length}}, "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe" },
+                    { "name": "SHA256SUMS.txt", "size": 160, "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/SHA256SUMS.txt" }
+                  ]
+                }
+                """;
+                var sumsTxt = $"{newExeSha}  Shima.exe\n{newBrSha}  Shima.exe.br\n";
+
+                var mode = "normal";
+                using var handler = new StubHttpHandler(req =>
+                {
+                    var u = req.RequestUri!.AbsoluteUri;
+                    if (u == UpdateService.PrimaryManifestUrl)
+                        return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+                    if (u == UpdateService.FallbackGithubReleaseUrl)
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ghJson, Encoding.UTF8, "application/json") };
+                    if (u.EndsWith("SHA256SUMS.txt", StringComparison.Ordinal))
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sumsTxt, Encoding.UTF8, "text/plain") };
+                    if (u.EndsWith("Shima.exe.br", StringComparison.Ordinal))
+                    {
+                        if (mode == "bad-redirect")
+                        {
+                            var redir = new HttpResponseMessage(HttpStatusCode.Found);
+                            redir.Headers.Location = new Uri("https://evil.example/Shima.exe.br");
+                            return redir;
+                        }
+                        if (mode == "tamper")
+                        {
+                            var bad = (byte[])newBrBytes.Clone();
+                            bad[0] ^= 0xAA;
+                            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bad) };
+                        }
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(newBrBytes) };
+                    }
+                    if (u.EndsWith("Shima.exe", StringComparison.Ordinal))
+                    {
+                        if (mode == "bad-redirect")
+                        {
+                            var redir = new HttpResponseMessage(HttpStatusCode.Found);
+                            redir.Headers.Location = new Uri("https://evil.example/Shima.exe");
+                            return redir;
+                        }
+                        if (mode == "tamper")
+                        {
+                            var bad = (byte[])newPayload.Clone();
+                            bad[^1] ^= 0x55;
+                            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bad) };
+                        }
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(newPayload) };
+                    }
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                });
+
+                var nowUtc = new DateTimeOffset(2026, 12, 6, 12, 0, 0, TimeSpan.Zero);
+                var cfg = new AppConfig();
+                var shutdownCalled = false;
+                string? launchedPath = null;
+                string[]? launchedArgs = null;
+
+                using var svc = new UpdateService(
+                    config: cfg,
+                    requestShutdown: () => shutdownCalled = true,
+                    currentVersionOverride: "1.0.2",
+                    clockUtc: () => nowUtc,
+                    customHandler: handler,
+                    targetExeOverride: targetExe,
+                    stagingRootOverride: stageDir,
+                    launchHelperOverride: (p, a) => { launchedPath = p; launchedArgs = a; return true; },
+                    isAutoStartLaunch: true);
+
+                // 1) 主清单 503 -> 回落 GitHub API + SHA256SUMS
+                var snap = svc.CheckForUpdatesAsync(force: false).GetAwaiter().GetResult();
+                if (snap.Status != UpdateStatus.Available || !snap.HasUpdate || snap.AvailableUpdate?.Version != "1.1.0")
+                    return (false, $"fallback check failed: status={snap.Status} ver={snap.AvailableUpdate?.Version}");
+                if (snap.AvailableUpdate.ExeSha256 != newExeSha || snap.AvailableUpdate.BrSha256 != newBrSha)
+                    return (false, "SHA256SUMS hashes not merged");
+
+                // 2) 6 小时节流（force:false 不应发新请求）
+                var reqCountBefore = handler.RequestedUris.Count;
+                nowUtc = nowUtc.AddHours(2);
+                _ = svc.CheckForUpdatesAsync(force: false).GetAwaiter().GetResult();
+                if (handler.RequestedUris.Count != reqCountBefore)
+                    return (false, "6h throttle did not suppress second auto check");
+
+                // 3) 跳过此版本与清除跳过
+                svc.SkipCurrentUpdate();
+                if (svc.CurrentSnapshot.HasUpdate || !svc.CurrentSnapshot.IsSkipped || cfg.SkippedVersion != "1.1.0")
+                    return (false, "SkipCurrentUpdate state wrong");
+                svc.ClearSkippedVersion();
+                if (!svc.CurrentSnapshot.HasUpdate || svc.CurrentSnapshot.IsSkipped)
+                    return (false, "ClearSkippedVersion failed");
+
+                // 4) 重定向至非白名单域名 -> 拦截且不残留临时文件
+                mode = "bad-redirect";
+                var redirSnap = svc.DownloadAndApplyUpdateAsync().GetAwaiter().GetResult();
+                if (redirSnap.Status != UpdateStatus.Error || redirSnap.ErrorCode != "untrusted_url")
+                    return (false, $"expected untrusted_url, got {redirSnap.Status}/{redirSnap.ErrorCode}");
+                if (Directory.Exists(stageDir) && Directory.GetFiles(stageDir).Length != 0)
+                    return (false, "leftover temp files after redirect block");
+
+                // 5) 篡改响应 -> 校验失败并清理临时文件
+                mode = "tamper";
+                var tamperSnap = svc.DownloadAndApplyUpdateAsync().GetAwaiter().GetResult();
+                if (tamperSnap.Status != UpdateStatus.Error || tamperSnap.ErrorCode != "hash_mismatch")
+                    return (false, $"expected hash_mismatch, got {tamperSnap.Status}/{tamperSnap.ErrorCode}");
+                if (Directory.GetFiles(stageDir).Length != 0)
+                    return (false, "leftover temp files after hash mismatch");
+
+                // 6) 正常下载 .br -> 校验解压 -> 启动自替换进程并请求退出
+                mode = "normal";
+                var okSnap = svc.DownloadAndApplyUpdateAsync().GetAwaiter().GetResult();
+                if (okSnap.Status != UpdateStatus.Applying || !shutdownCalled || launchedPath is null || launchedArgs is null)
+                    return (false, $"apply launch failed: status={okSnap.Status} shutdown={shutdownCalled}");
+                if (!File.Exists(launchedPath) || UpdateService.ComputeFileSha256(launchedPath) != newExeSha)
+                    return (false, "staged exe missing or hash mismatch");
+                if (!Array.Exists(launchedArgs, a => a == "--apply-update")
+                    || !Array.Exists(launchedArgs, a => a == "--autostart")
+                    || !Array.Exists(launchedArgs, a => a == newExeSha))
+                {
+                    return (false, $"unexpected helper args: {string.Join(' ', launchedArgs)}");
+                }
+
+                // 7) 预览更新不可覆盖真实 exe
+                var preview = UpdateService.CreatePreviewUpdateInfo("9.9.9", "1.0.2");
+                if (!preview.IsPreview || preview.CanDirectInstall || preview.Version != "9.9.9")
+                    return (false, "preview UpdateInfo invalid");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 6. 备份轮转（最多 3 份）、校验失败自动回滚与 --cleanup-update 目录隔离
+        RunCase("ApplyUpdateCore: 最多保留 3 份备份、二次校验失败自动回滚、--cleanup-update 严守 ShimaUpdate 临时目录", () =>
+        {
+            var dir = CreateTempDir("shima-upd-apply");
+            try
+            {
+                var appDir = Path.Combine(dir, "app");
+                var stageDir = Path.Combine(dir, "ShimaUpdate");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(stageDir);
+
+                var targetExe = Path.Combine(appDir, "Shima.exe");
+                var oldBytes = BuildSyntheticPePayload(seed: 10, size: 8192);
+                var newBytes = BuildSyntheticPePayload(seed: 20, size: 12288);
+                var newHash = ComputeSha256Hex(newBytes);
+                File.WriteAllBytes(targetExe, oldBytes);
+
+                // 预先放置 4 份历史备份
+                string[] presetBackups =
+                [
+                    "Shima.exe.backup-20261201-080000",
+                    "Shima.exe.backup-20261202-080000",
+                    "Shima.exe.backup-20261203-080000",
+                    "Shima.exe.backup-20261204-080000",
+                ];
+                foreach (var b in presetBackups)
+                    File.WriteAllBytes(Path.Combine(appDir, b), oldBytes);
+
+                var stagedExe = Path.Combine(stageDir, "Shima-1.1.0.exe");
+                File.WriteAllBytes(stagedExe, newBytes);
+
+                // (a) 模拟替换后校验失败 -> 必须回滚到 oldBytes
+                var (rbOk, _, rbErr) = UpdateService.ApplyUpdateCore(
+                    stagedExePath: stagedExe,
+                    targetExePath: targetExe,
+                    expectedSha256: newHash,
+                    oldPid: null,
+                    preserveAutoStart: false,
+                    maxBackups: 3,
+                    hashTargetOverrideForTest: _ => new string('f', 64),
+                    launchCallbackOverride: (_, _) => true);
+
+                if (rbOk || rbErr != "target_hash_mismatch_rolled_back")
+                    return (false, $"expected rollback error, got ok={rbOk} err={rbErr}");
+                if (!File.ReadAllBytes(targetExe).AsSpan().SequenceEqual(oldBytes))
+                    return (false, "target exe was not rolled back to original bytes");
+
+                // (b) 正常替换 -> 目标成为 newBytes、备份轮转至最多 3 份、保留 --autostart 与 --cleanup-update
+                string[]? relaunchArgs = null;
+                var (applyOk, _, applyErr) = UpdateService.ApplyUpdateCore(
+                    stagedExePath: stagedExe,
+                    targetExePath: targetExe,
+                    expectedSha256: newHash,
+                    oldPid: null,
+                    preserveAutoStart: true,
+                    maxBackups: 3,
+                    hashTargetOverrideForTest: null,
+                    launchCallbackOverride: (_, a) => { relaunchArgs = a; return true; });
+
+                if (!applyOk) return (false, $"ApplyUpdateCore failed: {applyErr}");
+                if (!File.ReadAllBytes(targetExe).AsSpan().SequenceEqual(newBytes))
+                    return (false, "target exe does not match newBytes");
+
+                var remainingBackups = Directory.GetFiles(appDir, "Shima.exe.backup-*");
+                if (remainingBackups.Length != 3)
+                    return (false, $"expected 3 backups after rotation, got {remainingBackups.Length}");
+                if (File.Exists(Path.Combine(appDir, "Shima.exe.backup-20261201-080000")))
+                    return (false, "oldest backup was not pruned");
+                if (relaunchArgs is null
+                    || !Array.Exists(relaunchArgs, a => a == "--cleanup-update")
+                    || !Array.Exists(relaunchArgs, a => a == "--autostart"))
+                {
+                    return (false, "relaunch args missing --cleanup-update or --autostart");
+                }
+
+                // (c) --cleanup-update 目录隔离
+                var outsideFile = Path.Combine(dir, "do-not-delete.txt");
+                File.WriteAllText(outsideFile, "keep");
+                var traversal = Path.Combine(stageDir, "..", "do-not-delete.txt");
+                if (UpdateService.IsPathInsideUpdateTempDir(outsideFile, stageDir)
+                    || UpdateService.IsPathInsideUpdateTempDir(traversal, stageDir)
+                    || UpdateService.TryCleanupStagedFile(outsideFile, stageDir)
+                    || UpdateService.TryCleanupStagedFile(traversal, stageDir)
+                    || !File.Exists(outsideFile))
+                {
+                    return (false, "cleanup failed to reject path outside temp staging dir");
+                }
+
+                if (!UpdateService.IsPathInsideUpdateTempDir(stagedExe, stageDir)
+                    || !UpdateService.TryCleanupStagedFile(stagedExe, stageDir)
+                    || File.Exists(stagedExe))
+                {
+                    return (false, "cleanup failed to delete valid staged file");
+                }
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 7. AppConfig.AutoCheckUpdates 默认 true、持久化与 ResetSection
+        RunCase("AppConfig: AutoCheckUpdates 默认 true、SkippedVersion 往返持久化与 General 重置恢复", () =>
+        {
+            var dir = CreateTempDir("shima-upd-cfg");
+            try
+            {
+                var defCfg = new AppConfig();
+                if (!defCfg.AutoCheckUpdates || defCfg.SkippedVersion is not null)
+                    return (false, $"bad defaults: AutoCheckUpdates={defCfg.AutoCheckUpdates} Skipped={defCfg.SkippedVersion}");
+
+                var path = Path.Combine(dir, "config.json");
+                defCfg.AutoCheckUpdates = false;
+                defCfg.SkippedVersion = "  1.1.0  ";
+                defCfg.LastUpdateCheckUtc = new DateTimeOffset(2026, 12, 6, 8, 30, 0, TimeSpan.Zero);
+                defCfg.SaveToFile(path);
+
+                var loaded = AppConfig.LoadFromFile(path);
+                if (loaded.AutoCheckUpdates || loaded.SkippedVersion != "1.1.0" || loaded.LastUpdateCheckUtc is null)
+                    return (false, $"roundtrip failed: auto={loaded.AutoCheckUpdates} skip={loaded.SkippedVersion}");
+
+                loaded.ResetSection(SettingsSection.General);
+                if (!loaded.AutoCheckUpdates || loaded.SkippedVersion is not null)
+                    return (false, $"ResetSection(General) failed: auto={loaded.AutoCheckUpdates} skip={loaded.SkippedVersion}");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 8. AgyQuotaParser 100% 满额池支持 resetTimeMs=null / <=0
+        RunCase("AgyQuotaParser: 未消耗 100% 满额池允许 resetTimeMs=null/<=0（IsReset=false, Effective=1.0, Ok），低额缺 resetTimeMs 仍拒绝", () =>
+        {
+            const long NowMs = 1_795_760_000_000L;
+            var json = $$"""
+            [
+              {
+                "id": "acct1::gemini-5h",
+                "resetTimeMs": null,
+                "lastAt": {{NowMs - 10_000}},
+                "remainingFraction": 1.0,
+                "checkpoints": []
+              },
+              {
+                "id": "acct1::3p-5h",
+                "resetTimeMs": 0,
+                "lastAt": {{NowMs - 10_000}},
+                "fraction": 1.0
+              },
+              {
+                "id": "acct1::argon-5h",
+                "lastAt": {{NowMs - 10_000}},
+                "remainingFraction": 0.9995
+              },
+              {
+                "id": "acct1::gemini-weekly",
+                "resetTimeMs": null,
+                "lastAt": {{NowMs - 10_000}},
+                "remainingFraction": 0.72
+              }
+            ]
+            """;
+
+            var snap = AgyQuotaParser.ParseQuotaSamples(json, timelineJson: null, NowMs);
+            if (!snap.HasQuotaData || snap.Pools.Count != 3)
+                return (false, $"expected 3 full pools, got HasData={snap.HasQuotaData} count={snap.Pools.Count}");
+
+            AgyPoolGroup? gem = null, tp = null, argon = null;
+            foreach (var p in snap.Pools)
+            {
+                if (p.Key == "gemini") gem = p;
+                else if (p.Key == "3p") tp = p;
+                else if (p.Key == "argon") argon = p;
+            }
+
+            if (gem?.Window5h is not { ResetTimeMs: null, IsReset: false, EffectiveFraction: 1.0, Tone: AgyQuotaTone.Ok })
+                return (false, $"gemini-5h unexpected: {gem?.Window5h}");
+            if (gem.WindowWeekly is not null)
+                return (false, "depleted pool (0.72) with null resetTimeMs should have been rejected");
+            if (tp?.Window5h is not { ResetTimeMs: null, IsReset: false, EffectiveFraction: 1.0, Tone: AgyQuotaTone.Ok })
+                return (false, $"3p-5h unexpected: {tp?.Window5h}");
+            if (argon?.Window5h is not { ResetTimeMs: null, IsReset: false, EffectiveFraction: 1.0, Tone: AgyQuotaTone.Ok })
+                return (false, $"argon-5h unexpected: {argon?.Window5h}");
+
+            return (true, "ok");
+        });
+
+        // 9. AgyQuotaProvider 双目录监听与时间戳择优（shima-quota-sync 优先于 agy-powertools）
+        RunCase("AgyQuotaProvider: 双目录优先 shima-quota-sync（同刻优先 / 较新优先 / 空缺回落）且 HasLocalInstallIn 识别 shima-quota-sync", () =>
+        {
+            var dir = CreateTempDir("shima-agy-dual");
+            try
+            {
+                const long NowMs = 1_795_760_000_000L;
+                var fakeProfile = Path.Combine(dir, "profile");
+                var syncDir = Path.Combine(fakeProfile, ".gemini", "antigravity", "plugin_data", "shima-quota-sync");
+                var legacyDir = Path.Combine(fakeProfile, ".gemini", "antigravity", "plugin_data", "agy-powertools");
+                var convDir = Path.Combine(dir, "conversations");
+                Directory.CreateDirectory(syncDir);
+                Directory.CreateDirectory(legacyDir);
+                Directory.CreateDirectory(convDir);
+
+                if (!AgyQuotaProvider.HasLocalInstallIn(fakeProfile))
+                    return (false, "HasLocalInstallIn did not recognize shima-quota-sync dir");
+
+                static string MakeSample(long lastAtMs, double gemFrac, long resetMs) =>
+                    $$"""[{"id":"acct::gemini-5h","resetTimeMs":{{resetMs}},"lastAt":{{lastAtMs}},"fraction":{{gemFrac.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}]""";
+
+                // (a) 同刻（tie）：优先主目录 shima-quota-sync (0.80 vs 0.40)
+                File.WriteAllText(Path.Combine(syncDir, "quota-samples.json"), MakeSample(NowMs - 5_000, 0.80, NowMs + 3_600_000));
+                File.WriteAllText(Path.Combine(legacyDir, "quota-samples.json"), MakeSample(NowMs - 5_000, 0.40, NowMs + 3_600_000));
+
+                using var provider = new AgyQuotaProvider([syncDir, legacyDir], convDir, clockMs: () => NowMs, isHostProcessAlive: () => false);
+                var snapTie = provider.RefreshNowForTest();
+                var tieFrac = snapTie.Pools.Count > 0 ? snapTie.Pools[0].Window5h?.EffectiveFraction : null;
+                if (tieFrac is null || Math.Abs(tieFrac.Value - 0.80) > 0.001)
+                    return (false, $"tie should prefer shima-quota-sync (0.80), got {tieFrac}");
+
+                // (b) agy-powertools 样本明显更新 -> 选更新源 (0.45)
+                File.WriteAllText(Path.Combine(legacyDir, "quota-samples.json"), MakeSample(NowMs - 1_000, 0.45, NowMs + 3_600_000));
+                var snapLegacyNewer = provider.RefreshNowForTest();
+                var legacyFrac = snapLegacyNewer.Pools.Count > 0 ? snapLegacyNewer.Pools[0].Window5h?.EffectiveFraction : null;
+                if (legacyFrac is null || Math.Abs(legacyFrac.Value - 0.45) > 0.001)
+                    return (false, $"fresher legacy should win (0.45), got {legacyFrac}");
+
+                // (c) shima-quota-sync 更新回最新 -> 切回主目录 (0.90)
+                File.WriteAllText(Path.Combine(syncDir, "quota-samples.json"), MakeSample(NowMs - 500, 0.90, NowMs + 3_600_000));
+                var snapSyncNewer = provider.RefreshNowForTest();
+                var syncFrac = snapSyncNewer.Pools.Count > 0 ? snapSyncNewer.Pools[0].Window5h?.EffectiveFraction : null;
+                if (syncFrac is null || Math.Abs(syncFrac.Value - 0.90) > 0.001)
+                    return (false, $"fresher shima-quota-sync should win (0.90), got {syncFrac}");
+
+                // (d) shima-quota-sync 损坏/清空 -> 无缝回落 agy-powertools (0.45)
+                File.WriteAllText(Path.Combine(syncDir, "quota-samples.json"), "{ broken json");
+                var snapFallback = provider.RefreshNowForTest();
+                var fbFrac = snapFallback.Pools.Count > 0 ? snapFallback.Pools[0].Window5h?.EffectiveFraction : null;
+                if (fbFrac is null || Math.Abs(fbFrac.Value - 0.45) > 0.001)
+                    return (false, $"corrupt primary should fallback to legacy (0.45), got {fbFrac}");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 10. 5h 池从消耗态跨过 prevReset 恢复为未消耗 100%（resetTimeMs=null, IsReset=false）仍触发一次回满提示
+        RunCase("AgyQuotaProvider: 5h 池跨过 prevReset 恢复未消耗 100%（resetTimeMs=null）触发回满提示且不重复", () =>
+        {
+            var dir = CreateTempDir("shima-agy-refill-nullrt");
+            try
+            {
+                const long T0 = 1_795_760_000_000L;
+                const long PrevReset = T0 + 60_000L;
+                using var provider = new AgyQuotaProvider(dir, dir, clockMs: () => T0, isHostProcessAlive: () => false);
+
+                var depletedJson = $$"""
+                [
+                  { "id": "acct1::gemini-5h", "resetTimeMs": {{PrevReset}}, "lastAt": {{T0 - 5_000}}, "remainingFraction": 0.42 }
+                ]
+                """;
+                var untouchedFullJson = $$"""
+                [
+                  { "id": "acct1::gemini-5h", "resetTimeMs": null, "lastAt": {{PrevReset + 2_000}}, "remainingFraction": 1.0 }
+                ]
+                """;
+
+                // 基线建立（不弹出提示）
+                var baseline = AgyQuotaParser.ParseQuotaSamples(depletedJson, null, T0);
+                var baseAct = provider.EvaluateTransitionForTest(baseline, T0);
+                if (baseAct is not null)
+                    return (false, $"baseline should not emit toast, got {baseAct.Id}");
+
+                // 跨过 PrevReset 后，shima-quota-sync 写入未消耗 100%（resetTimeMs=null, IsReset=false）
+                var afterReset = AgyQuotaParser.ParseQuotaSamples(untouchedFullJson, null, PrevReset + 3_000);
+                var refillAct = provider.EvaluateTransitionForTest(afterReset, PrevReset + 3_000);
+                if (refillAct is null || !refillAct.Id.StartsWith("agy-quota:refilled:gemini-5h:", StringComparison.Ordinal))
+                    return (false, $"expected refill toast for untouched 100% pool, got {refillAct?.Id ?? "null"}");
+
+                // 同一周期重复刷新不得再次弹出
+                var dupAct = provider.EvaluateTransitionForTest(afterReset, PrevReset + 10_000);
+                if (dupAct is not null)
+                    return (false, $"duplicate refill toast emitted: {dupAct.Id}");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        Console.WriteLine($"UpdateServiceTests 汇总：{passed} 通过，{failed} 失败");
+        return failed == 0;
+    }
+
+    private static byte[] BuildSyntheticPePayload(int seed, int size)
+    {
+        var bytes = new byte[size];
+        var rng = new Random(seed);
+        rng.NextBytes(bytes);
+        bytes[0] = (byte)'M';
+        bytes[1] = (byte)'Z';
+        return bytes;
+    }
+
+    private static byte[] CompressBrotli(byte[] raw)
+    {
+        using var ms = new MemoryStream();
+        using (var br = new BrotliStream(ms, CompressionLevel.Optimal, leaveOpen: true))
+        {
+            br.Write(raw, 0, raw.Length);
+        }
+        return ms.ToArray();
+    }
+
+    private static string ComputeSha256Hex(byte[] bytes)
+        => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private static string CreateTempDir(string prefix)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"{prefix}-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static void TryDeleteDir(string dir)
+    {
+        try
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, recursive: true);
+        }
+        catch
+        {
+        }
+    }
+}

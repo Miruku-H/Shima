@@ -83,6 +83,43 @@
             </Setter>
         </Style>
 
+        <!-- ===== 发现更新高亮行（仅检测到可更新版本时显示，点击直达关于页） ===== -->
+        <Style x:Key="MenuUpdateRow" TargetType="Button" BasedOn="{StaticResource MenuActionRow}">
+            <Setter Property="Foreground" Value="#FFD8EBFF"/>
+            <Setter Property="Margin" Value="0,0,0,4"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="PART_RowBg"
+                                CornerRadius="8"
+                                Background="#2060A5FA"
+                                BorderBrush="#4460A5FA"
+                                BorderThickness="1"
+                                Padding="10,0"
+                                MinHeight="34">
+                            <ContentPresenter VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#3060A5FA"/>
+                                <Setter TargetName="PART_RowBg" Property="BorderBrush" Value="#6660A5FA"/>
+                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#3460A5FA"/>
+                                <Setter TargetName="PART_RowBg" Property="BorderBrush" Value="#7060A5FA"/>
+                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="PART_RowBg" Property="Background" Value="#4660A5FA"/>
+                                <Setter Property="Foreground" Value="#FFFFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- ===== 退出行（克制红调悬停） ===== -->
         <Style x:Key="MenuDangerRow" TargetType="Button" BasedOn="{StaticResource MenuActionRow}">
             <Setter Property="Foreground" Value="#E6FF8B84"/>
@@ -512,7 +549,26 @@
 
                 <Border Style="{StaticResource HairlineDivider}" Margin="8,6,8,5"/>
 
-                <!-- ===== 设置与退出 ===== -->
+                <!-- ===== 发现更新（无更新或已跳过时折叠隐藏）+ 设置与退出 ===== -->
+                <Button x:Name="UpdateAvailableButton"
+                        Style="{StaticResource MenuUpdateRow}"
+                        Visibility="Collapsed">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock Style="{StaticResource MenuIcon}" Foreground="#FF7CC2FF" Text="&#xE896;"/>
+                        <TextBlock x:Name="UpdateAvailableLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" FontWeight="Medium" Text="Update available…"/>
+                        <Ellipse Grid.Column="2"
+                                 Width="6" Height="6"
+                                 Fill="#FF60A5FA"
+                                 VerticalAlignment="Center"
+                                 Margin="6,0,0,0"/>
+                    </Grid>
+                </Button>
+
                 <Button x:Name="SettingsButton" Style="{StaticResource MenuActionRow}">
                     <Grid>
                         <Grid.ColumnDefinitions>

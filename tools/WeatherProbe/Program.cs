@@ -164,6 +164,26 @@ if (args.Contains("--oss-blockers"))
     return ossFail == 0 ? 0 : 2;
 }
 
+if (args.Contains("--update"))
+{
+    return WeatherProbe.UpdateServiceTests.Run() ? 0 : 2;
+}
+
+if (args.Contains("--update-ui"))
+{
+    var (_, uFail) = WeatherProbe.UpdateUiTests.Run();
+    return uFail == 0 ? 0 : 2;
+}
+
+if (args.Contains("--update-shots"))
+{
+    var idx = Array.IndexOf(args, "--update-shots");
+    var outDir = idx + 1 < args.Length && !args[idx + 1].StartsWith("--", StringComparison.Ordinal)
+        ? args[idx + 1]
+        : Path.Combine(Environment.CurrentDirectory, "update-shots");
+    return WeatherProbe.UpdateUiTests.RenderUpdateShots(outDir) ? 0 : 2;
+}
+
 if (args.Contains("--shima-v3"))
 {
     var (_, cFail) = WeatherProbe.ShimaCoreTests.Run();
@@ -338,6 +358,8 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("ShimaV3Tests", () => WeatherProbe.ShimaV3Tests.Run().Item2 == 0),
         ("SideAlertsTests", () => WeatherProbe.SideAlertsTests.Run().Item2 == 0),
         ("OssBlockerTests", () => WeatherProbe.OssBlockerTests.Run().Item2 == 0),
+        ("UpdateServiceTests", () => WeatherProbe.UpdateServiceTests.Run()),
+        ("UpdateUiTests", () => WeatherProbe.UpdateUiTests.Run().Item2 == 0),
     };
 
     var failedSuites = new List<string>();

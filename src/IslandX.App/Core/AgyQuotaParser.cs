@@ -237,12 +237,15 @@ public static class AgyQuotaParser
 
             // Offline/past-reset projection (matches agy-powertools refreshLocalQuotas):
             // if nowMs >= resetTimeMs and the sample predates the reset, project 100% · Ready.
+            // Untouched 100% pools with null/<=0 resetTimeMs stay at 1.0 with IsReset=false, Tone=Ok.
             var isReset = resetTimeMs is { } rt
                 && rt > 0
                 && nowMs >= rt
                 && sampleAtMs < rt;
 
-            var effectiveFraction = isReset ? 1.0 : rawFraction;
+            var effectiveFraction = isReset || (resetTimeMs is null && rawFraction >= 0.999)
+                ? 1.0
+                : rawFraction;
             var tone = AgyQuotaFormat.ClassifyTone(effectiveFraction);
 
             var window = new AgyPoolWindow(
@@ -437,11 +440,30 @@ public static class AgyQuotaParser
             return false;
         }
 
-        if (!TryReadInt64(item, "resetTimeMs", out var resetTimeMs)
-            || resetTimeMs <= 0
-            || resetTimeMs > MaxSafeUnixMs)
+        var hasValidResetTime = false;
+        long resetTimeMs = 0;
+        if (item.TryGetProperty("resetTimeMs", out var rtProp))
         {
-            return false;
+            if (rtProp.ValueKind == JsonValueKind.Null)
+            {
+                hasValidResetTime = false;
+                resetTimeMs = 0;
+            }
+            else if (TryReadInt64(item, "resetTimeMs", out var parsedRt))
+            {
+                if (parsedRt > MaxSafeUnixMs)
+                    return false;
+
+                if (parsedRt > 0)
+                {
+                    hasValidResetTime = true;
+                    resetTimeMs = parsedRt;
+                }
+            }
+            else
+            {
+                return false;
+            }
         }
 
         TryReadInt64(item, "lastAt", out var lastAtMs);
@@ -519,6 +541,13 @@ public static class AgyQuotaParser
         }
 
         if (bestFraction is null) return false;
+
+        // Untouched 100% pools may omit resetTimeMs (null / <= 0); depleted pools still require a valid reset timestamp.
+        if (!hasValidResetTime)
+        {
+            if (bestFraction.Value < 0.999) return false;
+            resetTimeMs = 0;
+        }
 
         entry = new RawSampleEntry(
             AccountHash: accountHash,

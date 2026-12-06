@@ -50,7 +50,9 @@ public partial class SettingsWindow : Window
     private readonly DispatcherTimer _resetAllFeedbackTimer;
     private readonly Action<HotkeyKind> _hotkeyFiredHandler;
     private readonly Action _bridgeChangedHandler;
+    private readonly Action<UpdateSnapshot> _updateSnapshotChangedHandler;
     private readonly Action<UiLanguage> _languageChangedHandler;
+    private UpdateSnapshot _currentUpdateSnapshot;
     private readonly CancellationTokenSource _closeCts = new();
     private readonly List<(string Id, string FallbackLabel, CheckBox Box, TextBlock LabelText)> _providerBoxes = [];
     private readonly List<(string Key, int Index, TextBlock PrefixLabel, TextBox Box, TextBlock Placeholder)> _agyAliasInputs = [];
@@ -94,7 +96,9 @@ public partial class SettingsWindow : Window
 
         _hotkeyFiredHandler = OnHotkeyFired;
         _bridgeChangedHandler = OnBridgeChanged;
+        _updateSnapshotChangedHandler = OnUpdateSnapshotChanged;
         _languageChangedHandler = OnLanguageChanged;
+        _currentUpdateSnapshot = _bridge.UpdateSnapshot;
         _bridge.SubscribeHotkeyFired(_hotkeyFiredHandler);
         Loc.Changed += _languageChangedHandler;
 
@@ -231,6 +235,7 @@ public partial class SettingsWindow : Window
         _resetAllFeedbackTimer.Stop();
         _bridge.UnsubscribeHotkeyFired(_hotkeyFiredHandler);
         _bridge.Changed -= _bridgeChangedHandler;
+        _bridge.UpdateSnapshotChanged -= _updateSnapshotChangedHandler;
         Loc.Changed -= _languageChangedHandler;
         _http?.Dispose();
         _http = null;
@@ -419,12 +424,14 @@ public partial class SettingsWindow : Window
 
         AutoStartBox.IsChecked = _bridge.AutoStartEnabled();
         StartMenuBox.IsChecked = _bridge.StartMenuRegistered();
+        AutoCheckUpdatesBox.IsChecked = _bridge.AutoCheckUpdates;
 
         ShowHotkey(HotkeyKind.Expand);
         ShowHotkey(HotkeyKind.Dot);
 
         SyncAgyAliases();
         SyncAgySyncRow();
+        SyncUpdateCard(_bridge.UpdateSnapshot);
         BuildProviderList();
         UpdateDependentStates();
     }
@@ -500,6 +507,7 @@ public partial class SettingsWindow : Window
 
             AutoStartBox.IsChecked = _bridge.AutoStartEnabled();
             StartMenuBox.IsChecked = _bridge.StartMenuRegistered();
+            AutoCheckUpdatesBox.IsChecked = _bridge.AutoCheckUpdates;
 
             RefreshHotkeyIfIdle(HotkeyKind.Expand);
             RefreshHotkeyIfIdle(HotkeyKind.Dot);
@@ -511,6 +519,7 @@ public partial class SettingsWindow : Window
 
             SyncAgyAliases();
             SyncAgySyncRow();
+            SyncUpdateCard(_bridge.UpdateSnapshot);
             UpdateDependentStates();
         }
         finally
@@ -654,6 +663,14 @@ public partial class SettingsWindow : Window
         // Page 6: 关于 Shima
         AboutVersionText.Text = Loc.Settings.AboutVersion;
         AboutHeroSubtitleText.Text = Loc.Settings.BrandSubtitle;
+        AutoCheckUpdatesLabelText.Text = Loc.Settings.AboutAutoCheckLabel;
+        AutoCheckUpdatesHintText.Text = Loc.Settings.AboutAutoCheckHint;
+        UpdatePreviewButton.Content = Loc.Settings.AboutPreviewAnimButton;
+        UpdateNowButton.Content = Loc.Settings.AboutUpdateNowButton;
+        UpdateReleasePageButton.Content = Loc.Settings.AboutOpenReleaseButton;
+        UpdateCancelButton.Content = Loc.Settings.AboutCancelDownloadButton;
+        UpdateSkipButton.Content = Loc.Settings.AboutSkipVersionButton;
+        SyncUpdateCard(_currentUpdateSnapshot);
         AboutAuthorCopyrightText.Text = Loc.Settings.AboutAuthorCopyright;
         AboutUpstreamCreditText.Text = Loc.Settings.AboutUpstreamCredit;
         AboutWinIslandCreditText.Text = Loc.Settings.AboutWinIslandCredit;
@@ -1003,6 +1020,265 @@ public partial class SettingsWindow : Window
     private static readonly Brush FooterIdleDotBrush = Frozen(0x80, 0x34, 0xC7, 0x59);
     private static readonly Brush FooterIdleTextBrush = Frozen(0x66, 0xFF, 0xFF, 0xFF);
     private static readonly Brush FeedbackOkBrush = Frozen(0xFF, 0x5C, 0xE0, 0x7B);
+    private static readonly Brush UpdateBlueDotBrush = Frozen(0xFF, 0x60, 0xA5, 0xFA);
+    private static readonly Brush UpdateAmberDotBrush = Frozen(0xFF, 0xFF, 0x9F, 0x0A);
+    private static readonly Brush UpdateRedDotBrush = Frozen(0xFF, 0xFF, 0x45, 0x3A);
+    private static readonly Brush UpdateBlueNoteBrush = Frozen(0xD8, 0xBF, 0xDB, 0xFE);
+
+    private void OnUpdateSnapshotChanged(UpdateSnapshot snapshot)
+    {
+        if (_isClosed) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            _ = Dispatcher.BeginInvoke(() =>
+            {
+                if (!_isClosed) SyncUpdateCard(snapshot);
+            });
+            return;
+        }
+
+        SyncUpdateCard(snapshot);
+    }
+
+    internal void SyncUpdateSnapshotForTest(UpdateSnapshot snapshot) => SyncUpdateCard(snapshot);
+
+    private void SyncUpdateCard(UpdateSnapshot snapshot)
+    {
+        if (_isClosed) return;
+
+        _currentUpdateSnapshot = snapshot;
+        var currentVer = string.IsNullOrWhiteSpace(snapshot.CurrentVersion)
+            ? UpdateService.GetCurrentAppVersion()
+            : snapshot.CurrentVersion;
+        var info = snapshot.AvailableUpdate;
+        var newTag = info is null
+            ? string.Empty
+            : (!string.IsNullOrWhiteSpace(info.Tag) ? info.Tag : $"v{info.Version}");
+
+        UpdateCheckButton.Content = snapshot.Status == UpdateStatus.Checking
+            ? Loc.Settings.AboutCheckingButton
+            : Loc.Settings.AboutCheckNowButton;
+        UpdateCheckButton.IsEnabled = !snapshot.IsBusy;
+        UpdatePreviewButton.IsEnabled = true;
+
+        // 1) 状态圆点 + 标题 + 版本徽章
+        switch (snapshot.Status)
+        {
+            case UpdateStatus.Checking:
+                UpdateStatusDot.Background = UpdateAmberDotBrush;
+                UpdateStatusTitleText.Text = Loc.Settings.AboutUpdateChecking;
+                UpdateVersionBadge.Visibility = Visibility.Collapsed;
+                break;
+
+            case UpdateStatus.UpToDate:
+                UpdateStatusDot.Background = SyncConnectedDotBrush;
+                UpdateStatusTitleText.Text = Loc.Settings.AboutUpdateUpToDate(currentVer);
+                UpdateVersionBadge.Visibility = Visibility.Collapsed;
+                break;
+
+            case UpdateStatus.Available:
+            case UpdateStatus.Downloading:
+            case UpdateStatus.Verifying:
+            case UpdateStatus.ReadyToRestart:
+            case UpdateStatus.Applying:
+                if (snapshot.IsSkipped && snapshot.Status == UpdateStatus.Available)
+                {
+                    UpdateStatusDot.Background = SyncLocalOnlyDotBrush;
+                    UpdateStatusTitleText.Text = Loc.Settings.AboutUpdateSkippedStatus(newTag);
+                    UpdateVersionBadge.Visibility = Visibility.Collapsed;
+                }
+                else
+                {
+                    UpdateStatusDot.Background = snapshot.Status is UpdateStatus.ReadyToRestart or UpdateStatus.Applying
+                        ? SyncConnectedDotBrush
+                        : snapshot.Status == UpdateStatus.Verifying
+                            ? UpdateAmberDotBrush
+                            : UpdateBlueDotBrush;
+                    UpdateStatusTitleText.Text = info is not null
+                        ? Loc.Settings.AboutUpdateAvailableStatus
+                        : Loc.Settings.AboutUpdateCurrentLabel(currentVer);
+                    UpdateVersionBadgeText.Text = Loc.Settings.AboutUpdateAvailableBadge(currentVer, newTag);
+                    UpdateVersionBadge.Visibility = info is not null ? Visibility.Visible : Visibility.Collapsed;
+                }
+                break;
+
+            case UpdateStatus.TargetNotWritable:
+                UpdateStatusDot.Background = UpdateAmberDotBrush;
+                UpdateStatusTitleText.Text = info is not null
+                    ? Loc.Settings.AboutUpdateAvailableStatus
+                    : Loc.Settings.AboutUpdateCurrentLabel(currentVer);
+                UpdateVersionBadgeText.Text = Loc.Settings.AboutUpdateAvailableBadge(currentVer, newTag);
+                UpdateVersionBadge.Visibility = info is not null ? Visibility.Visible : Visibility.Collapsed;
+                break;
+
+            case UpdateStatus.Error:
+                UpdateStatusDot.Background = UpdateRedDotBrush;
+                UpdateStatusTitleText.Text = info is not null
+                    ? Loc.Settings.AboutUpdateAvailableStatus
+                    : Loc.Settings.AboutUpdateCurrentLabel(currentVer);
+                UpdateVersionBadge.Visibility = info is not null && !snapshot.IsSkipped ? Visibility.Visible : Visibility.Collapsed;
+                if (info is not null) UpdateVersionBadgeText.Text = Loc.Settings.AboutUpdateAvailableBadge(currentVer, newTag);
+                break;
+
+            default:
+                UpdateStatusDot.Background = SyncLocalOnlyDotBrush;
+                UpdateStatusTitleText.Text = Loc.Settings.AboutUpdateCurrentLabel(currentVer);
+                UpdateVersionBadge.Visibility = Visibility.Collapsed;
+                break;
+        }
+
+        // 2) 双语更新日志 + 操作按钮行
+        if (info is not null)
+        {
+            var notes = info.GetLocalizedNotes(Loc.IsZh);
+            UpdateNotesText.Text = string.IsNullOrWhiteSpace(notes)
+                ? Loc.Settings.AboutReleaseNotesFallback
+                : notes.Trim();
+            UpdateNotesPanel.Visibility = Visibility.Visible;
+
+            var canShowDirectInstall = info.CanDirectInstall
+                && !info.IsPreview
+                && !snapshot.IsBusy
+                && snapshot.Status != UpdateStatus.TargetNotWritable;
+            var canShowReleaseLink = !snapshot.IsBusy
+                && (!canShowDirectInstall || snapshot.Status == UpdateStatus.TargetNotWritable || snapshot.Status == UpdateStatus.Error)
+                && !string.IsNullOrWhiteSpace(info.ReleaseUrl);
+            var canShowCancel = snapshot.Status == UpdateStatus.Downloading;
+            var canShowSkip = !snapshot.IsBusy && !snapshot.IsSkipped;
+
+            UpdateNowButton.Visibility = canShowDirectInstall ? Visibility.Visible : Visibility.Collapsed;
+            UpdateReleasePageButton.Visibility = canShowReleaseLink ? Visibility.Visible : Visibility.Collapsed;
+            UpdateCancelButton.Visibility = canShowCancel ? Visibility.Visible : Visibility.Collapsed;
+            UpdateSkipButton.Visibility = canShowSkip ? Visibility.Visible : Visibility.Collapsed;
+            UpdateActionRow.Visibility = (canShowDirectInstall || canShowReleaseLink || canShowCancel || canShowSkip)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+        else
+        {
+            UpdateNotesPanel.Visibility = Visibility.Collapsed;
+        }
+
+        // 3) 下载 / SHA-256 校验进度条
+        if (snapshot.Status is UpdateStatus.Downloading or UpdateStatus.Verifying or UpdateStatus.ReadyToRestart or UpdateStatus.Applying)
+        {
+            UpdateProgressPanel.Visibility = Visibility.Visible;
+            if (snapshot.Status == UpdateStatus.Downloading)
+            {
+                var fraction = snapshot.Progress ?? (snapshot.TotalBytes > 0
+                    ? Math.Clamp((double)snapshot.BytesReceived / snapshot.TotalBytes, 0.0, 1.0)
+                    : 0.0);
+                var pct = (int)Math.Round(Math.Clamp(fraction, 0.0, 1.0) * 100.0);
+                var rxMb = snapshot.BytesReceived / (1024.0 * 1024.0);
+                var totalMb = snapshot.TotalBytes / (1024.0 * 1024.0);
+                UpdateProgressScale.ScaleX = Math.Clamp(fraction, 0.02, 1.0);
+                UpdateProgressFill.Background = UpdateBlueDotBrush;
+                UpdateProgressText.Text = Loc.Settings.AboutUpdateDownloading(pct, rxMb, totalMb);
+            }
+            else if (snapshot.Status == UpdateStatus.Verifying)
+            {
+                UpdateProgressScale.ScaleX = 1.0;
+                UpdateProgressFill.Background = UpdateAmberDotBrush;
+                UpdateProgressText.Text = Loc.Settings.AboutUpdateVerifying;
+            }
+            else
+            {
+                UpdateProgressScale.ScaleX = 1.0;
+                UpdateProgressFill.Background = SyncConnectedDotBrush;
+                UpdateProgressText.Text = Loc.Settings.AboutUpdateApplying;
+            }
+        }
+        else
+        {
+            UpdateProgressPanel.Visibility = Visibility.Collapsed;
+            UpdateProgressScale.ScaleX = 0.0;
+        }
+
+        // 4) 底部状态回执 / 报错文案
+        if (snapshot.Status == UpdateStatus.TargetNotWritable
+            || string.Equals(snapshot.ErrorCode, "target_not_writable", StringComparison.Ordinal))
+        {
+            UpdateFeedbackText.Text = Loc.Settings.AboutUpdateTargetNotWritable;
+            UpdateFeedbackText.Foreground = BadBrush;
+            UpdateFeedbackText.Visibility = Visibility.Visible;
+        }
+        else if (snapshot.Status == UpdateStatus.Error)
+        {
+            var msg = string.Equals(snapshot.ErrorCode, "preview_only", StringComparison.Ordinal)
+                ? Loc.Settings.AboutUpdatePreviewNote
+                : Loc.Settings.AboutUpdateError(snapshot.ErrorDetail ?? snapshot.ErrorCode);
+            UpdateFeedbackText.Text = msg;
+            UpdateFeedbackText.Foreground = string.Equals(snapshot.ErrorCode, "preview_only", StringComparison.Ordinal)
+                ? UpdateBlueNoteBrush
+                : BadBrush;
+            UpdateFeedbackText.Visibility = Visibility.Visible;
+        }
+        else if (info?.IsPreview == true)
+        {
+            UpdateFeedbackText.Text = Loc.Settings.AboutUpdatePreviewNote;
+            UpdateFeedbackText.Foreground = UpdateBlueNoteBrush;
+            UpdateFeedbackText.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            UpdateFeedbackText.Visibility = Visibility.Collapsed;
+            UpdateFeedbackText.Text = string.Empty;
+        }
+    }
+
+    private async Task RunCheckForUpdatesAsync()
+    {
+        if (_isClosed) return;
+        CancellationToken ct;
+        try { ct = _closeCts.Token; }
+        catch (ObjectDisposedException) { return; }
+
+        try
+        {
+            var snap = await _bridge.ApplyCheckForUpdatesAsync(ct);
+            if (!_isClosed && !ct.IsCancellationRequested)
+                SyncUpdateCard(snap);
+        }
+        catch (OperationCanceledException) when (_isClosed || ct.IsCancellationRequested)
+        {
+            // 窗口已关闭，忽略取消
+        }
+        catch (Exception ex)
+        {
+            if (!_isClosed && !ct.IsCancellationRequested)
+            {
+                UpdateFeedbackText.Text = Loc.Settings.AboutUpdateError(ex.Message);
+                UpdateFeedbackText.Foreground = BadBrush;
+                UpdateFeedbackText.Visibility = Visibility.Visible;
+            }
+        }
+    }
+
+    private async Task RunDownloadAndApplyUpdateAsync()
+    {
+        if (_isClosed) return;
+
+        try
+        {
+            // 传 CancellationToken.None：关闭设置窗口不中断后台下载（显式取消由「取消」按钮调用 ApplyCancelUpdateDownload）
+            var snap = await _bridge.ApplyDownloadAndApplyUpdateAsync(CancellationToken.None);
+            if (!_isClosed)
+                SyncUpdateCard(snap);
+        }
+        catch (OperationCanceledException)
+        {
+            // 用户显式取消或应用退出，静默忽略
+        }
+        catch (Exception ex)
+        {
+            if (!_isClosed)
+            {
+                UpdateFeedbackText.Text = Loc.Settings.AboutUpdateError(ex.Message);
+                UpdateFeedbackText.Foreground = BadBrush;
+                UpdateFeedbackText.Visibility = Visibility.Visible;
+            }
+        }
+    }
 
     private void SyncAgySyncRow()
     {
@@ -1022,6 +1298,7 @@ public partial class SettingsWindow : Window
     private void WireUp()
     {
         _bridge.Changed += _bridgeChangedHandler;
+        _bridge.UpdateSnapshotChanged += _updateSnapshotChangedHandler;
 
         // 左侧 6 个导航标签
         for (var i = 0; i < _navButtons.Length; i++)
@@ -1133,7 +1410,21 @@ public partial class SettingsWindow : Window
         ExpandHotkeyBox.PreviewKeyDown += (_, e) => CaptureHotkey(HotkeyKind.Expand, e);
         DotHotkeyBox.PreviewKeyDown += (_, e) => CaptureHotkey(HotkeyKind.Dot, e);
 
-        // Page 6: 关于页外链
+        // Page 6: 软件更新与关于页外链
+        Toggle(AutoCheckUpdatesBox, _bridge.ApplyAutoCheckUpdates);
+        UpdateCheckButton.Click += (_, _) => _ = RunCheckForUpdatesAsync();
+        UpdateNowButton.Click += (_, _) => _ = RunDownloadAndApplyUpdateAsync();
+        UpdateCancelButton.Click += (_, _) => _bridge.ApplyCancelUpdateDownload();
+        UpdateSkipButton.Click += (_, _) => _bridge.ApplySkipCurrentUpdate();
+        UpdatePreviewButton.Click += (_, _) => _bridge.ApplyPreviewUpdateAnimation();
+        UpdateReleasePageButton.Click += (_, _) =>
+        {
+            if (_bridge.OpenReleasePage is not null)
+                _bridge.ApplyOpenReleasePage();
+            else if (!string.IsNullOrWhiteSpace(_currentUpdateSnapshot.AvailableUpdate?.ReleaseUrl))
+                OpenExternalUrl(_currentUpdateSnapshot.AvailableUpdate.ReleaseUrl);
+        };
+
         Button[] aboutLinks = [AboutUpstreamButton, AboutMyRepoButton, AboutWebsiteButton, AboutLicenseButton];
         foreach (var linkButton in aboutLinks)
         {
@@ -1350,6 +1641,10 @@ public partial class SettingsWindow : Window
 
             case TabWeather:
                 SnapSwitch(WeatherBox);
+                break;
+
+            case TabAbout:
+                SnapSwitch(AutoCheckUpdatesBox);
                 break;
         }
     }

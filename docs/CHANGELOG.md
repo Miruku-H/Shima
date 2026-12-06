@@ -2,6 +2,20 @@
 
 本文件记录 **Shima**（基于开源项目 [fttawa/IslandX](https://github.com/fttawa/IslandX) MIT 版本演进）的主要新增能力、界面迭代与工程改进。
 
+## v1.1.0 — 2026-12-06
+
+应用内零依赖自动更新、启动手写「发现更新」动画与独立额度同步插件支持。
+
+### 新增
+
+- **零依赖应用内自动更新**：优先匿名读取静态版本清单（`shima.miruku.tech/update.json`），失败自动回落 GitHub Releases API；严格校验受信任 HTTPS 域名与 64 位 SHA-256；优先下载 Brotli 压缩包（`Shima.exe.br`）加速传输并回落原始 `Shima.exe`；通过零脚本自替换（`--apply-update` / `--cleanup-update`）实现原子替换、最多 3 份备份轮转与校验失败自动回滚；默认启动自动检查（零遥测），可在设置关于页随时关闭或手动检查。
+- **启动手写「发现更新 / Update Available」动画**：与首次启动 `Hello` 风格一致的中英双语矢量手写动画，点击即可直达关于页查看更新日志并一键更新；新增设置关于页更新卡片、更新动画预览与托盘更新入口。
+
+### 改进
+
+- **独立额度同步与 100% 满额池支持**：`AgyQuotaProvider` 同时监听 `shima-quota-sync`（主目录）与 `agy-powertools`（回落目录），按采样时间择优并同刻优先 `shima-quota-sync`；支持未消耗 100% 额度池（`resetTimeMs: null`）与 5h 回满提示；同步工具入口指向独立开源组件 [Miruku-H/shima-quota-sync](https://github.com/Miruku-H/shima-quota-sync)。
+- **发布流水线与官网同步**：发布工作流自动产出 `Shima.exe.br`、双产物 `SHA256SUMS.txt` 与 `update.json` 并同步官网清单；新增 `tools/release.ps1` 版本校验脚本；官网与说明文档同步更新隐私说明。
+
 ## v1.0.2 — 2026-12-05
 
 第二轮审查修复版本，主要修正真实功能缺陷。

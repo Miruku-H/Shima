@@ -964,7 +964,7 @@
                                                 FontSize="11"
                                                 VerticalAlignment="Center">
                                             <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-                                                <TextBlock x:Name="AgySyncToolButtonText" Text="20s Sync Tool" VerticalAlignment="Center"/>
+                                                <TextBlock x:Name="AgySyncToolButtonText" Text="Standalone Quota Sync" VerticalAlignment="Center"/>
                                                 <TextBlock Text=" ↗" FontFamily="{StaticResource UiFont}" FontSize="11"
                                                            Foreground="#99FFFFFF" VerticalAlignment="Center"/>
                                             </StackPanel>
@@ -1291,7 +1291,7 @@
                         <!-- ============ Page 6: 关于 Shima ============ -->
                         <StackPanel x:Name="PageAbout" Visibility="Collapsed">
                             <!-- Hero 卡片 -->
-                            <Border Style="{StaticResource Card}" Padding="18,15">
+                            <Border Style="{StaticResource Card}" Padding="16,13">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <Border Width="52" Height="26" CornerRadius="13"
                                             Background="#050508"
@@ -1313,7 +1313,7 @@
 
                                     <StackPanel Margin="14,0,0,0" VerticalAlignment="Center">
                                         <TextBlock x:Name="AboutVersionText"
-                                                   Text="Shima  v1.0.0"
+                                                   Text="Shima  v1.0.2"
                                                    FontFamily="{StaticResource UiFont}"
                                                    FontSize="16.5"
                                                    FontWeight="SemiBold"
@@ -1328,8 +1328,159 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- 软件更新卡片 -->
+                            <Border x:Name="AboutUpdateCard" Style="{StaticResource Card}" Padding="16,13" Margin="0,10,0,0">
+                                <StackPanel>
+                                    <!-- 顶行：状态指示 + 版本徽章 + 预览/检查按钮 -->
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+
+                                        <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,10,0">
+                                            <Border x:Name="UpdateStatusDot"
+                                                    Width="7" Height="7" CornerRadius="3.5"
+                                                    Background="#FF64748B"
+                                                    VerticalAlignment="Center"
+                                                    Margin="0,0,8,0"/>
+                                            <TextBlock x:Name="UpdateStatusTitleText"
+                                                       Text="Software Update"
+                                                       FontFamily="{StaticResource UiFont}"
+                                                       FontSize="13"
+                                                       FontWeight="Medium"
+                                                       Foreground="#F2FFFFFF"
+                                                       VerticalAlignment="Center"
+                                                       TextTrimming="CharacterEllipsis"/>
+                                            <Border x:Name="UpdateVersionBadge"
+                                                    CornerRadius="6"
+                                                    Background="#2460A5FA"
+                                                    BorderBrush="#4A60A5FA"
+                                                    BorderThickness="1"
+                                                    Padding="7,1.5"
+                                                    Margin="8,0,0,0"
+                                                    VerticalAlignment="Center"
+                                                    Visibility="Collapsed">
+                                                <TextBlock x:Name="UpdateVersionBadgeText"
+                                                           Text="New v1.1.0"
+                                                           FontFamily="{StaticResource UiFont}"
+                                                           FontSize="10.5"
+                                                           FontWeight="SemiBold"
+                                                           Foreground="#FFD4E9FF"
+                                                           VerticalAlignment="Center"/>
+                                            </Border>
+                                        </StackPanel>
+
+                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                            <Button x:Name="UpdatePreviewButton"
+                                                    Style="{StaticResource CompactPillButton}"
+                                                    Content="Preview"
+                                                    Margin="0,0,6,0"
+                                                    VerticalAlignment="Center"/>
+                                            <Button x:Name="UpdateCheckButton"
+                                                    Style="{StaticResource CompactPillButton}"
+                                                    Content="Check for Updates"
+                                                    VerticalAlignment="Center"/>
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <!-- 发现新版本时的双语更新说明与操作行 -->
+                                    <Border x:Name="UpdateNotesPanel"
+                                            CornerRadius="10"
+                                            Background="#0DFFFFFF"
+                                            BorderBrush="#16FFFFFF"
+                                            BorderThickness="1"
+                                            Padding="12,9"
+                                            Margin="0,10,0,0"
+                                            Visibility="Collapsed">
+                                        <StackPanel>
+                                            <TextBlock x:Name="UpdateNotesText"
+                                                       FontFamily="{StaticResource UiFont}"
+                                                       FontSize="12"
+                                                       Foreground="#D6FFFFFF"
+                                                       LineHeight="17.5"
+                                                       TextWrapping="Wrap"
+                                                       MaxHeight="74"
+                                                       TextTrimming="CharacterEllipsis"/>
+
+                                            <StackPanel x:Name="UpdateActionRow"
+                                                        Orientation="Horizontal"
+                                                        Margin="0,9,0,0">
+                                                <Button x:Name="UpdateNowButton"
+                                                        Style="{StaticResource BannerActionButton}"
+                                                        Content="Update Now"
+                                                        Margin="0,0,8,0"
+                                                        Visibility="Collapsed"/>
+                                                <Button x:Name="UpdateReleasePageButton"
+                                                        Style="{StaticResource CompactPillButton}"
+                                                        Content="Release Page"
+                                                        Margin="0,0,8,0"
+                                                        Visibility="Collapsed"/>
+                                                <Button x:Name="UpdateCancelButton"
+                                                        Style="{StaticResource CompactPillButton}"
+                                                        Content="Cancel"
+                                                        Margin="0,0,8,0"
+                                                        Visibility="Collapsed"/>
+                                                <Button x:Name="UpdateSkipButton"
+                                                        Style="{StaticResource CompactPillButton}"
+                                                        Content="Skip"
+                                                        Visibility="Collapsed"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+
+                                    <!-- 下载 / SHA-256 校验进度条 -->
+                                    <StackPanel x:Name="UpdateProgressPanel"
+                                                Margin="0,9,0,0"
+                                                Visibility="Collapsed">
+                                        <Border x:Name="UpdateProgressTrack"
+                                                Height="4"
+                                                CornerRadius="2"
+                                                Background="#22FFFFFF">
+                                            <Border x:Name="UpdateProgressFill"
+                                                    CornerRadius="2"
+                                                    Background="#FF60A5FA"
+                                                    HorizontalAlignment="Stretch"
+                                                    RenderTransformOrigin="0,0.5">
+                                                <Border.RenderTransform>
+                                                    <ScaleTransform x:Name="UpdateProgressScale" ScaleX="0"/>
+                                                </Border.RenderTransform>
+                                            </Border>
+                                        </Border>
+                                        <TextBlock x:Name="UpdateProgressText"
+                                                   FontFamily="{StaticResource UiFont}"
+                                                   FontSize="11"
+                                                   Foreground="#A8FFFFFF"
+                                                   Margin="0,5,0,0"
+                                                   Typography.NumeralAlignment="Tabular"/>
+                                    </StackPanel>
+
+                                    <!-- 状态提示 / 报错回执 -->
+                                    <TextBlock x:Name="UpdateFeedbackText"
+                                               Style="{StaticResource Hint}"
+                                               Margin="0,7,0,0"
+                                               Visibility="Collapsed"/>
+
+                                    <Border Height="1" Background="#10FFFFFF" Margin="0,11,0,10"/>
+
+                                    <!-- 启动时自动检查更新开关 -->
+                                    <CheckBox x:Name="AutoCheckUpdatesBox" IsChecked="True">
+                                        <StackPanel VerticalAlignment="Center">
+                                            <TextBlock x:Name="AutoCheckUpdatesLabelText"
+                                                       Text="Auto-check updates on startup"
+                                                       Style="{StaticResource RowLabel}"
+                                                       FontSize="13"/>
+                                            <TextBlock x:Name="AutoCheckUpdatesHintText"
+                                                       Text="Anonymously fetches the release manifest only — zero telemetry."
+                                                       Style="{StaticResource Hint}"
+                                                       Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                    </CheckBox>
+                                </StackPanel>
+                            </Border>
+
                             <!-- 双版权归属、致谢与本地隐私承诺卡片 -->
-                            <Border Style="{StaticResource Card}" Padding="18,15" Margin="0,10,0,0">
+                            <Border Style="{StaticResource Card}" Padding="16,13" Margin="0,10,0,0">
                                 <StackPanel>
                                     <TextBlock x:Name="AboutAuthorCopyrightText"
                                                Text="© 2026 Miruku-H — Additions &amp; modifications in this edition"
@@ -1345,7 +1496,7 @@
                                                FontSize="12"
                                                Foreground="#B4FFFFFF"
                                                TextWrapping="Wrap"
-                                               Margin="0,8,0,0"/>
+                                               Margin="0,7,0,0"/>
 
                                     <TextBlock x:Name="AboutWinIslandCreditText"
                                                Text="Visual style inspired by WinIsland — special thanks"
@@ -1353,14 +1504,14 @@
                                                FontSize="12"
                                                Foreground="#8CFFFFFF"
                                                TextWrapping="Wrap"
-                                               Margin="0,5,0,0"/>
+                                               Margin="0,4,0,0"/>
 
                                     <Border CornerRadius="10"
                                             Background="#1434C759"
                                             BorderBrush="#3234C759"
                                             BorderThickness="1"
-                                            Padding="12,9"
-                                            Margin="0,12,0,0">
+                                            Padding="12,8"
+                                            Margin="0,10,0,0">
                                         <Grid>
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="Auto"/>
@@ -1372,7 +1523,7 @@
                                                     Margin="0,0,9,0"/>
                                             <TextBlock x:Name="AboutPrivacyPromiseText"
                                                        Grid.Column="1"
-                                                       Text="Core processing stays local. Network features are off by default, with zero telemetry."
+                                                       Text="Core processing stays local with zero telemetry. Anonymous update checks can be turned off above; lyrics &amp; weather stay off by default."
                                                        FontFamily="{StaticResource UiFont}"
                                                        FontSize="12"
                                                        Foreground="#E2FAEA"

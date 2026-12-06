@@ -169,7 +169,7 @@ public static class Loc
             "本地监测 Antigravity 配额与运行状态；非 AGY 用户可关闭");
         public static string AgySyncConnected => Pick("Live quota synced", "已连接实时额度");
         public static string AgySyncLocalOnly => Pick("Local activity only", "仅本地活动统计");
-        public static string AgySyncToolButton => Pick("20s Sync Tool", "20 秒同步工具");
+        public static string AgySyncToolButton => Pick("Standalone Quota Sync", "独立额度同步组件");
         public static string AgyAliasesTitle => Pick("Account short aliases", "账号短别名");
         public static string AgyAliasesHint => Pick(
             "Local only · max 6 chars · never shows email",
@@ -366,12 +366,54 @@ public static class Loc
             "Visual style inspired by WinIsland — special thanks",
             "视觉风格受 WinIsland 启发，在此致谢");
         public static string AboutPrivacyPromise => Pick(
-            "Core processing stays local. Network features are off by default, with zero telemetry.",
-            "核心数据均在本机处理，联网功能默认关闭，零遥测、不收集个人信息");
+            "Core processing stays local with zero telemetry. Anonymous update checks can be turned off above; lyrics & weather stay off by default.",
+            "核心数据本机处理、零遥测。仅匿名检查版本更新（可随时关闭），歌词与天气联网默认关闭。");
         public static string AboutLinkUpstream => Pick("Upstream Repo", "原项目仓库");
         public static string AboutLinkMyRepo => Pick("My Repo", "我的仓库");
         public static string AboutLinkWebsite => Pick("Website", "官方网站");
         public static string AboutLinkLicense => Pick("MIT License", "MIT 许可证全文");
+
+        // Page 6: 软件更新卡片
+        public static string AboutUpdateSectionTitle => Pick("Software Update", "软件更新");
+        public static string AboutAutoCheckLabel => Pick("Auto-check updates on startup", "启动时自动检查更新");
+        public static string AboutAutoCheckHint => Pick(
+            "Anonymously fetches the release manifest only — zero telemetry.",
+            "仅匿名查询版本清单，零遥测");
+        public static string AboutCheckNowButton => Pick("Check for Updates", "检查更新");
+        public static string AboutCheckingButton => Pick("Checking…", "检查中…");
+        public static string AboutUpdateNowButton => Pick("Update Now", "立即更新");
+        public static string AboutCancelDownloadButton => Pick("Cancel", "取消");
+        public static string AboutSkipVersionButton => Pick("Skip", "跳过此版本");
+        public static string AboutPreviewAnimButton => Pick("Preview", "预览动画");
+        public static string AboutOpenReleaseButton => Pick("Release Page", "打开下载页");
+        public static string AboutUpdateCurrentLabel(string currentVer) => Pick($"Current v{currentVer}", $"当前 v{currentVer}");
+        public static string AboutUpdateAvailableBadge(string currentVer, string newTag) => $"v{currentVer} → {newTag}";
+        public static string AboutUpdateUpToDate(string currentVer) => Pick($"Up to date (v{currentVer})", $"已是最新版本 (v{currentVer})");
+        public static string AboutUpdateChecking => Pick("Checking for updates…", "正在检查更新…");
+        public static string AboutUpdateAvailableStatus => Pick("Update available", "发现新版本");
+        public static string AboutUpdateSkippedStatus(string skippedTag) => Pick(
+            $"Version {skippedTag} skipped",
+            $"已跳过版本 {skippedTag}");
+        public static string AboutUpdateDownloading(int pct, double receivedMb, double totalMb) => totalMb > 0.01
+            ? Pick($"Downloading {pct}% ({receivedMb:F1} / {totalMb:F1} MB)…", $"正在下载 {pct}%（{receivedMb:F1} / {totalMb:F1} MB）…")
+            : Pick($"Downloading ({receivedMb:F1} MB)…", $"正在下载（{receivedMb:F1} MB）…");
+        public static string AboutUpdateVerifying => Pick("Verifying SHA-256…", "正在校验 SHA-256…");
+        public static string AboutUpdateApplying => Pick("Applying update & restarting…", "正在更新并重启 Shima…");
+        public static string AboutUpdateTargetNotWritable => Pick(
+            "Install folder is read-only — download from Release Page.",
+            "当前目录无写入权限，请前往发布页手动下载。");
+        public static string AboutUpdateError(string? detail) => string.IsNullOrWhiteSpace(detail)
+            ? Pick("Update check failed. Try again later.", "更新检查失败，请稍后重试。")
+            : Pick($"Update failed: {detail}", $"更新失败：{detail}");
+        public static string AboutUpdatePreviewNote => Pick(
+            "Preview mode — replays the update animation without replacing files.",
+            "预览模式 — 仅用于体验更新动画，不会覆盖程序文件。");
+        public static string AboutReleaseNotesFallback => Pick(
+            "Improvements and bug fixes in this release.",
+            "本次版本包含体验优化与问题修复。");
+        public static string AboutUpdateIdleHint => Pick(
+            "Click Check for Updates to check for a newer release.",
+            "点击「检查更新」查询最新版本。");
     }
 
     /// <summary>系统托盘与自定义托盘菜单文案。</summary>
@@ -400,6 +442,9 @@ public static class Loc
         public static string EventsGroup => Pick("Live Events", "显示哪些事件");
         public static string AutoStart => Pick("Launch at Startup", "开机自动启动");
         public static string StartMenu => Pick("Add to Start Menu", "加进开始菜单");
+        public static string UpdateAvailableItem(string versionTag) => Pick(
+            $"Update {versionTag} available…",
+            $"发现新版本 {versionTag}…");
         public static string SettingsItem => Pick("Settings…", "设置…");
         public static string PreferencesItem => Pick("Preferences…", "偏好设置…");
         public static string Exit => Pick("Exit", "退出");
@@ -580,13 +625,13 @@ public static class Loc
         public static string AgyNoActivityYet => Pick(
             "No Antigravity activity yet.\nStart a conversation to see live models & 7d usage.",
             "暂无 Antigravity 活动记录。\n开始一次对话即可查看实时模型与 7 天用量。");
-        public static string AgyWaitingProvider => Pick("Waiting for agy-powertools", "等待 agy-powertools");
+        public static string AgyWaitingProvider => Pick("Waiting for quota sync", "等待额度同步组件");
         public static string AgyWaitingCache => Pick(
-            "Waiting for agy-powertools quota cache...",
-            "等待 agy-powertools 额度缓存...");
+            "Waiting for quota sync cache...",
+            "等待额度同步缓存...");
         public static string AgyWaitingSnapshot => Pick(
-            "Waiting for agy-powertools quota snapshot...",
-            "等待 agy-powertools 额度快照...");
+            "Waiting for quota sync snapshot...",
+            "等待额度同步快照...");
         public static string AgyStandbyNoCache => Pick(
             "No cached quota for standby account.",
             "备用号暂无缓存额度。");
@@ -681,11 +726,15 @@ public static class Loc
         public static string ClipboardScreenshotTaken => Pick("Screenshot taken", "已截取屏幕");
         public static string ClipboardCopied => Pick("Copied", "已复制");
 
-        // 启动问候
+        // 启动问候与发现更新动画
         public static string BootGreetingMorning => Pick("Good morning", "早上好");
         public static string BootGreetingAfternoon => Pick("Good afternoon", "下午好");
         public static string BootGreetingEvening => Pick("Good evening", "晚上好");
         public static string BootGreetingNight => Pick("Good night", "夜深了");
+        public static string UpdateAvailableTitle => Pick("Update Available", "发现更新");
+        public static string UpdateAvailableSubtitle(string versionTag) => Pick(
+            $"{versionTag} · Click to update",
+            $"{versionTag} · 点击查看更新");
 
         // 中转站一键清空
         public static string ShelfClearButton => Pick("Clear", "清空");

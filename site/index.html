@@ -1381,7 +1381,7 @@
             <h2 class="x-h2 x-rev" data-i="prH" style="margin-bottom: 64px">你的桌面，只属于你。</h2>
             <div class="x-priv">
               <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">本地处理 · 零遥测</h3><p data-i="pr1P">设置、剪贴板和中转站记录，都只留在你的电脑上。</p></div>
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">联网功能默认关闭</h3><p data-i="pr2P">逐句歌词、降水预报和气象预警，都要你亲手打开。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">联网功能默认关闭</h3><p data-i="pr2P">逐句歌词、降水预报和气象预警都要你亲手打开；启动时仅匿名检查一次静态版本清单（零遥测，可在设置中关闭）。</p></div>
               <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr3T">不碰凭据</h3><p data-i="pr3P">AGY 模块只读取本地用量，从不显示账号邮箱。</p></div>
             </div>
           </div>
@@ -1534,7 +1534,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           ngT: "No glow", ngP: "The island is a plain black capsule with no outer glow. A real Dynamic Island doesn't glow; its shape and content do the talking.",
           prEy: "Privacy", prH: "Your desktop stays yours.",
           pr1T: "Local, no telemetry", pr1P: "Settings, clipboard and Shelf history never leave your PC.",
-          pr2T: "Online features start off", pr2P: "Synced lyrics, rain forecasts and weather alerts stay off until you turn them on.",
+          pr2T: "Online features start off", pr2P: "Synced lyrics, rain forecasts and weather alerts stay off until you turn them on; startup only checks a static version manifest anonymously (zero telemetry, toggleable in Settings).",
           pr3T: "No credentials touched", pr3P: "The AGY module reads local usage only and never shows an account email.",
           setCap: "Settings · switch 中文 / English instantly, no restart",
           dlH: "Let it float on your screen.",
@@ -3882,23 +3882,34 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
       })();
     </script>
     <script>
-      /* current-release labels follow GitHub's latest release (cached 1h, falls back to v1.0.1) */
+      /* current-release labels prefer static /update.json, falling back to GitHub's latest release (cached 1h, fallback v1.0.2) */
       (function () {
-        var FALLBACK = "v1.0.1", KEY = "shima-latest", TTL = 3600000, ver = FALLBACK;
+        var FALLBACK = "v1.0.2", KEY = "shima-latest", TTL = 3600000, ver = FALLBACK;
         var paint = function () { [].slice.call(document.querySelectorAll("[data-ver]")).forEach(function (el) { el.textContent = ver; }); };
         var use = function (v) { if (typeof v === "string" && /^v?\d/.test(v)) { ver = v.charAt(0) === "v" ? v : "v" + v; } paint(); };
+        var save = function (tag) { try { localStorage.setItem(KEY, JSON.stringify({ tag: tag, t: Date.now() })); } catch (e) { /* storage blocked */ } };
         document.addEventListener("shima:lang", paint); /* language switches rewrite the labels */
         var c = null;
         try { c = JSON.parse(localStorage.getItem(KEY) || "null"); } catch (e) { c = null; }
         if (c && c.tag && Date.now() - c.t < TTL) { use(c.tag); return; }
         paint();
         if (!window.fetch) return;
-        fetch("https://api.github.com/repos/Miruku-H/Shima/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
+        fetch("./update.json", { cache: "no-cache" })
           .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
           .then(function (j) {
-            if (!j || !j.tag_name) throw new Error("no tag");
-            try { localStorage.setItem(KEY, JSON.stringify({ tag: j.tag_name, t: Date.now() })); } catch (e) { /* storage blocked */ }
-            use(j.tag_name);
+            var tag = j && (j.tag || j.version);
+            if (!tag) throw new Error("no manifest tag");
+            save(tag);
+            use(tag);
+          })
+          .catch(function () {
+            return fetch("https://api.github.com/repos/Miruku-H/Shima/releases/latest", { headers: { Accept: "application/vnd.github+json" } })
+              .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+              .then(function (j) {
+                if (!j || !j.tag_name) throw new Error("no tag");
+                save(j.tag_name);
+                use(j.tag_name);
+              });
           })
           .catch(function () { use(FALLBACK); });
       })();

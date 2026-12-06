@@ -631,6 +631,7 @@ public partial class IslandWindow : Window
             _progressThumbSpring, _progressStretchSpring,
             _lightSurface,       // 自适应亮面（黑岛 ↔ 白岛）临界阻尼平滑渐变
             _welcomeOpacity,     // 首次启动欢迎胶囊视图透明度（IslandWindow.Welcome.cs）
+            _updateBannerOpacity,// 启动发现更新手写胶囊视图透明度（IslandWindow.Update.cs）
             _bootGreetingOpacity,// 开机自启时段轻问候透明度（IslandWindow.Welcome.cs）
         ];
 
@@ -783,6 +784,7 @@ public partial class IslandWindow : Window
         };
 
         WireInteractions();
+        WelcomeView.Completed += OnWelcomeCompletedMaybePlayQueuedUpdate;
 
         _languageChangedHandler = OnIslandLanguageChanged;
         Loc.Changed += _languageChangedHandler;
@@ -827,6 +829,8 @@ public partial class IslandWindow : Window
         UpdatePowerSaverVisuals();
         UpdateWeatherSettingsButtonVisuals();
         UpdateBatteryAirPodsLink(_activity);
+        if (_updateBannerActive)
+            UpdateView.DisplayLanguage = Loc.Current;
 
         if (_audioDevice is { } audioDev)
             UpdateAudioOutputVisuals(audioDev.CurrentOutput);
@@ -1227,6 +1231,7 @@ public partial class IslandWindow : Window
         _shelfIdleTimer?.Stop();
         _airpodsDismissTimer?.Stop();
         DisposeWelcomeAndBootGreetingTimers();
+        DisposeUpdateAnimation();
         CompactAgyMarquee.Pause();
         CompactSubtitleMarquee.Pause();
         ExpandedTitleMarquee.Pause();
@@ -1484,6 +1489,14 @@ public partial class IslandWindow : Window
         }
 
         _activity = activity;
+        if (activity?.Priority == ActivityPriority.Critical)
+        {
+            DismissUpdateAnimationForCritical();
+        }
+        else if (_pendingUpdateAnimation is not null && !_welcomeActive && !_updateBannerActive)
+        {
+            TryDrainPendingUpdateAnimation();
+        }
         if (activity is not null && string.Equals(activity.ProviderId, MediaViewId, StringComparison.Ordinal))
         {
             if (_recentMediaActive)
@@ -1913,7 +1926,8 @@ public partial class IslandWindow : Window
         // 中转卡、AirPods 或 AGY 额度卡片占着时绝不拍快照：快照拍的是"当前这一帧的内容"，
         // 这时候卡片里是独立视图 —— 一拍就会把卡片或空白糊到旧活动上，切换瞬间闪出重影。
         // 从工具栏点开列表时正好走这条路径：工具栏收起 → SetPeek(null) → 活动变化 → 快照。
-        if (_welcomeActive || _bootGreetingActive || _welcomeOpacity.Current > 0.01 || _bootGreetingOpacity.Current > 0.01
+        if (_welcomeActive || _updateBannerActive || _bootGreetingActive
+            || _welcomeOpacity.Current > 0.01 || _updateBannerOpacity.Current > 0.01 || _bootGreetingOpacity.Current > 0.01
             || _shelfMode is not null || _airpodsActive || IsAgyQuotaCardVisible || _agyQuotaOpacity.Current > 0.01 || IsRecentMediaCardVisible || _recentMediaOpacity.Current > 0.01) return;
 
         // 上一次转场还没结束就又切歌了，直接硬接下一次，不叠加快照
@@ -2953,6 +2967,7 @@ public partial class IslandWindow : Window
         {
             e.Handled = true;
             if (_welcomeActive) return;
+            if (HandleUpdateBannerClick()) return;
             if (_bootGreetingActive) DismissBootGreeting(applyState: false);
             if (_dotMode)
             {
@@ -2968,6 +2983,7 @@ public partial class IslandWindow : Window
         {
             e.Handled = true;
             if (_welcomeActive) return;
+            if (_updateBannerActive) StopUpdateAvailableAnimation(applyState: true, invokeOnDone: true);
             if (_bootGreetingActive) DismissBootGreeting(applyState: true);
             if (_dotMode)
             {
@@ -3004,6 +3020,7 @@ public partial class IslandWindow : Window
     private void HandleHoverZoneLeftClick()
     {
         if (_welcomeActive) return;
+        if (HandleUpdateBannerClick()) return;
         if (_bootGreetingActive) DismissBootGreeting(applyState: false);
         if (_dotMode)
         {
@@ -3017,6 +3034,7 @@ public partial class IslandWindow : Window
     private void HandleHoverZoneRightClick()
     {
         if (_welcomeActive) return;
+        if (_updateBannerActive) StopUpdateAvailableAnimation(applyState: true, invokeOnDone: true);
         if (_bootGreetingActive) DismissBootGreeting(applyState: true);
         if (_dotMode)
         {
@@ -3398,6 +3416,7 @@ public partial class IslandWindow : Window
     public void ToggleExpanded()
     {
         if (_welcomeActive) return;
+        if (_updateBannerActive) StopUpdateAvailableAnimation(applyState: false, invokeOnDone: true);
         if (_bootGreetingActive) DismissBootGreeting(applyState: false);
 
         // AirPods 弹窗开着时，点岛体是平滑收回
@@ -3569,6 +3588,7 @@ public partial class IslandWindow : Window
     {
         if (_isClosed || _welcomeActive) return;
 
+        if (_updateBannerActive) StopUpdateAvailableAnimation(applyState: false, invokeOnDone: true);
         DismissBootGreeting(applyState: false);
 
         var shelfWasOpen = _shelfMode is not null;
@@ -3602,6 +3622,7 @@ public partial class IslandWindow : Window
     private IslandVisualState ComputeState()
     {
         if (_welcomeActive) return IslandVisualState.Pill;
+        if (_updateBannerActive) return IslandVisualState.Pill;
         if (_bootGreetingActive) return IslandVisualState.Pill;
 
         // AirPods 弹窗、中转区域、AGY 额度演示态或最近播放卡片是岛内的一页：它自己就把岛体撑成卡片，不依赖有没有活动
@@ -3621,7 +3642,7 @@ public partial class IslandWindow : Window
     private void ApplyState(bool animate)
     {
         var state = ComputeState();
-        var specialBanner = _welcomeActive || _bootGreetingActive;
+        var specialBanner = _welcomeActive || _updateBannerActive || _bootGreetingActive;
 
         // 严格互斥：最近播放卡片优先于 AGY 额度卡片（防止点击音乐标签但无实况播放时回落到 AGY 额度视图）
         var showRecentMedia = !specialBanner
@@ -3728,6 +3749,12 @@ public partial class IslandWindow : Window
             targetWidth = ShimaWelcomeView.TargetPillWidth;
             targetHeight = ShimaWelcomeView.TargetPillHeight;
             targetRadius = ShimaWelcomeView.TargetPillHeight / 2.0;
+        }
+        else if (_updateBannerActive)
+        {
+            targetWidth = ShimaUpdateView.TargetPillWidth;
+            targetHeight = ShimaUpdateView.TargetPillHeight;
+            targetRadius = ShimaUpdateView.TargetPillHeight / 2.0;
         }
         else if (_bootGreetingActive)
         {
@@ -3921,9 +3948,13 @@ public partial class IslandWindow : Window
         else _welcomeOpacity.Configure(420, 41);
         _welcomeOpacity.SetTarget(_welcomeActive ? 1 : 0);
 
+        if (_updateBannerActive) _updateBannerOpacity.Configure(260, 32.25);
+        else _updateBannerOpacity.Configure(420, 41);
+        _updateBannerOpacity.SetTarget(!_welcomeActive && _updateBannerActive ? 1 : 0);
+
         if (_bootGreetingActive) _bootGreetingOpacity.Configure(240, 31);
         else _bootGreetingOpacity.Configure(360, 38);
-        _bootGreetingOpacity.SetTarget(!_welcomeActive && _bootGreetingActive ? 1 : 0);
+        _bootGreetingOpacity.SetTarget(!_welcomeActive && !_updateBannerActive && _bootGreetingActive ? 1 : 0);
 
         if (_shelfMode is not null) _shelfOpacity.Configure(150, 24.5);
         else _shelfOpacity.Configure(380, 39);
@@ -3998,6 +4029,15 @@ public partial class IslandWindow : Window
             _width.Configure(68, 13.5);
             _height.Configure(64, 13.2);
             _radius.Configure(66, 13.4);
+            return;
+        }
+
+        // 启动发现更新手写胶囊：与欢迎胶囊同源的有机弹簧舒展（~0.42s 到位，轻柔呼吸感）
+        if (_updateBannerActive)
+        {
+            _width.Configure(118, 17.5);
+            _height.Configure(112, 17.2);
+            _radius.Configure(115, 17.4);
             return;
         }
 
@@ -4501,6 +4541,7 @@ public partial class IslandWindow : Window
         if (!IsRecentMediaCardVisible && _recentMediaOpacity.IsAtRest && _recentMediaOpacity.Current <= 0.004)
             MaybeShrinkShelfCanvas();
         MaybeCollapseAirPodsContent();
+        MaybeCollapseUpdateView();
         MaybeCollapseBootGreetingContent();
 
         var offsetX = (BodyCanvasWidth - w) / 2;
@@ -4641,18 +4682,19 @@ public partial class IslandWindow : Window
         var agyQuota = Math.Clamp(_agyQuotaOpacity.Current, 0, 1);
         var recentMedia = Math.Clamp(_recentMediaOpacity.Current, 0, 1);
         var welcome = Math.Clamp(_welcomeOpacity.Current, 0, 1);
+        var updateBanner = Math.Clamp(_updateBannerOpacity.Current, 0, 1);
         var bootGreeting = Math.Clamp(_bootGreetingOpacity.Current, 0, 1);
 
         if (!Skip("content"))
         {
             var oldVisible = Math.Max(compact, expanded);
-            var specialOverlay = Math.Max(welcome, bootGreeting);
+            var specialOverlay = Math.Max(welcome, Math.Max(updateBanner, bootGreeting));
             var shelfShown = shelf * Math.Clamp(1 - (ShelfCrossGate * Math.Max(Math.Max(Math.Max(Math.Max(oldVisible, airpods), agyQuota), recentMedia), specialOverlay)), 0, 1);
             var airpodsShown = airpods * Math.Clamp(1 - (ShelfCrossGate * Math.Max(Math.Max(Math.Max(shelf, agyQuota), recentMedia), specialOverlay)), 0, 1);
             var agyQuotaShown = agyQuota * Math.Clamp(1 - Math.Max(ShelfCrossGate * Math.Max(Math.Max(Math.Max(oldVisible, shelf), recentMedia), specialOverlay), 3.0 * airpods), 0, 1);
             var recentMediaShown = recentMedia * Math.Clamp(1 - Math.Max(ShelfCrossGate * Math.Max(Math.Max(Math.Max(oldVisible, shelf), agyQuota), specialOverlay), 3.0 * airpods), 0, 1);
             var oldGate = Math.Clamp(1 - Math.Max(ShelfCrossGate * Math.Max(Math.Max(Math.Max(shelf, agyQuota), recentMedia), specialOverlay), 3.0 * airpods), 0, 1);
-            var bootGreetingShown = bootGreeting * Math.Clamp(1 - (ShelfCrossGate * Math.Max(oldVisible, welcome)), 0, 1);
+            var bootGreetingShown = bootGreeting * Math.Clamp(1 - (ShelfCrossGate * Math.Max(oldVisible, Math.Max(welcome, updateBanner))), 0, 1);
 
             CompactContent.Opacity = compact * oldGate;
             ExpandedContent.Opacity = expanded * oldGate;
@@ -4663,6 +4705,8 @@ public partial class IslandWindow : Window
             BootGreetingContent.Opacity = bootGreetingShown;
             if (WelcomeView.Visibility == Visibility.Visible)
                 WelcomeView.Opacity = welcome;
+            if (UpdateView.Visibility == Visibility.Visible)
+                UpdateView.Opacity = updateBanner;
 
             CompactTransform.Y = (1 - compact) * -ContentShift;
             ExpandedTransform.Y = (1 - expanded) * ContentShift;
@@ -4693,12 +4737,12 @@ public partial class IslandWindow : Window
             }
         }
 
-        CompactContent.IsHitTestVisible = compact > 0.5 && !_welcomeActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible;
-        ExpandedContent.IsHitTestVisible = expanded > 0.5 && !_welcomeActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible;
-        ShelfContent.IsHitTestVisible = _shelfMode is not null && shelf > 0.5 && !_welcomeActive && !_bootGreetingActive;
-        AirPodsContent.IsHitTestVisible = _airpodsActive && airpods > 0.5 && !_welcomeActive && !_bootGreetingActive;
-        AgyQuotaContent.IsHitTestVisible = IsAgyQuotaCardVisible && agyQuota > 0.5 && !_welcomeActive && !_bootGreetingActive;
-        RecentMediaContent.IsHitTestVisible = IsRecentMediaCardVisible && recentMedia > 0.5 && !_welcomeActive && !_bootGreetingActive;
+        CompactContent.IsHitTestVisible = compact > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible;
+        ExpandedContent.IsHitTestVisible = expanded > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible;
+        ShelfContent.IsHitTestVisible = _shelfMode is not null && shelf > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive;
+        AirPodsContent.IsHitTestVisible = _airpodsActive && airpods > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive;
+        AgyQuotaContent.IsHitTestVisible = IsAgyQuotaCardVisible && agyQuota > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive;
+        RecentMediaContent.IsHitTestVisible = IsRecentMediaCardVisible && recentMedia > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive;
         return compact;
     }
 
@@ -5394,6 +5438,7 @@ public partial class IslandWindow : Window
         if (lightFlipped)
         {
             WelcomeView.IsLightSurface = isLight;
+            UpdateView.IsLightSurface = isLight;
             AgySplitSpinner.SetLightSurface(isLight);
             UpdateProgressGlowBrushes(isLight);
             RefreshToolbarStates();

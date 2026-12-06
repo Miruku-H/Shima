@@ -152,6 +152,15 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>是否已看过首次启动欢迎引导。</summary>
     public bool HasSeenWelcome { get; set; } = false;
 
+    /// <summary>启动时自动匿名检查更新（仅读取版本清单，零遥测）。默认开启，可在设置中关闭。</summary>
+    public bool AutoCheckUpdates { get; set; } = true;
+
+    /// <summary>用户选择跳过的新版本号（如 "1.1.0"）。</summary>
+    public string? SkippedVersion { get; set; }
+
+    /// <summary>上次成功检查更新的 UTC 时间（用于 6 小时自动检查节流）。</summary>
+    public DateTimeOffset? LastUpdateCheckUtc { get; set; }
+
     /// <summary>深色桌面背景下自动平滑切换为白色亮面岛体，保持清晰可见。默认开启，与 SurfaceTheme 保持同步。</summary>
     public bool AdaptiveLightSurface
     {
@@ -479,6 +488,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         WeatherRegion = NormalizeString(WeatherRegion);
         ExpandHotkey = NormalizeString(ExpandHotkey);
         DotHotkey = NormalizeString(DotHotkey);
+        SkippedVersion = NormalizeString(SkippedVersion);
         if (PowerSaverRestoreThreshold is >= 100) PowerSaverRestoreThreshold = null;
 
         if (!Enum.IsDefined(LyricTranslation))
@@ -506,6 +516,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 Language = UiLanguage.En;
                 SurfaceTheme = SurfaceThemeMode.Auto;
                 DotMode = false;
+                AutoCheckUpdates = true;
+                SkippedVersion = null;
                 break;
 
             case SettingsSection.Modules:
