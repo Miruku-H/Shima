@@ -1179,6 +1179,7 @@
                   <p class="x-mono">01</p>
                   <h3 class="x-h3" data-i="aT">音乐</h3>
                   <p class="x-lead" data-i="aP">播放控制、可点可拖的进度条、逐句歌词与翻译，还有随 WASAPI 跳动的六段频谱。</p>
+                  <p class="x-mono" style="margin: -4px 0 14px; line-height: 1.65; max-width: 54ch" data-i="aNote">首次提示：逐句歌词需联网，默认关闭 — 右键托盘图标 → 设置 → 音乐与歌词 → 开启「显示逐句歌词」。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" data-step="1">
@@ -1381,7 +1382,7 @@
             <h2 class="x-h2 x-rev" data-i="prH" style="margin-bottom: 64px">你的桌面，只属于你。</h2>
             <div class="x-priv">
               <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">本地处理 · 零遥测</h3><p data-i="pr1P">设置、剪贴板和中转站记录，都只留在你的电脑上。</p></div>
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">联网功能默认关闭</h3><p data-i="pr2P">逐句歌词、降水预报和气象预警都要你亲手打开；启动时仅匿名检查一次静态版本清单（零遥测，可在设置中关闭）。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">联网功能默认关闭</h3><p data-i="pr2P">逐句歌词、降水预报和气象预警均默认关闭，需你手动开启（右键托盘图标 → 设置 → 音乐与歌词 / 天气与位置）；启动时仅匿名检查一次静态版本清单（零遥测，可在设置中关闭）。</p></div>
               <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr3T">不碰凭据</h3><p data-i="pr3P">AGY 模块只读取本地用量，从不显示账号邮箱。</p></div>
             </div>
           </div>
@@ -1408,6 +1409,7 @@
               <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-dl data-i="dl1b"><span>下载 Windows 版 · <span data-ver>v1.1.1</span></span></a>
             </div>
             <p class="x-mono" data-i="dlCap">Windows 10（1809 及以上）/ Windows 11 · x64 · 单个 exe · 无需另装 .NET</p>
+            <p class="x-mono" style="margin: 14px auto 0; max-width: 60ch; line-height: 1.7" data-i="dlNote">首次使用提示：歌词与天气涉及联网，默认关闭 — 右键托盘图标 → 设置 → 音乐与歌词 / 天气与位置即可开启。</p>
             <div style="text-align: left; margin-top: 56px">
               <p class="x-mono" style="margin-bottom: 10px" data-i="buildCap">从源码构建（需 .NET 10 SDK，x64）</p>
               <div class="x-code">
@@ -1499,6 +1501,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           f1: "Frame rate while morphing", f2: "CPU at rest", f3: "Continuous-curvature corners", f4: "original AirPods &amp; Beats icons",
           featEy: "Features", featH: "It appears only when you need it.",
           aT: "Music", aP: "Playback controls, a seek bar you can click or drag, line-by-line lyrics with translation, and a six-band WASAPI spectrum.",
+          aNote: "First-run note: Live lyrics require network access and start off — right-click the tray icon → Settings → Music &amp; Lyrics → enable Show live lyrics.",
           bP: "Open the case and a native BLE card shows left, right and case battery. Take a bud out and music pauses; put it back within 60 seconds and it plays on.",
           cT: "Antigravity quota", cP: "Both the 5-hour and 7-day pools, with a run-out estimate and countdowns; multiple accounts get short aliases. Parsed locally and read-only — your email never appears.",
           dT: "Clipboard &amp; Shelf", dP: "Click to paste back, right-click to copy, or drag an item straight out. Drop files in to park them; they clear themselves after 5 hours.",
@@ -1533,11 +1536,12 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           ngT: "No glow", ngP: "The island is a plain black capsule with no outer glow. A real Dynamic Island doesn't glow; its shape and content do the talking.",
           prEy: "Privacy", prH: "Your desktop stays yours.",
           pr1T: "Local, no telemetry", pr1P: "Settings, clipboard and Shelf history never leave your PC.",
-          pr2T: "Online features start off", pr2P: "Synced lyrics, rain forecasts and weather alerts stay off until you turn them on; startup only checks a static version manifest anonymously (zero telemetry, toggleable in Settings).",
+          pr2T: "Online features start off", pr2P: "Synced lyrics, rain forecasts and weather alerts stay off until you turn them on (right-click the tray icon → Settings → Music &amp; Lyrics / Weather); startup only checks a static version manifest anonymously (zero telemetry, toggleable in Settings).",
           pr3T: "No credentials touched", pr3P: "The AGY module reads local usage only and never shows an account email.",
           setCap: "Settings · switch 中文 / English instantly, no restart",
           dlH: "Let it float on your screen.",
           dlCap: "Windows 10 (1809+) or 11 · x64 · one .exe · no .NET install needed",
+          dlNote: "First-run note: Lyrics &amp; weather require network access and start off — right-click the tray icon → Settings → Music &amp; Lyrics / Weather to enable.",
           buildCap: "Build from source (.NET 10 SDK, x64)", copy: "Copy",
           crEy: "Credits",
           cr1: "The foundation (MIT): core framework, spring engine, G3 corners and base providers",

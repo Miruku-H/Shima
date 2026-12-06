@@ -26,7 +26,7 @@ Shima lives at the top center of your screen as a quiet capsule. When music play
 
 - **Fluid form** — G3 continuous-curvature corners (squircle), staggered spring morphing, rolling-digit clock, seamless marquee
 - **Light / dark adaptive** — senses the brightness behind the top of the screen in real time: black island on light backgrounds, white island on dark ones
-- **Music** — playback controls, click & drag seek on the progress bar, line-by-line lyrics with translation, WASAPI 6-band spectrum animation
+- **Music** — playback controls, click & drag seek on the progress bar, line-by-line lyrics with translation (off by default for privacy — enable in Settings), WASAPI 6-band spectrum animation
 - **AirPods** — native BLE open-case popup, three-part battery levels, in-ear detection
 - **Productivity** — clipboard history (left-click to paste back, right-click to copy, drag out to drop), a temporary file shelf
 - **System awareness** — separate camera / microphone privacy dots, one-click power saver, USB and network event toasts
@@ -72,6 +72,9 @@ Shima lives at the top center of your screen as a quiet capsule. When music play
 
 Download the single-file build from [Releases](../../releases) and run it — no .NET runtime installation needed (Windows 10 1809+ / Windows 11 x64).
 
+> [!NOTE]
+> **Lyrics & weather are off by default**: For privacy, live lyrics (which look up track names on `music.163.com`) and weather/rain forecasts never connect automatically. To enable lyrics on first run, **right-click the system tray icon → Settings → Music & Lyrics → enable Show live lyrics** (and **Weather** for forecasts).
+
 To build from source you need the **.NET 10 SDK (x64)**:
 
 ```powershell
@@ -98,7 +101,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
 ## Privacy
 
 - **Core processing stays local · zero telemetry** — no personal info is collected or uploaded; config, clipboard, and file shelf records stay on your device
-- **Content network features off by default · opt-out update check** — live lyrics, rain forecasts, and weather alerts are all opt-in; auto-update only fetches a static release manifest anonymously on startup (zero telemetry, no device identifiers) and can be turned off in Settings
+- **Content network features off by default · opt-out update check** — live lyrics, rain forecasts, and weather alerts are all opt-in (right-click the tray icon → Settings → Music & Lyrics / Weather); auto-update only fetches a static release manifest anonymously on startup (zero telemetry, no device identifiers) and can be turned off in Settings
 - **Clipboard history** — clipboard history is kept on this device (`%APPDATA%\IslandX\`); persisted text is encrypted with Windows DPAPI for the current user; content that password managers mark as sensitive / excluded from history is skipped; the module can be turned off in Settings
 - **Antigravity quota auto-reading** — when a `~/.gemini/antigravity` folder exists, the AGY module turns on automatically and reads its local databases (`conversations/*.db`) and external sync data (`shima-quota-sync` primary, `agy-powertools` fallback) read-only — no writes, no network; turn it off in Settings if you don't want it
 - **No credentials** — the AGY module only parses local usage and never displays an account email
