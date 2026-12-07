@@ -1,15 +1,15 @@
 {
-  "version": "1.2.2",
-  "tag": "v1.2.2",
-  "publishedAt": "2026-12-07T01:36:44Z",
-  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.2.2",
-  "notesZh": "空闲音乐页升级为上次播放播放器卡片，支持保存暂停进度、跨播放源冷启动唤醒续播及网易云关闭后精准恢复对应歌曲。\n\n### 新增\n\n- **空闲态上次播放播放器卡片**：未在播放音乐时直接以与实时播放器一致的 420×176 卡片停留在上次播放曲目（88×88 封面、歌名/歌手、上次暂停进度条与时间戳、上一首/播放/下一首控件），支持翻阅历史曲目并在开播时无缝衔接。\n- **进度与歌曲 ID 本地持久化**：暂停或断开媒体会话时自动落盘当前播放位置、总时长与来源歌曲 ID，下次打开继续停在上次进度。\n- **冷启动唤醒播放器与网易云精准续播**：播放器关闭后在岛上点播放即可自动唤醒对应桌面/商店播放器并在媒体会话就绪后补发续播；网易云支持通过歌曲 ID 精准恢复并自动播放对应歌曲。",
-  "notesEn": "Idle Music view redesigned into a Last-Played Player card matching live Now Playing (with saved playback progress, track history browsing, and zero-jump transition), persistent track progress & track ID storage, and cold-start player wake + auto-resume (including exact-song cold-start resume for NetEase Cloud Music).",
-  "exeSha256": "b9d01b04381dcb643404523edad79ef8c454eaf802dc8c24d4d902d52c4b8cd0",
-  "exeSize": 199953383,
+  "version": "1.2.3",
+  "tag": "v1.2.3",
+  "publishedAt": "2026-12-07T07:47:22Z",
+  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.2.3",
+  "notesZh": "新增多显示器与岛体缩放、全屏避让策略、右键工具栏自定义、音乐音源过滤与本地数据管理；同步升级设置页灵动岛同款弹簧切页动效，并将自适应黑/白岛过渡提速约 4 倍。\n\n### 新增\n\n- **多显示器策略与岛体缩放**：支持主屏 / 指定屏幕 / 跟随鼠标所在屏幕定位，及 90% / 100% / 115% 岛体缩放，即时生效并适配多屏 DPI。\n- **全屏避让策略**：新增「自动避让 / 仅游戏避让 / 始终显示」三档全屏行为切换。\n- **右键工具栏自定义**：支持自由调整右键快捷工具栏的显示/隐藏与排列顺序。\n- **音乐音源过滤与律动小球独立开关**：新增「忽略浏览器音源」选项与「后台听歌右侧律动小球」独立开关。\n- **本地数据管理与配置迁移**：支持查看分类本地数据占用、两步内联清空及 JSON 配置文件导出/导入。\n\n### 优化\n\n- **设置页灵动岛同款弹簧切页动效**：切页升级为 SpringValue 物理弹簧快照交叉淡化 + 正反向错位滑移与左侧液态弹簧导航胶囊。\n- **自适应黑/白岛过渡提速约 4 倍**：220ms 常态采样 + 65ms 前台切窗即采 + 75ms 快速二次确认 + 780/55.86 物理弹簧，深浅切换近乎零迟滞。\n- **开源协作文档完善**：补齐 CONTRIBUTING.md 贡献指南与 PR 模板。",
+  "notesEn": "Added multi-monitor placement (Primary / Specific monitor / Follow cursor) and island scale (90% / 100% / 115%), fullscreen yield modes (Auto-hide / Games only / Always show), right-click toolbar ordering & visibility customization, browser media source filtering & independent background music orb toggle, plus local data storage inspector, inline two-step clearing, and JSON config export/import. Upgraded Settings page transitions to island-grade SpringValue snapshot crossfade + directional slide with liquid spring nav pill, accelerated adaptive dark/light island transitions by ~4x, and added CONTRIBUTING.md & PR template.",
+  "exeSha256": "80ea10d158cad67209270878924a58637c2f94c33dcbf2815bb3de822cb150c0",
+  "exeSize": 200059879,
   "brSha256": null,
   "brSize": 0,
   "urls": [
-    "https://github.com/Miruku-H/Shima/releases/download/v1.2.2/Shima.exe"
+    "https://github.com/Miruku-H/Shima/releases/download/v1.2.3/Shima.exe"
   ]
 }

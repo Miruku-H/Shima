@@ -47,6 +47,7 @@
       *, *::before, *::after { box-sizing: border-box; }
       html, body { overscroll-behavior-y: contain; }
       html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+      html.x-smooth { scroll-behavior: auto; }
       body { margin: 0; -webkit-font-smoothing: antialiased; }
       figure { margin-inline: 0; }
       a { color: inherit; }
@@ -219,11 +220,19 @@
         transition: border-color .3s ease, background .3s ease;
       }
       .x-nav.is-stuck { border-bottom-color: var(--hair); }
+      .x-nav__bar {
+        position: absolute; left: 0; right: 0; bottom: -1px; height: 1.5px;
+        background: var(--ink); opacity: 0;
+        transform-origin: 0 50%; transform: scaleX(0);
+        transition: opacity .35s ease; pointer-events: none; will-change: transform;
+      }
+      .x-nav.is-stuck .x-nav__bar { opacity: .36; }
+      html.x-night .x-nav.is-stuck .x-nav__bar { background: var(--x-gold); opacity: .55; }
       .x-nav__in { max-width: var(--x-max); margin: 0 auto; padding: 0 24px; height: 56px; display: flex; align-items: center; gap: 20px; }
       .x-brand { font-family: var(--serif); font-size: 19px; text-decoration: none; color: var(--ink); margin-right: auto; }
       .x-navlinks { display: flex; gap: 22px; }
-      .x-navlinks a { color: var(--gray); text-decoration: none; font-size: 13.5px; line-height: 44px; }
-      .x-navlinks a:hover { color: var(--ink); }
+      .x-navlinks a { color: var(--gray); text-decoration: none; font-size: 13.5px; line-height: 44px; transition: color .25s ease; }
+      .x-navlinks a:hover, .x-navlinks a.is-cur { color: var(--ink); }
       .x-lang { position: relative; display: flex; align-items: center; width: 108px; padding: 3px; border: 1px solid rgba(20,20,19,.07); border-radius: 999px; background: #edece2; box-shadow: inset 0 1px 3px rgba(20,20,19,.06); }
       .x-lang__thumb { position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 999px; background: #fff; box-shadow: 0 1px 2px rgba(20,20,19,.12), 0 3px 10px rgba(20,20,19,.10), 0 0 0 1px rgba(20,20,19,.04); transition: transform .5s var(--spring); pointer-events: none; }
       .x-lang[data-l="en"] .x-lang__thumb { transform: translateX(100%); }
@@ -1217,6 +1226,7 @@
           <button type="button" class="x-dn" id="dn" hidden role="switch" aria-checked="false" aria-label="Day / Night"><span class="x-dn__track" aria-hidden="true"><span class="x-dn__knob"><svg class="x-dn__sun" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="7" cy="7" r="2.6" fill="currentColor" stroke="none"/><path d="M7 .9v1.5M7 11.6v1.5M.9 7h1.5M11.6 7h1.5M2.7 2.7l1 1M10.3 10.3l1 1M2.7 11.3l1-1M10.3 3.7l1-1"/></svg><svg class="x-dn__moon" viewBox="0 0 14 14"><path d="M11.6 9.2A5.2 5.2 0 0 1 4.8 2.4a5.2 5.2 0 1 0 6.8 6.8z" fill="currentColor"/></svg></span></span></button>
           <a class="x-pill-btn" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="navdl">下载</a>
         </div>
+        <span class="x-nav__bar" id="x-scroll-bar" aria-hidden="true"></span>
       </header>
 
       <main class="main">
@@ -1233,10 +1243,10 @@
               <span class="x-chip" data-i="ch5">完全本地运行</span>
             </div>
             <div class="x-btn-row" style="justify-content: center">
-              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-dl data-i="dl1"><span>下载 Windows 版 · <span data-ver>v1.2.2</span></span></a>
+              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-dl data-i="dl1"><span>下载 Windows 版 · <span data-ver>v1.2.3</span></span></a>
               <a class="x-pill-btn x-pill-btn--ghost x-btn-lg" href="https://github.com/Miruku-H/Shima" target="_blank" rel="noopener" data-i="dl2">在 GitHub 查看源码</a>
             </div>
-            <p class="x-mono x-hero__fine" data-i="herofine"><span data-ver>v1.2.2</span> · <span data-date>2026 年 12 月 7 日</span> · 单个 exe，无需另装 .NET</p>
+            <p class="x-mono x-hero__fine" data-i="herofine"><span data-ver>v1.2.3</span> · <span data-date>2026 年 12 月 7 日</span> · 单个 exe，无需另装 .NET</p>
           </div>
           <div class="x-scr-wrap">
             <div class="x-scr" id="scr">
@@ -1550,7 +1560,7 @@
           <div class="x-narrow" style="text-align: center">
             <h2 class="x-h2 x-rev" data-i="dlH">让它浮在你的屏幕上。</h2>
             <div class="x-btn-row" style="justify-content: center; margin: 32px 0 16px">
-              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-dl data-i="dl1b"><span>下载 Windows 版 · <span data-ver>v1.2.2</span></span></a>
+              <a class="x-pill-btn x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-dl data-i="dl1b"><span>下载 Windows 版 · <span data-ver>v1.2.3</span></span></a>
             </div>
             <p class="x-mono" data-i="dlCap">Windows 10（1809 及以上）/ Windows 11 · x64 · 单个 exe · 无需另装 .NET</p>
             <p class="x-mono" style="margin: 14px auto 0; max-width: 60ch; line-height: 1.7" data-i="dlNote">首次使用提示：歌词与天气涉及联网，默认关闭 — 右键托盘图标 → 设置 → 音乐与歌词 / 天气与位置即可开启。</p>
@@ -1620,11 +1630,14 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
       (function () {
         try { if ("scrollRestoration" in history) history.scrollRestoration = "manual"; } catch (e) {}
         try { if (location.hash) history.replaceState(null, "", location.pathname + location.search); } catch (e) {}
-        function top() { window.scrollTo(0, 0); }
+        var interacted = false;
+        var mark = function () { interacted = true; };
+        ["wheel", "touchstart", "keydown"].forEach(function (n) { window.addEventListener(n, mark, { passive: true, once: true }); });
+        function top() { if (!interacted) window.scrollTo(0, 0); }
         top();
         document.addEventListener("DOMContentLoaded", top);
         window.addEventListener("load", top);
-        window.addEventListener("pageshow", function (e) { if (e.persisted) top(); });
+        window.addEventListener("pageshow", function (e) { if (e.persisted) { interacted = false; top(); } });
       })();
       (function () {
         var RM = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -1637,9 +1650,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           nav1: "Features", nav2: "Design", nav3: "Privacy", nav4: "Download", navdl: "Download",
           sub: "A small, fluid Dynamic Island for Windows.",
           ch3: "Adapts to light and dark", ch4: "中文 · English", ch5: "Runs fully local",
-          dl1: "<span>Download for Windows · <span data-ver>v1.2.2</span></span>", dl2: "View source on GitHub", dl1b: "<span>Download for Windows · <span data-ver>v1.2.2</span></span>",
+          dl1: "<span>Download for Windows · <span data-ver>v1.2.3</span></span>", dl2: "View source on GitHub", dl1b: "<span>Download for Windows · <span data-ver>v1.2.3</span></span>",
           visit: "Visit the Cathedral →",
-          herofine: "<span data-ver>v1.2.2</span> · <span data-date>Dec 7, 2026</span> · One .exe, no .NET install needed",
+          herofine: "<span data-ver>v1.2.3</span> · <span data-date>Dec 7, 2026</span> · One .exe, no .NET install needed",
           statement: "Most of the time it's a quiet capsule at the top of your screen. When music starts, your AirPods case opens, or a file drifts close, it unfolds — then settles back. At rest it stops rendering altogether, so the CPU sits near zero.",
           f1: "Frame rate while morphing", f2: "CPU at rest", f3: "Continuous-curvature corners", f4: "original AirPods &amp; Beats icons",
           featEy: "Features", featH: "It appears only when you need it.",
@@ -1885,11 +1898,23 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         } catch (e) { console.error("reveal observer", e); $$(".x-rev").forEach(reveal); }
         setTimeout(function () { safety = true; revealNear(); pickStep(); }, 2500);
 
-        /* ---------- scroll: nav, parallax, statement, tilt ---------- */
-        var nav = $("#nav"), heroImg = $("#hero-img"), tilt = $("#tilt .x-tilt__in"), words = [], ticking = false;
+        /* ---------- scroll: nav, progress, active section, statement, tilt ---------- */
+        var nav = $("#nav"), heroImg = $("#hero-img"), tilt = $("#tilt .x-tilt__in"), scrollBar = $("#x-scroll-bar"), words = [], ticking = false;
+        var navLinks = $$(".x-navlinks a[href^='#']"), navSecs = navLinks.map(function (a) { return $(a.getAttribute("href")); });
         function onScroll() {
           var y = window.scrollY, vh = window.innerHeight;
           nav.classList.toggle("is-stuck", y > 8);
+          if (scrollBar) {
+            var maxY = Math.max(1, document.documentElement.scrollHeight - vh);
+            scrollBar.style.transform = "scaleX(" + Math.max(0, Math.min(1, y / maxY)).toFixed(4) + ")";
+          }
+          if (navLinks.length) {
+            var line = vh * 0.36, curIdx = -1;
+            for (var si = 0; si < navSecs.length; si++) {
+              if (navSecs[si] && navSecs[si].getBoundingClientRect().top <= line) curIdx = si;
+            }
+            for (var sj = 0; sj < navLinks.length; sj++) navLinks[sj].classList.toggle("is-cur", sj === curIdx);
+          }
           if (safety) { revealNear(); pickStep(); }
           if (words.length) {
             var r = stEl.getBoundingClientRect();
@@ -1903,6 +1928,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           }
           ticking = false;
         }
+        window.__shimaOnScroll = onScroll;
         if (tilt) tilt.style.transition = "none";
         window.addEventListener("scroll", function () { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });
         var savedLang = null;
@@ -4063,7 +4089,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
     <script>
       /* current-release labels & download URLs always revalidate /update.json, falling back to raw GitHub manifest and Releases API */
       (function () {
-        var FALLBACK = "v1.2.2", FALLBACK_ISO = "2026-12-07T01:36:44Z", FALLBACK_DL = "https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe";
+        var FALLBACK = "v1.2.3", FALLBACK_ISO = "2026-12-07T07:47:22Z", FALLBACK_DL = "https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe";
         var KEY = "shima-latest-v2", ver = FALLBACK, pubIso = FALLBACK_ISO, dlUrl = FALLBACK_DL;
         var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         var fmtDate = function (iso) {
@@ -4396,6 +4422,229 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           clearTimeout(capTimer);
           scheduleReveal();
         });
+      })();
+    </script>
+    <script>
+      /* ===== Shima inertial smooth scroll: frame-rate-independent exponential glide, wheel momentum boost,
+         quintic anchor flights, zero-lag sync with scroll-driven reveals, and full native sticky/scrollbar compatibility ===== */
+      (function () {
+        var root = document.documentElement;
+        var reduceMQ = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)");
+        var isReduced = function () { return !!(reduceMQ && reduceMQ.matches); };
+        var lb = document.getElementById("lb");
+
+        var cur = window.scrollY || 0;
+        var target = cur;
+        var lastApplied = cur;
+        var vel = 0;
+        var lambda = 6.8;
+        var raf = 0;
+        var lastT = 0;
+        var anim = null;
+        var lastWheelT = 0;
+        var lastDir = 0;
+        var streak = 1;
+
+        function maxScroll() {
+          return Math.max(0, root.scrollHeight - window.innerHeight);
+        }
+        function clampY(y) {
+          var m = maxScroll();
+          return y < 0 ? 0 : y > m ? m : y;
+        }
+        function isLocked() {
+          return root.classList.contains("x-booting") || !!(lb && lb.open);
+        }
+        function stop() {
+          if (raf) { cancelAnimationFrame(raf); raf = 0; }
+          anim = null;
+          vel = 0;
+        }
+        function sync(y) {
+          stop();
+          cur = target = lastApplied = typeof y === "number" ? clampY(y) : (window.scrollY || 0);
+          if (window.__shimaOnScroll) window.__shimaOnScroll();
+        }
+        function hasNestedScroller(el, dy) {
+          while (el && el !== document.body && el !== root) {
+            if (el.nodeType === 1) {
+              var st = getComputedStyle(el);
+              var oy = st.overflowY;
+              if ((oy === "auto" || oy === "scroll") && el.scrollHeight > el.clientHeight + 2) {
+                if ((dy > 0 && el.scrollTop + el.clientHeight < el.scrollHeight - 1) || (dy < 0 && el.scrollTop > 1)) {
+                  return true;
+                }
+              }
+            }
+            el = el.parentElement;
+          }
+          return false;
+        }
+        function tick(now) {
+          raf = 0;
+          if (document.hidden || isLocked()) { stop(); return; }
+          var dt = lastT ? Math.min(0.05, Math.max(0.001, (now - lastT) / 1000)) : 1 / 60;
+          lastT = now;
+
+          if (anim) {
+            var p = Math.min(1, (now - anim.t0) / anim.dur);
+            var e = 1 - Math.pow(1 - p, 5); /* quintic ease-out */
+            var nextA = anim.from + (anim.to - anim.from) * e;
+            vel = (nextA - cur) / dt;
+            cur = target = nextA;
+            if (p >= 1) { cur = target = anim.to; anim = null; vel = 0; }
+          } else {
+            var m = maxScroll();
+            if (target > m) target = m;
+            if (target < 0) target = 0;
+            var alpha = 1 - Math.exp(-lambda * dt);
+            var next = cur + (target - cur) * alpha;
+            vel = (next - cur) / dt;
+            cur = next;
+            if (Math.abs(target - cur) < 0.35) {
+              cur = target;
+              vel = 0;
+            }
+          }
+
+          window.scrollTo(0, cur);
+          lastApplied = window.scrollY || 0;
+          if (window.__shimaOnScroll) window.__shimaOnScroll();
+
+          if (anim || Math.abs(target - cur) >= 0.35) {
+            raf = requestAnimationFrame(tick);
+          } else {
+            lastT = 0;
+          }
+        }
+        function kick() {
+          if (!raf) {
+            lastT = performance.now();
+            raf = requestAnimationFrame(tick);
+          }
+        }
+        function scrollTo(y, opts) {
+          var dest = clampY(y);
+          if (isReduced() || (opts && opts.instant)) {
+            window.scrollTo(0, dest);
+            sync(dest);
+            return;
+          }
+          if (!raf) cur = window.scrollY || 0;
+          var dist = Math.abs(dest - cur);
+          if (dist < 1) { sync(dest); return; }
+          var dur = (opts && opts.duration) || Math.min(1150, Math.max(580, dist * 0.42));
+          anim = { from: cur, to: dest, t0: performance.now(), dur: dur };
+          target = dest;
+          kick();
+        }
+        function impulse(dy, damp) {
+          if (isReduced()) { window.scrollBy(0, dy); return; }
+          if (!raf) { cur = target = lastApplied = window.scrollY || 0; }
+          anim = null;
+          lambda = damp || 6.8;
+          target = clampY(target + dy);
+          kick();
+        }
+
+        function applyMode() {
+          root.classList.toggle("x-smooth", !isReduced());
+          if (isReduced()) sync();
+        }
+        applyMode();
+        if (reduceMQ) {
+          if (reduceMQ.addEventListener) reduceMQ.addEventListener("change", applyMode);
+          else if (reduceMQ.addListener) reduceMQ.addListener(applyMode);
+        }
+
+        /* Wheel & precision trackpad inertial handler */
+        window.addEventListener("wheel", function (e) {
+          if (isReduced() || isLocked() || e.ctrlKey || e.metaKey || e.defaultPrevented) return;
+          if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) return;
+          var dy = e.deltaY;
+          if (e.deltaMode === 1) dy *= 38;
+          else if (e.deltaMode === 2) dy *= window.innerHeight * 0.88;
+          if (!dy) return;
+          if (hasNestedScroller(e.target, dy)) return;
+
+          e.preventDefault();
+          var now = performance.now();
+          var dir = dy > 0 ? 1 : -1;
+          var discrete = e.deltaMode === 1 || Math.abs(dy) >= 48;
+
+          if (discrete) {
+            if (dir === lastDir && (now - lastWheelT) < 185) {
+              streak = Math.min(1.48, streak + 0.12);
+            } else {
+              streak = 1;
+            }
+            lastWheelT = now;
+            lastDir = dir;
+            impulse(dy * 1.08 * streak, 6.8);
+          } else {
+            streak = 1;
+            lastWheelT = now;
+            lastDir = dir;
+            impulse(dy * 1.12, 9.6);
+          }
+        }, { passive: false });
+
+        /* Smooth keyboard navigation when focus is not inside an interactive control */
+        window.addEventListener("keydown", function (e) {
+          if (isReduced() || isLocked() || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+          var t = e.target;
+          if (t && t.closest && t.closest('input, textarea, select, [contenteditable="true"], button, a, [role="slider"], .xi-hb, .xi-prog')) return;
+          var vh = window.innerHeight;
+          if (e.code === "ArrowDown") { e.preventDefault(); impulse(110, 7.6); }
+          else if (e.code === "ArrowUp") { e.preventDefault(); impulse(-110, 7.6); }
+          else if (e.code === "PageDown" || (e.code === "Space" && !e.shiftKey)) { e.preventDefault(); impulse(vh * 0.82, 6.6); }
+          else if (e.code === "PageUp" || (e.code === "Space" && e.shiftKey)) { e.preventDefault(); impulse(-vh * 0.82, 6.6); }
+          else if (e.code === "Home") { e.preventDefault(); scrollTo(0); }
+          else if (e.code === "End") { e.preventDefault(); scrollTo(maxScroll()); }
+        });
+
+        /* Smooth quintic flight for in-page anchor links (#top, #features, #craft, #privacy, #download) */
+        document.addEventListener("click", function (e) {
+          if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+          var a = e.target && e.target.closest ? e.target.closest('a[href^="#"]') : null;
+          if (!a) return;
+          var id = a.getAttribute("href");
+          if (!id || id === "#") return;
+          if (id === "#top") { e.preventDefault(); scrollTo(0); return; }
+          var el = document.querySelector(id);
+          if (!el) return;
+          e.preventDefault();
+          var navH = (document.getElementById("nav") || {}).offsetHeight || 56;
+          var dest = Math.max(0, el.getBoundingClientRect().top + (window.scrollY || 0) - navH - 8);
+          scrollTo(dest);
+        });
+
+        /* Yield immediately to native touch momentum or scrollbar thumb dragging */
+        window.addEventListener("touchstart", function () { sync(); }, { passive: true });
+        window.addEventListener("pointerdown", function (e) {
+          if (e.clientX >= window.innerWidth - 22) sync();
+        }, { passive: true });
+        window.addEventListener("scroll", function () {
+          var sy = window.scrollY || 0;
+          if (Math.abs(sy - lastApplied) > 2.5) {
+            stop();
+            cur = target = lastApplied = sy;
+          }
+        }, { passive: true });
+        window.addEventListener("resize", function () {
+          target = clampY(target);
+          cur = clampY(window.scrollY || 0);
+          lastApplied = cur;
+          if (window.__shimaOnScroll) window.__shimaOnScroll();
+        }, { passive: true });
+        document.addEventListener("shima:revealed", function () { sync(); }, { once: true });
+
+        window.ShimaScroll = {
+          scrollTo: scrollTo,
+          impulse: impulse,
+          sync: sync,
+          state: function () { return { cur: cur, target: target, vel: vel, active: !!raf, smooth: root.classList.contains("x-smooth") }; }
+        };
       })();
     </script>
   </body>
