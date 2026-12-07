@@ -853,6 +853,7 @@
                                 BorderBrush="#FFE1DDD0"
                                 BorderThickness="1"
                                 VerticalAlignment="Top"
+                                RenderTransformOrigin="0.5,0.5"
                                 IsHitTestVisible="False">
                             <Border.CacheMode>
                                 <BitmapCache RenderAtScale="2"/>
@@ -861,7 +862,10 @@
                                 <DropShadowEffect Color="#141413" BlurRadius="8" ShadowDepth="1.5" Direction="270" Opacity="0.06"/>
                             </Border.Effect>
                             <Border.RenderTransform>
-                                <TranslateTransform x:Name="NavActivePillShift" Y="0"/>
+                                <TransformGroup>
+                                    <ScaleTransform x:Name="NavActivePillScale" ScaleX="1" ScaleY="1"/>
+                                    <TranslateTransform x:Name="NavActivePillShift" Y="0"/>
+                                </TransformGroup>
                             </Border.RenderTransform>
                         </Border>
 
@@ -946,19 +950,39 @@
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <StackPanel VerticalAlignment="Center" Margin="26,4,12,0">
-                        <TextBlock x:Name="PageEyebrowText"
-                                   Text="01 · GENERAL"
-                                   Style="{StaticResource PageEyebrowStyle}"
-                                   Margin="0,0,0,2"/>
-                        <TextBlock x:Name="PageTitle"
-                                   Text="General"
-                                   Style="{StaticResource PageTitleStyle}"/>
-                        <TextBlock x:Name="PageSubtitle"
-                                   Text="Appearance, language, island position &amp; startup"
-                                   Style="{StaticResource PageSubtitleStyle}"
-                                   Margin="0,2,0,0"/>
-                    </StackPanel>
+                    <Grid x:Name="PageHeaderTitleViewport"
+                          VerticalAlignment="Center"
+                          Margin="26,4,12,0"
+                          ClipToBounds="True">
+                        <!-- 灵动岛同款旧标题快照层（转场结束即收起释放，常态零开销） -->
+                        <Image x:Name="HeaderTransitionLayer"
+                               Stretch="None"
+                               HorizontalAlignment="Left"
+                               VerticalAlignment="Top"
+                               IsHitTestVisible="False"
+                               Visibility="Collapsed">
+                            <Image.RenderTransform>
+                                <TranslateTransform x:Name="HeaderTransitionShift" Y="0"/>
+                            </Image.RenderTransform>
+                        </Image>
+
+                        <StackPanel x:Name="PageHeaderTitleStack">
+                            <StackPanel.RenderTransform>
+                                <TranslateTransform x:Name="HeaderContentShift" Y="0"/>
+                            </StackPanel.RenderTransform>
+                            <TextBlock x:Name="PageEyebrowText"
+                                       Text="01 · GENERAL"
+                                       Style="{StaticResource PageEyebrowStyle}"
+                                       Margin="0,0,0,2"/>
+                            <TextBlock x:Name="PageTitle"
+                                       Text="General"
+                                       Style="{StaticResource PageTitleStyle}"/>
+                            <TextBlock x:Name="PageSubtitle"
+                                       Text="Appearance, language, island position &amp; startup"
+                                       Style="{StaticResource PageSubtitleStyle}"
+                                       Margin="0,2,0,0"/>
+                        </StackPanel>
+                    </Grid>
 
                     <Grid Grid.Column="1" Margin="0,14,16,4">
                         <StackPanel Orientation="Horizontal"
@@ -1004,16 +1028,40 @@
 
                 <Border Grid.Row="1" Height="1" Background="#FFE6E3D7" Margin="26,0,26,0"/>
 
-                <!-- 页面内容滚动区 -->
-                <ScrollViewer x:Name="ContentScroll"
-                              Grid.Row="2"
-                              VerticalScrollBarVisibility="Auto"
-                              HorizontalScrollBarVisibility="Disabled"
-                              Padding="26,12,22,12">
-                    <Grid x:Name="PagesHost" MaxWidth="920">
-                        <Grid.RenderTransform>
-                            <TranslateTransform x:Name="PageShift"/>
-                        </Grid.RenderTransform>
+                <!-- 页面内容视口（灵动岛同款 SpringValue 快照交叉淡化 + 反向错位滑移） -->
+                <Grid x:Name="PageViewport"
+                      Grid.Row="2"
+                      ClipToBounds="True">
+                    <Image x:Name="PageTransitionLayer"
+                           Stretch="None"
+                           HorizontalAlignment="Left"
+                           VerticalAlignment="Top"
+                           RenderTransformOrigin="0.5,0.42"
+                           IsHitTestVisible="False"
+                           Visibility="Collapsed">
+                        <Image.RenderTransform>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="PageTransitionScale" ScaleX="1" ScaleY="1"/>
+                                <TranslateTransform x:Name="PageTransitionShift" Y="0"/>
+                            </TransformGroup>
+                        </Image.RenderTransform>
+                    </Image>
+
+                    <ScrollViewer x:Name="ContentScroll"
+                                  VerticalScrollBarVisibility="Auto"
+                                  HorizontalScrollBarVisibility="Disabled"
+                                  RenderTransformOrigin="0.5,0.42"
+                                  Padding="26,12,22,12">
+                        <ScrollViewer.RenderTransform>
+                            <TransformGroup>
+                                <ScaleTransform x:Name="ContentScrollScale" ScaleX="1" ScaleY="1"/>
+                                <TranslateTransform x:Name="ContentScrollShift" Y="0"/>
+                            </TransformGroup>
+                        </ScrollViewer.RenderTransform>
+                        <Grid x:Name="PagesHost" MaxWidth="920">
+                            <Grid.RenderTransform>
+                                <TranslateTransform x:Name="PageShift"/>
+                            </Grid.RenderTransform>
 
                         <!-- ============ Page 1: 通用与外观 ============ -->
                         <StackPanel x:Name="PageGeneral" Visibility="Visible">
@@ -2049,6 +2097,7 @@
 
                     </Grid>
                 </ScrollViewer>
+                </Grid>
             </Grid>
         </Grid>
 
