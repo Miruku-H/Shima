@@ -66,6 +66,51 @@ public static class Loc
         _ => Pick("Original + Translation", "原文 + 译文"),
     };
 
+    /// <summary>右键工具栏视图名称（设置页排序/显隐列表与工具栏提示共用）。</summary>
+    public static string ToolbarItemLabel(string providerId) => providerId switch
+    {
+        "media" => Pick("Music", "音乐"),
+        "weather" => Pick("Weather", "天气"),
+        "clock" => Pick("Clock", "时钟"),
+        "power" => Pick("Battery", "电池"),
+        "agy-quota" => Pick("AGY Quota", "AGY 额度"),
+        "shelf:clipboard" => Pick("Clipboard", "剪贴板"),
+        "shelf:files" => Pick("File Shelf", "文件暂存"),
+        _ => ProviderLabel(providerId, providerId),
+    };
+
+    /// <summary>多显示器显示策略标签。</summary>
+    public static string MonitorTargetLabel(MonitorTargetMode mode) => mode switch
+    {
+        MonitorTargetMode.Specific => Pick("Specific", "指定屏幕"),
+        MonitorTargetMode.FollowCursor => Pick("Follow cursor", "跟随鼠标"),
+        _ => Pick("Primary", "主显示器"),
+    };
+
+    /// <summary>岛体缩放档位完整标签。</summary>
+    public static string IslandScaleLabel(IslandScalePreset preset) => preset switch
+    {
+        IslandScalePreset.Compact => Pick("Compact · 90%", "紧凑 · 90%"),
+        IslandScalePreset.Large => Pick("Large · 115%", "宽大 · 115%"),
+        _ => Pick("Standard · 100%", "标准 · 100%"),
+    };
+
+    /// <summary>岛体缩放档位短标签。</summary>
+    public static string IslandScaleShortLabel(IslandScalePreset preset) => preset switch
+    {
+        IslandScalePreset.Compact => Pick("Compact", "紧凑"),
+        IslandScalePreset.Large => Pick("Large", "宽大"),
+        _ => Pick("Standard", "标准"),
+    };
+
+    /// <summary>全屏避让行为标签。</summary>
+    public static string FullscreenBehaviorLabel(FullscreenBehavior behavior) => behavior switch
+    {
+        FullscreenBehavior.GamesOnly => Pick("Games only", "仅游戏避让"),
+        FullscreenBehavior.AlwaysShow => Pick("Always show", "始终显示"),
+        _ => Pick("Auto-hide", "自动避让"),
+    };
+
     /// <summary>应用级（启动报错等）文案。</summary>
     public static class App
     {
@@ -159,6 +204,43 @@ public static class Loc
             "将岛体重新居中召回主屏顶部。");
         public static string ResetPositionButton => Pick("Re-center island", "居中召回岛体");
 
+        // Page 1: 多显示器、岛体缩放与全屏避让
+        public static string SectionDisplayBehavior => Pick("Display & Behavior", "显示与行为");
+        public static string MonitorTargetLabel => Pick("Display monitor", "显示位置");
+        public static string MonitorTargetHint => Pick(
+            "Choose which screen hosts Shima, or follow your cursor automatically.",
+            "选择 Shima 停靠的显示器，或自动跟随鼠标所在屏幕。");
+        public static string MonitorTargetPrimary => Pick("Primary", "主显示器");
+        public static string MonitorTargetSpecific => Pick("Specific", "指定屏幕");
+        public static string MonitorTargetFollowCursor => Pick("Follow cursor", "跟随鼠标");
+        public static string MonitorSelectLabel => Pick("Target display", "目标显示器");
+        public static string MonitorSelectHint => Pick(
+            "Falls back to the primary display if disconnected.",
+            "若该显示器已断开，将自动回落到主显示器。");
+        public static string MonitorPrimaryBadge => Pick("Primary", "主屏");
+        public static string MonitorNotConnected(string deviceName) => Pick(
+            $"{deviceName} (disconnected)",
+            $"{deviceName}（未连接）");
+        public static string MonitorSingleDisplayHint => Pick(
+            "Only one display detected right now.",
+            "当前仅检测到 1 台显示器。");
+
+        public static string IslandScaleLabel => Pick("Island scale", "岛体缩放");
+        public static string IslandScaleHint => Pick(
+            "Scales the pill and expanded cards uniformly.",
+            "等比缩放胶囊与展开卡片，保持清晰圆角与边距。");
+        public static string IslandScaleCompact => Pick("90% Compact", "90% 紧凑");
+        public static string IslandScaleStandard => Pick("100% Standard", "100% 标准");
+        public static string IslandScaleLarge => Pick("115% Large", "115% 宽大");
+
+        public static string FullscreenBehaviorLabel => Pick("Fullscreen behavior", "全屏避让");
+        public static string FullscreenBehaviorHint => Pick(
+            "Auto-hide yields to all fullscreen apps; Games only stays visible in browser F11, IDE & video fullscreen.",
+            "自动避让会在任意全屏时隐藏；仅游戏避让允许浏览器 F11、IDE 与全屏视频时保持可见。");
+        public static string FullscreenAutoHide => Pick("Auto-hide", "自动避让");
+        public static string FullscreenGamesOnly => Pick("Games only", "仅游戏避让");
+        public static string FullscreenAlwaysShow => Pick("Always show", "始终显示");
+
         // Page 2: 功能模块
         public static string SectionCoreModules => Pick("Core Modules", "核心模块");
         public static string ModuleMediaLabel => Pick("Music & Media", "音乐与媒体");
@@ -234,6 +316,20 @@ public static class Loc
         public static string BadgeLocationNetwork => Pick("Location + Network", "定位 + 联网");
         public static string BadgeNetwork => Pick("Network", "需联网");
 
+        // Page 2: 右键工具栏排序与显隐
+        public static string SectionToolbarLayout => Pick("Right-Click Toolbar", "右键工具栏");
+        public static string ToolbarLayoutHint => Pick(
+            "Reorder or hide icons in the right-click toolbar without turning off background modules.",
+            "自定义右键工具栏图标顺序与显隐；隐藏图标不会关闭对应后台模块。");
+        public static string ToolbarMoveUpTooltip => Pick("Move up", "上移");
+        public static string ToolbarMoveDownTooltip => Pick("Move down", "下移");
+        public static string ToolbarToggleVisibleTooltip => Pick("Show or hide in toolbar", "在工具栏中显示或隐藏");
+        public static string ToolbarModuleOffBadge => Pick("Module off", "模块已关");
+        public static string ToolbarResetOrderButton => Pick("Reset order", "恢复默认顺序");
+        public static string ToolbarAllHiddenNotice => Pick(
+            "All toolbar icons are hidden — right-click toolbar will stay closed.",
+            "已隐藏全部工具栏图标，右键工具栏将不会弹出。");
+
         // Page 3: 音乐与歌词
         public static string MediaDisabledBannerText => Pick(
             "\"Music & Media\" is turned off — enable it for these options to take effect",
@@ -247,6 +343,14 @@ public static class Loc
         public static string PulseCardHint => Pick(
             "Animates spectrum bars in real time to your system audio.",
             "随系统播放的声音实时驱动频谱条律动。");
+        public static string IgnoreBrowserMediaLabel => Pick("Ignore browser media", "忽略浏览器媒体");
+        public static string IgnoreBrowserMediaHint => Pick(
+            "Skips Chrome, Edge, Firefox, Brave, Opera & Vivaldi sessions so web videos don't take over the music card.",
+            "过滤 Chrome、Edge、Firefox、Brave、Opera 与 Vivaldi 的网页媒体会话，避免网页视频抢占音乐卡片。");
+        public static string BackgroundMusicOrbLabel => Pick("Background music orb", "后台音乐频谱圆球");
+        public static string BackgroundMusicOrbHint => Pick(
+            "Shows a compact audio spectrum orb beside the island when another view or alert is active.",
+            "岛体显示其他视图或通知时，在右侧保留紧凑的音乐频谱圆球。");
 
         public static string SectionHeadphones => Pick("Headphones", "耳机");
         public static string EarDetectionLabel => Pick("Auto-pause when AirPods are removed", "摘下 AirPods 自动暂停播放");
@@ -457,6 +561,51 @@ public static class Loc
         public static string AboutUpdateIdleHint => Pick(
             "Click Check for Updates to check for a newer release.",
             "点击「检查更新」查询最新版本。");
+
+        // 本地数据隐私管理与 JSON 配置导入导出
+        public static string SectionDataPrivacy => Pick("Local Data & Config", "本地数据与配置");
+        public static string DataPrivacyHint => Pick(
+            "All data stays on this PC. Clear local caches or back up your settings as JSON.",
+            "所有数据仅保存在本机，可随时清理本地缓存或以 JSON 备份配置。");
+        public static string LocalDataSizeLabel => Pick("Local data footprint", "本地数据占用");
+        public static string LocalDataSizeSummary(string totalSize, int clipCount, int fileCount, int recentCount) => Pick(
+            $"{totalSize} · {clipCount} clips · {fileCount} files · {recentCount} recent",
+            $"{totalSize} · {clipCount} 条剪贴板 · {fileCount} 个暂存文件 · {recentCount} 首最近播放");
+        public static string ClearClipboardButton => Pick("Clear clipboard", "清空剪贴板");
+        public static string ClearClipboardDone => Pick("Clipboard history cleared", "已清空剪贴板历史");
+        public static string ClearFilesButton => Pick("Clear file shelf", "清空文件板");
+        public static string ClearFilesDone => Pick("File shelf cleared", "已清空文件中转站");
+        public static string ClearRecentMediaButton => Pick("Clear recent media", "清空最近播放");
+        public static string ClearRecentMediaDone => Pick("Recent media history cleared", "已清空最近播放记录");
+        public static string ClearConfirmButton => Pick("Confirm", "确认清空");
+        public static string ConfigTransferLabel => Pick("Configuration backup", "配置备份与恢复");
+        public static string ConfigTransferHint => Pick(
+            "Export or import settings as a clean JSON file (config.json).",
+            "将当前设置导出为 JSON 文件，或从备份文件安全恢复。");
+        public static string ExportConfigButton => Pick("Export JSON", "导出 JSON");
+        public static string ImportConfigButton => Pick("Import JSON", "导入 JSON");
+        public static string ExportConfigDialogTitle => Pick("Export Shima configuration", "导出 Shima 配置");
+        public static string ImportConfigDialogTitle => Pick("Import Shima configuration", "导入 Shima 配置");
+        public static string ConfigJsonFileFilter => Pick("JSON configuration (*.json)|*.json", "JSON 配置文件 (*.json)|*.json");
+        public static string ExportConfigDone(string fileName) => Pick(
+            $"Exported to {fileName}",
+            $"已导出至 {fileName}");
+        public static string ExportConfigFailed(string? detail) => string.IsNullOrWhiteSpace(detail)
+            ? Pick("Export failed.", "导出失败。")
+            : Pick($"Export failed: {detail}", $"导出失败：{detail}");
+        public static string ImportConfigDone => Pick(
+            "Configuration imported and applied",
+            "配置已导入并立即生效");
+        public static string ImportConfigFailed(string? detail) => string.IsNullOrWhiteSpace(detail)
+            ? Pick("Invalid configuration JSON.", "配置文件无效或格式错误。")
+            : Pick($"Import failed: {detail}", $"导入失败：{detail}");
+        public static string FormatByteSize(long bytes)
+        {
+            if (bytes <= 0) return "0 B";
+            if (bytes < 1024) return $"{bytes} B";
+            if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
+            return $"{bytes / (1024.0 * 1024.0):F2} MB";
+        }
     }
 
     /// <summary>系统托盘与自定义托盘菜单文案。</summary>

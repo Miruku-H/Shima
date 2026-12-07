@@ -2,7 +2,9 @@ using System.Collections.Frozen;
 using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.IO;
+using System.Reflection;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -65,6 +67,45 @@ public enum FilesRetentionMode
     OneDay,
     ClearOnExit,
     Custom,
+}
+
+/// <summary>多显示器显示策略。</summary>
+public enum MonitorTargetMode
+{
+    /// <summary>始终显示在主显示器（默认）。</summary>
+    Primary,
+
+    /// <summary>固定在指定显示器（按 <see cref="AppConfig.TargetMonitorDeviceName"/> 匹配，未连接时回落主屏）。</summary>
+    Specific,
+
+    /// <summary>跟随鼠标指针所在的显示器自动切换。</summary>
+    FollowCursor,
+}
+
+/// <summary>岛体整体缩放档位。</summary>
+public enum IslandScalePreset
+{
+    /// <summary>标准（100%，默认）。</summary>
+    Standard,
+
+    /// <summary>紧凑（90%）。</summary>
+    Compact,
+
+    /// <summary>宽大（115%）。</summary>
+    Large,
+}
+
+/// <summary>前台窗口进入全屏时岛体的避让行为。</summary>
+public enum FullscreenBehavior
+{
+    /// <summary>自动避让：任意前台全屏应用时自动隐藏（默认）。</summary>
+    AutoHide,
+
+    /// <summary>仅游戏避让：允许浏览器 F11 / IDE / 视频全屏时保持可见，仅全屏游戏时隐藏。</summary>
+    GamesOnly,
+
+    /// <summary>始终显示：全屏时也不隐藏岛体。</summary>
+    AlwaysShow,
 }
 
 /// <summary>设置窗口可恢复默认的分页。</summary>
@@ -160,6 +201,12 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>频谱随音乐律动。</summary>
     public bool PulseEnabled { get; set; } = true;
 
+    /// <summary>忽略浏览器（Chrome / Edge / Firefox / Brave / Opera / Vivaldi 等）的 SMTC 媒体会话，避免网页视频抢占音乐卡片。默认关闭。</summary>
+    public bool IgnoreBrowserMedia { get; set; } = false;
+
+    /// <summary>岛体被其他通知占据或切到非音乐视图时，在岛体右侧显示紧凑的后台音乐频谱圆球。默认开启。</summary>
+    public bool BackgroundMusicOrbEnabled { get; set; } = true;
+
     /// <summary>摘下 AirPods 时自动暂停媒体播放，60 秒内重新佩戴自动恢复（全程本地蓝牙检测）。</summary>
     public bool AirPodsEarDetection { get; set; } = true;
 
@@ -212,6 +259,67 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
     /// <summary>灵动点模式。</summary>
     public bool DotMode { get; set; }
+
+    public const double CompactScaleFactor = 0.90;
+    public const double StandardScaleFactor = 1.00;
+    public const double LargeScaleFactor = 1.15;
+
+    /// <summary>多显示器显示策略（Primary / Specific / FollowCursor）。默认 Primary。</summary>
+    public MonitorTargetMode MonitorTarget { get; set; } = MonitorTargetMode.Primary;
+
+    /// <summary>当 <see cref="MonitorTarget"/> 为 Specific 时指定的显示器设备名（如 "\\\\.\\DISPLAY1"）。</summary>
+    public string? TargetMonitorDeviceName { get; set; }
+
+    /// <summary>岛体整体缩放档位（Compact 90% / Standard 100% / Large 115%）。默认 Standard。</summary>
+    public IslandScalePreset IslandScale { get; set; } = IslandScalePreset.Standard;
+
+    /// <summary>将岛体缩放档位折算为倍率系数。</summary>
+    public static double GetIslandScaleFactor(IslandScalePreset preset) => preset switch
+    {
+        IslandScalePreset.Compact => CompactScaleFactor,
+        IslandScalePreset.Large => LargeScaleFactor,
+        _ => StandardScaleFactor,
+    };
+
+    [JsonIgnore]
+    public double EffectiveIslandScaleFactor => GetIslandScaleFactor(IslandScale);
+
+    /// <summary>前台全屏窗口时的避让策略（AutoHide / GamesOnly / AlwaysShow）。默认 AutoHide。</summary>
+    public FullscreenBehavior FullscreenBehavior { get; set; } = FullscreenBehavior.AutoHide;
+
+    /// <summary>右键工具栏内置默认视图 ProviderId 顺序。</summary>
+    public static readonly IReadOnlyList<string> DefaultToolbarOrder =
+    [
+        "media",
+        "weather",
+        "clock",
+        "power",
+        "agy-quota",
+        "shelf:clipboard",
+        "shelf:files",
+    ];
+
+    private List<string> _toolbarOrder = [];
+    private List<string> _toolbarHiddenItems = [];
+
+    /// <summary>
+    /// 右键工具栏视图图标的自定义顺序（ProviderId 列表）。
+    /// 空列表表示沿用内置默认顺序；未列出的已启用视图按默认顺序追加到末尾。
+    /// </summary>
+    public List<string> ToolbarOrder
+    {
+        get => _toolbarOrder;
+        set => _toolbarOrder = SanitizeToolbarIdList(value);
+    }
+
+    /// <summary>
+    /// 从右键工具栏隐藏的视图 ProviderId 列表。仅隐藏工具栏入口，不关闭后台模块本身。
+    /// </summary>
+    public List<string> ToolbarHiddenItems
+    {
+        get => _toolbarHiddenItems;
+        set => _toolbarHiddenItems = SanitizeToolbarIdList(value);
+    }
 
     private SurfaceThemeMode _surfaceTheme = SurfaceThemeMode.Auto;
     private bool _isDeserializing;
@@ -400,6 +508,29 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         // 读取是宽松的：新版本写入的未知枚举值只把那一项回落默认，不会让整份配置被判损坏
         Converters = { new LenientEnumConverterFactory() },
     };
+
+    private static readonly JsonSerializerOptions ImportOptions = new()
+    {
+        PropertyNameCaseInsensitive = true,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+        Converters = { new LenientEnumConverterFactory() },
+    };
+
+    private static readonly JsonDocumentOptions ImportDocumentOptions = new()
+    {
+        CommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+    };
+
+    private static readonly FrozenSet<string> KnownJsonPropertyNames = typeof(AppConfig)
+        .GetProperties(BindingFlags.Public | BindingFlags.Instance)
+        .Where(static p => p.GetCustomAttribute<JsonIgnoreAttribute>() is null)
+        .Select(static p => p.Name)
+        .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>导入 JSON 配置文件的最大字节数限制（1 MB），防止误选超大文件导致内存飙升。</summary>
+    public const int MaxImportFileBytes = 1024 * 1024;
 
     private static string Directory => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IslandX");
@@ -667,6 +798,26 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         {
             _surfaceTheme = SurfaceThemeMode.Auto;
         }
+
+        if (!Enum.IsDefined(MonitorTarget))
+        {
+            MonitorTarget = MonitorTargetMode.Primary;
+        }
+
+        TargetMonitorDeviceName = NormalizeString(TargetMonitorDeviceName);
+
+        if (!Enum.IsDefined(IslandScale))
+        {
+            IslandScale = IslandScalePreset.Standard;
+        }
+
+        if (!Enum.IsDefined(FullscreenBehavior))
+        {
+            FullscreenBehavior = FullscreenBehavior.AutoHide;
+        }
+
+        _toolbarOrder = SanitizeToolbarIdList(_toolbarOrder);
+        _toolbarHiddenItems = SanitizeToolbarIdList(_toolbarHiddenItems);
     }
 
     /// <summary>按页面分组恢复默认设置（保留 HasSeenWelcome）。</summary>
@@ -678,6 +829,10 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 Language = UiLanguage.En;
                 SurfaceTheme = SurfaceThemeMode.Auto;
                 DotMode = false;
+                MonitorTarget = MonitorTargetMode.Primary;
+                TargetMonitorDeviceName = null;
+                IslandScale = IslandScalePreset.Standard;
+                FullscreenBehavior = FullscreenBehavior.AutoHide;
                 AutoCheckUpdates = true;
                 SkippedVersion = null;
                 break;
@@ -699,11 +854,15 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                     RefreshAgyAliasSnapshot();
                     _hiddenAgyAccountKeys.Clear();
                     RefreshHiddenAgyKeySnapshot();
+                    _toolbarOrder.Clear();
+                    _toolbarHiddenItems.Clear();
                 }
                 break;
 
             case SettingsSection.Music:
                 PulseEnabled = true;
+                IgnoreBrowserMedia = false;
+                BackgroundMusicOrbEnabled = true;
                 AirPodsEarDetection = true;
                 LyricsEnabled = false;
                 LyricTranslation = LyricTranslationMode.Both;
@@ -955,6 +1114,378 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         }
 
         return clean;
+    }
+
+    // ===== 右键工具栏排序与显隐（线程安全访问） =====
+
+    /// <summary>判断指定视图 ProviderId 是否被用户从右键工具栏隐藏。</summary>
+    public bool IsToolbarItemHidden(string? providerId)
+    {
+        if (string.IsNullOrWhiteSpace(providerId)) return false;
+        lock (_gate)
+        {
+            return _toolbarHiddenItems.Contains(providerId.Trim(), StringComparer.Ordinal);
+        }
+    }
+
+    /// <summary>设置指定视图在右键工具栏中是否可见。返回是否发生了变化。</summary>
+    public bool SetToolbarItemVisible(string providerId, bool visible)
+    {
+        var clean = SanitizeToolbarId(providerId);
+        if (string.IsNullOrEmpty(clean)) return false;
+
+        lock (_gate)
+        {
+            if (visible)
+                return _toolbarHiddenItems.Remove(clean);
+
+            if (_toolbarHiddenItems.Contains(clean, StringComparer.Ordinal))
+                return false;
+
+            _toolbarHiddenItems.Add(clean);
+            return true;
+        }
+    }
+
+    /// <summary>更新右键工具栏图标的自定义排序。</summary>
+    public void SetToolbarOrder(IEnumerable<string>? orderedIds)
+    {
+        var clean = SanitizeToolbarIdList(orderedIds);
+        lock (_gate)
+        {
+            _toolbarOrder = clean;
+        }
+    }
+
+    /// <summary>恢复右键工具栏默认顺序并取消全部隐藏项。</summary>
+    public void ResetToolbarPreferences()
+    {
+        lock (_gate)
+        {
+            _toolbarOrder.Clear();
+            _toolbarHiddenItems.Clear();
+        }
+    }
+
+    /// <summary>
+    /// 将用户自定义的排序与显隐偏好应用到一组候选视图 ID。
+    /// <paramref name="includeHidden"/> 为 false 时会过滤掉隐藏项（供右键工具栏渲染使用）；
+    /// 为 true 时仅按用户顺序重排（供设置页管理列表使用）。
+    /// </summary>
+    public IReadOnlyList<string> ApplyToolbarPreferences(IReadOnlyList<string> availableIds, bool includeHidden = false)
+    {
+        if (availableIds is null || availableIds.Count == 0) return [];
+
+        string[] orderSnapshot;
+        HashSet<string>? hiddenSet;
+        lock (_gate)
+        {
+            orderSnapshot = _toolbarOrder.Count == 0 ? [] : [.. _toolbarOrder];
+            hiddenSet = !includeHidden && _toolbarHiddenItems.Count > 0
+                ? new HashSet<string>(_toolbarHiddenItems, StringComparer.Ordinal)
+                : null;
+        }
+
+        var availableSet = new HashSet<string>(availableIds, StringComparer.Ordinal);
+        var added = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>(availableIds.Count);
+
+        foreach (var id in orderSnapshot)
+        {
+            if (availableSet.Contains(id)
+                && (hiddenSet is null || !hiddenSet.Contains(id))
+                && added.Add(id))
+            {
+                result.Add(id);
+            }
+        }
+
+        foreach (var id in availableIds)
+        {
+            if ((hiddenSet is null || !hiddenSet.Contains(id))
+                && added.Add(id))
+            {
+                result.Add(id);
+            }
+        }
+
+        return result;
+    }
+
+    // ===== 安全配置导出 / 导入（遵循只读与测试写盘防线） =====
+
+    /// <summary>导出当前用户配置的规范化 JSON 字符串（不改动当前实例，不含瞬态运行字段）。</summary>
+    public string ExportToJson()
+    {
+        lock (_gate)
+        {
+            var snapshot = CreateExportSnapshotLocked();
+            snapshot.Normalize();
+            return JsonSerializer.Serialize(snapshot, Options);
+        }
+    }
+
+    /// <summary>
+    /// 将当前配置原子导出到指定 JSON 文件。
+    /// 始终遵循 <see cref="BlockDefaultPathWritesForTests"/>：测试模式下禁止覆盖真实用户默认路径。
+    /// </summary>
+    public bool TryExportToFile(string destinationPath, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(destinationPath))
+        {
+            error = Loc.Pick("Destination path is empty.", "导出路径为空。");
+            return false;
+        }
+
+        var trimmedPath = destinationPath.Trim();
+        EnsureNotWritingBlockedDefaultPath(trimmedPath);
+
+        try
+        {
+            var json = ExportToJson();
+            AtomicFile.WriteText(trimmedPath, json);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Diag.Log($"[config] 导出配置失败: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// 校验并从 JSON 字符串安全导入配置到当前实例（不会主动写盘；调用方随后调用 <see cref="Save"/> 时
+    /// 自动受 <see cref="IsReadOnly"/>、<see cref="PersistencePathOverride"/> 与 <see cref="BlockDefaultPathWritesForTests"/> 保护）。
+    /// 保留本机会话状态（HasSeenWelcome / LastUpdateCheckUtc / LastLaunchedVersion / PowerSaverRestoreThreshold / IsReadOnly / PersistencePathOverride）。
+    /// </summary>
+    public bool TryImportFromJson(string? json, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            error = Loc.Pick("Configuration JSON is empty.", "配置文件内容为空。");
+            return false;
+        }
+
+        if (Encoding.UTF8.GetByteCount(json) > MaxImportFileBytes)
+        {
+            error = Loc.Pick("Configuration file exceeds the 1 MB safety limit.", "配置文件超过 1 MB 安全上限。");
+            return false;
+        }
+
+        var hasSaltInJson = false;
+        try
+        {
+            using var doc = JsonDocument.Parse(json, ImportDocumentOptions);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                error = Loc.Pick("Configuration root must be a JSON object.", "配置根节点必须是 JSON 对象。");
+                return false;
+            }
+
+            var totalProps = 0;
+            var recognizedProps = 0;
+            foreach (var prop in doc.RootElement.EnumerateObject())
+            {
+                totalProps++;
+                if (KnownJsonPropertyNames.Contains(prop.Name))
+                    recognizedProps++;
+                if (string.Equals(prop.Name, nameof(AgyAccountKeySalt), StringComparison.OrdinalIgnoreCase)
+                    && prop.Value.ValueKind == JsonValueKind.String)
+                {
+                    hasSaltInJson = true;
+                }
+            }
+
+            if (totalProps > 0 && recognizedProps == 0)
+            {
+                error = Loc.Pick("This JSON file does not contain any Shima settings.", "该 JSON 文件不包含任何可识别的 Shima 配置项。");
+                return false;
+            }
+        }
+        catch (JsonException ex)
+        {
+            error = Loc.Pick($"Invalid JSON syntax: {ex.Message}", $"JSON 语法错误：{ex.Message}");
+            return false;
+        }
+
+        AppConfig? imported;
+        try
+        {
+            imported = JsonSerializer.Deserialize<AppConfig>(json, ImportOptions);
+        }
+        catch (JsonException ex)
+        {
+            error = Loc.Pick($"Invalid configuration values: {ex.Message}", $"配置字段格式错误：{ex.Message}");
+            return false;
+        }
+
+        if (imported is null)
+        {
+            error = Loc.Pick("Configuration JSON could not be parsed.", "无法解析配置文件。");
+            return false;
+        }
+
+        imported.Normalize();
+
+        lock (_gate)
+        {
+            CopyUserSettingsFromLocked(imported, adoptSalt: hasSaltInJson);
+        }
+
+        return true;
+    }
+
+    /// <summary>校验并从指定 JSON 文件安全导入配置到当前实例。</summary>
+    public bool TryImportFromFile(string sourcePath, out string? error)
+    {
+        error = null;
+        if (string.IsNullOrWhiteSpace(sourcePath))
+        {
+            error = Loc.Pick("Source path is empty.", "导入路径为空。");
+            return false;
+        }
+
+        var trimmedPath = sourcePath.Trim();
+        try
+        {
+            var info = new FileInfo(trimmedPath);
+            if (!info.Exists)
+            {
+                error = Loc.Pick("Configuration file was not found.", "找不到指定的配置文件。");
+                return false;
+            }
+
+            if (info.Length > MaxImportFileBytes)
+            {
+                error = Loc.Pick("Configuration file exceeds the 1 MB safety limit.", "配置文件超过 1 MB 安全上限。");
+                return false;
+            }
+
+            var json = File.ReadAllText(trimmedPath, Encoding.UTF8);
+            return TryImportFromJson(json, out error);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            Diag.Log($"[config] 导入配置失败: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
+    private AppConfig CreateExportSnapshotLocked()
+    {
+        var snapshot = new AppConfig
+        {
+            Providers = Providers is null ? [] : new Dictionary<string, bool>(Providers, StringComparer.Ordinal),
+            Language = Language,
+            MediaEnabled = MediaEnabled,
+            AirPodsEnabled = AirPodsEnabled,
+            ShelfEnabled = ShelfEnabled,
+            ClipboardRetention = ClipboardRetention,
+            FilesRetention = FilesRetention,
+            ClipboardCustomRetentionMinutes = ClipboardCustomRetentionMinutes,
+            FilesCustomRetentionMinutes = FilesCustomRetentionMinutes,
+            PulseEnabled = PulseEnabled,
+            IgnoreBrowserMedia = IgnoreBrowserMedia,
+            BackgroundMusicOrbEnabled = BackgroundMusicOrbEnabled,
+            AirPodsEarDetection = AirPodsEarDetection,
+            LyricsEnabled = LyricsEnabled,
+            WeatherEnabled = WeatherEnabled,
+            Latitude = Latitude,
+            Longitude = Longitude,
+            WeatherRegion = WeatherRegion,
+            LyricTranslation = LyricTranslation,
+            LyricOffsetMs = LyricOffsetMs,
+            DotMode = DotMode,
+            MonitorTarget = MonitorTarget,
+            TargetMonitorDeviceName = TargetMonitorDeviceName,
+            IslandScale = IslandScale,
+            FullscreenBehavior = FullscreenBehavior,
+            ToolbarOrder = [.. _toolbarOrder],
+            ToolbarHiddenItems = [.. _toolbarHiddenItems],
+            SurfaceTheme = _surfaceTheme,
+            AutoCheckUpdates = AutoCheckUpdates,
+            SkippedVersion = SkippedVersion,
+            AgyAccountAliases = new Dictionary<string, string>(_agyAccountAliases, StringComparer.Ordinal),
+            HiddenAgyAccountKeys = [.. _hiddenAgyAccountKeys],
+            AgyAccountKeySalt = AgyAccountKeySalt,
+            ExpandHotkey = ExpandHotkey,
+            DotHotkey = DotHotkey,
+        };
+        return snapshot;
+    }
+
+    private void CopyUserSettingsFromLocked(AppConfig source, bool adoptSalt)
+    {
+        Providers = new Dictionary<string, bool>(source.Providers ?? [], StringComparer.Ordinal);
+        Language = source.Language;
+        MediaEnabled = source.MediaEnabled;
+        AirPodsEnabled = source.AirPodsEnabled;
+        ShelfEnabled = source.ShelfEnabled;
+        ClipboardRetention = source.ClipboardRetention;
+        FilesRetention = source.FilesRetention;
+        ClipboardCustomRetentionMinutes = source.ClipboardCustomRetentionMinutes;
+        FilesCustomRetentionMinutes = source.FilesCustomRetentionMinutes;
+        PulseEnabled = source.PulseEnabled;
+        IgnoreBrowserMedia = source.IgnoreBrowserMedia;
+        BackgroundMusicOrbEnabled = source.BackgroundMusicOrbEnabled;
+        AirPodsEarDetection = source.AirPodsEarDetection;
+        LyricsEnabled = source.LyricsEnabled;
+        WeatherEnabled = source.WeatherEnabled;
+        Latitude = source.Latitude;
+        Longitude = source.Longitude;
+        WeatherRegion = source.WeatherRegion;
+        LyricTranslation = source.LyricTranslation;
+        LyricOffsetMs = source.LyricOffsetMs;
+        DotMode = source.DotMode;
+        MonitorTarget = source.MonitorTarget;
+        TargetMonitorDeviceName = source.TargetMonitorDeviceName;
+        IslandScale = source.IslandScale;
+        FullscreenBehavior = source.FullscreenBehavior;
+        _toolbarOrder = [.. source._toolbarOrder];
+        _toolbarHiddenItems = [.. source._toolbarHiddenItems];
+        _surfaceTheme = source._surfaceTheme;
+        AutoCheckUpdates = source.AutoCheckUpdates;
+        SkippedVersion = source.SkippedVersion;
+        _agyAccountAliases = new Dictionary<string, string>(source._agyAccountAliases, StringComparer.Ordinal);
+        RefreshAgyAliasSnapshot();
+        _hiddenAgyAccountKeys = [.. source._hiddenAgyAccountKeys];
+        RefreshHiddenAgyKeySnapshot();
+        if (adoptSalt && IsValidSalt(source.AgyAccountKeySalt))
+            AgyAccountKeySalt = source.AgyAccountKeySalt;
+        else if (!IsValidSalt(AgyAccountKeySalt))
+            AgyAccountKeySalt = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
+        ExpandHotkey = source.ExpandHotkey;
+        DotHotkey = source.DotHotkey;
+    }
+
+    private static string SanitizeToolbarId(string? rawId)
+    {
+        if (string.IsNullOrWhiteSpace(rawId)) return string.Empty;
+        var id = rawId.Trim();
+        if (id.Length > 64) return string.Empty;
+        foreach (var ch in id)
+        {
+            if (char.IsControl(ch) || char.IsWhiteSpace(ch)) return string.Empty;
+        }
+        return id;
+    }
+
+    private static List<string> SanitizeToolbarIdList(IEnumerable<string>? source)
+    {
+        var list = new List<string>();
+        if (source is null) return list;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in source)
+        {
+            var clean = SanitizeToolbarId(raw);
+            if (!string.IsNullOrEmpty(clean) && seen.Add(clean))
+                list.Add(clean);
+        }
+        return list;
     }
 
     private static string? NormalizeString(string? value)

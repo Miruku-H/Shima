@@ -92,6 +92,9 @@ public partial class IslandWindow : Window
     /// 否则过冲的形状会探出窗口边被硬切。
     /// </summary>
     private const double BodyCanvasWidth = 560, BodyCanvasHeight = 140;
+    private const double BaseWindowWidth = 880.0;
+    private const double BaseWindowHeightIdle = 168.0;
+    private static readonly TimeSpan FollowCursorPollInterval = TimeSpan.FromMilliseconds(300);
 
     /// <summary>画布高度。平时 140；中转列表打开时临时长高，收起后再还原。</summary>
     private double _canvasHeight = BodyCanvasHeight;
@@ -556,6 +559,25 @@ public partial class IslandWindow : Window
     private bool _bodyHover;
     private bool _hovering => _zoneHover || _bodyHover;
     private bool _dotMode;
+
+    // ===== 多屏目标 / 缩放倍率 / 全屏避让 / 后台听歌律动小球开关 =====
+    private MonitorTargetMode _monitorTargetMode = MonitorTargetMode.Primary;
+    private string? _targetMonitorDeviceName;
+    private DispatcherTimer? _followCursorTimer;
+
+    private IslandScalePreset _islandScalePreset = IslandScalePreset.Standard;
+    private double _islandScale = AppConfig.StandardScaleFactor;
+
+    private FullscreenBehavior _fullscreenBehavior = FullscreenBehavior.AutoHide;
+    private bool _backgroundMusicOrbEnabled = true;
+
+    internal double CurrentIslandScaleForTest => _islandScale;
+    internal IslandScalePreset CurrentIslandScalePresetForTest => _islandScalePreset;
+    internal FullscreenBehavior CurrentFullscreenBehaviorForTest => _fullscreenBehavior;
+    internal bool IsBackgroundMusicOrbEnabledForTest => _backgroundMusicOrbEnabled;
+    internal MonitorTargetMode CurrentMonitorTargetModeForTest => _monitorTargetMode;
+    internal string? CurrentTargetMonitorDeviceNameForTest => _targetMonitorDeviceName;
+    internal bool IsFollowCursorTimerRunningForTest => _followCursorTimer?.IsEnabled == true;
 
     /// <summary>灵动点模式下是否处于悬停展开态（含离场宽限期内保持展开，杜绝跨元素/边缘微抖振荡）。</summary>
     private bool _dotHoverEngaged;
@@ -1236,6 +1258,7 @@ public partial class IslandWindow : Window
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _progressTimer.Stop();
         _guardTimer.Stop();
+        StopFollowCursorTimer();
         UninstallForegroundWinEventHook();
         _collapseTimer.Stop();
         _dotLeaveTimer.Stop();
@@ -1305,67 +1328,307 @@ public partial class IslandWindow : Window
         });
     }
 
+    /// <summary>切换岛体显示目标显示器策略（Primary / Specific / FollowCursor）。</summary>
+    public void SetMonitorTarget(MonitorTargetMode mode, string? deviceName)
+    {
+        var normalizedMode = Enum.IsDefined(mode) ? mode : MonitorTargetMode.Primary;
+        var normalizedDevice = string.IsNullOrWhiteSpace(deviceName) ? null : deviceName.Trim();
+
+        var changed = _monitorTargetMode != normalizedMode
+            || !string.Equals(_targetMonitorDeviceName, normalizedDevice, StringComparison.OrdinalIgnoreCase);
+
+        _monitorTargetMode = normalizedMode;
+        _targetMonitorDeviceName = normalizedDevice;
+
+        SyncFollowCursorTimer();
+
+        if (!_isClosed && changed && (_hwnd != IntPtr.Zero || IsLoaded))
+        {
+            Reposition();
+            if (_surfaceThemeMode == SurfaceThemeMode.Auto
+                && _adaptiveLightSurfaceEnabled
+                && !_lightSurfaceTestOverride)
+            {
+                ScheduleFastBackdropSample();
+            }
+        }
+    }
+
+    /// <summary>切换岛体整体缩放预设（90% Compact / 100% Standard / 115% Large）。</summary>
+    public void SetIslandScalePreset(IslandScalePreset preset)
+    {
+        var normalized = Enum.IsDefined(preset) ? preset : IslandScalePreset.Standard;
+        var factor = AppConfig.GetIslandScaleFactor(normalized);
+        if (_islandScalePreset == normalized && Math.Abs(_islandScale - factor) < 0.0001)
+            return;
+
+        _islandScalePreset = normalized;
+        _islandScale = factor;
+        ApplyIslandScaleLayout();
+    }
+
+    /// <summary>切换全屏应用避让策略（AutoHide / GamesOnly / AlwaysShow）。</summary>
+    public void SetFullscreenBehavior(FullscreenBehavior behavior)
+    {
+        var normalized = Enum.IsDefined(behavior) ? behavior : FullscreenBehavior.AutoHide;
+        if (_fullscreenBehavior == normalized) return;
+        _fullscreenBehavior = normalized;
+        if (!_isClosed && (_hwnd != IntPtr.Zero || IsLoaded))
+            RunGuards();
+    }
+
+    /// <summary>开关右侧后台听歌律动小球（关闭后立即收回小球并归零空闲渲染）。</summary>
+    public void SetBackgroundMusicOrbEnabled(bool enabled)
+    {
+        if (_backgroundMusicOrbEnabled == enabled) return;
+        _backgroundMusicOrbEnabled = enabled;
+        if (!_isClosed)
+            ApplyState(animate: true);
+    }
+
+    private double ScaleWindowDimension(double logicalDip)
+    {
+        var scale = double.IsFinite(_islandScale) && _islandScale > 0 ? _islandScale : AppConfig.StandardScaleFactor;
+        return Math.Abs(scale - 1.0) < 0.0001
+            ? logicalDip
+            : Math.Ceiling(logicalDip * scale);
+    }
+
+    private double OuterWindowWidthDip =>
+        !double.IsNaN(Width) && Width > 0
+            ? Width
+            : (!double.IsNaN(ActualWidth) && ActualWidth > 0
+                ? ActualWidth
+                : ScaleWindowDimension(BaseWindowWidth));
+
+    private void ApplyIslandScaleLayout()
+    {
+        if (_isClosed) return;
+
+        IslandScaleTransform.ScaleX = _islandScale;
+        IslandScaleTransform.ScaleY = _islandScale;
+
+        var targetWidth = ScaleWindowDimension(BaseWindowWidth);
+        if (Math.Abs(Width - targetWidth) > 0.5)
+            Width = targetWidth;
+
+        if (_toolbarOpen)
+            UpdateToolbarPosition(_height.Current);
+
+        UpdateWindowHeight();
+
+        if (_hwnd != IntPtr.Zero || IsLoaded)
+        {
+            Reposition();
+            _backdropSampler.Hysteresis.Reset(_lightSurface.Target > 0.5);
+            if (_surfaceThemeMode == SurfaceThemeMode.Auto
+                && _adaptiveLightSurfaceEnabled
+                && !_lightSurfaceTestOverride)
+            {
+                ScheduleFastBackdropSample();
+            }
+        }
+    }
+
+    private void SyncFollowCursorTimer()
+    {
+        if (_isClosed || _monitorTargetMode != MonitorTargetMode.FollowCursor)
+        {
+            StopFollowCursorTimer();
+            return;
+        }
+
+        if (_followCursorTimer is null)
+        {
+            _followCursorTimer = new DispatcherTimer { Interval = FollowCursorPollInterval };
+            _followCursorTimer.Tick += OnFollowCursorTimerTick;
+        }
+
+        if (!_followCursorTimer.IsEnabled)
+            _followCursorTimer.Start();
+    }
+
+    private void StopFollowCursorTimer()
+    {
+        if (_followCursorTimer is not null && _followCursorTimer.IsEnabled)
+            _followCursorTimer.Stop();
+    }
+
+    /// <summary>FollowCursor 模式下当前是否允许跨屏跳转（交互、悬停、展开、拖拽或弹窗期间严禁跳屏）。</summary>
+    internal bool CanFollowCursorJumpNow() =>
+        !_isClosed
+        && Visibility == Visibility.Visible
+        && !_hovering
+        && !_expanded
+        && !_toolbarOpen
+        && !_draggingOut
+        && !_isMusicSeeking
+        && _shelfMode is null
+        && !_airpodsActive
+        && !IsAgyQuotaCardVisible
+        && !IsRecentMediaCardVisible
+        && !_agyTasksPopoverOpen;
+
+    private void OnFollowCursorTimerTick(object? sender, EventArgs e)
+    {
+        if (_monitorTargetMode != MonitorTargetMode.FollowCursor || !CanFollowCursorJumpNow())
+            return;
+
+        var hwnd = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var cursorMon = WindowCentering.GetCursorMonitorHandle();
+        var winMon = WindowCentering.GetWindowMonitorHandle(hwnd);
+        if (cursorMon == IntPtr.Zero || winMon == IntPtr.Zero || cursorMon == winMon)
+            return;
+
+        Reposition();
+        if (_surfaceThemeMode == SurfaceThemeMode.Auto
+            && _adaptiveLightSurfaceEnabled
+            && !_lightSurfaceTestOverride)
+        {
+            ScheduleFastBackdropSample();
+        }
+    }
+
     /// <summary>
-    /// 计算窗口在真实工作区的物理居中坐标（以 DIP 为单位）。
-    /// 基于 MonitorFromWindow + GetMonitorInfo，精准应对屏幕旋转与 PerMonitorV2 缩放。
+    /// 计算窗口在目标显示器工作区的物理居中坐标（以 DIP 为单位）。
+    /// 支持 Primary / Specific（失配回落 Primary）/ FollowCursor 与混合 DPI 目标屏查询。
     /// </summary>
     internal (double Left, double Top) CalculateTargetPosition()
     {
-        double winWidth = !double.IsNaN(Width) && Width > 0 ? Width : (ActualWidth > 0 ? ActualWidth : 880);
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd != IntPtr.Zero)
+        var winWidth = OuterWindowWidthDip;
+        var hwnd = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
+        if (WindowCentering.TryResolveTargetMonitorWorkAreaPx(
+                _monitorTargetMode,
+                _targetMonitorDeviceName,
+                hwnd,
+                out var target))
         {
-            var hMonitor = NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTOPRIMARY);
-            if (hMonitor != IntPtr.Zero)
-            {
-                var mi = new NativeMethods.MONITORINFO();
-                mi.cbSize = Marshal.SizeOf<NativeMethods.MONITORINFO>();
-                if (NativeMethods.GetMonitorInfo(hMonitor, ref mi))
-                {
-                    uint winDpi = NativeMethods.GetDpiForWindow(hwnd);
-                    double dpiScaleX;
-                    double dpiScaleY;
-
-                    if (winDpi > 0)
-                    {
-                        dpiScaleX = winDpi / 96.0;
-                        dpiScaleY = dpiScaleX;
-                    }
-                    else
-                    {
-                        var dpi = VisualTreeHelper.GetDpi(this);
-                        dpiScaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-                        dpiScaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
-                    }
-
-                    var workArea = WindowCentering.FromRect(mi.rcWork);
-                    return WindowCentering.Calculate(workArea, winWidth, dpiScaleX, dpiScaleY);
-                }
-            }
+            return WindowCentering.Calculate(target.WorkAreaPx, winWidth, target.DpiScaleX, target.DpiScaleY);
         }
 
         return ((SystemParameters.PrimaryScreenWidth - winWidth) / 2.0, 0);
     }
 
-    /// <summary>顶部居中。基于工作区物理坐标与 DPI 精确对齐。</summary>
-    internal void Reposition()
+    /// <summary>顶部居中。跨显示器迁移时按目标屏有效 DPI 计算物理像素并走 SetWindowPos，避免混合 DPI 跳偏。</summary>
+    internal void Reposition() => RepositionCore(allowCrossMonitorJump: true);
+
+    private void RepositionCore(bool allowCrossMonitorJump)
     {
-        var (targetLeft, targetTop) = CalculateTargetPosition();
-        Left = targetLeft;
-        Top = targetTop;
+        var winWidth = OuterWindowWidthDip;
+        var hwnd = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
+
+        if (hwnd != IntPtr.Zero
+            && _monitorTargetMode == MonitorTargetMode.FollowCursor
+            && !allowCrossMonitorJump)
+        {
+            if (WindowCentering.TryGetMonitorWorkAreaDip(hwnd, out var currentWorkDip, out _, out _))
+            {
+                Left = WindowCentering.CalculatePhysicalCenteredLeft(currentWorkDip.Left, currentWorkDip.Width, winWidth);
+                Top = currentWorkDip.Top;
+                return;
+            }
+        }
+
+        if (hwnd != IntPtr.Zero
+            && WindowCentering.TryResolveTargetMonitorWorkAreaPx(
+                _monitorTargetMode,
+                _targetMonitorDeviceName,
+                hwnd,
+                out var target))
+        {
+            var currentMonitor = WindowCentering.GetWindowMonitorHandle(hwnd);
+            if (allowCrossMonitorJump
+                && currentMonitor != IntPtr.Zero
+                && target.HMonitor != IntPtr.Zero
+                && target.HMonitor != currentMonitor)
+            {
+                var (physLeft, physTop) = WindowCentering.CalculatePhysicalTopCentered(
+                    target.WorkAreaPx,
+                    winWidth,
+                    target.DpiScaleX);
+                if (WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop))
+                {
+                    ScheduleReposition();
+                    return;
+                }
+            }
+
+            var (targetLeft, targetTop) = WindowCentering.Calculate(
+                target.WorkAreaPx,
+                winWidth,
+                target.DpiScaleX,
+                target.DpiScaleY);
+            Left = targetLeft;
+            Top = targetTop;
+            return;
+        }
+
+        var (fallbackLeft, fallbackTop) = CalculateTargetPosition();
+        Left = fallbackLeft;
+        Top = fallbackTop;
     }
 
     /// <summary>
-    /// 居中看门狗校验：检测当前坐标是否相对物理中心产生漂移，若发生漂移则自动纠偏。
+    /// 居中看门狗校验：检测当前坐标是否相对目标显示器物理中心产生漂移，若发生漂移则自动纠偏。
+    /// FollowCursor 模式下若当前正处于交互防跳期，只在当前显示器内纠偏，绝不打断交互跳屏。
     /// </summary>
     internal void EnsureCentered()
     {
-        var (targetLeft, targetTop) = CalculateTargetPosition();
-        if (WindowCentering.IsDrifted(Left, Top, targetLeft, targetTop))
+        var winWidth = OuterWindowWidthDip;
+        var hwnd = _hwnd != IntPtr.Zero ? _hwnd : new WindowInteropHelper(this).Handle;
+
+        if (_monitorTargetMode == MonitorTargetMode.FollowCursor && !CanFollowCursorJumpNow())
         {
-            Diag.Log($"watchdog: 胶囊居中漂移 (L={Left:F1},T={Top:F1} -> 目标 L={targetLeft:F1},T={targetTop:F1})，已纠偏对齐");
-            Left = targetLeft;
-            Top = targetTop;
+            if (hwnd != IntPtr.Zero && WindowCentering.TryGetMonitorWorkAreaDip(hwnd, out var workDip, out _, out _))
+            {
+                var curLeft = WindowCentering.CalculatePhysicalCenteredLeft(workDip.Left, workDip.Width, winWidth);
+                var curTop = workDip.Top;
+                if (WindowCentering.IsDrifted(Left, Top, curLeft, curTop))
+                {
+                    Diag.Log($"watchdog: 胶囊居中漂移 (L={Left:F1},T={Top:F1} -> 目标 L={curLeft:F1},T={curTop:F1})，已纠偏对齐");
+                    Left = curLeft;
+                    Top = curTop;
+                }
+            }
+            return;
+        }
+
+        if (hwnd != IntPtr.Zero
+            && WindowCentering.TryResolveTargetMonitorWorkAreaPx(
+                _monitorTargetMode,
+                _targetMonitorDeviceName,
+                hwnd,
+                out var target))
+        {
+            var currentMonitor = WindowCentering.GetWindowMonitorHandle(hwnd);
+            if (currentMonitor != IntPtr.Zero && target.HMonitor != IntPtr.Zero && target.HMonitor != currentMonitor)
+            {
+                RepositionCore(allowCrossMonitorJump: true);
+                return;
+            }
+
+            var (targetLeft, targetTop) = WindowCentering.Calculate(
+                target.WorkAreaPx,
+                winWidth,
+                target.DpiScaleX,
+                target.DpiScaleY);
+            if (WindowCentering.IsDrifted(Left, Top, targetLeft, targetTop))
+            {
+                Diag.Log($"watchdog: 胶囊居中漂移 (L={Left:F1},T={Top:F1} -> 目标 L={targetLeft:F1},T={targetTop:F1})，已纠偏对齐");
+                Left = targetLeft;
+                Top = targetTop;
+            }
+            return;
+        }
+
+        var (fallbackLeft, fallbackTop) = CalculateTargetPosition();
+        if (WindowCentering.IsDrifted(Left, Top, fallbackLeft, fallbackTop))
+        {
+            Diag.Log($"watchdog: 胶囊居中漂移 (L={Left:F1},T={Top:F1} -> 目标 L={fallbackLeft:F1},T={fallbackTop:F1})，已纠偏对齐");
+            Left = fallbackLeft;
+            Top = fallbackTop;
         }
     }
 
@@ -1438,7 +1701,7 @@ public partial class IslandWindow : Window
 
     private void RunGuards()
     {
-        if (WindowInterop.ShouldYieldToFullscreen(_hwnd))
+        if (WindowInterop.ShouldYieldToFullscreen(_hwnd, _fullscreenBehavior))
         {
             if (Visibility == Visibility.Visible)
             {
@@ -3326,16 +3589,26 @@ public partial class IslandWindow : Window
         _ = action();
     }
 
+    /// <summary>IslandScaleRoot 内部的未缩放逻辑画布宽度（恒定 880 DIP）。</summary>
     private double CurrentWindowWidth =>
-        !double.IsNaN(ActualWidth) && ActualWidth > 0
-            ? ActualWidth
-            : (!double.IsNaN(Width) && Width > 0 ? Width : 880.0);
+        IslandScaleRoot is { Width: > 0 } ? IslandScaleRoot.Width : BaseWindowWidth;
+
+    /// <summary>将窗口客户区 DIP 坐标逆映射到 IslandScaleRoot 内部 1.0 逻辑 DIP 坐标系。</summary>
+    internal Point WindowDipToLogicalRoot(Point windowDip)
+    {
+        var scale = double.IsFinite(_islandScale) && _islandScale > 0 ? _islandScale : AppConfig.StandardScaleFactor;
+        if (Math.Abs(scale - 1.0) < 0.0001)
+            return windowDip;
+
+        var offsetX = Math.Max(0.0, (OuterWindowWidthDip - (BaseWindowWidth * scale)) / 2.0);
+        return new Point((windowDip.X - offsetX) / scale, windowDip.Y / scale);
+    }
 
     private long NowMs() => _clockMsOverrideForTest?.Invoke() ?? Environment.TickCount64;
 
     /// <summary>
-    /// 读取鼠标在窗口客户区内的真实 DIP 坐标（PerMonitorV2 安全：GetCursorPos → ScreenToClient → TransformFromDevice）。
-    /// 窗口尚未创建句柄时返回 null，测试环境可通过 <see cref="CursorPositionOverrideForTest"/> 注入确定性坐标。
+    /// 读取鼠标在 IslandScaleRoot 逻辑画布内的真实 DIP 坐标（PerMonitorV2 与岛体缩放安全：GetCursorPos → ScreenToClient → TransformFromDevice → 逆缩放）。
+    /// 窗口尚未创建句柄时返回 null，测试环境可通过 <see cref="CursorPositionOverrideForTest"/> 注入确定性逻辑坐标。
     /// </summary>
     private Point? TryGetCursorInWindowDip()
     {
@@ -3351,7 +3624,8 @@ public partial class IslandWindow : Window
         var target = _hwndSource?.CompositionTarget ?? PresentationSource.FromVisual(this)?.CompositionTarget;
         if (target is null) return null;
 
-        return target.TransformFromDevice.Transform(new Point(pt.X, pt.Y));
+        var winDip = target.TransformFromDevice.Transform(new Point(pt.X, pt.Y));
+        return WindowDipToLogicalRoot(winDip);
     }
 
     private double CurrentRightSplitExtra()
@@ -3623,7 +3897,7 @@ public partial class IslandWindow : Window
     /// 全屏让位与欢迎开场动画期间静默忽略；否则恢复可见、重申置顶，
     /// 收起/灵动点态下短暂展开并复用 2.5s 自动收回，已展开或无活动时原地轻弹反馈。
     /// </summary>
-    public void RevealFromActivation() => RevealFromActivation(WindowInterop.ShouldYieldToFullscreen(_hwnd));
+    public void RevealFromActivation() => RevealFromActivation(WindowInterop.ShouldYieldToFullscreen(_hwnd, _fullscreenBehavior));
 
     internal bool RevealFromActivation(bool yieldingToFullscreen)
     {
@@ -3821,7 +4095,7 @@ public partial class IslandWindow : Window
         var wantMediaBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && _mediaBannerActive && !IsOnMediaView && state == IslandVisualState.Pill;
         var wantAgyBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && effectiveAgyRunning && _agyBannerActive && state == IslandVisualState.Pill;
         var wantAgySpinner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && effectiveAgyRunning && !wantAgyBanner && state == IslandVisualState.Pill;
-        var wantMediaPulse = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && !wantAgyBanner && !wantAgySpinner && !IsOnMediaView && state == IslandVisualState.Pill && ResolveBackgroundMediaPlaying();
+        var wantMediaPulse = _backgroundMusicOrbEnabled && !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && !wantAgyBanner && !wantAgySpinner && !IsOnMediaView && state == IslandVisualState.Pill && ResolveBackgroundMediaPlaying();
         var wantSplit = wantTransient || wantHintGlyph || wantPrivacy || wantMilestoneBanner || wantMediaBanner || wantAgyBanner || wantAgySpinner || wantMediaPulse;
         var targetBubbleW = wantSplit
             ? ResolveSplitBubbleWidth(wantTransient || wantHintGlyph, wantPrivacy, wantMilestoneBanner, wantMediaBanner, wantAgyBanner, effectivePrivacy)
@@ -3894,7 +4168,7 @@ public partial class IslandWindow : Window
                     targetWidth = (!_dotMode && _hovering) ? _pillWidth * PeekScale : _pillWidth;
                     if (wantSplit)
                     {
-                        var winWidth = !double.IsNaN(Width) && Width > 0 ? Width : 880;
+                        var winWidth = CurrentWindowWidth;
                         var winHalf = (winWidth / 2.0) - 8.0;
                         var maxWidthWithSplit = Math.Max(PillMinWidth, (winHalf - SplitGap - targetBubbleW) * 2.0);
                         if (targetWidth > maxWidthWithSplit) targetWidth = maxWidthWithSplit;
@@ -4340,7 +4614,8 @@ public partial class IslandWindow : Window
             CloseAgyTasksPopover();
         }
 
-        var wantMediaPulse = !_hasTransient
+        var wantMediaPulse = _backgroundMusicOrbEnabled
+            && !_hasTransient
             && !EffectivePrivacyStatus.AnyActive
             && !wantMilestone
             && !wantMediaBanner
@@ -5323,7 +5598,8 @@ public partial class IslandWindow : Window
             }
         }
 
-        var shouldKeepMediaPulse = !_hasTransient
+        var shouldKeepMediaPulse = _backgroundMusicOrbEnabled
+            && !_hasTransient
             && !EffectivePrivacyStatus.AnyActive
             && !shouldKeepMilestoneBanner
             && !shouldKeepMediaBanner
@@ -5481,6 +5757,17 @@ public partial class IslandWindow : Window
         _backdropSampleTimer.Start();
     }
 
+    /// <summary>计算当前缩放后岛体外壳在窗口客户区内的 DIP 边界（供背景对比度采样避开岛体自身防频闪）。</summary>
+    internal Rect ComputeBackdropSampleRectWindowDip()
+    {
+        var scale = double.IsFinite(_islandScale) && _islandScale > 0 ? _islandScale : AppConfig.StandardScaleFactor;
+        var w = Math.Max(DotWidth, _width.Current) * scale;
+        var h = Math.Max(DotHeight, _height.Current) * scale;
+        var leftDip = (OuterWindowWidthDip - w) / 2.0;
+        var topDip = IslandLayout.Margin.Top * scale;
+        return new Rect(leftDip, topDip, w, h);
+    }
+
     private void SampleBackdropContrastOnce()
     {
         if (_isClosed || _surfaceThemeMode != SurfaceThemeMode.Auto || !_adaptiveLightSurfaceEnabled || _lightSurfaceTestOverride) return;
@@ -5490,13 +5777,10 @@ public partial class IslandWindow : Window
         try
         {
             var dpi = VisualTreeHelper.GetDpi(this);
-            var w = Math.Max(DotWidth, _width.Current);
-            var h = Math.Max(DotHeight, _height.Current);
-            var leftDip = (CurrentWindowWidth - w) / 2.0;
-            var topDip = IslandLayout.Margin.Top;
-            var topLeftPx = PointToScreen(new Point(leftDip, topDip));
-            var widthPx = Math.Max(1, (int)Math.Round(w * dpi.DpiScaleX));
-            var heightPx = Math.Max(1, (int)Math.Round(h * dpi.DpiScaleY));
+            var sampleRect = ComputeBackdropSampleRectWindowDip();
+            var topLeftPx = PointToScreen(new Point(sampleRect.Left, sampleRect.Top));
+            var widthPx = Math.Max(1, (int)Math.Round(sampleRect.Width * dpi.DpiScaleX));
+            var heightPx = Math.Max(1, (int)Math.Round(sampleRect.Height * dpi.DpiScaleY));
 
             if (_backdropSampler.TrySampleLightSurface(
                 (int)Math.Round(topLeftPx.X),

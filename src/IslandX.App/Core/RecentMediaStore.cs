@@ -87,6 +87,27 @@ public sealed class RecentMediaStore
     /// <summary>当前最近播放快照（按最近播放倒序，线程安全不可变副本）。</summary>
     public IReadOnlyList<RecentMediaItem> Items => GetItems();
 
+    /// <summary>当前最近播放条目数量（线程安全）。</summary>
+    public int Count
+    {
+        get
+        {
+            lock (_gate) return _items.Count;
+        }
+    }
+
+    /// <summary>统计最近播放数据文件与本地封面缓存目录占用的总字节数（跳过多重解析点，只读且绝不抛异常）。</summary>
+    public long GetStorageSizeBytes()
+    {
+        lock (_gate)
+        {
+            long total = 0;
+            total += SafeFileLength(_dataPath);
+            total += SafeDirectoryLength(_artworkDir);
+            return total;
+        }
+    }
+
     public RecentMediaStore(string? customDataDir = null, int maxItems = DefaultMaxItems)
     {
         _dataDir = string.IsNullOrWhiteSpace(customDataDir)
@@ -462,20 +483,113 @@ public sealed class RecentMediaStore
         return updated;
     }
 
-    /// <summary>判断来源应用是否为常见浏览器（用于空闲音乐页优先展示专用音乐播放器曲目）。</summary>
+    private static readonly string[] BrowserIdSubstrings =
+    [
+        "chrome",
+        "chromium",
+        "msedge",
+        "microsoftedge",
+        "firefox",
+        "brave",
+        "opera",
+        "vivaldi",
+        "waterfox",
+        "librewolf",
+        "floorp",
+        "360se",
+        "360chrome",
+        "qqbrowser",
+        "sogouexplorer",
+        "quark",
+        "thebrowsercompany.arc",
+        "naver.whale",
+        "whale.exe",
+    ];
+
+    private static readonly HashSet<string> BrowserExactStems = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "arc",
+        "edge",
+        "msedge",
+        "microsoft edge",
+        "chrome",
+        "google chrome",
+        "firefox",
+        "mozilla firefox",
+        "brave",
+        "brave browser",
+        "opera",
+        "vivaldi",
+        "whale",
+        "waterfox",
+        "librewolf",
+        "zen",
+        "floorp",
+        "360se",
+        "360chrome",
+        "qqbrowser",
+        "sogouexplorer",
+        "quark",
+    };
+
+    /// <summary>判断来源应用是否为常见浏览器（用于空闲音乐页优先展示专用音乐播放器曲目及忽略浏览器媒体过滤）。</summary>
     public static bool IsBrowserSource(string? sourceAppId, string? sourceAppDisplayName = null)
     {
-        var combined = $"{sourceAppId} {sourceAppDisplayName}";
-        if (string.IsNullOrWhiteSpace(combined)) return false;
+        return MatchesBrowserIdentifier(sourceAppId) || MatchesBrowserIdentifier(sourceAppDisplayName);
+    }
 
-        return combined.Contains("chrome", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("msedge", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("edge", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("firefox", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("brave", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("opera", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("vivaldi", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("arc.exe", StringComparison.OrdinalIgnoreCase);
+    private static bool MatchesBrowserIdentifier(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return false;
+
+        var trimmed = raw.Trim();
+        for (var i = 0; i < BrowserIdSubstrings.Length; i++)
+        {
+            if (trimmed.Contains(BrowserIdSubstrings[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+
+        if (BrowserExactStems.Contains(trimmed))
+            return true;
+
+        var stem = ExtractIdentifierStem(trimmed);
+        return !string.IsNullOrEmpty(stem) && BrowserExactStems.Contains(stem);
+    }
+
+    private static string ExtractIdentifierStem(string value)
+    {
+        var s = value.Trim().Trim('"');
+        if (s.Length == 0) return string.Empty;
+
+        var bangIdx = s.IndexOf('!');
+        if (bangIdx > 0)
+        {
+            var entry = s[(bangIdx + 1)..].Trim();
+            if (!string.IsNullOrEmpty(entry) && BrowserExactStems.Contains(entry))
+                return entry;
+            s = s[..bangIdx];
+        }
+
+        var slashIdx = s.LastIndexOfAny(['\\', '/']);
+        if (slashIdx >= 0 && slashIdx + 1 < s.Length)
+            s = s[(slashIdx + 1)..];
+
+        if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            s = s[..^4];
+
+        var underscoreIdx = s.IndexOf('_');
+        if (underscoreIdx > 0)
+            s = s[..underscoreIdx];
+
+        var dotIdx = s.LastIndexOf('.');
+        if (dotIdx >= 0 && dotIdx + 1 < s.Length)
+        {
+            var tail = s[(dotIdx + 1)..];
+            if (BrowserExactStems.Contains(tail))
+                return tail;
+        }
+
+        return s.Trim();
     }
 
     /// <summary>
@@ -1078,6 +1192,49 @@ public sealed class RecentMediaStore
                 File.Copy(_dataPath, _dataPath + ".corrupt", overwrite: true);
         }
         catch { }
+    }
+
+    private static long SafeFileLength(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return 0;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                return 0;
+            return Math.Max(0L, info.Length);
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static long SafeDirectoryLength(string dirPath)
+    {
+        if (string.IsNullOrWhiteSpace(dirPath)) return 0;
+        try
+        {
+            var dirInfo = new DirectoryInfo(dirPath);
+            if (!dirInfo.Exists || (dirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                return 0;
+
+            long total = 0;
+            foreach (var file in dirInfo.EnumerateFiles("*", SearchOption.TopDirectoryOnly))
+            {
+                try
+                {
+                    if ((file.Attributes & FileAttributes.ReparsePoint) == 0)
+                        total += Math.Max(0L, file.Length);
+                }
+                catch { }
+            }
+            return total;
+        }
+        catch
+        {
+            return 0;
+        }
     }
 
     private void RaiseChanged()

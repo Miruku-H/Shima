@@ -202,6 +202,21 @@ if (args.Contains("--v12-shots"))
     return WeatherProbe.V12FeaturesTests.RenderScreenshots(outDir) ? 0 : 2;
 }
 
+if (args.Contains("--wave3"))
+{
+    var (_, w3Fail) = WeatherProbe.Wave3FeaturesTests.Run();
+    return w3Fail == 0 ? 0 : 2;
+}
+
+if (args.Contains("--wave3-shots"))
+{
+    var idx = Array.IndexOf(args, "--wave3-shots");
+    var outDir = idx + 1 < args.Length && !args[idx + 1].StartsWith("--", StringComparison.Ordinal)
+        ? args[idx + 1]
+        : Path.Combine(Environment.CurrentDirectory, "wave3-shots");
+    return WeatherProbe.Wave3FeaturesTests.RenderScreenshots(outDir) ? 0 : 2;
+}
+
 if (args.Contains("--shima-v3"))
 {
     var (_, cFail) = WeatherProbe.ShimaCoreTests.Run();
@@ -379,6 +394,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("UpdateServiceTests", () => WeatherProbe.UpdateServiceTests.Run()),
         ("UpdateUiTests", () => WeatherProbe.UpdateUiTests.Run().Item2 == 0),
         ("V12FeaturesTests", () => WeatherProbe.V12FeaturesTests.Run().Item2 == 0),
+        ("Wave3FeaturesTests", () => WeatherProbe.Wave3FeaturesTests.Run().Item2 == 0),
     };
 
     var realCfgPath = AppConfig.DefaultFilePath;

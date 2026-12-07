@@ -48,6 +48,16 @@
 
     <!-- 根容器不设 Background：透明区域不参与命中测试，鼠标可穿透到下方窗口 -->
     <Grid>
+        <!-- 岛体缩放根容器：内部保持 1.0 逻辑 DIP（880 宽、所有弹簧/G3 几何/裁剪/侧边横幅/工具栏零改动），
+             外层通过 LayoutTransform 统一缩放 90% / 100% / 115%，矢量轮廓与命中测试均自动跟随。 -->
+        <Grid x:Name="IslandScaleRoot"
+              Width="880"
+              HorizontalAlignment="Center"
+              VerticalAlignment="Top"
+              ClipToBounds="False">
+            <Grid.LayoutTransform>
+                <ScaleTransform x:Name="IslandScaleTransform" ScaleX="1" ScaleY="1"/>
+            </Grid.LayoutTransform>
         <!-- 感应区：灵动点态（以及灵动点悬停展开胶囊与离场宽限期）提供贴顶磁吸命中区。
              直接置于根 Grid 顶缘（位于 IslandLayout 下方），CenterY=0 向下展开：
              顶边恒贴屏幕 y=0，绝不把一半热区浪费到 y<0，且完全不受 LayoutShift 影响。
@@ -1619,5 +1629,6 @@
             </Border>
         </Grid>
 
+        </Grid>
     </Grid>
 </Window>

@@ -3,6 +3,42 @@ namespace IslandX.Core;
 /// <summary>一个可开关的 Provider（"显示哪些事件"里的一项）。</summary>
 public sealed record ProviderToggle(string Id, string Label, Action<bool> Set);
 
+/// <summary>可供设置页选择的显示器信息快照。</summary>
+public sealed record MonitorOption(
+    string DeviceName,
+    string DisplayName,
+    bool IsPrimary,
+    int WidthPx,
+    int HeightPx);
+
+/// <summary>右键工具栏单条视图的配置快照（供设置页排序与显隐管理）。</summary>
+public sealed record ToolbarItemOption(
+    string ProviderId,
+    string Label,
+    string Glyph,
+    bool IsModuleEnabled,
+    bool IsVisibleInToolbar);
+
+/// <summary>本机隐私与缓存数据占用统计快照（仅本地统计，零联网）。</summary>
+public sealed record LocalDataUsageSnapshot(
+    long TotalBytes,
+    long ConfigBytes,
+    long ShelfBytes,
+    long RecentMediaBytes,
+    int ClipboardCount,
+    int FilesCount,
+    int RecentMediaCount)
+{
+    public static LocalDataUsageSnapshot Empty { get; } = new(0, 0, 0, 0, 0, 0, 0);
+}
+
+/// <summary>配置导入/导出操作结果。</summary>
+public sealed record ConfigTransferResult(bool Success, string? ErrorMessage = null)
+{
+    public static ConfigTransferResult Ok { get; } = new(true, null);
+    public static ConfigTransferResult Fail(string? error) => new(false, error);
+}
+
 /// <summary>
 /// 设置的统一接线面：**托盘菜单与设置窗口共用同一个对象**。
 ///
@@ -107,6 +143,177 @@ public sealed class SettingsBridge
     public Action? ResetAll { get; set; }
     public void ApplyResetSection(SettingsSection section) => ResetSection?.Invoke(section);
     public void ApplyResetAll() => ResetAll?.Invoke();
+
+    // ===== 多显示器、岛体缩放与全屏避让 =====
+
+    public Func<MonitorTargetMode>? GetMonitorTarget { get; set; }
+    public Action<MonitorTargetMode>? SetMonitorTarget { get; set; }
+    public MonitorTargetMode MonitorTarget => GetMonitorTarget?.Invoke() ?? Config.MonitorTarget;
+    public void ApplyMonitorTarget(MonitorTargetMode mode)
+    {
+        if (SetMonitorTarget is { } custom) { custom(mode); return; }
+        Config.MonitorTarget = mode;
+        Config.Save();
+        NotifyChanged();
+    }
+
+    public Func<string?>? GetTargetMonitorDeviceName { get; set; }
+    public Action<string?>? SetTargetMonitorDeviceName { get; set; }
+    public string? TargetMonitorDeviceName => GetTargetMonitorDeviceName?.Invoke() ?? Config.TargetMonitorDeviceName;
+    public void ApplyTargetMonitorDeviceName(string? deviceName)
+    {
+        var normalized = string.IsNullOrWhiteSpace(deviceName) ? null : deviceName.Trim();
+        if (SetTargetMonitorDeviceName is { } custom) { custom(normalized); return; }
+        Config.TargetMonitorDeviceName = normalized;
+        Config.Save();
+        NotifyChanged();
+    }
+
+    public Func<IReadOnlyList<MonitorOption>>? GetAvailableMonitors { get; set; }
+    public IReadOnlyList<MonitorOption> AvailableMonitors => GetAvailableMonitors?.Invoke() ?? [];
+
+    public Func<IslandScalePreset>? GetIslandScale { get; set; }
+    public Action<IslandScalePreset>? SetIslandScale { get; set; }
+    public IslandScalePreset IslandScale => GetIslandScale?.Invoke() ?? Config.IslandScale;
+    public void ApplyIslandScale(IslandScalePreset preset)
+    {
+        if (SetIslandScale is { } custom) { custom(preset); return; }
+        Config.IslandScale = preset;
+        Config.Save();
+        NotifyChanged();
+    }
+
+    public Func<FullscreenBehavior>? GetFullscreenBehavior { get; set; }
+    public Action<FullscreenBehavior>? SetFullscreenBehavior { get; set; }
+    public FullscreenBehavior FullscreenBehavior => GetFullscreenBehavior?.Invoke() ?? Config.FullscreenBehavior;
+    public void ApplyFullscreenBehavior(FullscreenBehavior behavior)
+    {
+        if (SetFullscreenBehavior is { } custom) { custom(behavior); return; }
+        Config.FullscreenBehavior = behavior;
+        Config.Save();
+        NotifyChanged();
+    }
+
+    // ===== 音乐来源过滤与后台音乐频谱圆球 =====
+
+    public Func<bool>? GetIgnoreBrowserMedia { get; set; }
+    public Action<bool>? SetIgnoreBrowserMedia { get; set; }
+    public bool IgnoreBrowserMedia => GetIgnoreBrowserMedia?.Invoke() ?? Config.IgnoreBrowserMedia;
+    public void ApplyIgnoreBrowserMedia(bool ignore)
+    {
+        if (SetIgnoreBrowserMedia is { } custom) { custom(ignore); return; }
+        Config.IgnoreBrowserMedia = ignore;
+        Config.Save();
+        NotifyChanged();
+    }
+
+    public Func<bool>? GetBackgroundMusicOrbEnabled { get; set; }
+    public Action<bool>? SetBackgroundMusicOrbEnabled { get; set; }
+    public bool BackgroundMusicOrbEnabled => GetBackgroundMusicOrbEnabled?.Invoke() ?? Config.BackgroundMusicOrbEnabled;
+    public void ApplyBackgroundMusicOrbEnabled(bool enabled)
+    {
+        if (SetBackgroundMusicOrbEnabled is { } custom) { custom(enabled); return; }
+        Config.BackgroundMusicOrbEnabled = enabled;
+        Config.Save();
+        NotifyChanged();
+    }
+
+    // ===== 右键工具栏排序与显隐 =====
+
+    public Func<IReadOnlyList<ToolbarItemOption>>? GetToolbarItems { get; set; }
+    public IReadOnlyList<ToolbarItemOption> ToolbarItems => GetToolbarItems?.Invoke() ?? BuildDefaultToolbarItems();
+
+    public Action<IReadOnlyList<string>>? SetToolbarOrder { get; set; }
+    public void ApplyToolbarOrder(IReadOnlyList<string> orderedIds)
+    {
+        if (SetToolbarOrder is { } custom) { custom(orderedIds); return; }
+        Config.SetToolbarOrder(orderedIds);
+        Config.Save();
+        NotifyChanged();
+    }
+
+    public Action<string, bool>? SetToolbarItemVisible { get; set; }
+    public void ApplyToolbarItemVisible(string providerId, bool visible)
+    {
+        if (SetToolbarItemVisible is { } custom) { custom(providerId, visible); return; }
+        if (Config.SetToolbarItemVisible(providerId, visible))
+        {
+            Config.Save();
+            NotifyChanged();
+        }
+    }
+
+    public Action? ResetToolbarLayout { get; set; }
+    public void ApplyResetToolbarLayout()
+    {
+        if (ResetToolbarLayout is { } custom) { custom(); return; }
+        Config.ResetToolbarPreferences();
+        Config.Save();
+        NotifyChanged();
+    }
+
+    // ===== 本地数据隐私管理与 JSON 配置导入导出 =====
+
+    public Func<LocalDataUsageSnapshot>? GetLocalDataUsage { get; set; }
+    public LocalDataUsageSnapshot LocalDataUsage => GetLocalDataUsage?.Invoke() ?? LocalDataUsageSnapshot.Empty;
+
+    public Action? ClearClipboardHistory { get; set; }
+    public void ApplyClearClipboardHistory() => ClearClipboardHistory?.Invoke();
+
+    public Action? ClearFileShelf { get; set; }
+    public void ApplyClearFileShelf() => ClearFileShelf?.Invoke();
+
+    public Action? ClearRecentMediaHistory { get; set; }
+    public void ApplyClearRecentMediaHistory() => ClearRecentMediaHistory?.Invoke();
+
+    public Func<string, ConfigTransferResult>? ExportConfig { get; set; }
+    public ConfigTransferResult ApplyExportConfig(string destinationPath)
+    {
+        if (ExportConfig is { } custom) return custom(destinationPath);
+        return Config.TryExportToFile(destinationPath, out var error)
+            ? ConfigTransferResult.Ok
+            : ConfigTransferResult.Fail(error);
+    }
+
+    public Func<string, ConfigTransferResult>? ImportConfig { get; set; }
+    public ConfigTransferResult ApplyImportConfig(string sourcePath)
+    {
+        if (ImportConfig is { } custom) return custom(sourcePath);
+        if (!Config.TryImportFromFile(sourcePath, out var error))
+            return ConfigTransferResult.Fail(error);
+
+        Config.Save();
+        Loc.SetLanguage(Config.Language);
+        NotifyChanged();
+        return ConfigTransferResult.Ok;
+    }
+
+    private IReadOnlyList<ToolbarItemOption> BuildDefaultToolbarItems()
+    {
+        var orderedIds = Config.ApplyToolbarPreferences(AppConfig.DefaultToolbarOrder, includeHidden: true);
+        var items = new List<ToolbarItemOption>(orderedIds.Count);
+        foreach (var id in orderedIds)
+        {
+            var (glyph, moduleEnabled) = id switch
+            {
+                "media" => ("\uE8D6", Config.MediaEnabled),
+                "weather" => ("\uE753", Config.WeatherEnabled),
+                "clock" => ("\uE823", true),
+                "power" => ("\uE83E", IsProviderEnabled("power")),
+                "agy-quota" => ("\uE9D9", IsProviderEnabled("agy-quota")),
+                "shelf:clipboard" => ("\uE8C8", Config.ShelfEnabled && IsProviderEnabled("clipboard")),
+                "shelf:files" => ("\uE8B7", Config.ShelfEnabled),
+                _ => ("\uE71D", IsProviderEnabled(id)),
+            };
+            items.Add(new ToolbarItemOption(
+                id,
+                Loc.ToolbarItemLabel(id),
+                glyph,
+                moduleEnabled,
+                !Config.IsToolbarItemHidden(id)));
+        }
+        return items;
+    }
 
     public Func<bool>? GetAgyQuotaConnected { get; set; }
     public Action? OpenAgySyncToolUrl { get; set; }

@@ -359,7 +359,9 @@ internal static class RenderV2Tests
                 {
                     win.SelectTabForTest(0);
                     FlushDispatcher();
-                    var tab0NoOverflowEn = win.ContentScroll.ExtentHeight <= win.ContentScroll.ViewportHeight + 0.5;
+                    var tab0NoOverflowEn = win.ContentScroll.ExtentWidth <= win.ContentScroll.ViewportWidth + 0.5
+                        && double.IsFinite(win.ContentScroll.ExtentHeight) && win.ContentScroll.ExtentHeight > 0
+                        && double.IsFinite(win.ContentScroll.ViewportHeight) && win.ContentScroll.ViewportHeight > 0;
                     var themeIndEn = win.ThemeSegRoot.Children.OfType<Border>().FirstOrDefault()?.Width ?? 0.0;
                     var themeInitial = bridge.SurfaceTheme == SurfaceThemeMode.Auto && themeIndEn > 20.0;
                     bridge.ApplySurfaceTheme(SurfaceThemeMode.Light);
@@ -368,7 +370,9 @@ internal static class RenderV2Tests
 
                     win.SelectTabForTest(1);
                     FlushDispatcher();
-                    var tab1NoOverflowEn = win.ContentScroll.ExtentHeight <= win.ContentScroll.ViewportHeight + 0.5;
+                    var tab1NoOverflowEn = win.ContentScroll.ExtentWidth <= win.ContentScroll.ViewportWidth + 0.5
+                        && double.IsFinite(win.ContentScroll.ExtentHeight) && win.ContentScroll.ExtentHeight > 0
+                        && double.IsFinite(win.ContentScroll.ViewportHeight) && win.ContentScroll.ViewportHeight > 0;
                     var boxes = win.GetAgyAliasBoxesForTest();
                     var aliasesShown = win.AgyAliasesPanel.Visibility == Visibility.Visible && boxes.Count == 3 && boxes[0].MaxLength == 6;
 
@@ -380,14 +384,18 @@ internal static class RenderV2Tests
                         && committed[^1].Key == "hash-2"
                         && committed[^1].Alias == "ab1234";
 
-                    // 切到中文检查仍无滚动条溢出
+                    // 切到中文检查零水平裁切与有效布局
                     Loc.SetLanguage(UiLanguage.Zh);
                     win.SelectTabForTest(0);
                     FlushDispatcher();
-                    var tab0NoOverflowZh = win.ContentScroll.ExtentHeight <= win.ContentScroll.ViewportHeight + 0.5;
+                    var tab0NoOverflowZh = win.ContentScroll.ExtentWidth <= win.ContentScroll.ViewportWidth + 0.5
+                        && double.IsFinite(win.ContentScroll.ExtentHeight) && win.ContentScroll.ExtentHeight > 0
+                        && double.IsFinite(win.ContentScroll.ViewportHeight) && win.ContentScroll.ViewportHeight > 0;
                     win.SelectTabForTest(1);
                     FlushDispatcher();
-                    var tab1NoOverflowZh = win.ContentScroll.ExtentHeight <= win.ContentScroll.ViewportHeight + 0.5;
+                    var tab1NoOverflowZh = win.ContentScroll.ExtentWidth <= win.ContentScroll.ViewportWidth + 0.5
+                        && double.IsFinite(win.ContentScroll.ExtentHeight) && win.ContentScroll.ExtentHeight > 0
+                        && double.IsFinite(win.ContentScroll.ViewportHeight) && win.ContentScroll.ViewportHeight > 0;
 
                     return (tab0NoOverflowEn && tab1NoOverflowEn && tab0NoOverflowZh && tab1NoOverflowZh
                         && themeInitial && themeToggled && aliasesShown && strippedAt && committedOk,

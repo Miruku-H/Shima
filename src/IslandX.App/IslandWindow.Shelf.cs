@@ -397,8 +397,8 @@ public partial class IslandWindow
     /// <summary>默认画布高度（140 DIP）。</summary>
     internal double DefaultCanvasHeight => BodyCanvasHeight;
 
-    /// <summary>窗口空闲高度（DIP）。</summary>
-    internal double IdleWindowHeight => _windowHeightIdle > 0 ? _windowHeightIdle : BodyCanvasHeight + 28;
+    /// <summary>窗口空闲高度（逻辑 DIP，未乘岛体缩放倍率）。</summary>
+    internal double IdleWindowHeight => _windowHeightIdle > 0 ? _windowHeightIdle : BaseWindowHeightIdle;
 
     /// <summary>是否已排入延后窗口高度同步回调（Background 优先级）。</summary>
     internal bool IsWindowHeightUpdatePending => Volatile.Read(ref _windowHeightUpdateScheduled) != 0;
@@ -461,27 +461,29 @@ public partial class IslandWindow
         }
 
         _minWindowHeights[source] = h;
-        if (Height < h - 0.5)
-            Height = h;
+        var scaled = ScaleWindowDimension(h);
+        if (Height < scaled - 0.5)
+            Height = scaled;
     }
 
-    /// <summary>窗口高度"立即撑高、延后收缩"的统一出口。</summary>
+    /// <summary>窗口高度"立即撑高、延后收缩"的统一出口（入参为未缩放逻辑 DIP）。</summary>
     private void ApplyRequiredWindowHeight(double need)
     {
-        if (need > Height + 0.5)
-            Height = need;
-        else if (Height > need + 0.5)
+        var scaled = ScaleWindowDimension(need);
+        if (scaled > Height + 0.5)
+            Height = scaled;
+        else if (Height > scaled + 0.5)
             ScheduleDeferredWindowHeightUpdate();
     }
 
     /// <summary>
-    /// 窗口高度的唯一出口。平时 168；列表/长卡片开着时 = 画布 + 与平时相同的余量；
+    /// 窗口高度的唯一出口。平时 168（按岛体缩放倍率换算）；列表/长卡片开着时 = 画布 + 与平时相同的余量；
     /// 工具栏开着时再与它要的高度取大。
     /// </summary>
     private void UpdateWindowHeight()
     {
-        var need = ComputeRequiredWindowHeight(_canvasHeight);
-        if (Math.Abs(Height - need) > 0.5) Height = need;
+        var scaled = ScaleWindowDimension(ComputeRequiredWindowHeight(_canvasHeight));
+        if (Math.Abs(Height - scaled) > 0.5) Height = scaled;
     }
 
     /// <summary>

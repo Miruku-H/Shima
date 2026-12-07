@@ -130,6 +130,9 @@ public partial class IslandWindow
 
     private bool _toolbarWired;
 
+    internal bool IsToolbarOpenForTest => _toolbarOpen;
+    internal IReadOnlyList<string> ToolbarViewIdsForTest => _views.Select(v => v.ProviderId).ToList();
+
     /// <summary>
     /// 接入可切换的视图。顺序即左到右的排列顺序。
     /// 由 App 组装 —— 视图要拿各个 Provider 的数据，而 App 本来就是那个持有它们的地方。
@@ -137,7 +140,7 @@ public partial class IslandWindow
     public void BindViews(IReadOnlyList<IslandView> views)
     {
         _views = views ?? [];
-        if (_windowHeightIdle <= 0) _windowHeightIdle = Height;   // 必须在任何一次撑高之前取
+        if (_windowHeightIdle <= 0) _windowHeightIdle = BaseWindowHeightIdle;
 
         // 模块被关闭并从工具栏移除时，若当前正好锁住或预览该模块，立刻解锁回到正常仲裁
         var lockedMissing = _lockedView is not null && !ContainsView(_views, _lockedView);
@@ -150,9 +153,21 @@ public partial class IslandWindow
 
         BuildToolbar();
 
-        if (_views.Count == 0 && _toolbarOpen)
+        if (_views.Count == 0)
         {
-            SetToolbarOpen(false);
+            if (_toolbarOpen)
+            {
+                SetToolbarOpen(false);
+            }
+            else if (Toolbar.Visibility == Visibility.Visible)
+            {
+                Toolbar.BeginAnimation(OpacityProperty, null);
+                Toolbar.Opacity = 0;
+                Toolbar.Visibility = Visibility.Collapsed;
+                Toolbar.IsHitTestVisible = false;
+                RequestMinWindowHeight(ToolbarHeightSource, 0.0);
+                UpdateWindowHeight();
+            }
         }
         else if (_toolbarOpen)
         {
@@ -605,6 +620,15 @@ public partial class IslandWindow
     /// </summary>
     private void SizeToolbar(int buttonCount)
     {
+        if (buttonCount <= 0)
+        {
+            Toolbar.Width = 0;
+            Toolbar.Height = 0;
+            ToolbarBackdrop.Data = null;
+            ToolbarShadow.Data = null;
+            return;
+        }
+
         var w = (buttonCount * ToolbarButtonSize)
             + (Math.Max(0, buttonCount - 1) * ToolbarGap)
             + (ToolbarPad * 2);

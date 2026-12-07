@@ -95,6 +95,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private CancellationTokenSource? _chaseCts;
     private bool _languageSubscribed;
     private bool _hasActiveOrPausedMedia;
+    private bool _ignoreBrowserMedia;
     private bool _disposed;
 
     // ===== 歌词 =====
@@ -370,11 +371,80 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     }
 
+    /// <summary>是否忽略浏览器（Chrome / Edge / Firefox / Brave 等）的 SMTC 媒体会话与最近播放采集。</summary>
+    public bool IgnoreBrowserMedia
+    {
+        get
+        {
+            lock (_stateLock) return _ignoreBrowserMedia;
+        }
+        set => SetIgnoreBrowserMedia(value);
+    }
+
+    /// <summary>
+    /// 实时切换是否忽略浏览器媒体会话。开启时若当前附着的正是浏览器会话，会立刻重选并退场；
+    /// 关闭时会立刻重选以便恢复接管活跃的浏览器媒体。
+    /// </summary>
+    public void SetIgnoreBrowserMedia(bool ignore)
+    {
+        GlobalSystemMediaTransportControlsSessionManager? manager = null;
+        var changed = false;
+
+        lock (_stateLock)
+        {
+            if (_ignoreBrowserMedia != ignore)
+            {
+                _ignoreBrowserMedia = ignore;
+                changed = true;
+            }
+            if (!_disposed)
+                manager = _manager;
+        }
+
+        if (changed && manager is not null)
+        {
+            _ = AttachBestAsync(manager);
+        }
+    }
+
+    /// <summary>判断 SMTC 来源 AppId 是否属于常见浏览器。</summary>
+    public static bool IsBrowserSource(string? sourceAppId)
+        => RecentMediaStore.IsBrowserSource(sourceAppId);
+
+    /// <summary>纯逻辑辅助：判断在当前过滤开关下是否应忽略给定来源 AppId 的媒体会话。</summary>
+    internal static bool ShouldIgnoreSessionSource(string? sourceAppId, bool ignoreBrowserMedia)
+        => ignoreBrowserMedia && IsBrowserSource(sourceAppId);
+
+    /// <summary>最近播放条目数量。</summary>
+    public int RecentMediaCount => _recentStore.Count;
+
+    /// <summary>统计最近播放记录与本地封面缓存占用的总字节数。</summary>
+    public long GetRecentMediaStorageSizeBytes() => _recentStore.GetStorageSizeBytes();
+
     /// <summary>从最近播放历史中移除单条曲目并同步清理孤立封面缓存。</summary>
     public bool RemoveRecentTrack(RecentMediaItem item) => _recentStore.Remove(item);
 
+    /// <summary>清空全部最近播放历史与本地封面缓存（与 <see cref="ClearRecentTracks"/> 等价）。</summary>
+    public void ClearRecentMedia() => ClearRecentTracks();
+
     /// <summary>清空全部最近播放历史与本地封面缓存。</summary>
-    public void ClearRecentTracks() => _recentStore.Clear();
+    public void ClearRecentTracks()
+    {
+        Task pendingTail;
+        lock (_recentWriteLock) pendingTail = _recentWriteTail;
+        if (!pendingTail.IsCompleted)
+        {
+            try { pendingTail.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+        }
+
+        lock (_stateLock)
+        {
+            _currentTrackRecorded = false;
+            _lastRecordedKey = "";
+        }
+
+        _recentStore.Clear();
+    }
 
     private void OnLanguageChanged(UiLanguage _)
     {
@@ -2040,17 +2110,50 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private async Task<GlobalSystemMediaTransportControlsSession?> PickSessionAsync(
         GlobalSystemMediaTransportControlsSessionManager manager)
     {
+        var ignoreBrowser = IgnoreBrowserMedia;
         try
         {
-            var sessions = manager.GetSessions();
+            var rawSessions = manager.GetSessions();
             var current = manager.GetCurrentSession();
+            if (current is not null && ShouldIgnoreSessionSource(current.SourceAppUserModelId, ignoreBrowser))
+            {
+                current = null;
+            }
+
+            List<GlobalSystemMediaTransportControlsSession> sessions;
+            if (ignoreBrowser)
+            {
+                sessions = new List<GlobalSystemMediaTransportControlsSession>(rawSessions.Count);
+                for (var i = 0; i < rawSessions.Count; i++)
+                {
+                    var candidate = rawSessions[i];
+                    string? appId = null;
+                    try { appId = candidate.SourceAppUserModelId; } catch { }
+                    if (!IsBrowserSource(appId))
+                        sessions.Add(candidate);
+                }
+            }
+            else
+            {
+                sessions = [.. rawSessions];
+            }
+
+            if (sessions.Count == 0)
+            {
+                DebugSessionPick = ignoreBrowser && rawSessions.Count > 0
+                    ? $"{rawSessions.Count}sess/browser-ignored"
+                    : "0sess/trust";
+                return null;
+            }
 
             // 只有一个（绝大多数情况）就没什么可挑的，直接沿用系统的判断（若系统未选定则取该会话）。
             // 顺带省掉 N 次 TryGetMediaPropertiesAsync
-            if (sessions.Count <= 1)
+            if (sessions.Count == 1)
             {
-                DebugSessionPick = $"{sessions.Count}sess/trust";
-                return current ?? (sessions.Count == 1 ? sessions[0] : null);
+                DebugSessionPick = ignoreBrowser && rawSessions.Count != 1
+                    ? $"1/{rawSessions.Count}sess/filtered"
+                    : "1sess/trust";
+                return current ?? sessions[0];
             }
 
             var currentId = current?.SourceAppUserModelId;
@@ -2097,13 +2200,23 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             DebugSessionPick = $"{sessions.Count}sess/cur{currentIndex}/pick{pick}/"
                 + string.Concat(infos.Select(x => MediaSessionPick.Score(x).ToString("X1")));
 
-            return pick >= 0 ? sessions[pick] : (current ?? (sessions.Count > 0 ? sessions[0] : null));
+            return pick >= 0 ? sessions[pick] : (current ?? sessions[0]);
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[media] 会话选取失败，回落 GetCurrentSession: {ex.Message}");
             DebugSessionPick = $"fail/{ex.GetType().Name}";
-            try { return manager.GetCurrentSession(); } catch { return null; }
+            try
+            {
+                var fallback = manager.GetCurrentSession();
+                return fallback is not null && ShouldIgnoreSessionSource(fallback.SourceAppUserModelId, ignoreBrowser)
+                    ? null
+                    : fallback;
+            }
+            catch
+            {
+                return null;
+            }
         }
     }
 
@@ -2334,7 +2447,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             old = _session;
             _session = null;
 
-            if (_cachedHasRealTitle && !string.IsNullOrWhiteSpace(_cachedTitle))
+            if (_cachedHasRealTitle
+                && !string.IsNullOrWhiteSpace(_cachedTitle)
+                && !ShouldIgnoreSessionSource(_cachedSourceAppId, _ignoreBrowserMedia))
             {
                 saveTitle = _cachedTitle;
                 saveArtist = _cachedArtist;
@@ -2685,16 +2800,19 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 trackBannerToNotify = new MediaTrackBannerInfo(snap.Title, snap.Artist, _cachedArtwork, _cachedAccent);
             }
 
-            if (ShouldRecordRecentTrack(
-                hasRealTitle: snap.HasRealTitle,
-                isPlaying: snap.IsPlayingNow,
-                currentTrackRecorded: _currentTrackRecorded,
-                lastRecordedKey: _lastRecordedKey,
-                prevTitle: prevTitle,
-                prevArtist: prevArtist,
-                prevHasRealTitle: prevHasRealTitle,
-                nextTitle: snap.Title,
-                nextArtist: snap.Artist))
+            var suppressRecentForBrowser = ShouldIgnoreSessionSource(snap.SourceAppId, _ignoreBrowserMedia);
+
+            if (!suppressRecentForBrowser
+                && ShouldRecordRecentTrack(
+                    hasRealTitle: snap.HasRealTitle,
+                    isPlaying: snap.IsPlayingNow,
+                    currentTrackRecorded: _currentTrackRecorded,
+                    lastRecordedKey: _lastRecordedKey,
+                    prevTitle: prevTitle,
+                    prevArtist: prevArtist,
+                    prevHasRealTitle: prevHasRealTitle,
+                    nextTitle: snap.Title,
+                    nextArtist: snap.Artist))
             {
                 shouldRecordRecent = true;
                 _currentTrackRecorded = true;
@@ -2702,7 +2820,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 artBytesToRecord = _cachedArtworkBytes;
                 accentToRecord = _cachedAccent;
             }
-            else if (art.ArtReady && art.Outcome.Updated && art.Outcome.Bytes is { Length: > 0 }
+            else if (!suppressRecentForBrowser
+                && art.ArtReady && art.Outcome.Updated && art.Outcome.Bytes is { Length: > 0 }
                 && _currentTrackRecorded && snap.HasRealTitle)
             {
                 shouldUpdateRecentArt = true;

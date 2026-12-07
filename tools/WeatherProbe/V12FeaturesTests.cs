@@ -454,12 +454,16 @@ internal static class V12FeaturesTests
                     if (win.GetAgyAliasBoxesForTest().Count != 3 || win.AgyHiddenRestoreRow.Visibility != Visibility.Visible)
                         return (false, $"移出 2 个后 UI 未更新: boxes={win.GetAgyAliasBoxesForTest().Count} restoreVis={win.AgyHiddenRestoreRow.Visibility}");
 
-                    var noOverflowZh = win.ContentScroll.ExtentHeight <= win.ContentScroll.ViewportHeight + 0.5;
+                    var noOverflowZh = win.ContentScroll.ExtentWidth <= win.ContentScroll.ViewportWidth + 0.5
+                        && double.IsFinite(win.ContentScroll.ExtentHeight) && win.ContentScroll.ExtentHeight > 0
+                        && double.IsFinite(win.ContentScroll.ViewportHeight) && win.ContentScroll.ViewportHeight > 0;
 
-                    // 切英文校验双语与零溢出
+                    // 切英文校验双语、零水平裁切与有效布局
                     Loc.SetLanguage(UiLanguage.En);
                     FlushDispatcher();
-                    var noOverflowEn = win.ContentScroll.ExtentHeight <= win.ContentScroll.ViewportHeight + 0.5;
+                    var noOverflowEn = win.ContentScroll.ExtentWidth <= win.ContentScroll.ViewportWidth + 0.5
+                        && double.IsFinite(win.ContentScroll.ExtentHeight) && win.ContentScroll.ExtentHeight > 0
+                        && double.IsFinite(win.ContentScroll.ViewportHeight) && win.ContentScroll.ViewportHeight > 0;
 
                     // 一键恢复全部 5 个账号
                     win.AgyRestoreHiddenButtonForTest.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));

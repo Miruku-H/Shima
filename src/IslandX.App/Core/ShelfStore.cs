@@ -182,6 +182,80 @@ public sealed class ShelfStore : IDisposable
 
     public ObservableCollection<ShelfEntry> Files { get; } = [];
 
+    /// <summary>当前剪贴板历史条目数量（线程安全）。</summary>
+    public int ClipboardCount
+    {
+        get
+        {
+            lock (_gate) return Clipboard.Count;
+        }
+    }
+
+    /// <summary>当前文件中转站条目数量（线程安全）。</summary>
+    public int FilesCount
+    {
+        get
+        {
+            lock (_gate) return Files.Count;
+        }
+    }
+
+    /// <summary>
+    /// 统计中转站本机落盘数据（<c>shelf.json</c> 及本应用专属 <c>Temp</c>/<c>Staging</c> 目录）占用的总字节数。
+    /// 绝不统计用户真实原始文件大小，且跳过多重解析点（只读、不抛异常）。
+    /// </summary>
+    public long GetStorageSizeBytes()
+    {
+        long total = 0;
+        total += SafeFileLength(_dataPath);
+        total += SafeDirectoryLength(_tempDir);
+        total += SafeDirectoryLength(Path.Combine(_dataDir, "Staging"));
+        return total;
+    }
+
+    private static long SafeFileLength(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return 0;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                return 0;
+            return Math.Max(0L, info.Length);
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private static long SafeDirectoryLength(string dirPath)
+    {
+        if (string.IsNullOrWhiteSpace(dirPath)) return 0;
+        try
+        {
+            var dirInfo = new DirectoryInfo(dirPath);
+            if (!dirInfo.Exists || (dirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                return 0;
+
+            long total = 0;
+            foreach (var file in dirInfo.EnumerateFiles("*", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    if ((file.Attributes & FileAttributes.ReparsePoint) == 0)
+                        total += Math.Max(0L, file.Length);
+                }
+                catch { }
+            }
+            return total;
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
     // 岛内点一行"复制"时，自己写进剪贴板的那一份。ClipboardProvider 随后会收到
     // WM_CLIPBOARDUPDATE 并调 AddText/AddImage —— 不认出来的话会再记一条重复的，
     // 列表还会在指针底下重排。短冷却窗内同指纹/同内容的重复回声都会被吸收；
@@ -656,7 +730,7 @@ public sealed class ShelfStore : IDisposable
         return !absorbedAsSelfCopy;
     }
 
-    /// <summary>清空剪贴板历史并删除相关临时文件。须在 UI 线程调用。</summary>
+    /// <summary>清空剪贴板历史并删除相关临时文件（绝不删除磁盘上的用户真实文件）。须在 UI 线程调用。</summary>
     public void ClearClipboard()
     {
         lock (_gate)
@@ -668,6 +742,7 @@ public sealed class ShelfStore : IDisposable
             Clipboard.Clear();
             SaveLocked();
         }
+        Flush();
         RaiseChanged();
     }
 
@@ -752,6 +827,7 @@ public sealed class ShelfStore : IDisposable
             Files.Clear();
             SaveLocked();
         }
+        Flush();
         RaiseChanged();
         return count;
     }

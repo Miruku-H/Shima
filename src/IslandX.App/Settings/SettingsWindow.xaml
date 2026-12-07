@@ -737,6 +737,261 @@
             </Setter>
         </Style>
 
+        <!-- 无文字标签的紧凑胶囊开关（用于右键工具栏行右侧显隐切换，保持 Track/Knob 同源物理） -->
+        <Style TargetType="CheckBox" x:Key="CompactSwitch">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <Border x:Name="Track"
+                                Width="40" Height="22" CornerRadius="11"
+                                Background="#28141413"
+                                BorderBrush="#1A141413"
+                                BorderThickness="1"
+                                VerticalAlignment="Center">
+                            <Border x:Name="Knob"
+                                    Width="16" Height="16" CornerRadius="8"
+                                    Background="#FFFAF9F5"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Center"
+                                    Margin="2,0,0,0">
+                                <Border.CacheMode>
+                                    <BitmapCache RenderAtScale="2"/>
+                                </Border.CacheMode>
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#141413" BlurRadius="4" ShadowDepth="1" Direction="270" Opacity="0.18"/>
+                                </Border.Effect>
+                                <Border.RenderTransform>
+                                    <TranslateTransform/>
+                                </Border.RenderTransform>
+                            </Border>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="#FF141413"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="#FF141413"/>
+                                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+                                <Setter TargetName="Knob" Property="Margin" Value="0,0,2,0"/>
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsMouseOver" Value="True"/>
+                                    <Condition Property="IsChecked" Value="False"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="#40141413"/>
+                            </MultiTrigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.42"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 右键工具栏行排序微按钮（▲ / ▼） -->
+        <Style TargetType="Button" x:Key="ToolbarMoveButton">
+            <Setter Property="Width" Value="24"/>
+            <Setter Property="Height" Value="24"/>
+            <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+            <Setter Property="FontSize" Value="9"/>
+            <Setter Property="Foreground" Value="#FF5E5D59"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                CornerRadius="6.5"
+                                Background="#FFFAF9F5"
+                                BorderBrush="#FFE1DDD0"
+                                BorderThickness="1">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FFEEECE2"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FFC6C1B2"/>
+                                <Setter Property="Foreground" Value="#FF141413"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FFE3E0D3"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.34"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 行内紧凑陶红危险确认胶囊按钮（与 CompactPillButton 同高，用于本地缓存两步清空确认） -->
+        <Style TargetType="Button" x:Key="CompactDangerPillButton">
+            <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+            <Setter Property="FontSize" Value="11.5"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#FFFAF9F5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd" CornerRadius="12"
+                                Background="#FFC23B2B"
+                                BorderBrush="#FFA83123" BorderThickness="1"
+                                Padding="11,4.5">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FFA92D1F"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.42"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 暖米宣纸风格下拉菜单项与下拉选择器 -->
+        <Style TargetType="ComboBoxItem" x:Key="WarmCreamComboBoxItem">
+            <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="#FF141413"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Padding" Value="9,6"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border x:Name="Bd"
+                                CornerRadius="7"
+                                Background="Transparent"
+                                Padding="{TemplateBinding Padding}"
+                                Margin="1">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Stretch"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FFEEECE2"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FFE6E3D7"/>
+                                <Setter Property="FontWeight" Value="SemiBold"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style TargetType="ComboBox" x:Key="WarmCreamComboBox">
+            <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="Foreground" Value="#FF141413"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="SnapsToDevicePixels" Value="True"/>
+            <Setter Property="MaxDropDownHeight" Value="220"/>
+            <Setter Property="ItemContainerStyle" Value="{StaticResource WarmCreamComboBoxItem}"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton"
+                                          Focusable="False"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          ClickMode="Press"
+                                          Cursor="Hand">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border x:Name="Shell"
+                                                CornerRadius="9"
+                                                Background="#FFFAF9F5"
+                                                BorderBrush="#FFDFDCD0"
+                                                BorderThickness="1"
+                                                MinHeight="30">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="*"/>
+                                                    <ColumnDefinition Width="26"/>
+                                                </Grid.ColumnDefinitions>
+                                                <TextBlock Grid.Column="1"
+                                                           Text="&#xE70D;"
+                                                           FontFamily="{StaticResource IconFont}"
+                                                           FontSize="10"
+                                                           Foreground="#FF686660"
+                                                           HorizontalAlignment="Center"
+                                                           VerticalAlignment="Center"/>
+                                            </Grid>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsMouseOver" Value="True">
+                                                <Setter TargetName="Shell" Property="BorderBrush" Value="#FFB8B4A6"/>
+                                                <Setter TargetName="Shell" Property="Background" Value="#FFFFFFFF"/>
+                                            </Trigger>
+                                            <Trigger Property="IsChecked" Value="True">
+                                                <Setter TargetName="Shell" Property="BorderBrush" Value="#FF141413"/>
+                                                <Setter TargetName="Shell" Property="Background" Value="#FFFFFFFF"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+
+                            <ContentPresenter x:Name="ContentSite"
+                                              IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                              Margin="10,5,26,5"
+                                              VerticalAlignment="Center"
+                                              HorizontalAlignment="Stretch"/>
+
+                            <Popup x:Name="Popup"
+                                   Placement="Bottom"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   PopupAnimation="Slide">
+                                <Grid x:Name="DropDown"
+                                      SnapsToDevicePixels="True"
+                                      MinWidth="{TemplateBinding ActualWidth}"
+                                      MaxHeight="{TemplateBinding MaxDropDownHeight}">
+                                    <Border x:Name="DropDownBorder"
+                                            Margin="0,4,0,4"
+                                            CornerRadius="10"
+                                            Background="#FFFAF9F5"
+                                            BorderBrush="#FFDFDCD0"
+                                            BorderThickness="1"
+                                            Padding="3">
+                                        <Border.Effect>
+                                            <DropShadowEffect Color="#141413" BlurRadius="12" ShadowDepth="3" Direction="270" Opacity="0.12"/>
+                                        </Border.Effect>
+                                        <ScrollViewer VerticalScrollBarVisibility="Auto"
+                                                      HorizontalScrollBarVisibility="Disabled"
+                                                      SnapsToDevicePixels="True">
+                                            <StackPanel IsItemsHost="True"
+                                                        KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                        </ScrollViewer>
+                                    </Border>
+                                </Grid>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- 暖灰细滚动条 -->
         <Style TargetType="ScrollBar">
             <Setter Property="Width" Value="7"/>
@@ -1218,6 +1473,108 @@
                                 </StackPanel>
                             </Border>
 
+                            <TextBlock x:Name="SectionDisplayBehaviorText" Text="Display &amp; Behavior" Style="{StaticResource SectionTitle}" Margin="4,10,0,5"/>
+                            <Border x:Name="DisplayBehaviorCard" Style="{StaticResource Card}" Padding="16,10">
+                                <StackPanel>
+                                    <!-- 显示器停靠策略 -->
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock x:Name="MonitorTargetLabelText" Text="Display monitor" Style="{StaticResource RowLabel}"/>
+                                            <TextBlock x:Name="MonitorTargetHintText" Style="{StaticResource Hint}"
+                                                       Text="Choose which screen hosts Shima, or follow your cursor automatically."/>
+                                        </StackPanel>
+                                        <Border Grid.Column="1" Background="#FFEAE7DC" BorderBrush="#FFDFDCD0" BorderThickness="1"
+                                                CornerRadius="10" Padding="3" VerticalAlignment="Center">
+                                            <Grid x:Name="MonitorTargetSegRoot"/>
+                                        </Border>
+                                    </Grid>
+
+                                    <!-- 指定目标显示器（仅 Specific 模式展开） -->
+                                    <StackPanel x:Name="MonitorSelectRow" Margin="0,8,0,0" Visibility="Collapsed">
+                                        <Border CornerRadius="10"
+                                                Background="#FFF3F0E6"
+                                                BorderBrush="#FFE4E1D5"
+                                                BorderThickness="1"
+                                                Padding="11,8">
+                                            <StackPanel>
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                                        <TextBlock x:Name="MonitorSelectLabelText" Text="Target display" Style="{StaticResource RowLabel}" FontSize="12.5"/>
+                                                        <TextBlock x:Name="MonitorSelectHintText" Style="{StaticResource Hint}"
+                                                                   Text="Falls back to the primary display if disconnected."/>
+                                                    </StackPanel>
+                                                    <ComboBox x:Name="MonitorSelectCombo"
+                                                              Grid.Column="1"
+                                                              Style="{StaticResource WarmCreamComboBox}"
+                                                              Width="226"
+                                                              VerticalAlignment="Center">
+                                                        <ComboBox.ItemTemplate>
+                                                            <DataTemplate>
+                                                                <TextBlock Text="{Binding Label}"
+                                                                           TextTrimming="CharacterEllipsis"
+                                                                           VerticalAlignment="Center"/>
+                                                            </DataTemplate>
+                                                        </ComboBox.ItemTemplate>
+                                                    </ComboBox>
+                                                </Grid>
+                                                <TextBlock x:Name="MonitorSingleDisplayHintText"
+                                                           Style="{StaticResource Hint}"
+                                                           Foreground="#FF8B8981"
+                                                           Margin="0,5,0,0"
+                                                           Text="Only one display detected right now."
+                                                           Visibility="Collapsed"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+
+                                    <Border Style="{StaticResource RowDivider}" Margin="0,8"/>
+
+                                    <!-- 岛体缩放 -->
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock x:Name="IslandScaleLabelText" Text="Island scale" Style="{StaticResource RowLabel}"/>
+                                            <TextBlock x:Name="IslandScaleHintText" Style="{StaticResource Hint}"
+                                                       Text="Scales the pill and expanded cards uniformly."/>
+                                        </StackPanel>
+                                        <Border Grid.Column="1" Background="#FFEAE7DC" BorderBrush="#FFDFDCD0" BorderThickness="1"
+                                                CornerRadius="10" Padding="3" VerticalAlignment="Center">
+                                            <Grid x:Name="IslandScaleSegRoot"/>
+                                        </Border>
+                                    </Grid>
+
+                                    <Border Style="{StaticResource RowDivider}" Margin="0,8"/>
+
+                                    <!-- 全屏避让行为 -->
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock x:Name="FullscreenBehaviorLabelText" Text="Fullscreen behavior" Style="{StaticResource RowLabel}"/>
+                                            <TextBlock x:Name="FullscreenBehaviorHintText" Style="{StaticResource Hint}"
+                                                       Text="Auto-hide yields to all fullscreen apps; Games only stays visible in browser F11, IDE &amp; video fullscreen."/>
+                                        </StackPanel>
+                                        <Border Grid.Column="1" Background="#FFEAE7DC" BorderBrush="#FFDFDCD0" BorderThickness="1"
+                                                CornerRadius="10" Padding="3" VerticalAlignment="Center">
+                                            <Grid x:Name="FullscreenBehaviorSegRoot"/>
+                                        </Border>
+                                    </Grid>
+                                </StackPanel>
+                            </Border>
+
                             <TextBlock x:Name="SectionGeneralSystem" Text="System Integration" Style="{StaticResource SectionTitle}" Margin="4,10,0,5"/>
                             <Border Style="{StaticResource Card}" Padding="16,10">
                                 <StackPanel>
@@ -1565,6 +1922,66 @@
                                     Padding="10,7">
                                 <UniformGrid x:Name="ProviderList" Columns="2"/>
                             </Border>
+
+                            <!-- 右键工具栏排序与显隐 -->
+                            <Grid Margin="4,10,0,5">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*"/>
+                                    <ColumnDefinition Width="Auto"/>
+                                </Grid.ColumnDefinitions>
+                                <TextBlock x:Name="SectionToolbarLayoutText"
+                                           Text="Right-Click Toolbar"
+                                           Style="{StaticResource SectionTitle}"
+                                           Margin="0"
+                                           VerticalAlignment="Center"/>
+                                <Button x:Name="ToolbarResetOrderButton"
+                                        Grid.Column="1"
+                                        Style="{StaticResource CompactPillButton}"
+                                        Padding="10,3"
+                                        FontSize="11"
+                                        Content="Reset order"
+                                        VerticalAlignment="Center"/>
+                            </Grid>
+                            <Border x:Name="ToolbarLayoutCard"
+                                    Style="{StaticResource Card}"
+                                    Padding="14,10">
+                                <StackPanel>
+                                    <TextBlock x:Name="ToolbarLayoutHintText"
+                                               Style="{StaticResource Hint}"
+                                               Margin="0,0,0,8"
+                                               Text="Reorder or hide icons in the right-click toolbar without turning off background modules."/>
+                                    <StackPanel x:Name="ToolbarRowsPanel"/>
+                                    <Border x:Name="ToolbarAllHiddenNotice"
+                                            Visibility="Collapsed"
+                                            CornerRadius="9"
+                                            Background="#FFFDF4E4"
+                                            BorderBrush="#FFEDD09A"
+                                            BorderThickness="1"
+                                            Padding="10,7"
+                                            Margin="0,8,0,0">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <TextBlock Text="&#xE7BA;"
+                                                       FontFamily="{StaticResource IconFont}"
+                                                       FontSize="12.5"
+                                                       Foreground="#FFB86B09"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,8,0"/>
+                                            <TextBlock x:Name="ToolbarAllHiddenNoticeText"
+                                                       Grid.Column="1"
+                                                       Text="All toolbar icons are hidden — right-click toolbar will stay closed."
+                                                       FontFamily="{StaticResource UiFont}"
+                                                       FontSize="11.5"
+                                                       Foreground="#FF6E4309"
+                                                       TextWrapping="Wrap"
+                                                       VerticalAlignment="Center"/>
+                                        </Grid>
+                                    </Border>
+                                </StackPanel>
+                            </Border>
                         </StackPanel>
 
                         <!-- ============ Page 3: 音乐与歌词 ============ -->
@@ -1619,6 +2036,18 @@
                                         <CheckBox x:Name="EarDetectionBox" Content="Auto-pause on AirPods removal"/>
                                         <TextBlock x:Name="EarDetectionHint" Style="{StaticResource Hint}"
                                                    Text="Pauses when AirPods are removed and resumes if worn again shortly."/>
+
+                                        <Border Style="{StaticResource RowDivider}" Margin="0,9"/>
+
+                                        <CheckBox x:Name="IgnoreBrowserMediaBox" Content="Ignore browser media"/>
+                                        <TextBlock x:Name="IgnoreBrowserMediaHintText" Style="{StaticResource Hint}"
+                                                   Text="Skips Chrome, Edge, Firefox, Brave, Opera &amp; Vivaldi sessions so web videos don't take over the music card."/>
+
+                                        <Border Style="{StaticResource RowDivider}" Margin="0,9"/>
+
+                                        <CheckBox x:Name="BackgroundMusicOrbBox" Content="Background music orb"/>
+                                        <TextBlock x:Name="BackgroundMusicOrbHintText" Style="{StaticResource Hint}"
+                                                   Text="Shows a compact audio spectrum orb beside the island when another view or alert is active."/>
                                     </StackPanel>
                                 </Border>
 
@@ -2051,6 +2480,87 @@
                                                        VerticalAlignment="Center"/>
                                         </Grid>
                                     </Border>
+                                </StackPanel>
+                            </Border>
+
+                            <!-- 本地数据隐私管理与 JSON 配置导入导出 -->
+                            <TextBlock x:Name="SectionDataPrivacyText"
+                                       Text="Local Data &amp; Config"
+                                       Style="{StaticResource SectionTitle}"
+                                       Margin="4,10,0,5"/>
+                            <Border x:Name="DataPrivacyCard" Style="{StaticResource Card}" Padding="16,12">
+                                <StackPanel>
+                                    <TextBlock x:Name="DataPrivacyHintText"
+                                               Style="{StaticResource Hint}"
+                                               Margin="0,0,0,9"
+                                               Text="All data stays on this PC. Clear local caches or back up your settings as JSON."/>
+
+                                    <TextBlock x:Name="LocalDataSizeLabelText"
+                                               Text="Local data footprint"
+                                               Style="{StaticResource RowLabel}"
+                                               FontSize="13"/>
+                                    <Border CornerRadius="9"
+                                            Background="#FFF3F0E6"
+                                            BorderBrush="#FFE4E1D5"
+                                            BorderThickness="1"
+                                            Padding="11,7"
+                                            Margin="0,6,0,0">
+                                        <TextBlock x:Name="LocalDataSummaryText"
+                                                   Text="0 B · 0 clips · 0 files · 0 recent"
+                                                   FontFamily="{StaticResource MonoFont}"
+                                                   FontSize="11"
+                                                   Foreground="#FF3E3D39"
+                                                   TextWrapping="Wrap"
+                                                   Typography.NumeralAlignment="Tabular"/>
+                                    </Border>
+
+                                    <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                        <Button x:Name="ClearClipboardButton"
+                                                Style="{StaticResource CompactPillButton}"
+                                                Content="Clear clipboard"
+                                                Margin="0,0,6,4"/>
+                                        <Button x:Name="ClearFilesButton"
+                                                Style="{StaticResource CompactPillButton}"
+                                                Content="Clear file shelf"
+                                                Margin="0,0,6,4"/>
+                                        <Button x:Name="ClearRecentMediaButton"
+                                                Style="{StaticResource CompactPillButton}"
+                                                Content="Clear recent media"
+                                                Margin="0,0,0,4"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="DataClearFeedbackText"
+                                               Style="{StaticResource Hint}"
+                                               Margin="0,3,0,0"
+                                               Visibility="Collapsed"/>
+
+                                    <Border Style="{StaticResource RowDivider}" Margin="0,9"/>
+
+                                    <TextBlock x:Name="ConfigTransferLabelText"
+                                               Text="Configuration backup"
+                                               Style="{StaticResource RowLabel}"
+                                               FontSize="13"/>
+                                    <TextBlock x:Name="ConfigTransferHintText"
+                                               Style="{StaticResource Hint}"
+                                               Text="Export or import settings as a clean JSON file (config.json)."/>
+
+                                    <WrapPanel Orientation="Horizontal" Margin="0,8,0,0">
+                                        <Button x:Name="OpenConfigFolderButton"
+                                                Style="{StaticResource CompactPillButton}"
+                                                Content="Open config folder"
+                                                Margin="0,0,6,4"/>
+                                        <Button x:Name="ExportConfigButton"
+                                                Style="{StaticResource CompactPillButton}"
+                                                Content="Export JSON"
+                                                Margin="0,0,6,4"/>
+                                        <Button x:Name="ImportConfigButton"
+                                                Style="{StaticResource CompactPillButton}"
+                                                Content="Import JSON"
+                                                Margin="0,0,0,4"/>
+                                    </WrapPanel>
+                                    <TextBlock x:Name="ConfigTransferFeedbackText"
+                                               Style="{StaticResource Hint}"
+                                               Margin="0,3,0,0"
+                                               Visibility="Collapsed"/>
                                 </StackPanel>
                             </Border>
 

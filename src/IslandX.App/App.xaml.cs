@@ -239,6 +239,10 @@ public partial class App : Application
         island.BindScheduler(scheduler);
         island.BindClock(clock);
         island.SetSurfaceThemeMode(config.SurfaceTheme);
+        island.SetMonitorTarget(config.MonitorTarget, config.TargetMonitorDeviceName);
+        island.SetIslandScalePreset(config.IslandScale);
+        island.SetFullscreenBehavior(config.FullscreenBehavior);
+        island.SetBackgroundMusicOrbEnabled(config.BackgroundMusicOrbEnabled);
         island.OnOpenWeatherSettings = () =>
         {
             if (_bridge is { } b)
@@ -687,6 +691,111 @@ public partial class App : Application
             GetAdaptiveLightSurface = () => _config?.AdaptiveLightSurface ?? true,
             SetAdaptiveLightSurface = enabled => SetSurfaceTheme(enabled ? SurfaceThemeMode.Auto : SurfaceThemeMode.Dark),
 
+            GetAvailableMonitors = WindowCentering.EnumerateMonitors,
+            GetMonitorTarget = () => _config?.MonitorTarget ?? MonitorTargetMode.Primary,
+            SetMonitorTarget = mode =>
+            {
+                if (_config is not null)
+                {
+                    _config.MonitorTarget = mode;
+                    _config.Save();
+                }
+                _island?.SetMonitorTarget(mode, _config?.TargetMonitorDeviceName);
+                _bridge?.NotifyChanged();
+            },
+            GetTargetMonitorDeviceName = () => _config?.TargetMonitorDeviceName,
+            SetTargetMonitorDeviceName = deviceName =>
+            {
+                var normalized = string.IsNullOrWhiteSpace(deviceName) ? null : deviceName.Trim();
+                if (_config is not null)
+                {
+                    _config.TargetMonitorDeviceName = normalized;
+                    _config.Save();
+                }
+                _island?.SetMonitorTarget(_config?.MonitorTarget ?? MonitorTargetMode.Primary, normalized);
+                _bridge?.NotifyChanged();
+            },
+            GetIslandScale = () => _config?.IslandScale ?? IslandScalePreset.Standard,
+            SetIslandScale = preset =>
+            {
+                if (_config is not null)
+                {
+                    _config.IslandScale = preset;
+                    _config.Save();
+                }
+                _island?.SetIslandScalePreset(preset);
+                _bridge?.NotifyChanged();
+            },
+            GetFullscreenBehavior = () => _config?.FullscreenBehavior ?? FullscreenBehavior.AutoHide,
+            SetFullscreenBehavior = behavior =>
+            {
+                if (_config is not null)
+                {
+                    _config.FullscreenBehavior = behavior;
+                    _config.Save();
+                }
+                _island?.SetFullscreenBehavior(behavior);
+                _bridge?.NotifyChanged();
+            },
+            GetIgnoreBrowserMedia = () => _config?.IgnoreBrowserMedia ?? false,
+            SetIgnoreBrowserMedia = ignore =>
+            {
+                if (_config is not null)
+                {
+                    _config.IgnoreBrowserMedia = ignore;
+                    _config.Save();
+                }
+                _media?.SetIgnoreBrowserMedia(ignore);
+                _bridge?.NotifyChanged();
+            },
+            GetBackgroundMusicOrbEnabled = () => _config?.BackgroundMusicOrbEnabled ?? true,
+            SetBackgroundMusicOrbEnabled = enabled =>
+            {
+                if (_config is not null)
+                {
+                    _config.BackgroundMusicOrbEnabled = enabled;
+                    _config.Save();
+                }
+                _island?.SetBackgroundMusicOrbEnabled(enabled);
+                _bridge?.NotifyChanged();
+            },
+            GetToolbarItems = BuildToolbarItemOptions,
+            SetToolbarOrder = orderedIds =>
+            {
+                if (_config is not null)
+                {
+                    _config.SetToolbarOrder(orderedIds);
+                    _config.Save();
+                }
+                RebuildToolbarViews();
+                _bridge?.NotifyChanged();
+            },
+            SetToolbarItemVisible = (providerId, visible) =>
+            {
+                if (_config is not null && _config.SetToolbarItemVisible(providerId, visible))
+                {
+                    _config.Save();
+                    RebuildToolbarViews();
+                    _bridge?.NotifyChanged();
+                }
+            },
+            ResetToolbarLayout = () =>
+            {
+                if (_config is not null)
+                {
+                    _config.ResetToolbarPreferences();
+                    _config.Save();
+                }
+                RebuildToolbarViews();
+                _bridge?.NotifyChanged();
+            },
+            GetLocalDataUsage = ComputeLocalDataUsage,
+            ClearClipboardHistory = ClearClipboardHistoryLive,
+            ClearFileShelf = ClearFileShelfLive,
+            ClearRecentMediaHistory = ClearRecentMediaHistoryLive,
+            ExportConfig = ExportConfigToFile,
+            ImportConfig = ImportConfigFromFile,
+
             ResetSection = ResetSettingsSection,
             ResetAll = ResetAllSettings,
 
@@ -948,6 +1057,7 @@ public partial class App : Application
             TranslationMode = config.LyricTranslation,
             LyricOffsetMs = config.LyricOffsetMs,
         };
+        media.SetIgnoreBrowserMedia(config.IgnoreBrowserMedia);
         if (config.LyricsEnabled) media.SetLyricsEnabled(true);
         media.FreshPlaybackStarted += OnMediaFreshPlaybackStarted;
         _media = media;
@@ -1133,7 +1243,40 @@ public partial class App : Application
             ids.Add("shelf:files");
         }
 
-        return ids;
+        return config.ApplyToolbarPreferences(ids, includeHidden: false);
+    }
+
+    private IReadOnlyList<ToolbarItemOption> BuildToolbarItemOptions()
+    {
+        if (_config is not { } config) return [];
+
+        var hasLocalAgy = AgyQuotaProvider.HasLocalInstall();
+        var orderedIds = config.ApplyToolbarPreferences(AppConfig.DefaultToolbarOrder, includeHidden: true);
+        var items = new List<ToolbarItemOption>(orderedIds.Count);
+
+        foreach (var id in orderedIds)
+        {
+            var (glyph, moduleEnabled) = id switch
+            {
+                MediaProviderId => ("\uE8D6", config.MediaEnabled),
+                "weather" => ("\uE753", config.WeatherEnabled),
+                "clock" => ("\uE823", true),
+                "power" => ("\uE83E", ResolveEffectiveProviderEnabled(config, "power", hasLocalAgy)),
+                AgyQuotaProvider.ProviderKey => ("\uE9D9", ResolveEffectiveProviderEnabled(config, AgyQuotaProvider.ProviderKey, hasLocalAgy)),
+                "shelf:clipboard" => ("\uE8C8", config.ShelfEnabled && ResolveEffectiveProviderEnabled(config, "clipboard", hasLocalAgy)),
+                "shelf:files" => ("\uE8B7", config.ShelfEnabled),
+                _ => ("\uE71D", ResolveEffectiveProviderEnabled(config, id, hasLocalAgy)),
+            };
+
+            items.Add(new ToolbarItemOption(
+                id,
+                Loc.ToolbarItemLabel(id),
+                glyph,
+                moduleEnabled,
+                !config.IsToolbarItemHidden(id)));
+        }
+
+        return items;
     }
 
     private void RebuildToolbarViews()
@@ -1276,6 +1419,7 @@ public partial class App : Application
             }
             else if (_media is { } liveMedia)
             {
+                liveMedia.SetIgnoreBrowserMedia(config.IgnoreBrowserMedia);
                 liveMedia.SetLyricsEnabled(config.LyricsEnabled);
                 liveMedia.TranslationMode = config.LyricTranslation;
                 liveMedia.LyricOffsetMs = config.LyricOffsetMs;
@@ -1385,6 +1529,9 @@ public partial class App : Application
                 Loc.SetLanguage(config.Language);
                 _island?.SetSurfaceThemeMode(config.SurfaceTheme);
                 _island?.SetDotMode(config.DotMode);
+                _island?.SetMonitorTarget(config.MonitorTarget, config.TargetMonitorDeviceName);
+                _island?.SetIslandScalePreset(config.IslandScale);
+                _island?.SetFullscreenBehavior(config.FullscreenBehavior);
                 _updateService?.ClearSkippedVersion();
                 break;
 
@@ -1398,14 +1545,17 @@ public partial class App : Application
                     config.EffectiveClipboardRetentionTtl,
                     config.EffectiveFilesRetentionTtl);
                 _agyQuota?.NotifyAliasesChanged();
+                _agyQuota?.NotifyHiddenAccountsChanged();
                 _island?.RefreshPinnedWeatherPeek();
                 break;
 
             case SettingsSection.Music:
                 SyncAudioPulse();
                 SyncEarDetection();
+                _island?.SetBackgroundMusicOrbEnabled(config.BackgroundMusicOrbEnabled);
                 if (_media is { } media)
                 {
+                    media.SetIgnoreBrowserMedia(config.IgnoreBrowserMedia);
                     if (config.MediaEnabled)
                         media.SetLyricsEnabled(config.LyricsEnabled);
                     media.TranslationMode = config.LyricTranslation;
@@ -1429,6 +1579,151 @@ public partial class App : Application
                 _island?.ResetHotkeysToDefault();
                 break;
         }
+    }
+
+    private LocalDataUsageSnapshot ComputeLocalDataUsage()
+    {
+        var configPath = string.IsNullOrWhiteSpace(_config?.PersistencePathOverride)
+            ? AppConfig.DefaultFilePath
+            : _config.PersistencePathOverride;
+
+        if (_media is { } liveMedia)
+        {
+            var cfgBytes = SafeLocalFileLength(configPath);
+            var shelfBytes = _shelf?.GetStorageSizeBytes() ?? 0;
+            var recentBytes = liveMedia.GetRecentMediaStorageSizeBytes();
+            var totalBytes = cfgBytes + shelfBytes + recentBytes;
+            return new LocalDataUsageSnapshot(
+                totalBytes,
+                cfgBytes,
+                shelfBytes,
+                recentBytes,
+                _shelf?.ClipboardCount ?? 0,
+                _shelf?.FilesCount ?? 0,
+                liveMedia.RecentMediaCount);
+        }
+
+        var fallbackStore = new RecentMediaStore();
+        fallbackStore.Load();
+        return ComputeLocalDataUsageForPaths(configPath, _shelf, fallbackStore);
+    }
+
+    internal static LocalDataUsageSnapshot ComputeLocalDataUsageForPaths(
+        string? configPath,
+        ShelfStore? shelf,
+        RecentMediaStore? recentStore)
+    {
+        var cfgBytes = SafeLocalFileLength(configPath);
+        var shelfBytes = shelf?.GetStorageSizeBytes() ?? 0;
+        var recentBytes = recentStore?.GetStorageSizeBytes() ?? 0;
+        var totalBytes = cfgBytes + shelfBytes + recentBytes;
+        return new LocalDataUsageSnapshot(
+            totalBytes,
+            cfgBytes,
+            shelfBytes,
+            recentBytes,
+            shelf?.ClipboardCount ?? 0,
+            shelf?.FilesCount ?? 0,
+            recentStore?.Count ?? 0);
+    }
+
+    private static long SafeLocalFileLength(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return 0;
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                return 0;
+            return Math.Max(0L, info.Length);
+        }
+        catch
+        {
+            return 0;
+        }
+    }
+
+    private void ClearClipboardHistoryLive()
+    {
+        if (_shelf is { } shelf)
+        {
+            if (Dispatcher.CheckAccess())
+                shelf.ClearClipboard();
+            else
+                Dispatcher.Invoke(shelf.ClearClipboard);
+        }
+        _bridge?.NotifyChanged();
+    }
+
+    private void ClearFileShelfLive()
+    {
+        if (_shelf is { } shelf)
+        {
+            if (Dispatcher.CheckAccess())
+                _ = shelf.ClearFiles();
+            else
+                Dispatcher.Invoke(() => _ = shelf.ClearFiles());
+        }
+        _bridge?.NotifyChanged();
+    }
+
+    private void ClearRecentMediaHistoryLive()
+    {
+        if (_media is { } media)
+        {
+            media.ClearRecentMedia();
+        }
+        else
+        {
+            var store = new RecentMediaStore();
+            store.Clear();
+        }
+        _bridge?.NotifyChanged();
+    }
+
+    private ConfigTransferResult ExportConfigToFile(string destinationPath)
+    {
+        if (_config is not { } config)
+            return ConfigTransferResult.Fail(Loc.Pick("Configuration is not ready.", "配置尚未就绪。"));
+
+        return config.TryExportToFile(destinationPath, out var error)
+            ? ConfigTransferResult.Ok
+            : ConfigTransferResult.Fail(error);
+    }
+
+    private ConfigTransferResult ImportConfigFromFile(string sourcePath)
+    {
+        if (_config is not { } config)
+            return ConfigTransferResult.Fail(Loc.Pick("Configuration is not ready.", "配置尚未就绪。"));
+
+        if (!config.TryImportFromFile(sourcePath, out var error))
+            return ConfigTransferResult.Fail(error);
+
+        config.Save();
+        AgyQuotaParser.SetAccountKeySalt(config.GetAgyAccountKeySaltBytes());
+
+        ApplySectionLive(SettingsSection.General);
+        ApplySectionLive(SettingsSection.Modules);
+        ApplySectionLive(SettingsSection.Music);
+        ApplySectionLive(SettingsSection.Weather);
+
+        if (_island is { } island)
+        {
+            island.ResetHotkeysToDefault();
+            island.PreferredExpandHotkey = config.ExpandHotkey;
+            island.PreferredDotHotkey = config.DotHotkey;
+            if (!string.IsNullOrWhiteSpace(config.ExpandHotkey))
+                _ = island.TrySetHotkey(HotkeyKind.Expand, config.ExpandHotkey);
+            if (!string.IsNullOrWhiteSpace(config.DotHotkey))
+                _ = island.TrySetHotkey(HotkeyKind.Dot, config.DotHotkey);
+        }
+
+        RebuildToolbarViews();
+        _agyQuota?.NotifyAliasesChanged();
+        _agyQuota?.NotifyHiddenAccountsChanged();
+        _tray?.RefreshMenuState();
+        _bridge?.NotifyChanged();
+        return ConfigTransferResult.Ok;
     }
 
     private void ResetSettingsSection(SettingsSection section)

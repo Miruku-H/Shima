@@ -84,6 +84,8 @@ public partial class SettingsWindow : Window
     private long _transitionLastTicks;
 
     private bool _syncingAliases;
+    private bool _syncingMonitorCombo;
+    private bool _syncingToolbar;
     private bool _syncingFromBridge;
     private bool _switchingTab;
     private bool _showingResetAllFeedback;
@@ -92,12 +94,37 @@ public partial class SettingsWindow : Window
     private Rect? _restoreBounds;
     private int _activeTab = TabGeneral;
 
+    private enum ClearDataTarget { Clipboard, Files, RecentMedia }
+
+    private sealed record MonitorChoiceItem(string DeviceName, string Label, bool IsDisconnected)
+    {
+        public override string ToString() => Label;
+    }
+
+    private sealed record ToolbarRowRefs(
+        string ProviderId,
+        Border RowBorder,
+        FrameworkElement ContentHost,
+        TextBlock LabelText,
+        Border ModuleOffBadge,
+        TextBlock ModuleOffBadgeText,
+        Button MoveUpButton,
+        Button MoveDownButton,
+        CheckBox VisibleToggle);
+
     /// <summary>正在等哪个热键被按到（"按一下试试"）；null 表示没在等。</summary>
     private HotkeyKind? _awaitingTest;
 
     private readonly DispatcherTimer _testTimeout;
     private readonly DispatcherTimer _resetPageFeedbackTimer;
     private readonly DispatcherTimer _resetAllFeedbackTimer;
+    private readonly DispatcherTimer _clearConfirmResetTimer;
+    private readonly DispatcherTimer _dataClearFeedbackTimer;
+    private readonly DispatcherTimer _configTransferFeedbackTimer;
+    private ClearDataTarget? _pendingClearTarget;
+    private ClearDataTarget? _lastClearedFeedbackTarget;
+    private readonly List<ToolbarRowRefs> _toolbarRows = [];
+    private string _toolbarOrderSignature = string.Empty;
     private readonly Action<HotkeyKind> _hotkeyFiredHandler;
     private readonly Action _bridgeChangedHandler;
     private readonly Action<UpdateSnapshot> _updateSnapshotChangedHandler;
@@ -146,6 +173,24 @@ public partial class SettingsWindow : Window
 
         _resetAllFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2.2) };
         _resetAllFeedbackTimer.Tick += (_, _) => ClearResetAllFeedback();
+
+        _clearConfirmResetTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.0) };
+        _clearConfirmResetTimer.Tick += (_, _) => ResetPendingClearConfirm();
+
+        _dataClearFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3.2) };
+        _dataClearFeedbackTimer.Tick += (_, _) =>
+        {
+            _dataClearFeedbackTimer.Stop();
+            _lastClearedFeedbackTarget = null;
+            DataClearFeedbackText.Visibility = Visibility.Collapsed;
+        };
+
+        _configTransferFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.5) };
+        _configTransferFeedbackTimer.Tick += (_, _) =>
+        {
+            _configTransferFeedbackTimer.Stop();
+            ConfigTransferFeedbackText.Visibility = Visibility.Collapsed;
+        };
 
         _hotkeyFiredHandler = OnHotkeyFired;
         _bridgeChangedHandler = OnBridgeChanged;
@@ -231,6 +276,9 @@ public partial class SettingsWindow : Window
         {
             _langSeg?.ApplyCurrent(animate: false);
             _themeSeg?.ApplyCurrent(animate: false);
+            _monitorTargetSeg?.ApplyCurrent(animate: false);
+            _islandScaleSeg?.ApplyCurrent(animate: false);
+            _fullscreenSeg?.ApplyCurrent(animate: false);
             if (!IsLoaded)
             {
                 var size = new Size(Width, Height);
@@ -254,6 +302,17 @@ public partial class SettingsWindow : Window
         else if (index == TabMusic)
         {
             _lyricSeg?.ApplyCurrent(animate: false);
+            if (!IsLoaded)
+            {
+                var size = new Size(Width, Height);
+                RootGrid.Measure(size);
+                RootGrid.Arrange(new Rect(size));
+            }
+            RootGrid.UpdateLayout();
+        }
+        else if (index == TabAbout)
+        {
+            SyncLocalDataUsage();
             if (!IsLoaded)
             {
                 var size = new Size(Width, Height);
@@ -290,6 +349,9 @@ public partial class SettingsWindow : Window
                 {
                     _langSeg?.ApplyCurrent(animate: false);
                     _themeSeg?.ApplyCurrent(animate: false);
+                    _monitorTargetSeg?.ApplyCurrent(animate: false);
+                    _islandScaleSeg?.ApplyCurrent(animate: false);
+                    _fullscreenSeg?.ApplyCurrent(animate: false);
                 }
                 else if (_activeTab == TabModules)
                 {
@@ -340,6 +402,9 @@ public partial class SettingsWindow : Window
         _testTimeout.Stop();
         _resetPageFeedbackTimer.Stop();
         _resetAllFeedbackTimer.Stop();
+        _clearConfirmResetTimer.Stop();
+        _dataClearFeedbackTimer.Stop();
+        _configTransferFeedbackTimer.Stop();
         _bridge.UnsubscribeHotkeyFired(_hotkeyFiredHandler);
         _bridge.Changed -= _bridgeChangedHandler;
         _bridge.UpdateSnapshotChanged -= _updateSnapshotChangedHandler;
@@ -557,6 +622,7 @@ public partial class SettingsWindow : Window
         {
             _resetPageFeedbackTimer.Stop();
             ResetPageFeedbackText.Visibility = Visibility.Collapsed;
+            ResetPendingClearConfirm();
         }
 
         StopSmoothScroll();
@@ -584,15 +650,24 @@ public partial class SettingsWindow : Window
         {
             _langSeg?.Select(Loc.Current, animate: false, Dispatcher, () => _isClosed);
             _themeSeg?.Select(_bridge.SurfaceTheme, animate: false, Dispatcher, () => _isClosed);
+            _monitorTargetSeg?.Select(_bridge.MonitorTarget, animate: false, Dispatcher, () => _isClosed);
+            _islandScaleSeg?.Select(_bridge.IslandScale, animate: false, Dispatcher, () => _isClosed);
+            _fullscreenSeg?.Select(_bridge.FullscreenBehavior, animate: false, Dispatcher, () => _isClosed);
+            SyncMonitorSelector();
         }
         else if (index == TabModules)
         {
             _clipRetSeg?.Select(_bridge.Config.ClipboardRetention, animate: false, Dispatcher, () => _isClosed);
             _filesRetSeg?.Select(_bridge.Config.FilesRetention, animate: false, Dispatcher, () => _isClosed);
+            SyncToolbarLayout();
         }
         else if (index == TabMusic)
         {
             _lyricSeg?.Select(_bridge.Config.LyricTranslation, animate: false, Dispatcher, () => _isClosed);
+        }
+        else if (index == TabAbout)
+        {
+            SyncLocalDataUsage();
         }
 
         if (animate && IsLoaded)
@@ -837,6 +912,8 @@ public partial class SettingsWindow : Window
 
         PulseBox.IsChecked = c.PulseEnabled;
         EarDetectionBox.IsChecked = c.AirPodsEarDetection;
+        IgnoreBrowserMediaBox.IsChecked = _bridge.IgnoreBrowserMedia;
+        BackgroundMusicOrbBox.IsChecked = _bridge.BackgroundMusicOrbEnabled;
         LyricsBox.IsChecked = c.LyricsEnabled;
         WeatherBox.IsChecked = c.WeatherEnabled;
 
@@ -849,9 +926,13 @@ public partial class SettingsWindow : Window
         BuildSegmentStrips();
         _langSeg?.Select(Loc.Current, animate: false, Dispatcher, () => _isClosed);
         _themeSeg?.Select(_bridge.SurfaceTheme, animate: false, Dispatcher, () => _isClosed);
+        _monitorTargetSeg?.Select(_bridge.MonitorTarget, animate: false, Dispatcher, () => _isClosed);
+        _islandScaleSeg?.Select(_bridge.IslandScale, animate: false, Dispatcher, () => _isClosed);
+        _fullscreenSeg?.Select(_bridge.FullscreenBehavior, animate: false, Dispatcher, () => _isClosed);
         _clipRetSeg?.Select(c.ClipboardRetention, animate: false, Dispatcher, () => _isClosed);
         _filesRetSeg?.Select(c.FilesRetention, animate: false, Dispatcher, () => _isClosed);
         _lyricSeg?.Select(c.LyricTranslation, animate: false, Dispatcher, () => _isClosed);
+        SyncMonitorSelector();
 
         LatBox.Text = Fmt(c.Latitude);
         LonBox.Text = Fmt(c.Longitude);
@@ -868,6 +949,8 @@ public partial class SettingsWindow : Window
         SyncAgySyncRow();
         SyncUpdateCard(_bridge.UpdateSnapshot);
         BuildProviderList();
+        SyncToolbarLayout(forceRebuild: true);
+        SyncLocalDataUsage();
         UpdateDependentStates();
     }
 
@@ -903,6 +986,8 @@ public partial class SettingsWindow : Window
 
             PulseBox.IsChecked = c.PulseEnabled;
             EarDetectionBox.IsChecked = c.AirPodsEarDetection;
+            IgnoreBrowserMediaBox.IsChecked = _bridge.IgnoreBrowserMedia;
+            BackgroundMusicOrbBox.IsChecked = _bridge.BackgroundMusicOrbEnabled;
             LyricsBox.IsChecked = c.LyricsEnabled;
             WeatherBox.IsChecked = c.WeatherEnabled;
 
@@ -923,6 +1008,26 @@ public partial class SettingsWindow : Window
             {
                 _themeSeg.Select(surfaceTheme, animate: _activeTab == TabGeneral && IsLoaded, Dispatcher, () => _isClosed);
             }
+
+            var monitorTarget = _bridge.MonitorTarget;
+            if (_monitorTargetSeg is not null && _monitorTargetSeg.Current != monitorTarget)
+            {
+                _monitorTargetSeg.Select(monitorTarget, animate: _activeTab == TabGeneral && IsLoaded, Dispatcher, () => _isClosed);
+            }
+
+            var islandScale = _bridge.IslandScale;
+            if (_islandScaleSeg is not null && _islandScaleSeg.Current != islandScale)
+            {
+                _islandScaleSeg.Select(islandScale, animate: _activeTab == TabGeneral && IsLoaded, Dispatcher, () => _isClosed);
+            }
+
+            var fullscreenBehavior = _bridge.FullscreenBehavior;
+            if (_fullscreenSeg is not null && _fullscreenSeg.Current != fullscreenBehavior)
+            {
+                _fullscreenSeg.Select(fullscreenBehavior, animate: _activeTab == TabGeneral && IsLoaded, Dispatcher, () => _isClosed);
+            }
+
+            SyncMonitorSelector();
 
             if (_clipRetSeg is not null && _clipRetSeg.Current != c.ClipboardRetention)
             {
@@ -966,6 +1071,8 @@ public partial class SettingsWindow : Window
             SyncLivePreviewIsland(animate: IsLoaded && _activeTab == TabGeneral);
             SyncAgySyncRow();
             SyncUpdateCard(_bridge.UpdateSnapshot);
+            SyncToolbarLayout();
+            SyncLocalDataUsage();
             UpdateDependentStates();
             SyncCustomRetentionControls(forceText: forceFields);
         }
@@ -1035,6 +1142,17 @@ public partial class SettingsWindow : Window
         ResetPositionLabelText.Text = Loc.Settings.ResetPositionLabel;
         ResetPositionHintText.Text = Loc.Settings.ResetPositionHint;
         ResetPositionButtonText.Text = Loc.Settings.ResetPositionButton;
+        SectionDisplayBehaviorText.Text = Loc.Settings.SectionDisplayBehavior;
+        MonitorTargetLabelText.Text = Loc.Settings.MonitorTargetLabel;
+        MonitorTargetHintText.Text = Loc.Settings.MonitorTargetHint;
+        MonitorSelectLabelText.Text = Loc.Settings.MonitorSelectLabel;
+        MonitorSelectHintText.Text = Loc.Settings.MonitorSelectHint;
+        MonitorSingleDisplayHintText.Text = Loc.Settings.MonitorSingleDisplayHint;
+        IslandScaleLabelText.Text = Loc.Settings.IslandScaleLabel;
+        IslandScaleHintText.Text = Loc.Settings.IslandScaleHint;
+        FullscreenBehaviorLabelText.Text = Loc.Settings.FullscreenBehaviorLabel;
+        FullscreenBehaviorHintText.Text = Loc.Settings.FullscreenBehaviorHint;
+        SyncMonitorSelector();
         SectionGeneralSystem.Text = Loc.Settings.SectionSystemIntegration;
         AutoStartBox.Content = Loc.Settings.AutoStartLabel;
         AutoStartHintText.Text = Loc.Settings.AutoStartCardHint;
@@ -1079,6 +1197,11 @@ public partial class SettingsWindow : Window
         {
             labelText.Text = Loc.ProviderLabel(id, fallback);
         }
+        SectionToolbarLayoutText.Text = Loc.Settings.SectionToolbarLayout;
+        ToolbarResetOrderButton.Content = Loc.Settings.ToolbarResetOrderButton;
+        ToolbarLayoutHintText.Text = Loc.Settings.ToolbarLayoutHint;
+        ToolbarAllHiddenNoticeText.Text = Loc.Settings.ToolbarAllHiddenNotice;
+        SyncToolbarLayout();
 
         // Page 3: 音乐与歌词
         MediaDisabledBannerText.Text = Loc.Settings.MediaDisabledBannerText;
@@ -1087,6 +1210,10 @@ public partial class SettingsWindow : Window
         PulseBox.Content = Loc.Settings.PulseLabel;
         PulseHintText.Text = Loc.Settings.PulseCardHint;
         EarDetectionBox.Content = Loc.Settings.EarDetectionShortLabel;
+        IgnoreBrowserMediaBox.Content = Loc.Settings.IgnoreBrowserMediaLabel;
+        IgnoreBrowserMediaHintText.Text = Loc.Settings.IgnoreBrowserMediaHint;
+        BackgroundMusicOrbBox.Content = Loc.Settings.BackgroundMusicOrbLabel;
+        BackgroundMusicOrbHintText.Text = Loc.Settings.BackgroundMusicOrbHint;
         SectionLyricsText.Text = Loc.Settings.SectionLyricsDisplay;
         LyricsLabelText.Text = Loc.Settings.LyricsLabel;
         LyricsBadgeText.Text = Loc.Settings.BadgeNetwork;
@@ -1135,6 +1262,21 @@ public partial class SettingsWindow : Window
         AboutUpstreamCreditText.Text = Loc.Settings.AboutUpstreamCredit;
         AboutWinIslandCreditText.Text = Loc.Settings.AboutWinIslandCredit;
         AboutPrivacyPromiseText.Text = Loc.Settings.AboutPrivacyPromise;
+        SectionDataPrivacyText.Text = Loc.Settings.SectionDataPrivacy;
+        DataPrivacyHintText.Text = Loc.Settings.DataPrivacyHint;
+        LocalDataSizeLabelText.Text = Loc.Settings.LocalDataSizeLabel;
+        ConfigTransferLabelText.Text = Loc.Settings.ConfigTransferLabel;
+        ConfigTransferHintText.Text = Loc.Settings.ConfigTransferHint;
+        OpenConfigFolderButton.Content = Loc.Settings.OpenFolderButton;
+        OpenConfigFolderButton.ToolTip = Loc.Settings.OpenFolderTooltip;
+        ExportConfigButton.Content = Loc.Settings.ExportConfigButton;
+        ImportConfigButton.Content = Loc.Settings.ImportConfigButton;
+        UpdateClearButtonsVisuals();
+        SyncLocalDataUsage();
+        if (DataClearFeedbackText.Visibility == Visibility.Visible && _lastClearedFeedbackTarget is { } lastCleared)
+        {
+            DataClearFeedbackText.Text = ClearDoneText(lastCleared);
+        }
         AboutUpstreamButtonText.Text = Loc.Settings.AboutLinkUpstream;
         AboutMyRepoButtonText.Text = Loc.Settings.AboutLinkMyRepo;
         AboutWebsiteButtonText.Text = Loc.Settings.AboutLinkWebsite;
@@ -1244,8 +1386,8 @@ public partial class SettingsWindow : Window
             };
 
             var set = provider.Set;
-            box.Checked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: true); set(true); } };
-            box.Unchecked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: false); set(false); } };
+            box.Checked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: true); set(true); SyncToolbarLayout(); } };
+            box.Unchecked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: false); set(false); SyncToolbarLayout(); } };
 
             var cell = new Border
             {
@@ -2057,6 +2199,22 @@ public partial class SettingsWindow : Window
             if (PageGeneral.Visibility == Visibility.Visible)
                 _themeSeg?.ApplyCurrent(animate: false);
         };
+        MonitorTargetSegRoot.SizeChanged += (_, _) =>
+        {
+            if (PageGeneral.Visibility == Visibility.Visible)
+                _monitorTargetSeg?.ApplyCurrent(animate: false);
+        };
+        IslandScaleSegRoot.SizeChanged += (_, _) =>
+        {
+            if (PageGeneral.Visibility == Visibility.Visible)
+                _islandScaleSeg?.ApplyCurrent(animate: false);
+        };
+        FullscreenBehaviorSegRoot.SizeChanged += (_, _) =>
+        {
+            if (PageGeneral.Visibility == Visibility.Visible)
+                _fullscreenSeg?.ApplyCurrent(animate: false);
+        };
+        MonitorSelectCombo.SelectionChanged += OnMonitorSelectionChanged;
         Toggle(DotModeBox, enabled =>
         {
             _bridge.SetDotMode(enabled);
@@ -2078,6 +2236,7 @@ public partial class SettingsWindow : Window
         {
             _bridge.SetMedia(enabled);
             UpdateDependentStates();
+            SyncToolbarLayout();
         });
         Toggle(AgyQuotaBox, enabled =>
         {
@@ -2085,6 +2244,7 @@ public partial class SettingsWindow : Window
             SyncAgyAliases();
             SyncLivePreviewIsland(animate: IsLoaded && _activeTab == TabGeneral);
             SyncAgySyncRow();
+            SyncToolbarLayout();
         });
         AgySyncToolButton.Click += (_, _) => _bridge.ApplyOpenAgySyncToolUrl();
         AgyRestoreHiddenButton.Click += (_, _) =>
@@ -2097,6 +2257,7 @@ public partial class SettingsWindow : Window
         {
             _bridge.SetWeather(enabled);
             MirrorCheckBox(WeatherBox, enabled);
+            SyncToolbarLayout();
         });
         Toggle(AirPodsModuleBox, enabled =>
         {
@@ -2107,7 +2268,14 @@ public partial class SettingsWindow : Window
         {
             _bridge.SetShelfEnabled(enabled);
             UpdateDependentStates();
+            SyncToolbarLayout();
         });
+        ToolbarResetOrderButton.Click += (_, _) =>
+        {
+            if (_loading) return;
+            _bridge.ApplyResetToolbarLayout();
+            SyncToolbarLayout(forceRebuild: true);
+        };
         ClipRetentionSegRoot.SizeChanged += (_, _) =>
         {
             if (PageModules.Visibility == Visibility.Visible)
@@ -2147,6 +2315,8 @@ public partial class SettingsWindow : Window
         };
         Toggle(PulseBox, _bridge.SetPulse);
         Toggle(EarDetectionBox, _bridge.SetAirPodsEarDetection);
+        Toggle(IgnoreBrowserMediaBox, _bridge.ApplyIgnoreBrowserMedia);
+        Toggle(BackgroundMusicOrbBox, _bridge.ApplyBackgroundMusicOrbEnabled);
         Toggle(LyricsBox, _bridge.SetLyrics);
 
         SegRoot.SizeChanged += (_, _) =>
@@ -2209,6 +2379,13 @@ public partial class SettingsWindow : Window
             else if (!string.IsNullOrWhiteSpace(_currentUpdateSnapshot.AvailableUpdate?.ReleaseUrl))
                 OpenExternalUrl(_currentUpdateSnapshot.AvailableUpdate.ReleaseUrl);
         };
+
+        ClearClipboardButton.Click += (_, _) => HandleClearDataClick(ClearDataTarget.Clipboard);
+        ClearFilesButton.Click += (_, _) => HandleClearDataClick(ClearDataTarget.Files);
+        ClearRecentMediaButton.Click += (_, _) => HandleClearDataClick(ClearDataTarget.RecentMedia);
+        OpenConfigFolderButton.Click += (_, _) => _bridge.OpenConfigFolder();
+        ExportConfigButton.Click += (_, _) => HandleExportConfigClick();
+        ImportConfigButton.Click += (_, _) => HandleImportConfigClick();
 
         Button[] aboutLinks = [AboutUpstreamButton, AboutMyRepoButton, AboutWebsiteButton, AboutLicenseButton];
         foreach (var linkButton in aboutLinks)
@@ -2309,6 +2486,7 @@ public partial class SettingsWindow : Window
         _awaitingTest = null;
         _testTimeout.Stop();
         DetectStatus.Visibility = Visibility.Collapsed;
+        ResetPendingClearConfirm();
         ShowResetAllConfirm(show: false);
 
         _bridge.ApplyResetAll();
@@ -2430,11 +2608,17 @@ public partial class SettingsWindow : Window
                 {
                     SnapSwitch(box);
                 }
+                foreach (var row in _toolbarRows)
+                {
+                    SnapSwitch(row.VisibleToggle);
+                }
                 break;
 
             case TabMusic:
                 SnapSwitch(PulseBox);
                 SnapSwitch(EarDetectionBox);
+                SnapSwitch(IgnoreBrowserMediaBox);
+                SnapSwitch(BackgroundMusicOrbBox);
                 SnapSwitch(LyricsBox);
                 break;
 
@@ -2512,6 +2696,27 @@ public partial class SettingsWindow : Window
         SurfaceThemeMode.Light,
     ];
 
+    private static readonly MonitorTargetMode[] MonitorTargetOptions =
+    [
+        MonitorTargetMode.Primary,
+        MonitorTargetMode.Specific,
+        MonitorTargetMode.FollowCursor,
+    ];
+
+    private static readonly IslandScalePreset[] IslandScaleOptions =
+    [
+        IslandScalePreset.Compact,
+        IslandScalePreset.Standard,
+        IslandScalePreset.Large,
+    ];
+
+    private static readonly FullscreenBehavior[] FullscreenBehaviorOptions =
+    [
+        FullscreenBehavior.AutoHide,
+        FullscreenBehavior.GamesOnly,
+        FullscreenBehavior.AlwaysShow,
+    ];
+
     private static readonly LyricTranslationMode[] SegmentModes =
     [
         LyricTranslationMode.Both,
@@ -2541,13 +2746,18 @@ public partial class SettingsWindow : Window
     ];
 
     private const double SegFontSize = 12.5;
+    private const double DisplaySegFontSize = 11.5;
     private const double CompactRetentionFontSize = 10.5;
     private static readonly Thickness DefaultSegPadding = new(14, 7, 14, 7);
     private static readonly Thickness CompactSegPadding = new(11, 6, 11, 6);
+    private static readonly Thickness DisplaySegPadding = new(9, 5.5, 9, 5.5);
     private static readonly Thickness RetentionSegPadding = new(6.5, 3.5, 6.5, 3.5);
 
     private SlidingSegmentStrip<UiLanguage>? _langSeg;
     private SlidingSegmentStrip<SurfaceThemeMode>? _themeSeg;
+    private SlidingSegmentStrip<MonitorTargetMode>? _monitorTargetSeg;
+    private SlidingSegmentStrip<IslandScalePreset>? _islandScaleSeg;
+    private SlidingSegmentStrip<FullscreenBehavior>? _fullscreenSeg;
     private SlidingSegmentStrip<ClipboardRetentionMode>? _clipRetSeg;
     private SlidingSegmentStrip<FilesRetentionMode>? _filesRetSeg;
     private SlidingSegmentStrip<LyricTranslationMode>? _lyricSeg;
@@ -2563,6 +2773,27 @@ public partial class SettingsWindow : Window
         SurfaceThemeMode.Dark => Loc.Settings.SurfaceDark,
         SurfaceThemeMode.Light => Loc.Settings.SurfaceLight,
         _ => Loc.Settings.SurfaceAuto,
+    };
+
+    private static string MonitorTargetOptionLabel(MonitorTargetMode mode) => mode switch
+    {
+        MonitorTargetMode.Specific => Loc.Settings.MonitorTargetSpecific,
+        MonitorTargetMode.FollowCursor => Loc.Settings.MonitorTargetFollowCursor,
+        _ => Loc.Settings.MonitorTargetPrimary,
+    };
+
+    private static string IslandScaleOptionLabel(IslandScalePreset preset) => preset switch
+    {
+        IslandScalePreset.Compact => Loc.Settings.IslandScaleCompact,
+        IslandScalePreset.Large => Loc.Settings.IslandScaleLarge,
+        _ => Loc.Settings.IslandScaleStandard,
+    };
+
+    private static string FullscreenBehaviorOptionLabel(FullscreenBehavior behavior) => behavior switch
+    {
+        FullscreenBehavior.GamesOnly => Loc.Settings.FullscreenGamesOnly,
+        FullscreenBehavior.AlwaysShow => Loc.Settings.FullscreenAlwaysShow,
+        _ => Loc.Settings.FullscreenAutoHide,
     };
 
     private void BuildSegmentStrips()
@@ -2584,6 +2815,51 @@ public partial class SettingsWindow : Window
             picked => { if (!_loading) _bridge.ApplySurfaceTheme(picked); },
             uiFont,
             CompactSegPadding);
+
+        _monitorTargetSeg ??= new SlidingSegmentStrip<MonitorTargetMode>(
+            MonitorTargetSegRoot,
+            MonitorTargetOptions,
+            MonitorTargetOptionLabel,
+            picked =>
+            {
+                if (_loading) return;
+                _bridge.ApplyMonitorTarget(picked);
+                if (picked == MonitorTargetMode.Specific
+                    && string.IsNullOrWhiteSpace(_bridge.TargetMonitorDeviceName))
+                {
+                    var monitors = _bridge.AvailableMonitors;
+                    var fallback = monitors.FirstOrDefault(m => m.IsPrimary) ?? monitors.FirstOrDefault();
+                    if (fallback is not null && !string.IsNullOrWhiteSpace(fallback.DeviceName))
+                        _bridge.ApplyTargetMonitorDeviceName(fallback.DeviceName);
+                }
+                SyncMonitorSelector();
+            },
+            uiFont,
+            DisplaySegPadding,
+            DisplaySegFontSize);
+
+        _islandScaleSeg ??= new SlidingSegmentStrip<IslandScalePreset>(
+            IslandScaleSegRoot,
+            IslandScaleOptions,
+            IslandScaleOptionLabel,
+            picked =>
+            {
+                if (_loading) return;
+                _bridge.ApplyIslandScale(picked);
+                PlayLivePreviewPulse();
+            },
+            uiFont,
+            DisplaySegPadding,
+            DisplaySegFontSize);
+
+        _fullscreenSeg ??= new SlidingSegmentStrip<FullscreenBehavior>(
+            FullscreenBehaviorSegRoot,
+            FullscreenBehaviorOptions,
+            FullscreenBehaviorOptionLabel,
+            picked => { if (!_loading) _bridge.ApplyFullscreenBehavior(picked); },
+            uiFont,
+            DisplaySegPadding,
+            DisplaySegFontSize);
 
         _clipRetSeg ??= new SlidingSegmentStrip<ClipboardRetentionMode>(
             ClipRetentionSegRoot,
@@ -2635,11 +2911,17 @@ public partial class SettingsWindow : Window
 
         _langSeg?.SyncCurrentSilently(Loc.Current);
         _themeSeg?.SyncCurrentSilently(_bridge.SurfaceTheme);
+        _monitorTargetSeg?.SyncCurrentSilently(_bridge.MonitorTarget);
+        _islandScaleSeg?.SyncCurrentSilently(_bridge.IslandScale);
+        _fullscreenSeg?.SyncCurrentSilently(_bridge.FullscreenBehavior);
         _clipRetSeg?.SyncCurrentSilently(_bridge.Config.ClipboardRetention);
         _filesRetSeg?.SyncCurrentSilently(_bridge.Config.FilesRetention);
 
         _langSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
         _themeSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
+        _monitorTargetSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
+        _islandScaleSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
+        _fullscreenSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
         _clipRetSeg?.RefreshLabelsAndLayout(modulesVisible, animate: false, Dispatcher, () => _isClosed, () => PageModules.Visibility == Visibility.Visible && ShelfRetentionPanel.Visibility == Visibility.Visible);
         _filesRetSeg?.RefreshLabelsAndLayout(modulesVisible, animate: false, Dispatcher, () => _isClosed, () => PageModules.Visibility == Visibility.Visible && ShelfRetentionPanel.Visibility == Visibility.Visible);
         _lyricSeg?.RefreshLabelsAndLayout(musicVisible, animate: false, Dispatcher, () => _isClosed, () => PageMusic.Visibility == Visibility.Visible);
@@ -3554,6 +3836,537 @@ public partial class SettingsWindow : Window
         });
         PreviewMiniIslandScale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
         PreviewMiniIslandScale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
+    }
+
+    // ================= 多显示器目标选择器 =================
+
+    private void SyncMonitorSelector()
+    {
+        var isSpecific = _bridge.MonitorTarget == MonitorTargetMode.Specific;
+        MonitorSelectRow.Visibility = isSpecific ? Visibility.Visible : Visibility.Collapsed;
+
+        var monitors = _bridge.AvailableMonitors;
+        MonitorSingleDisplayHintText.Visibility = isSpecific && monitors.Count <= 1
+            ? Visibility.Visible
+            : Visibility.Collapsed;
+
+        var savedDevice = _bridge.TargetMonitorDeviceName;
+        var choices = new List<MonitorChoiceItem>(monitors.Count + 1);
+        MonitorChoiceItem? matched = null;
+
+        foreach (var m in monitors)
+        {
+            var baseName = !string.IsNullOrWhiteSpace(m.DisplayName) ? m.DisplayName.Trim() : m.DeviceName;
+            var res = m.WidthPx > 0 && m.HeightPx > 0 ? $" ({m.WidthPx}×{m.HeightPx})" : string.Empty;
+            var primary = m.IsPrimary ? $" · {Loc.Settings.MonitorPrimaryBadge}" : string.Empty;
+            var choice = new MonitorChoiceItem(m.DeviceName, $"{baseName}{res}{primary}", IsDisconnected: false);
+            choices.Add(choice);
+
+            if (!string.IsNullOrWhiteSpace(savedDevice)
+                && string.Equals(m.DeviceName, savedDevice, StringComparison.OrdinalIgnoreCase))
+            {
+                matched = choice;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(savedDevice) && matched is null)
+        {
+            var disconnected = new MonitorChoiceItem(
+                savedDevice,
+                Loc.Settings.MonitorNotConnected(savedDevice),
+                IsDisconnected: true);
+            choices.Insert(0, disconnected);
+            matched = disconnected;
+        }
+
+        matched ??= choices.FirstOrDefault(c => !c.IsDisconnected && monitors.Any(m => m.IsPrimary && string.Equals(m.DeviceName, c.DeviceName, StringComparison.OrdinalIgnoreCase)))
+            ?? choices.FirstOrDefault();
+
+        _syncingMonitorCombo = true;
+        try
+        {
+            MonitorSelectCombo.ItemsSource = choices;
+            MonitorSelectCombo.SelectedItem = matched;
+            MonitorSelectCombo.IsEnabled = choices.Count > 0;
+        }
+        finally
+        {
+            _syncingMonitorCombo = false;
+        }
+    }
+
+    private void OnMonitorSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || _syncingMonitorCombo) return;
+        if (MonitorSelectCombo.SelectedItem is not MonitorChoiceItem item) return;
+        if (string.Equals(_bridge.TargetMonitorDeviceName, item.DeviceName, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        _bridge.ApplyTargetMonitorDeviceName(item.DeviceName);
+    }
+
+    // ================= 右键工具栏排序与显隐 =================
+
+    internal IReadOnlyList<Button> GetToolbarMoveUpButtonsForTest()
+        => _toolbarRows.Select(r => r.MoveUpButton).ToList();
+
+    internal IReadOnlyList<Button> GetToolbarMoveDownButtonsForTest()
+        => _toolbarRows.Select(r => r.MoveDownButton).ToList();
+
+    internal IReadOnlyList<CheckBox> GetToolbarVisibilitySwitchesForTest()
+        => _toolbarRows.Select(r => r.VisibleToggle).ToList();
+
+    internal IReadOnlyList<string> GetToolbarRowProviderIdsForTest()
+        => _toolbarRows.Select(r => r.ProviderId).ToList();
+
+    private static string ResolveToolbarLabel(ToolbarItemOption item)
+    {
+        if (AppConfig.DefaultToolbarOrder.Contains(item.ProviderId, StringComparer.OrdinalIgnoreCase))
+            return Loc.ToolbarItemLabel(item.ProviderId);
+        return !string.IsNullOrWhiteSpace(item.Label)
+            ? item.Label
+            : Loc.ToolbarItemLabel(item.ProviderId);
+    }
+
+    private static string BuildToolbarOrderSignature(IReadOnlyList<ToolbarItemOption> items)
+    {
+        if (items.Count == 0) return string.Empty;
+        var sb = new System.Text.StringBuilder(items.Count * 20);
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (i > 0) sb.Append('|');
+            sb.Append(items[i].ProviderId).Append(':').Append(items[i].Glyph);
+        }
+        return sb.ToString();
+    }
+
+    private void SyncToolbarLayout(bool forceRebuild = false)
+    {
+        var items = _bridge.ToolbarItems;
+        var orderSig = BuildToolbarOrderSignature(items);
+        var allHidden = items.Count > 0 && items.All(x => !x.IsVisibleInToolbar);
+        ToolbarAllHiddenNotice.Visibility = allHidden ? Visibility.Visible : Visibility.Collapsed;
+
+        // 同序同项时原位刷新标签、徽章与开关，避免打断 120fps 胶囊开关弹动动画
+        if (!forceRebuild
+            && string.Equals(orderSig, _toolbarOrderSignature, StringComparison.Ordinal)
+            && _toolbarRows.Count == items.Count)
+        {
+            _syncingToolbar = true;
+            try
+            {
+                for (var i = 0; i < items.Count; i++)
+                {
+                    var item = items[i];
+                    var row = _toolbarRows[i];
+                    row.LabelText.Text = ResolveToolbarLabel(item);
+                    row.ModuleOffBadge.Visibility = item.IsModuleEnabled ? Visibility.Collapsed : Visibility.Visible;
+                    row.ModuleOffBadgeText.Text = Loc.Settings.ToolbarModuleOffBadge;
+                    row.MoveUpButton.ToolTip = Loc.Settings.ToolbarMoveUpTooltip;
+                    row.MoveDownButton.ToolTip = Loc.Settings.ToolbarMoveDownTooltip;
+                    row.MoveUpButton.IsEnabled = i > 0;
+                    row.MoveDownButton.IsEnabled = i < items.Count - 1;
+                    row.VisibleToggle.ToolTip = Loc.Settings.ToolbarToggleVisibleTooltip;
+                    if (row.VisibleToggle.IsChecked != item.IsVisibleInToolbar)
+                        row.VisibleToggle.IsChecked = item.IsVisibleInToolbar;
+                    row.ContentHost.Opacity = item.IsVisibleInToolbar ? 1.0 : 0.56;
+                }
+            }
+            finally
+            {
+                _syncingToolbar = false;
+            }
+            return;
+        }
+
+        _toolbarOrderSignature = orderSig;
+        ToolbarRowsPanel.Children.Clear();
+        _toolbarRows.Clear();
+
+        var uiFont = ResolveUiFont();
+        var iconFont = ResolveIconFont();
+        var monoFont = (TryFindResource("MonoFont") as FontFamily) ?? new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
+        var moveBtnStyle = TryFindResource("ToolbarMoveButton") as Style;
+        var compactSwitchStyle = TryFindResource("CompactSwitch") as Style;
+
+        var rowBg = Frozen(0xFF, 0xF3, 0xF0, 0xE6);
+        var rowBorderBrush = Frozen(0xFF, 0xE4, 0xE1, 0xD5);
+        var iconBg = Frozen(0xFF, 0xFA, 0xF9, 0xF5);
+        var iconFg = Frozen(0xFF, 0x3E, 0x3D, 0x39);
+        var labelFg = Frozen(0xFF, 0x14, 0x14, 0x13);
+        var offBadgeBg = Frozen(0xFF, 0xEC, 0xE9, 0xDF);
+        var offBadgeBorder = Frozen(0xFF, 0xDC, 0xD8, 0xC9);
+        var offBadgeFg = Frozen(0xFF, 0x78, 0x76, 0x6F);
+
+        _syncingToolbar = true;
+        try
+        {
+            for (var i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                var capturedId = item.ProviderId;
+
+                var grid = new Grid();
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+                var contentHost = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 10, 0),
+                    Opacity = item.IsVisibleInToolbar ? 1.0 : 0.56,
+                };
+
+                var iconBadge = new Border
+                {
+                    Width = 24,
+                    Height = 24,
+                    CornerRadius = new CornerRadius(6.5),
+                    Background = iconBg,
+                    BorderBrush = rowBorderBrush,
+                    BorderThickness = new Thickness(1),
+                    Margin = new Thickness(0, 0, 9, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new TextBlock
+                    {
+                        Text = string.IsNullOrEmpty(item.Glyph) ? "\uE71D" : item.Glyph,
+                        FontFamily = iconFont,
+                        FontSize = 12,
+                        Foreground = iconFg,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    },
+                };
+                contentHost.Children.Add(iconBadge);
+
+                var labelText = new TextBlock
+                {
+                    Text = ResolveToolbarLabel(item),
+                    FontFamily = uiFont,
+                    FontSize = 12.5,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = labelFg,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                };
+                contentHost.Children.Add(labelText);
+
+                var offBadgeText = new TextBlock
+                {
+                    Text = Loc.Settings.ToolbarModuleOffBadge,
+                    FontFamily = monoFont,
+                    FontSize = 9.5,
+                    Foreground = offBadgeFg,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var offBadge = new Border
+                {
+                    CornerRadius = new CornerRadius(5),
+                    Background = offBadgeBg,
+                    BorderBrush = offBadgeBorder,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(5.5, 1, 5.5, 1),
+                    Margin = new Thickness(7, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Visibility = item.IsModuleEnabled ? Visibility.Collapsed : Visibility.Visible,
+                    Child = offBadgeText,
+                };
+                contentHost.Children.Add(offBadge);
+                Grid.SetColumn(contentHost, 0);
+                grid.Children.Add(contentHost);
+
+                var movePanel = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 10, 0),
+                };
+
+                var moveUpBtn = new Button
+                {
+                    Content = "▲",
+                    Tag = capturedId,
+                    IsEnabled = i > 0,
+                    ToolTip = Loc.Settings.ToolbarMoveUpTooltip,
+                    Margin = new Thickness(0, 0, 3, 0),
+                };
+                if (moveBtnStyle is not null) moveUpBtn.Style = moveBtnStyle;
+                moveUpBtn.Click += (_, _) => MoveToolbarItem(capturedId, -1);
+
+                var moveDownBtn = new Button
+                {
+                    Content = "▼",
+                    Tag = capturedId,
+                    IsEnabled = i < items.Count - 1,
+                    ToolTip = Loc.Settings.ToolbarMoveDownTooltip,
+                };
+                if (moveBtnStyle is not null) moveDownBtn.Style = moveBtnStyle;
+                moveDownBtn.Click += (_, _) => MoveToolbarItem(capturedId, +1);
+
+                movePanel.Children.Add(moveUpBtn);
+                movePanel.Children.Add(moveDownBtn);
+                Grid.SetColumn(movePanel, 1);
+                grid.Children.Add(movePanel);
+
+                var visibleToggle = new CheckBox
+                {
+                    IsChecked = item.IsVisibleInToolbar,
+                    Tag = capturedId,
+                    ToolTip = Loc.Settings.ToolbarToggleVisibleTooltip,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                if (compactSwitchStyle is not null) visibleToggle.Style = compactSwitchStyle;
+                visibleToggle.Checked += (_, _) =>
+                {
+                    if (_loading || _syncingToolbar) return;
+                    AnimateSwitchKnob(visibleToggle, turnedOn: true);
+                    contentHost.Opacity = 1.0;
+                    _bridge.ApplyToolbarItemVisible(capturedId, true);
+                    SyncToolbarLayout();
+                };
+                visibleToggle.Unchecked += (_, _) =>
+                {
+                    if (_loading || _syncingToolbar) return;
+                    AnimateSwitchKnob(visibleToggle, turnedOn: false);
+                    contentHost.Opacity = 0.56;
+                    _bridge.ApplyToolbarItemVisible(capturedId, false);
+                    SyncToolbarLayout();
+                };
+                Grid.SetColumn(visibleToggle, 2);
+                grid.Children.Add(visibleToggle);
+
+                var rowBorder = new Border
+                {
+                    CornerRadius = new CornerRadius(9),
+                    Background = rowBg,
+                    BorderBrush = rowBorderBrush,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(10, 5.5, 10, 5.5),
+                    Margin = i < items.Count - 1 ? new Thickness(0, 0, 0, 4) : new Thickness(0),
+                    Child = grid,
+                };
+
+                ToolbarRowsPanel.Children.Add(rowBorder);
+                _toolbarRows.Add(new ToolbarRowRefs(
+                    capturedId,
+                    rowBorder,
+                    contentHost,
+                    labelText,
+                    offBadge,
+                    offBadgeText,
+                    moveUpBtn,
+                    moveDownBtn,
+                    visibleToggle));
+            }
+        }
+        finally
+        {
+            _syncingToolbar = false;
+        }
+    }
+
+    private void MoveToolbarItem(string providerId, int delta)
+    {
+        if (_loading || _syncingToolbar) return;
+
+        var items = _bridge.ToolbarItems;
+        var fromIndex = -1;
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (string.Equals(items[i].ProviderId, providerId, StringComparison.OrdinalIgnoreCase))
+            {
+                fromIndex = i;
+                break;
+            }
+        }
+
+        var toIndex = fromIndex + delta;
+        if (fromIndex < 0 || toIndex < 0 || toIndex >= items.Count)
+            return;
+
+        var ordered = new List<string>(items.Count);
+        for (var i = 0; i < items.Count; i++)
+            ordered.Add(items[i].ProviderId);
+
+        (ordered[fromIndex], ordered[toIndex]) = (ordered[toIndex], ordered[fromIndex]);
+        _bridge.ApplyToolbarOrder(ordered);
+        SyncToolbarLayout(forceRebuild: true);
+    }
+
+    // ================= 本地数据隐私管理与 JSON 配置导入导出 =================
+
+    internal void RefreshLocalDataUsageForTest() => SyncLocalDataUsage();
+
+    internal ConfigTransferResult ExportConfigToPathForTest(string path) => ExportConfigToPath(path);
+
+    internal ConfigTransferResult ImportConfigFromPathForTest(string path) => ImportConfigFromPath(path);
+
+    private void SyncLocalDataUsage()
+    {
+        var usage = _bridge.LocalDataUsage;
+        LocalDataSummaryText.Text = Loc.Settings.LocalDataSizeSummary(
+            Loc.Settings.FormatByteSize(usage.TotalBytes),
+            usage.ClipboardCount,
+            usage.FilesCount,
+            usage.RecentMediaCount);
+    }
+
+    private void HandleClearDataClick(ClearDataTarget target)
+    {
+        if (_loading) return;
+
+        if (_pendingClearTarget != target)
+        {
+            _pendingClearTarget = target;
+            UpdateClearButtonsVisuals();
+            _clearConfirmResetTimer.Stop();
+            _clearConfirmResetTimer.Start();
+            return;
+        }
+
+        _pendingClearTarget = null;
+        _clearConfirmResetTimer.Stop();
+        UpdateClearButtonsVisuals();
+
+        switch (target)
+        {
+            case ClearDataTarget.Clipboard:
+                _bridge.ApplyClearClipboardHistory();
+                break;
+            case ClearDataTarget.Files:
+                _bridge.ApplyClearFileShelf();
+                break;
+            case ClearDataTarget.RecentMedia:
+                _bridge.ApplyClearRecentMediaHistory();
+                break;
+        }
+
+        SyncLocalDataUsage();
+        _lastClearedFeedbackTarget = target;
+        Status(DataClearFeedbackText, ClearDoneText(target), ok: true);
+        _dataClearFeedbackTimer.Stop();
+        _dataClearFeedbackTimer.Start();
+    }
+
+    private void ResetPendingClearConfirm()
+    {
+        _clearConfirmResetTimer.Stop();
+        if (_pendingClearTarget is null) return;
+        _pendingClearTarget = null;
+        UpdateClearButtonsVisuals();
+    }
+
+    private void UpdateClearButtonsVisuals()
+    {
+        var normalStyle = TryFindResource("CompactPillButton") as Style;
+        var dangerStyle = TryFindResource("CompactDangerPillButton") as Style;
+
+        ApplyClearButtonState(ClearClipboardButton, ClearDataTarget.Clipboard, Loc.Settings.ClearClipboardButton, normalStyle, dangerStyle);
+        ApplyClearButtonState(ClearFilesButton, ClearDataTarget.Files, Loc.Settings.ClearFilesButton, normalStyle, dangerStyle);
+        ApplyClearButtonState(ClearRecentMediaButton, ClearDataTarget.RecentMedia, Loc.Settings.ClearRecentMediaButton, normalStyle, dangerStyle);
+    }
+
+    private void ApplyClearButtonState(Button button, ClearDataTarget target, string defaultText, Style? normalStyle, Style? dangerStyle)
+    {
+        var armed = _pendingClearTarget == target;
+        button.Content = armed ? Loc.Settings.ClearConfirmButton : defaultText;
+        var style = armed ? dangerStyle : normalStyle;
+        if (style is not null)
+            button.Style = style;
+    }
+
+    private static string ClearDoneText(ClearDataTarget target) => target switch
+    {
+        ClearDataTarget.Clipboard => Loc.Settings.ClearClipboardDone,
+        ClearDataTarget.Files => Loc.Settings.ClearFilesDone,
+        _ => Loc.Settings.ClearRecentMediaDone,
+    };
+
+    private void HandleExportConfigClick()
+    {
+        if (_loading) return;
+
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = Loc.Settings.ExportConfigDialogTitle,
+            Filter = Loc.Settings.ConfigJsonFileFilter,
+            DefaultExt = ".json",
+            FileName = "shima-config.json",
+            AddExtension = true,
+            OverwritePrompt = true,
+        };
+
+        if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FileName))
+            return;
+
+        ExportConfigToPath(dialog.FileName);
+    }
+
+    private void HandleImportConfigClick()
+    {
+        if (_loading) return;
+
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = Loc.Settings.ImportConfigDialogTitle,
+            Filter = Loc.Settings.ConfigJsonFileFilter,
+            DefaultExt = ".json",
+            CheckFileExists = true,
+            Multiselect = false,
+        };
+
+        if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FileName))
+            return;
+
+        ImportConfigFromPath(dialog.FileName);
+    }
+
+    private ConfigTransferResult ExportConfigToPath(string path)
+    {
+        var result = _bridge.ApplyExportConfig(path);
+        if (result.Success)
+        {
+            var fileName = System.IO.Path.GetFileName(path);
+            Status(
+                ConfigTransferFeedbackText,
+                Loc.Settings.ExportConfigDone(string.IsNullOrWhiteSpace(fileName) ? path : fileName),
+                ok: true);
+        }
+        else
+        {
+            Status(ConfigTransferFeedbackText, Loc.Settings.ExportConfigFailed(result.ErrorMessage), ok: false);
+        }
+
+        _configTransferFeedbackTimer.Stop();
+        _configTransferFeedbackTimer.Start();
+        return result;
+    }
+
+    private ConfigTransferResult ImportConfigFromPath(string path)
+    {
+        var result = _bridge.ApplyImportConfig(path);
+        if (result.Success)
+        {
+            if (Loc.Current != _bridge.Config.Language)
+                Loc.SetLanguage(_bridge.Config.Language);
+
+            SyncFromBridgeCore(forceFields: true);
+            ApplyLocalization(animateSegments: false);
+            SnapSwitchesInTab(_activeTab);
+            SyncLocalDataUsage();
+
+            Status(ConfigTransferFeedbackText, Loc.Settings.ImportConfigDone, ok: true);
+        }
+        else
+        {
+            Status(ConfigTransferFeedbackText, Loc.Settings.ImportConfigFailed(result.ErrorMessage), ok: false);
+        }
+
+        _configTransferFeedbackTimer.Stop();
+        _configTransferFeedbackTimer.Start();
+        return result;
     }
 
     private static readonly Brush OkBrush = Frozen(0xFF, 0x17, 0x6B, 0x37);
