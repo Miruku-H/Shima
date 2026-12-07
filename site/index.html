@@ -1,12 +1,114 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN" data-page-lang="zh">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Shima 島 — a minimal Dynamic Island for Windows</title>
+    <title>Shima 島 — 开源 Windows 灵动岛 · Antigravity (AGY) 额度与 AirPods 弹窗</title>
+    <meta name="description" content="Shima 島 是一款 MIT 开源的 Windows 10/11 灵动岛（Dynamic Island）桌面软件：主打 Antigravity（AGY）双池额度监控与 AirPods 原生 BLE 电量弹窗和入耳检测，另有音乐逐句歌词、剪贴板中转与系统隐私感知。完全本地运行、零遥测，空闲 CPU 约 0%。" />
+    <meta name="keywords" content="Windows 灵动岛, 开源灵动岛, Dynamic Island for Windows, Antigravity 额度监控, AGY quota, AirPods Windows 弹窗, IslandX, Shima" />
+    <meta name="robots" content="index,follow,max-image-preview:large" />
+    <link rel="canonical" href="https://shima.miruku.tech/" />
+    <link rel="alternate" hreflang="zh-CN" href="https://shima.miruku.tech/" />
+    <link rel="alternate" hreflang="en" href="https://shima.miruku.tech/en/" />
+    <link rel="alternate" hreflang="x-default" href="https://shima.miruku.tech/" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Shima 島" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+    <meta property="og:title" content="Shima 島 — 开源 Windows 灵动岛 · Antigravity (AGY) 额度与 AirPods 弹窗" />
+    <meta property="og:description" content="MIT 开源的 Windows 10/11 灵动岛：支持 Antigravity (AGY) 双池额度监控、AirPods 原生 BLE 电量与入耳检测、逐句歌词、剪贴板与文件中转。完全本地运行、零遥测，空闲 CPU 约 0%。" />
+    <meta property="og:url" content="https://shima.miruku.tech/" />
+    <meta property="og:image" content="https://shima.miruku.tech/og-card.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="Shima 島 — 开源 Windows 灵动岛界面：AirPods 原生电量弹窗与 Antigravity 双池额度卡片" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="Shima 島 — 开源 Windows 灵动岛 · Antigravity (AGY) 额度与 AirPods 弹窗" />
+    <meta name="twitter:description" content="MIT 开源的 Windows 10/11 灵动岛：Antigravity (AGY) 额度监控、AirPods 原生 BLE 电量与入耳检测、逐句歌词、剪贴板中转。完全本地运行，空闲 CPU 约 0%。" />
+    <meta name="twitter:image" content="https://shima.miruku.tech/og-card.png" />
     <meta name="theme-color" content="#f6f4ec" id="theme-color" />
+    <!-- __JSONLD_START__ -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "SoftwareApplication",
+            "name": "Shima 島",
+            "alternateName": ["Shima", "IslandX Shima", "Shima Dynamic Island"],
+            "description": "MIT 开源的 Windows 10/11 灵动岛（Dynamic Island）桌面软件，主打 Antigravity（AGY）双池额度监控、AirPods 原生 BLE 电量弹窗与入耳检测，并集成音乐歌词频谱、剪贴板历史、临时文件中转站与分体隐私指示点。完全本地运行、零遥测，空闲时 CPU 占用约 0%。",
+            "applicationCategory": "UtilitiesApplication",
+            "operatingSystem": "Windows 10 (1809+), Windows 11 (x64)",
+            "softwareVersion": "1.2.3",
+            "license": "https://opensource.org/licenses/MIT",
+            "isAccessibleForFree": true,
+            "inLanguage": ["zh-CN", "en"],
+            "url": "https://shima.miruku.tech/",
+            "downloadUrl": "https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe",
+            "codeRepository": "https://github.com/Miruku-H/Shima",
+            "image": "https://shima.miruku.tech/og-card.png",
+            "author": {
+              "@type": "Person",
+              "name": "Miruku-H",
+              "url": "https://github.com/Miruku-H"
+            },
+            "offers": {
+              "@type": "Offer",
+              "price": "0",
+              "priceCurrency": "USD"
+            },
+            "featureList": [
+              "Antigravity (AGY) 5 小时与 7 天双池额度监控及见底预估（本地只读、不展示邮箱）",
+              "AirPods 原生 BLE 开盖电量弹窗、防串台校验与入耳检测（摘下暂停、60 秒内戴回续播）",
+              "音乐播放控制、可拖进度条、WASAPI 六段频谱与逐句歌词（默认关闭保护隐私）",
+              "剪贴板历史（DPAPI 本地加密）与临时文件中转站",
+              "摄像头 / 麦克风 / 定位分体隐私指示点与深浅背景实时自适应",
+              "G3 连续曲率圆角与 200fps 错峰物理弹簧形变，空闲停渲约 0% CPU"
+            ]
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Shima 是免费开源的吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "是的，Shima 基于 MIT 协议完全免费开源，源码托管在 GitHub（Miruku-H/Shima）。官方发布单个独立 exe，无需另装 .NET 运行时，无任何广告或付费墙。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Shima 和上游 fttawa/IslandX 有什么区别？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "Shima 继承了 IslandX 的 G3 圆角与错峰弹簧核心，并深度演进了 Antigravity（AGY）双池额度监控、AirPods 原生 BLE 电量卡片与入耳检测防串台、实时黑白自适应、剪贴板历史与文件中转站、多显示器缩放及中英双语设置中心。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "支持哪些 Windows 版本和 AirPods 型号？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "支持 Windows 10（1809 及以上）与 Windows 11（x64）。AirPods 模块支持 AirPods 1–4、AirPods Pro、AirPods Max 及常见 Beats 型号，通过系统经典蓝牙连接校验防止周围他人耳机串台，摘下自动暂停、60 秒内戴回自动续播。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "Shima 会上传隐私数据或读取账号密码吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "不会。核心功能 100% 本地运行、零遥测；剪贴板落盘经 Windows DPAPI 按当前用户加密；逐句歌词与天气默认关闭需手动开启；Antigravity（AGY）模块仅本地只读解析用量，绝不读取凭据或展示邮箱。"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
+    <!-- __JSONLD_END__ -->
     <script>
-      /* Pre-paint boot: detect Day/Night + Language before first paint, arm smooth loader curtain, preload active wallpaper */
+      /* Pre-paint boot: detect Day/Night + Page Language before first paint, arm smooth loader curtain, preload active wallpaper */
       (function () {
         var d = document.documentElement, n = false, mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
         n = !!(mq && mq.matches); try { localStorage.removeItem("shima-theme"); } catch (e) { /* storage blocked */ }
@@ -14,15 +116,14 @@
         d.style.setProperty("--x-vm", v); d.style.setProperty("--x-tv", v); d.style.setProperty("--x-st", v);
         if (n) d.classList.add("x-night");
         var m = document.getElementById("theme-color"); if (m) m.setAttribute("content", n ? "#14120f" : "#f6f4ec");
-        var sl = null; try { sl = localStorage.getItem("shima-lang"); } catch (e) {}
-        var lang = sl === "zh" || sl === "en" ? sl : "en";
+        var lang = d.dataset.pageLang === "en" ? "en" : "zh";
         d.lang = lang === "zh" ? "zh-CN" : "en";
         d.dataset.lang = lang;
         d.classList.add("x-booting");
         window.__shimaBootT0 = (window.performance && performance.now) ? performance.now() : Date.now();
         var pl = document.createElement("link");
         pl.rel = "preload"; pl.as = "image"; pl.fetchPriority = "high";
-        pl.href = n ? "shima-hero-night.jpg" : "shima-hero-day.jpg";
+        pl.href = n ? "/shima-hero-night.jpg" : "/shima-hero-day.jpg";
         document.head.appendChild(pl);
       })();
     </script>
@@ -1195,6 +1296,10 @@
       .x-nav.wipe.mat { -webkit-backdrop-filter: saturate(1.4) blur(18px); backdrop-filter: saturate(1.4) blur(18px); background: rgba(247,243,230,.86); }
       .x-nav.wipe.mat.nt { background: rgba(30,27,23,.86); }
       html.xf .wipe { background: transparent !important; border-color: transparent !important; box-shadow: none !important; }
+      .x-faq { border-top: 1px solid var(--hair); margin-top: 28px; }
+      .x-faq__item { border-bottom: 1px solid var(--hair); padding: 20px 0; }
+      .x-faq__q { font-family: var(--serif); font-size: 19px; font-weight: 400; line-height: 1.4; color: var(--ink); margin-bottom: 8px; }
+      .x-faq__a { font-size: 14.5px; line-height: 1.75; color: var(--gray); }
     </style>
   </head>
   <body>
@@ -1218,10 +1323,10 @@
             <a href="#privacy" data-i="nav3">隐私</a>
             <a href="#download" data-i="nav4">下载</a>
           </nav>
-          <div class="x-lang" id="lang-switch" data-l="en" role="group" aria-label="Language">
+          <div class="x-lang" id="lang-switch" data-l="zh" role="group" aria-label="Language">
             <span class="x-lang__thumb" aria-hidden="true"></span>
-            <button type="button" id="lang-zh" aria-pressed="false">中文</button>
-            <button type="button" id="lang-en" aria-pressed="true">EN</button>
+            <button type="button" id="lang-zh" aria-pressed="true">中文</button>
+            <button type="button" id="lang-en" aria-pressed="false">EN</button>
           </div>
           <button type="button" class="x-dn" id="dn" hidden role="switch" aria-checked="false" aria-label="Day / Night"><span class="x-dn__track" aria-hidden="true"><span class="x-dn__knob"><svg class="x-dn__sun" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="7" cy="7" r="2.6" fill="currentColor" stroke="none"/><path d="M7 .9v1.5M7 11.6v1.5M.9 7h1.5M11.6 7h1.5M2.7 2.7l1 1M10.3 10.3l1 1M2.7 11.3l1-1M10.3 3.7l1-1"/></svg><svg class="x-dn__moon" viewBox="0 0 14 14"><path d="M11.6 9.2A5.2 5.2 0 0 1 4.8 2.4a5.2 5.2 0 1 0 6.8 6.8z" fill="currentColor"/></svg></span></span></button>
           <a class="x-pill-btn" href="https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe" data-i="navdl">下载</a>
@@ -1234,10 +1339,11 @@
         <section class="x-hero" id="hero">
           <div class="x-hero__copy x-wrap">
             <h1 data-i="h1">画面の上に、静かに浮かぶ小さな島。</h1>
-            <p class="x-hero__sub" data-i="sub">Windows 桌面上，一座会呼吸的灵动岛。</p>
+            <p class="x-hero__sub" data-i="sub">开源的 Windows 灵动岛 —— 支持 Antigravity（AGY）额度监控、AirPods 原生电量与逐句歌词。</p>
             <div class="x-chips">
               <span class="x-chip">Windows 10 / 11 · x64</span>
-              <span class="x-chip">.NET 10</span>
+              <span class="x-chip" data-i="ch2">MIT 开源</span>
+              <span class="x-chip" data-i="chAgy">Antigravity (AGY) 额度</span>
               <span class="x-chip" data-i="ch3">随背景切换黑白</span>
               <span class="x-chip" data-i="ch4">中文 · English</span>
               <span class="x-chip" data-i="ch5">完全本地运行</span>
@@ -1252,8 +1358,8 @@
             <div class="x-scr" id="scr">
               <div class="x-scr__in" id="scr-in">
                 <div class="x-wall" id="hero-wall">
-                  <img class="x-scr__wall x-scr__day" src="shima-hero-day.jpg" alt="泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" id="hero-img" fetchpriority="high" />
-                  <img class="x-scr__wall x-scr__night" src="shima-hero-night.jpg" alt="" aria-hidden="true" loading="lazy" decoding="async" id="hero-img-night" />
+                  <img class="x-scr__wall x-scr__day" src="/shima-hero-day.jpg" alt="泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" id="hero-img" fetchpriority="high" />
+                  <img class="x-scr__wall x-scr__night" src="/shima-hero-night.jpg" alt="" aria-hidden="true" loading="lazy" decoding="async" id="hero-img-night" />
                   <span class="x-wall__glow" aria-hidden="true"></span>
                   <span class="x-wall__sps" aria-hidden="true">
                     <i style="--x:48.2%;--y:68.4%;--d:0s;--s:1"></i>
@@ -1379,7 +1485,7 @@
                         </div>
                         <span class="x-dhint" data-i="hMusic">点击岛屿展开 · 试试拖动进度条</span>
                       </div>
-                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb" data-tone="dark"><img src="music-dark.png" alt="深色音乐岛：播放控制与频谱" loading="lazy" /></button><button type="button" class="x-thumb" data-tone="light"><img src="music-white.png" alt="浅色音乐岛：播放控制与频谱" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb" data-tone="dark"><img src="/music-dark.png" alt="深色音乐岛：播放控制与频谱" loading="lazy" /></button><button type="button" class="x-thumb" data-tone="light"><img src="/music-white.png" alt="浅色音乐岛：播放控制与频谱" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="1">
@@ -1390,13 +1496,13 @@
                         <button type="button" class="x-mini" id="pods-rm" data-i="podsRm">摘下左耳</button>
                         <button type="button" class="x-mini" id="pods-back" data-i="podsBack">60 秒内戴回</button>
                       </div>
-                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="airpods-dark.png" alt="AirPods 开盖弹窗，左右耳与充电盒电量" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="/airpods-dark.png" alt="AirPods 开盖弹窗，左右耳与充电盒电量" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="2">
                     <div class="x-dw">
                       <div class="x-desk" data-demo="agy" style="height: 440px"></div>
-                      <div class="x-thumbs"><span data-i="demoData">演示数据 · 可切换 Alt / Main</span><button type="button" class="x-thumb"><img src="agy-quota-dark.png" alt="Antigravity 双池额度卡片" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="demoData">演示数据 · 可切换 Alt / Main</span><button type="button" class="x-thumb"><img src="/agy-quota-dark.png" alt="Antigravity 双池额度卡片" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="3">
@@ -1412,7 +1518,7 @@
                         <button type="button" class="x-mini" data-sample="画面の上に、静かに浮かぶ小さな島。" data-i="smpText">复制一句话</button>
                       </div>
                       <p class="x-dhint" data-i="hClip">在本页任何地方复制文字都会被记下 · 把文件拖到岛上暂存 · 一切只在你的浏览器里</p>
-                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb" data-tone="light"><img src="clipboard-white.png" alt="剪贴板历史卡片" loading="lazy" /></button><button type="button" class="x-thumb"><img src="files-shelf.png" alt="文件中转站" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb" data-tone="light"><img src="/clipboard-white.png" alt="剪贴板历史卡片" loading="lazy" /></button><button type="button" class="x-thumb"><img src="/files-shelf.png" alt="文件中转站" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="4">
@@ -1425,14 +1531,14 @@
                         <button type="button" class="x-sw" role="switch" aria-checked="false" id="sys-saver"><i></i><span data-i="pSave">省电</span></button>
                         <button type="button" class="x-mini" id="sys-usb" data-i="usb">插入 U 盘</button>
                       </div>
-                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="privacy-dots.png" alt="分体隐私指示点" loading="lazy" /></button><button type="button" class="x-thumb"><img src="battery-powersaver.png" alt="一键省电" loading="lazy" /></button><button type="button" class="x-thumb"><img src="weather-chart.png" alt="天气与降水图表" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="/privacy-dots.png" alt="分体隐私指示点" loading="lazy" /></button><button type="button" class="x-thumb"><img src="/battery-powersaver.png" alt="一键省电" loading="lazy" /></button><button type="button" class="x-thumb"><img src="/weather-chart.png" alt="天气与降水图表" loading="lazy" /></button></div>
                     </div>
                   </div>
                   <div class="x-stage-item" data-item="5">
                     <div class="x-dw">
                       <div class="x-desk x-desk--split" data-demo="adapt" style="height: 190px"><div class="x-split-dark" id="split-dark"></div><button type="button" class="x-divider" id="split-div" aria-label="Drag the divider"><i></i></button></div>
                       <p class="x-dhint" data-i="hAdapt">拖动岛屿或分界线，让它越过明暗交界</p>
-                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="capsule-white-dock.png" alt="深色背景上的白色胶囊" loading="lazy" /></button></div>
+                      <div class="x-thumbs"><span data-i="realShot">实机截图</span><button type="button" class="x-thumb"><img src="/capsule-white-dock.png" alt="深色背景上的白色胶囊" loading="lazy" /></button></div>
                     </div>
                   </div>
                 </div>
@@ -1476,14 +1582,14 @@
                   </div>
                 </div>
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 14px; align-items: stretch">
-                  <div class="x-shot" style="display: flex; align-items: center"><img src="g3-corner-4x.png" alt="G3 圆角曲率构成示意" loading="lazy" /></div>
+                  <div class="x-shot" style="display: flex; align-items: center"><img src="/g3-corner-4x.png" alt="G3 圆角曲率构成示意" loading="lazy" /></div>
                   <div class="x-demo"><svg width="150" height="110" viewBox="0 0 150 110" aria-hidden="true"><path id="corner-shape" style="transition: d .7s var(--spring)" /></svg></div>
                 </div>
               </div>
               <!-- springs -->
               <div class="x-two x-two--narrow x-rev">
                 <div class="x-spring-vis">
-                  <div class="x-shot" style="padding: 10px"><img src="morph-expand.png" alt="胶囊展开为卡片的逐帧形变" loading="lazy" /></div>
+                  <div class="x-shot" style="padding: 10px"><img src="/morph-expand.png" alt="胶囊展开为卡片的逐帧形变" loading="lazy" /></div>
                   <div class="x-demo" style="min-height: 240px; flex-direction: column; gap: 18px; align-self: stretch">
                     <div style="height: 120px; display: flex; align-items: center"><div class="x-mini-island" id="mini-island"></div></div>
                     <button class="x-pill-btn" type="button" id="replay" style="border: 0; cursor: pointer; font-family: var(--ui)" data-i="replay">重播</button>
@@ -1507,7 +1613,7 @@
               <!-- performance -->
               <div class="x-rev">
                 <h3 class="x-h3" data-i="pfT">性能</h3>
-                <p class="x-lead" data-i="pfP">每一轮优化之后的进程 CPU 占用。</p>
+                <p class="x-lead" data-i="pfP">持续 200fps 高频形变与频谱压测下的进程 CPU 占用（日常静止自动停渲，CPU 约 0%）。</p>
                 <div class="x-bars" id="bars">
                   <div class="x-barrow"><span data-i="b1">初版</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="65"></div></div><span class="x-barrow__v">179fps · 65%</span></div>
                   <div class="x-barrow"><span data-i="b2">仅加帧率上限</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="26"></div></div><span class="x-barrow__v">90fps 55fps · 26%</span></div>
@@ -1517,7 +1623,7 @@
                   <div class="x-barrow"><span data-i="b6">vsync 分频、收尾降帧、窗口瘦身</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="16.6"></div></div><span class="x-barrow__v">105fps · 16.6%</span></div>
                   <div class="x-barrow"><span data-i="b7"><b style="font-weight: 600">最终</b> 跟满刷新回调，频谱限流重绘</span><div class="x-barrow__track"><div class="x-barrow__fill" data-v="19.3"></div></div><span class="x-barrow__v">200fps · 19.3%</span></div>
                 </div>
-                <p class="x-mono" style="margin-top: 20px" data-i="pfNote">约 200fps 的上限来自 WPF 分层窗口的呈现路径，每帧固定约 5ms。</p>
+                <p class="x-mono" style="margin-top: 20px" data-i="pfNote">以上 19.3% 为 200fps 满载动画压测峰值，并非日常待机占用；约 200fps 的上限来自 WPF 分层窗口的呈现路径，每帧固定约 5ms。</p>
               </div>
               <!-- no glow -->
               <div class="x-rev" style="text-align: center; padding-top: 16px">
@@ -1548,7 +1654,7 @@
             <div class="x-tilt" id="tilt">
               <div class="x-tilt__in x-shot" style="max-width: 900px; margin: 0 auto; padding: 0; overflow: hidden">
                 <div style="display: flex; gap: 7px; padding: 12px 14px; border-bottom: 1px solid var(--hair)" aria-hidden="true"><i style="width: 10px; height: 10px; border-radius: 50%; background: var(--hair)"></i><i style="width: 10px; height: 10px; border-radius: 50%; background: var(--hair)"></i><i style="width: 10px; height: 10px; border-radius: 50%; background: var(--hair)"></i></div>
-                <img src="settings-general-zh.png" alt="Shima 设置中心，常规页" loading="lazy" style="border-radius: 0" />
+                <img src="/settings-general-zh.png" alt="Shima 设置中心，常规页" loading="lazy" style="border-radius: 0" />
               </div>
             </div>
             <p class="x-mono" style="text-align: center; margin-top: 24px" data-i="setCap">设置中心 · 中英文即时切换，无需重启</p>
@@ -1576,7 +1682,33 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           </div>
         </section>
 
-        <!-- 10 CREDITS -->
+        <!-- 10 FAQ -->
+        <section class="x-sec" id="faq" style="padding-top: 40px; padding-bottom: 40px">
+          <div class="x-narrow">
+            <p class="x-eyebrow" data-i="faqEy">常见问题</p>
+            <h2 class="x-h2 x-rev" data-i="faqH">关于开源、兼容与隐私。</h2>
+            <div class="x-faq x-rev">
+              <div class="x-faq__item">
+                <h3 class="x-faq__q" data-i="fq1">Shima 是免费开源的吗？</h3>
+                <p class="x-faq__a" data-i="fa1">是的，Shima 基于 MIT 协议完全免费开源，源码托管在 GitHub（Miruku-H/Shima）。官方发布单个独立 exe，无需另装 .NET 运行时，无任何广告或付费墙。</p>
+              </div>
+              <div class="x-faq__item">
+                <h3 class="x-faq__q" data-i="fq2">Shima 和上游 fttawa/IslandX 有什么区别？</h3>
+                <p class="x-faq__a" data-i="fa2">Shima 继承了 IslandX 的 G3 圆角与错峰弹簧核心，并深度演进了 Antigravity（AGY）双池额度监控、AirPods 原生 BLE 电量卡片与入耳检测防串台、实时黑白自适应、剪贴板历史与文件中转站、多显示器缩放及中英双语设置中心。</p>
+              </div>
+              <div class="x-faq__item">
+                <h3 class="x-faq__q" data-i="fq3">支持哪些 Windows 版本和 AirPods 型号？</h3>
+                <p class="x-faq__a" data-i="fa3">支持 Windows 10（1809 及以上）与 Windows 11（x64）。AirPods 模块支持 AirPods 1–4、AirPods Pro、AirPods Max 及常见 Beats 型号，通过系统经典蓝牙连接校验防止周围他人耳机串台，摘下自动暂停、60 秒内戴回自动续播。</p>
+              </div>
+              <div class="x-faq__item">
+                <h3 class="x-faq__q" data-i="fq4">Shima 会上传隐私数据或读取账号密码吗？</h3>
+                <p class="x-faq__a" data-i="fa4">不会。核心功能 100% 本地运行、零遥测；剪贴板落盘经 Windows DPAPI 按当前用户加密；逐句歌词与天气默认关闭需手动开启；Antigravity（AGY）模块仅本地只读解析用量，绝不读取凭据或展示邮箱。</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 11 CREDITS -->
         <section class="x-sec" id="credits" style="padding-top: 24px">
           <div class="x-narrow">
             <p class="x-eyebrow" data-i="crEy">致谢</p>
@@ -1595,6 +1727,8 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
             <a href="https://github.com/Miruku-H/Shima/releases" target="_blank" rel="noopener">Releases</a>
             <a href="https://github.com/Miruku-H/Shima/blob/main/docs/CHANGELOG.md" target="_blank" rel="noopener">Changelog</a>
             <a href="https://github.com/Miruku-H/Shima/blob/main/docs/DESIGN.md" target="_blank" rel="noopener">Design notes</a>
+            <a href="/">中文</a>
+            <a href="/en/">English</a>
           </nav>
           <p class="x-mono" data-i="lic">MIT 许可 · 上游核心代码 © 2026 fttawa，本版本的新增与修改 © 2026 Miruku-H。</p>
           <p class="x-closing">画面の上に、静かに浮かぶ小さな島。</p>
@@ -1624,7 +1758,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
       <i style="left:97%;top:30%;--d:.8;--tw:5.7s;--dl:-1.2s"></i>
     </div>
     <dialog class="x-lb" id="lb" aria-label="Real screenshot"><button type="button" class="x-lb__x" id="lb-x" aria-label="Close"><span><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 2.5l9 9M11.5 2.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></span></button><div id="lb-fig"></div></dialog>
-    <script src="shima-fx.js?v=20261207a" defer></script>
+    <script src="/shima-fx.js?v=20261207a" defer></script>
     <script>
       /* reload always starts at the top, so the hero intro replays */
       (function () {
@@ -1643,13 +1777,13 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         var RM = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         var $ = function (s, r) { return (r || document).querySelector(s); };
         var $$ = function (s, r) { return [].slice.call((r || document).querySelectorAll(s)); };
-        var lang = "en";
+        var lang = document.documentElement.dataset.pageLang === "en" ? "en" : "zh";
 
         /* ---------- i18n ---------- */
         var EN = {
           nav1: "Features", nav2: "Design", nav3: "Privacy", nav4: "Download", navdl: "Download",
-          sub: "A small, fluid Dynamic Island for Windows.",
-          ch3: "Adapts to light and dark", ch4: "中文 · English", ch5: "Runs fully local",
+          sub: "An open-source Dynamic Island for Windows — with Antigravity (AGY) quota tracking, native AirPods battery &amp; live lyrics.",
+          ch2: "MIT Open Source", chAgy: "Antigravity (AGY) Quota", ch3: "Adapts to light and dark", ch4: "中文 · English", ch5: "Runs fully local",
           dl1: "<span>Download for Windows · <span data-ver>v1.2.3</span></span>", dl2: "View source on GitHub", dl1b: "<span>Download for Windows · <span data-ver>v1.2.3</span></span>",
           visit: "Visit the Cathedral →",
           herofine: "<span data-ver>v1.2.3</span> · <span data-date>Dec 7, 2026</span> · One .exe, no .NET install needed",
@@ -1686,9 +1820,9 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           s0a: "Width overshoot", s0b: "Height overshoot", s0c: "Width settles", s0d: "Height settles", s0e: "Lead",
           s1: "Dot → capsule (appear)", s2: "Capsule → card (expand)", s3: "Card → capsule (collapse)",
           s1e: "Width leads by 21ms", s2e: "Width leads by 71ms", s3e: "Height leads by 103ms",
-          pfT: "Performance", pfP: "Process CPU after each round of optimization.",
+          pfT: "Performance", pfP: "Process CPU under continuous 200fps morph &amp; spectrum stress testing (at rest, rendering detaches completely — ~0% CPU).",
           b1: "First build", b2: "Frame cap only", b3: "Zero layout + frame cap", b4: "Ambient glow removed", b5: "No frame cap, looser idle threshold", b6: "vsync divider, tail-frame drop, slimmer window", b7: "<b style=\"font-weight:600\">Final</b> full-rate callbacks, throttled spectrum redraw",
-          pfNote: "The ~200fps ceiling is the WPF layered-window present path: a fixed ~5ms per frame.",
+          pfNote: "The 19.3% figure is peak CPU during sustained 200fps animation stress testing, not idle usage. The ~200fps ceiling comes from the WPF layered-window present path (~5ms per frame).",
           ngT: "No glow", ngP: "The island is a plain black capsule with no outer glow. A real Dynamic Island doesn't glow; its shape and content do the talking.",
           prEy: "Privacy", prH: "Your desktop stays yours.",
           pr1T: "Local, no telemetry", pr1P: "Settings, clipboard and Shelf history never leave your PC.",
@@ -1699,17 +1833,28 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           dlCap: "Windows 10 (1809+) or 11 · x64 · one .exe · no .NET install needed",
           dlNote: "First-run note: Lyrics &amp; weather require network access and start off — right-click the tray icon → Settings → Music &amp; Lyrics / Weather to enable.",
           buildCap: "Build from source (.NET 10 SDK, x64)", copy: "Copy",
+          faqEy: "FAQ", faqH: "Open source, compatibility &amp; privacy.",
+          fq1: "Is Shima free and open source?",
+          fa1: "Yes. Shima is free and open source under the MIT license on GitHub (Miruku-H/Shima). Releases ship as a single self-contained .exe with no .NET install required and zero ads or paywalls.",
+          fq2: "How does Shima differ from upstream fttawa/IslandX?",
+          fa2: "Built on IslandX's G3 corners and staggered spring engine, Shima adds local Antigravity (AGY) dual-pool quota monitoring, native AirPods BLE battery cards with in-ear auto-pause/resume and anti-crosstalk, real-time light/dark adaptation, clipboard history &amp; file shelf, multi-monitor scaling, and a bilingual Settings center.",
+          fq3: "Which Windows versions and AirPods models are supported?",
+          fa3: "Supports Windows 10 (1809+) and Windows 11 (x64). The AirPods module supports AirPods 1–4, AirPods Pro, AirPods Max, and Beats models, verifies your OS Bluetooth connection to block nearby strangers' earbuds, and pauses/resumes automatically when removed or put back within 60 seconds.",
+          fq4: "Does Shima upload private data or read credentials?",
+          fa4: "No. Core features run 100% locally with zero telemetry. Persisted clipboard history is encrypted with Windows DPAPI, lyrics and weather stay off until opted in, and the Antigravity (AGY) module parses local usage read-only without reading credentials or displaying email addresses.",
           crEy: "Credits",
           cr1: "The foundation (MIT): core framework, spring engine, G3 corners and base providers",
           cr2: "GPL-3.0 · inspired the visual style; implemented independently",
           lic: "MIT License · upstream core © 2026 fttawa; additions and changes in this version © 2026 Miruku-H."
         };
+        /* __ZH_INIT_START__ */
         var ZH = {};
         $$("[data-i]").forEach(function (el) { ZH[el.dataset.i] = el.innerHTML; });
         var stEl = $("#statement-text");
         ZH.statement = stEl.textContent;
-        var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — Windows 上的极简灵动岛", alt: "泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" },
-                  en: { date: "Wed, Dec 2", copied: "Copied", title: "Shima 島 — a minimal Dynamic Island for Windows", alt: "A Gothic cathedral on a small island in a lagoon: at golden hour by day, under a starry sky with a violet black hole by night" } };
+        /* __ZH_INIT_END__ */
+        var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — 开源 Windows 灵动岛 · Antigravity (AGY) 额度与 AirPods 弹窗", alt: "泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" },
+                  en: { date: "Wed, Dec 2", copied: "Copied", title: "Shima 島 — Open-Source Dynamic Island for Windows · Antigravity (AGY) Quota & AirPods", alt: "A Gothic cathedral on a small island in a lagoon: at golden hour by day, under a starry sky with a violet black hole by night" } };
 
         function splitWords() {
           var txt = lang === "zh" ? ZH.statement : EN.statement;
@@ -1745,6 +1890,13 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           lang = l;
           try { localStorage.setItem("shima-lang", l); } catch (e) { /* storage blocked: the choice lasts this visit */ }
           document.documentElement.lang = l === "zh" ? "zh-CN" : "en";
+          document.documentElement.dataset.lang = l;
+          if (!first && /^https?:$/.test(location.protocol) && history.replaceState) {
+            var targetPath = l === "en" ? "/en/" : "/";
+            if (location.pathname !== targetPath) {
+              try { history.replaceState(null, "", targetPath + location.search + location.hash); } catch (e) {}
+            }
+          }
           $("#lang-zh").setAttribute("aria-pressed", l === "zh");
           $("#lang-en").setAttribute("aria-pressed", l === "en");
           var sw = $("#lang-switch"); if (sw) sw.dataset.l = l;
@@ -1931,9 +2083,8 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         window.__shimaOnScroll = onScroll;
         if (tilt) tilt.style.transition = "none";
         window.addEventListener("scroll", function () { if (!ticking) { ticking = true; requestAnimationFrame(onScroll); } }, { passive: true });
-        var savedLang = null;
-        try { savedLang = localStorage.getItem("shima-lang"); } catch (e) { /* storage blocked: default below */ }
-        setLang(savedLang === "zh" || savedLang === "en" ? savedLang : "en");
+        var pageLang = document.documentElement.dataset.pageLang === "en" ? "en" : "zh";
+        setLang(pageLang);
 
         /* ---------- copy ---------- */
         $("#copy").addEventListener("click", function () {
@@ -4139,7 +4290,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
               apply(tag, j.publishedAt || "", pickExeUrl(j.urls, tag));
             });
         };
-        readManifest("./update.json")
+        readManifest("/update.json")
           .catch(function () { return readManifest("https://raw.githubusercontent.com/Miruku-H/Shima/main/site/update.json"); })
           .catch(function () {
             return fetch("https://api.github.com/repos/Miruku-H/Shima/releases/latest", { headers: { Accept: "application/vnd.github+json" } })

@@ -1,0 +1,311 @@
+#!/usr/bin/env node
+/**
+ * Deterministically builds site/en/index.html from site/index.html (single source of truth).
+ * Pre-renders static English HTML, <head> SEO/OG/canonical/hreflang, English JSON-LD,
+ * and embeds the captured ZH dictionary so in-page Chinese/English switching still works seamlessly.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, "..");
+const zhPath = path.join(repoRoot, "site", "index.html");
+const enDir = path.join(repoRoot, "site", "en");
+const enPath = path.join(enDir, "index.html");
+
+const rawSrc = fs.readFileSync(zhPath, "utf8");
+const eol = rawSrc.includes("\r\n") ? "\r\n" : "\n";
+const src = rawSrc.replace(/\r\n/g, "\n");
+
+// 1. Extract the EN dictionary from site/index.html
+const enMatch = src.match(/var EN = (\{[\s\S]*?\n        \});/);
+if (!enMatch) throw new Error("Failed to locate `var EN = { ... };` in site/index.html");
+const EN = vm.runInNewContext("(" + enMatch[1] + ")");
+
+// 2. Capture all ZH [data-i="key"] innerHTML values and replace with EN[key]
+const ZH = {};
+// Note: some elements have nested <span> tags inside data-i (e.g. dl1, herofine, b7).
+// Parse balanced tags safely for elements carrying data-i="..."
+function replaceDataI(html) {
+  let out = "";
+  let pos = 0;
+  const openRe = /<([a-zA-Z0-9-]+)([^>]*\bdata-i="([^"]+)"[^>]*)>/g;
+
+  while (true) {
+    openRe.lastIndex = pos;
+    const m = openRe.exec(html);
+    if (!m) {
+      out += html.slice(pos);
+      break;
+    }
+    const [fullOpen, tagName, attrs, key] = m;
+    const tagStart = m.index;
+    const contentStart = tagStart + fullOpen.length;
+
+    // Find matching closing tag accounting for nested tags of the same tagName
+    let depth = 1;
+    let cursor = contentStart;
+    const tokenRe = new RegExp(`<(\\/?)${tagName}\\b[^>]*>`, "gi");
+    tokenRe.lastIndex = cursor;
+    let closeStart = -1;
+    let closeEnd = -1;
+    while (depth > 0) {
+      const tm = tokenRe.exec(html);
+      if (!tm) throw new Error(`Unclosed <${tagName} data-i="${key}">`);
+      if (tm[1] === "/") {
+        depth--;
+        if (depth === 0) {
+          closeStart = tm.index;
+          closeEnd = tm.index + tm[0].length;
+        }
+      } else if (!tm[0].endsWith("/>")) {
+        depth++;
+      }
+    }
+
+    const innerZh = html.slice(contentStart, closeStart);
+    if (!(key in ZH)) ZH[key] = innerZh;
+    const innerEn = EN[key] != null ? EN[key] : innerZh;
+
+    out += html.slice(pos, contentStart) + innerEn + html.slice(closeStart, closeEnd);
+    pos = closeEnd;
+  }
+  return out;
+}
+
+// Capture #statement-text ZH text
+const stRe = /(<p class="x-statement" id="statement-text" data-i-words="statement">)([\s\S]*?)(<\/p>)/;
+const stMatch = src.match(stRe);
+if (!stMatch) throw new Error("Failed to locate #statement-text");
+ZH.statement = stMatch[2];
+
+let enHtml = replaceDataI(src);
+enHtml = enHtml.replace(stRe, `$1${EN.statement}$3`);
+
+// 3. Switch html lang, page-lang, and language toggle state
+function mustReplace(str, target, replacement, label) {
+  if (!str.includes(target)) throw new Error(`Missing expected target for ${label}`);
+  return str.replace(target, replacement);
+}
+
+enHtml = mustReplace(
+  enHtml,
+  '<html lang="zh-CN" data-page-lang="zh">',
+  '<html lang="en" data-page-lang="en">',
+  "html lang"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<title>Shima 島 — 开源 Windows 灵动岛 · Antigravity (AGY) 额度与 AirPods 弹窗</title>',
+  '<title>Shima 島 — Open-Source Dynamic Island for Windows · Antigravity (AGY) Quota &amp; AirPods</title>',
+  "title"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<meta name="description" content="Shima 島 是一款 MIT 开源的 Windows 10/11 灵动岛（Dynamic Island）桌面软件：主打 Antigravity（AGY）双池额度监控与 AirPods 原生 BLE 电量弹窗和入耳检测，另有音乐逐句歌词、剪贴板中转与系统隐私感知。完全本地运行、零遥测，空闲 CPU 约 0%。" />',
+  '<meta name="description" content="Shima 島 is a free, MIT open-source Dynamic Island for Windows 10/11: featuring local Antigravity (AGY) dual-pool quota monitoring, native AirPods BLE battery popups with in-ear auto-pause/resume, live lyrics, clipboard history, and file shelf. 100% local, zero telemetry, ~0% idle CPU." />',
+  "meta description"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<meta name="keywords" content="Windows 灵动岛, 开源灵动岛, Dynamic Island for Windows, Antigravity 额度监控, AGY quota, AirPods Windows 弹窗, IslandX, Shima" />',
+  '<meta name="keywords" content="Dynamic Island for Windows, open source Dynamic Island Windows 11, Antigravity quota monitor, AGY quota Windows, AirPods battery popup Windows, IslandX, Shima" />',
+  "meta keywords"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<link rel="canonical" href="https://shima.miruku.tech/" />',
+  '<link rel="canonical" href="https://shima.miruku.tech/en/" />',
+  "canonical"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<meta property="og:locale" content="zh_CN" />\n    <meta property="og:locale:alternate" content="en_US" />',
+  '<meta property="og:locale" content="en_US" />\n    <meta property="og:locale:alternate" content="zh_CN" />',
+  "og:locale"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<meta property="og:title" content="Shima 島 — 开源 Windows 灵动岛 · Antigravity (AGY) 额度与 AirPods 弹窗" />',
+  '<meta property="og:title" content="Shima 島 — Open-Source Dynamic Island for Windows · Antigravity (AGY) Quota &amp; AirPods" />',
+  "og:title"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<meta property="og:description" content="MIT 开源的 Windows 10/11 灵动岛：支持 Antigravity (AGY) 双池额度监控、AirPods 原生 BLE 电量与入耳检测、逐句歌词、剪贴板与文件中转。完全本地运行、零遥测，空闲 CPU 约 0%。" />',
+  '<meta property="og:description" content="MIT open-source Dynamic Island for Windows 10/11 with Antigravity (AGY) dual-pool quota tracking, native AirPods BLE battery popups &amp; in-ear detection, live lyrics, and clipboard/file shelf. 100% local, zero telemetry, ~0% idle CPU." />',
+  "og:description"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<meta property="og:url" content="https://shima.miruku.tech/" />',
+  '<meta property="og:url" content="https://shima.miruku.tech/en/" />',
+  "og:url"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<meta property="og:image:alt" content="Shima 島 — 开源 Windows 灵动岛界面：AirPods 原生电量弹窗与 Antigravity 双池额度卡片" />',
+  '<meta property="og:image:alt" content="Shima 島 open-source Dynamic Island for Windows showing native AirPods battery card and Antigravity dual-pool quota monitor" />',
+  "og:image:alt"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<meta name="twitter:title" content="Shima 島 — 开源 Windows 灵动岛 · Antigravity (AGY) 额度与 AirPods 弹窗" />',
+  '<meta name="twitter:title" content="Shima 島 — Open-Source Dynamic Island for Windows · Antigravity (AGY) Quota &amp; AirPods" />',
+  "twitter:title"
+);
+
+enHtml = mustReplace(
+  enHtml,
+  '<meta name="twitter:description" content="MIT 开源的 Windows 10/11 灵动岛：Antigravity (AGY) 额度监控、AirPods 原生 BLE 电量与入耳检测、逐句歌词、剪贴板中转。完全本地运行，空闲 CPU 约 0%。" />',
+  '<meta name="twitter:description" content="MIT open-source Dynamic Island for Windows 10/11: Antigravity (AGY) quota tracking, native AirPods BLE battery &amp; in-ear detection, live lyrics, clipboard &amp; file shelf. 100% local, ~0% idle CPU." />',
+  "twitter:description"
+);
+
+// 4. Replace JSON-LD block with English version
+const enJsonLd = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "SoftwareApplication",
+      name: "Shima 島",
+      alternateName: ["Shima", "IslandX Shima", "Shima Dynamic Island"],
+      description:
+        "Free, MIT open-source Dynamic Island for Windows 10 and Windows 11. Features local Antigravity (AGY) dual-pool quota monitoring, native AirPods BLE open-case battery popups with in-ear auto-pause/resume and anti-crosstalk, live lyrics, WASAPI spectrum, clipboard history, temporary file shelf, and real-time light/dark adaptation. 100% local, zero telemetry, ~0% idle CPU.",
+      applicationCategory: "UtilitiesApplication",
+      operatingSystem: "Windows 10 (1809+), Windows 11 (x64)",
+      softwareVersion: "1.2.3",
+      license: "https://opensource.org/licenses/MIT",
+      isAccessibleForFree: true,
+      inLanguage: ["en", "zh-CN"],
+      url: "https://shima.miruku.tech/en/",
+      downloadUrl: "https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe",
+      codeRepository: "https://github.com/Miruku-H/Shima",
+      image: "https://shima.miruku.tech/og-card.png",
+      author: {
+        "@type": "Person",
+        name: "Miruku-H",
+        url: "https://github.com/Miruku-H",
+      },
+      offers: {
+        "@type": "Offer",
+        price: "0",
+        priceCurrency: "USD",
+      },
+      featureList: [
+        "Antigravity (AGY) 5-hour and 7-day dual-pool quota monitor with run-out estimates (read-only local parsing, never shows emails)",
+        "Native AirPods BLE open-case battery popup, anti-crosstalk Bluetooth verification, and in-ear auto-pause / 60s auto-resume",
+        "Music playback controls, draggable seek bar, 6-band WASAPI spectrum, and opt-in synced lyrics",
+        "DPAPI-encrypted local clipboard history and 5-hour auto-clearing file shelf",
+        "Separate camera, mic, and location privacy dots plus real-time light/dark background adaptation",
+        "G3 continuous-curvature corners and 200fps staggered spring morphing with ~0% CPU at rest",
+      ],
+    },
+    {
+      "@type": "FAQPage",
+      mainEntity: [
+        {
+          "@type": "Question",
+          name: "Is Shima free and open source?",
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: "Yes. Shima is free and open source under the MIT license on GitHub (Miruku-H/Shima). Releases ship as a single self-contained .exe with no .NET install required and zero ads or paywalls.",
+          },
+        },
+        {
+          "@type": "Question",
+          name: "How does Shima differ from upstream fttawa/IslandX?",
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: "Built on IslandX's G3 corners and staggered spring engine, Shima adds local Antigravity (AGY) dual-pool quota monitoring, native AirPods BLE battery cards with in-ear auto-pause/resume and anti-crosstalk, real-time light/dark adaptation, clipboard history & file shelf, multi-monitor scaling, and a bilingual Settings center.",
+          },
+        },
+        {
+          "@type": "Question",
+          name: "Which Windows versions and AirPods models are supported?",
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: "Supports Windows 10 (1809+) and Windows 11 (x64). The AirPods module supports AirPods 1–4, AirPods Pro, AirPods Max, and Beats models, verifies your OS Bluetooth connection to block nearby strangers' earbuds, and pauses/resumes automatically when removed or put back within 60 seconds.",
+          },
+        },
+        {
+          "@type": "Question",
+          name: "Does Shima upload private data or read credentials?",
+          acceptedAnswer: {
+            "@type": "Answer",
+            text: "No. Core features run 100% locally with zero telemetry. Persisted clipboard history is encrypted with Windows DPAPI, lyrics and weather stay off until opted in, and the Antigravity (AGY) module parses local usage read-only without reading credentials or displaying email addresses.",
+          },
+        },
+      ],
+    },
+  ],
+};
+
+const jsonLdBlockRe = /<!-- __JSONLD_START__ -->[\s\S]*?<!-- __JSONLD_END__ -->/;
+if (!jsonLdBlockRe.test(enHtml)) throw new Error("Missing JSON-LD markers");
+enHtml = enHtml.replace(
+  jsonLdBlockRe,
+  `<!-- __JSONLD_START__ -->\n    <script type="application/ld+json">\n${JSON.stringify(enJsonLd, null, 2)
+    .split("\n")
+    .map((l) => "      " + l)
+    .join("\n")}\n    </script>\n    <!-- __JSONLD_END__ -->`
+);
+
+// 5. Language switch button initial pressed state
+enHtml = mustReplace(
+  enHtml,
+  `<div class="x-lang" id="lang-switch" data-l="zh" role="group" aria-label="Language">\n            <span class="x-lang__thumb" aria-hidden="true"></span>\n            <button type="button" id="lang-zh" aria-pressed="true">中文</button>\n            <button type="button" id="lang-en" aria-pressed="false">EN</button>\n          </div>`,
+  `<div class="x-lang" id="lang-switch" data-l="en" role="group" aria-label="Language">\n            <span class="x-lang__thumb" aria-hidden="true"></span>\n            <button type="button" id="lang-zh" aria-pressed="false">中文</button>\n            <button type="button" id="lang-en" aria-pressed="true">EN</button>\n          </div>`,
+  "lang-switch toggle"
+);
+
+// 6. Localize static image alt texts and sim-agy button
+const altPairs = [
+  [
+    'alt="泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞"',
+    'alt="A Gothic cathedral on a small island in a lagoon: at golden hour by day, under a starry sky with a violet black hole by night"',
+  ],
+  ['alt="深色音乐岛：播放控制与频谱"', 'alt="Dark music island with playback controls and WASAPI spectrum"'],
+  ['alt="浅色音乐岛：播放控制与频谱"', 'alt="Light music island with playback controls and WASAPI spectrum"'],
+  ['alt="AirPods 开盖弹窗，左右耳与充电盒电量"', 'alt="AirPods open-case popup showing left, right and case battery"'],
+  ['alt="Antigravity 双池额度卡片"', 'alt="Antigravity dual-pool quota card"'],
+  ['alt="剪贴板历史卡片"', 'alt="Clipboard history card"'],
+  ['alt="文件中转站"', 'alt="Temporary file shelf"'],
+  ['alt="分体隐私指示点"', 'alt="Separate camera, microphone and location privacy dots"'],
+  ['alt="一键省电"', 'alt="One-tap battery power saver"'],
+  ['alt="天气与降水图表"', 'alt="Weather and rain forecast chart"'],
+  ['alt="深色背景上的白色胶囊"', 'alt="White capsule adapting to a dark desktop background"'],
+  ['alt="G3 圆角曲率构成示意"', 'alt="G3 continuous-curvature corner geometry diagram"'],
+  ['alt="胶囊展开为卡片的逐帧形变"', 'alt="Frame-by-frame morphing from capsule to expanded card"'],
+  ['alt="Shima 设置中心，常规页"', 'alt="Shima Settings center general tab"'],
+  ['id="sim-agy">运行 agy</button>', 'id="sim-agy">Simulate an AGY run</button>'],
+];
+for (const [a, b] of altPairs) {
+  enHtml = mustReplace(enHtml, a, b, `alt/label ${a.slice(0, 30)}`);
+}
+
+// 7. Embed pre-captured ZH dictionary so clicking 中文 on /en/ restores Chinese verbatim
+const zhInitRe = /\/\* __ZH_INIT_START__ \*\/[\s\S]*?\/\* __ZH_INIT_END__ \*\//;
+if (!zhInitRe.test(enHtml)) throw new Error("Missing __ZH_INIT__ markers");
+const safeZhJson = JSON.stringify(ZH).replace(/<\/script>/gi, "<\\/script>");
+enHtml = enHtml.replace(
+  zhInitRe,
+  `/* __ZH_INIT_START__ */\n        var ZH = ${safeZhJson};\n        var stEl = $("#statement-text");\n        /* __ZH_INIT_END__ */`
+);
+
+fs.mkdirSync(enDir, { recursive: true });
+const outHtml = eol === "\r\n" ? enHtml.replace(/\n/g, "\r\n") : enHtml;
+fs.writeFileSync(enPath, outHtml, "utf8");
+console.log(`Generated ${enPath} (${Buffer.byteLength(outHtml, "utf8")} bytes, ${Object.keys(ZH).length} i18n keys synced).`);

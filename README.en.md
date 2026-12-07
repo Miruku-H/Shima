@@ -2,15 +2,15 @@
 
 # Shima 島
 
-**A minimal, fluid dynamic island for the Windows desktop**
+**An MIT open-source Dynamic Island for Windows — with Antigravity (AGY) quota monitoring & native AirPods BLE popups**
 
 *画面の上に、静かに浮かぶ小さな島。 — a small island, floating quietly on your screen.*
 
-[中文](README.md) · [English](README.en.md)
+[Website & Live Demo](https://shima.miruku.tech/en/) · [中文官网](https://shima.miruku.tech/) · [Download Latest](https://github.com/Miruku-H/Shima/releases/latest) · [中文 README](README.md) · [English README](README.en.md)
 
-A personal evolution of [fttawa/IslandX](https://github.com/fttawa/IslandX) (MIT) · by Miruku
+An open-source evolution of [fttawa/IslandX](https://github.com/fttawa/IslandX) (MIT) · by Miruku
 
-`Windows 10 / 11 (x64)` · `.NET 10` · `Light / dark adaptive` · `Chinese / English UI` · `100% local-first`
+`Windows 10 / 11 (x64)` · `MIT Open Source` · `.NET 10` · `Light / dark adaptive` · `Chinese / English UI` · `100% local-first · zero telemetry`
 
 <br/>
 
@@ -27,14 +27,24 @@ Shima lives at the top center of your screen as a quiet capsule. When music play
 
 ## Highlights
 
-- **Fluid form** — G3 continuous-curvature corners (squircle), staggered spring morphing, rolling-digit clock, seamless marquee
+- **Antigravity (AGY) quota monitor** — dual 5-hour and 7-day quota pools with run-out estimates and custom short account aliases; parsed strictly read-only on-device, never uploads data or displays emails
+- **Native AirPods BLE cards** — open-case popup, left/right/case three-part battery across 16 original AirPods / Beats icons, OS Bluetooth anti-crosstalk verification, and in-ear auto-pause / 60s auto-resume
+- **Fluid form** — G3 continuous-curvature corners (squircle), 200fps staggered spring morphing, rolling-digit clock, seamless marquee; detaches rendering at rest (~0% CPU)
 - **Light / dark adaptive** — senses the brightness behind the top of the screen in real time: black island on light backgrounds, white island on dark ones
-- **Music** — playback controls, click & drag seek on the progress bar, line-by-line lyrics with translation (off by default for privacy — enable in Settings), WASAPI 6-band spectrum animation
-- **AirPods** — native BLE open-case popup, three-part battery levels, in-ear detection
-- **Productivity** — clipboard history (left-click to paste back, right-click to copy, drag out to drop), a temporary file shelf
-- **System awareness** — separate camera / microphone privacy dots, one-click power saver, USB and network event toasts
-- **Antigravity quota** — dual-pool quota with run-out estimates, parsed entirely on-device; shows only custom short aliases, never an email address
-- **Reliable** — single instance with cross-process wake-up, atomic config persistence, automatic yield in fullscreen games
+- **Music & lyrics** — playback controls, click & drag seek on the progress bar, opt-in line-by-line lyrics with translation (off by default for privacy), WASAPI 6-band spectrum animation
+- **Productivity** — DPAPI-encrypted clipboard history (left-click to paste back, right-click to copy, drag out to drop), temporary file shelf (auto-clears after 5 hours)
+- **System awareness** — separate camera / microphone / location privacy dots, one-click power saver, USB and network event toasts, multi-monitor placement & island scaling
+- **Reliable** — single instance with cross-process wake-up, atomic config persistence, configurable fullscreen game yield
+
+## How Shima Differs from Upstream IslandX
+
+| Area | Upstream `fttawa/IslandX` | `Miruku-H/Shima` |
+|---|---|---|
+| Core motion | G3 corners, staggered springs, base providers | Preserved & tuned up to ~200fps morphing (~0% idle CPU) |
+| Antigravity (AGY) | — | Built-in 5h / 7d dual-pool quota tracker, run-out ETA & multi-account aliases (read-only local) |
+| AirPods | Basic support | Native BLE 3-part battery, OS Bluetooth anti-crosstalk gate, in-ear auto-pause & 60s auto-resume |
+| Appearance & Displays | Static theme | Real-time light/dark adaptation, multi-monitor placement, 90% / 100% / 115% scale |
+| Productivity & Privacy | Core cards | DPAPI-encrypted clipboard history, file shelf, opt-in online features, bilingual Settings UI |
 
 ## Gallery
 
