@@ -111,6 +111,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
 - 架构设计与性能实测：[docs/DESIGN.md](docs/DESIGN.md)
 - 演进与实施记录：[docs/PLAN.md](docs/PLAN.md)
 - 版本更新日志：[docs/CHANGELOG.md](docs/CHANGELOG.md)
+- 参与贡献指南：[CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## 致谢
 

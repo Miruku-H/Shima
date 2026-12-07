@@ -111,6 +111,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
 - Architecture & performance notes: [docs/DESIGN.md](docs/DESIGN.md)
 - Evolution & implementation log: [docs/PLAN.md](docs/PLAN.md)
 - Version changelog: [docs/CHANGELOG.md](docs/CHANGELOG.md)
+- Contributing guide: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Credits
 
