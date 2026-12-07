@@ -1,15 +1,15 @@
 {
-  "version": "1.2.1",
-  "tag": "v1.2.1",
-  "publishedAt": "2026-12-07T00:47:52Z",
-  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.2.1",
-  "notesZh": "双源 AGY 账号去重合并、设置页账号管理与全屏/120fps 高帧率体验、自定义中转站留存时长、托盘菜单版本号与中英快切，以及命令期运行态与截屏恢复修复。\n\n### 新增\n\n- **设置页全屏与 120fps 高帧率**：右上角新增全屏切换按钮（支持双击标题栏与 F11），全进程 WPF 动画提升至 120fps，配合 120fps 弹簧平滑滚轮与阴影层缓存。\n- **托盘菜单直显版本号与语言快切**：顶部品牌栏显示当前版本号（v1.2.1），并新增「语言 EN | 中文」弹簧滑块一键切换。\n- **剪贴板与文件板自定义留存时长**：新增「自定义」档位，支持按小时或分钟自由设定（1 分钟 – 30 天）。\n- **AGY 账号管理卡片与单项恢复**：设置页展示各账号活跃状态、配额摘要、别名输入框与删除按钮，支持逐个恢复或全部恢复。\n\n### 修复\n\n- **双源 AGY 账号合并防丢失**：shima-quota-sync 与 agy-powertools 按规范哈希逐项去重合并，热号取实时采样、冷号完整保留。\n- **执行命令不掉运行态**：扫描实机对话尾部 20 步活跃态，杜绝命令执行期间右侧提示消失、恢复思考后重复弹横幅。\n- **截屏结束不消失**：截屏覆层期间不触发隐身，叠加前台事件钩子与 200ms 快速恢复。\n- **移除勿扰模式适配**：彻底移除 Windows 勿扰模式监听与侧边提示。",
-  "notesEn": "Dual-source AGY account merge & rich account manager (remove / individual restore), fullscreen 120fps Settings with smooth scrolling, custom Clipboard & File Shelf retention durations, tray version badge & instant EN/ZH toggle, command-execution running persistence, instant post-screenshot recovery, and removal of Focus Assist / DND alerts.",
-  "exeSha256": "b5e43498208e45f63685e011e06c67e1ca95a4efd61d8c07d0c01b86e423a2d1",
-  "exeSize": 199941095,
+  "version": "1.2.2",
+  "tag": "v1.2.2",
+  "publishedAt": "2026-12-07T01:36:44Z",
+  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.2.2",
+  "notesZh": "空闲音乐页升级为上次播放播放器卡片，支持保存暂停进度、跨播放源冷启动唤醒续播及网易云关闭后精准恢复对应歌曲。\n\n### 新增\n\n- **空闲态上次播放播放器卡片**：未在播放音乐时直接以与实时播放器一致的 420×176 卡片停留在上次播放曲目（88×88 封面、歌名/歌手、上次暂停进度条与时间戳、上一首/播放/下一首控件），支持翻阅历史曲目并在开播时无缝衔接。\n- **进度与歌曲 ID 本地持久化**：暂停或断开媒体会话时自动落盘当前播放位置、总时长与来源歌曲 ID，下次打开继续停在上次进度。\n- **冷启动唤醒播放器与网易云精准续播**：播放器关闭后在岛上点播放即可自动唤醒对应桌面/商店播放器并在媒体会话就绪后补发续播；网易云支持通过歌曲 ID 精准恢复并自动播放对应歌曲。",
+  "notesEn": "Idle Music view redesigned into a Last-Played Player card matching live Now Playing (with saved playback progress, track history browsing, and zero-jump transition), persistent track progress & track ID storage, and cold-start player wake + auto-resume (including exact-song cold-start resume for NetEase Cloud Music).",
+  "exeSha256": "b9d01b04381dcb643404523edad79ef8c454eaf802dc8c24d4d902d52c4b8cd0",
+  "exeSize": 199953383,
   "brSha256": null,
   "brSize": 0,
   "urls": [
-    "https://github.com/Miruku-H/Shima/releases/download/v1.2.1/Shima.exe"
+    "https://github.com/Miruku-H/Shima/releases/download/v1.2.2/Shima.exe"
   ]
 }
