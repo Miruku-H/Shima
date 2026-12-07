@@ -113,6 +113,8 @@ public static class Loc
 
         public static string CloseTooltip => Pick("Close", "关闭");
         public static string CloseTooltipWithKey => Pick("Close (Esc)", "关闭 (Esc)");
+        public static string FullScreenTooltip => Pick("Full screen (F11)", "全屏显示 (F11)");
+        public static string ExitFullScreenTooltip => Pick("Exit full screen (F11)", "退出全屏 (F11)");
         public static string FooterSaved => Pick("Changes apply and save immediately", "改动即时生效并保存");
         public static string FooterLiveBadge => Pick("Changes apply live", "改动即时生效");
         public static string OpenFolderButtonShort => Pick("Config folder", "打开配置目录");
@@ -170,17 +172,24 @@ public static class Loc
         public static string AgySyncConnected => Pick("Live quota synced", "已连接实时额度");
         public static string AgySyncLocalOnly => Pick("Local activity only", "仅本地活动统计");
         public static string AgySyncToolButton => Pick("Standalone Quota Sync", "独立额度同步组件");
-        public static string AgyAliasesTitle => Pick("Account short aliases", "账号短别名");
+        public static string AgyAliasesTitle => Pick("Tracked accounts", "已识别账号");
+        public static string AgyAccountsTitle(int count) => count > 0
+            ? Pick($"Tracked accounts ({count})", $"已识别账号 ({count})")
+            : AgyAliasesTitle;
         public static string AgyAliasesHint => Pick(
-            "Local only · max 6 chars · never shows email",
-            "仅存本地 · 最多 6 字 · 绝不展示邮箱");
+            "Aliases & remove · local only · never shows email",
+            "短别名与删除 · 仅存本地 · 绝不展示邮箱");
         public static string AgyAliasesPlaceholder => Pick("e.g. Main", "如 主号");
+        public static string AgyAccountActiveBadge => Pick("Active", "当前");
         public static string AgyAccountRemoveTooltip => Pick(
-            "Remove account from list (restorable)",
-            "从列表移出此账号（可随时恢复）");
+            "Remove this account from Shima (restorable)",
+            "从 Shima 删除此账号（可随时恢复）");
+        public static string AgyAccountRestoreSingleTooltip => Pick(
+            "Restore this account",
+            "恢复此账号");
         public static string AgyHiddenAccountsSummary(int count) => Pick(
-            count == 1 ? "1 removed account" : $"{count} removed accounts",
-            $"已移出 {count} 个账号");
+            count == 1 ? "1 removed" : $"{count} removed",
+            $"已删除 {count} 个账号");
         public static string AgyRestoreHiddenButton => Pick("Restore all", "全部恢复");
         public static string ClipboardRetentionLabel => Pick("Clipboard retention", "剪贴板留存");
         public static string FilesRetentionLabel => Pick("File shelf retention", "文件板留存");

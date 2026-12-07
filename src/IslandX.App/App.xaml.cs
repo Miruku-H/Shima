@@ -661,6 +661,7 @@ public partial class App : Application
             OpenAgySyncToolUrl = OpenAgySyncToolUrl,
 
             GetAgyAccountAliases = () => _agyQuota?.GetAccountAliasList() ?? [],
+            GetAgyAccountItems = () => _agyQuota?.GetSettingsAccountItems() ?? [],
             SetAgyAccountAlias = (accountKey, rawAlias) =>
             {
                 if (_config is not null && !string.IsNullOrWhiteSpace(accountKey))
@@ -682,6 +683,18 @@ public partial class App : Application
                 {
                     AgyQuotaParser.TryGetLegacyAccountKey(accountKey, out var legacyKey);
                     _config.HideAgyAccount(accountKey, legacyKey);
+                    _config.Save();
+                }
+
+                _agyQuota?.NotifyHiddenAccountsChanged();
+                _bridge?.NotifyChanged();
+            },
+            UnhideAgyAccount = accountKey =>
+            {
+                if (_config is not null && !string.IsNullOrWhiteSpace(accountKey))
+                {
+                    AgyQuotaParser.TryGetLegacyAccountKey(accountKey, out var legacyKey);
+                    _config.UnhideAgyAccount(accountKey, legacyKey);
                     _config.Save();
                 }
 

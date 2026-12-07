@@ -25,12 +25,12 @@
 
         <!-- ===== 文字 ===== -->
 
-        <!-- 紧凑小圆角删除按钮（AGY 账号移除） -->
+        <!-- 紧凑小圆角删除按钮（AGY 账号删除） -->
         <Style TargetType="Button" x:Key="AgyAccountRemoveButton">
-            <Setter Property="Width" Value="18"/>
-            <Setter Property="Height" Value="18"/>
+            <Setter Property="Width" Value="20"/>
+            <Setter Property="Height" Value="20"/>
             <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Foreground" Value="#FF9B988F"/>
+            <Setter Property="Foreground" Value="#FF8B8981"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Cursor" Value="Hand"/>
             <Setter Property="Focusable" Value="False"/>
@@ -45,9 +45,9 @@
                             <Border.RenderTransform>
                                 <ScaleTransform x:Name="Sc" ScaleX="1" ScaleY="1"/>
                             </Border.RenderTransform>
-                            <TextBlock Text="&#xE711;"
+                            <TextBlock Text="&#xE74D;"
                                        FontFamily="{StaticResource IconFont}"
-                                       FontSize="8.5"
+                                       FontSize="10"
                                        Foreground="{TemplateBinding Foreground}"
                                        HorizontalAlignment="Center"
                                        VerticalAlignment="Center"/>
@@ -76,6 +76,37 @@
                                         </Storyboard>
                                     </BeginStoryboard>
                                 </Trigger.ExitActions>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 已删除 AGY 账号的单项恢复胶囊 -->
+        <Style TargetType="Button" x:Key="AgyRestoreChipButton">
+            <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
+            <Setter Property="FontSize" Value="10.5"/>
+            <Setter Property="Foreground" Value="#FF5E5D59"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Margin" Value="5,1,0,1"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Bd"
+                                CornerRadius="8"
+                                Background="#FFEEECE2"
+                                BorderBrush="#FFDFDCD0"
+                                BorderThickness="1"
+                                Padding="7,1.5">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Bd" Property="Background" Value="#FFE3E0D3"/>
+                                <Setter TargetName="Bd" Property="BorderBrush" Value="#FFC2BDB0"/>
+                                <Setter Property="Foreground" Value="#FF141413"/>
                             </Trigger>
                         </ControlTemplate.Triggers>
                     </ControlTemplate>
@@ -930,7 +961,7 @@
                             <Button x:Name="ResetPageButton"
                                     Style="{StaticResource CompactPillButton}"
                                     VerticalAlignment="Center"
-                                    Margin="0,0,8,0">
+                                    Margin="0,0,6,0">
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <TextBlock Text="&#xE7A7;"
                                                FontFamily="{StaticResource IconFont}"
@@ -940,6 +971,12 @@
                                     <TextBlock x:Name="ResetPageButtonText" Text="Reset page" VerticalAlignment="Center"/>
                                 </StackPanel>
                             </Button>
+                            <Button x:Name="FullScreenButton"
+                                    Style="{StaticResource CloseGlyph}"
+                                    Content="&#xE740;"
+                                    VerticalAlignment="Center"
+                                    Margin="0,0,2,0"
+                                    ToolTip="Full screen (F11)"/>
                             <Button x:Name="CloseButton"
                                     Style="{StaticResource CloseGlyph}"
                                     Content="&#xE8BB;"
@@ -967,7 +1004,7 @@
                               VerticalScrollBarVisibility="Auto"
                               HorizontalScrollBarVisibility="Disabled"
                               Padding="26,12,22,12">
-                    <Grid x:Name="PagesHost">
+                    <Grid x:Name="PagesHost" MaxWidth="920">
                         <Grid.RenderTransform>
                             <TranslateTransform x:Name="PageShift"/>
                         </Grid.RenderTransform>
@@ -1147,7 +1184,7 @@
                         <!-- ============ Page 2: 功能模块 ============ -->
                         <StackPanel x:Name="PageModules" Visibility="Collapsed">
                             <TextBlock x:Name="SectionCoreModulesText" Text="Core Modules" Style="{StaticResource SectionTitle}" Margin="4,0,0,5"/>
-                            <Border Style="{StaticResource Card}" Padding="15,9">
+                            <Border Style="{StaticResource Card}" Padding="15,7">
                                 <StackPanel>
                                     <!-- 音乐与媒体 -->
                                     <CheckBox x:Name="MediaEnabledBox">
@@ -1170,7 +1207,7 @@
                                         </Grid>
                                     </CheckBox>
 
-                                    <Border Height="1" Background="#FFEAE7DC" Margin="44,5,0,5"/>
+                                    <Border Height="1" Background="#FFEAE7DC" Margin="44,4,0,4"/>
 
                                     <!-- AGY 额度监控 -->
                                     <CheckBox x:Name="AgyQuotaBox">
@@ -1221,17 +1258,25 @@
                                         <WrapPanel x:Name="AgyAliasesRow"
                                                    Orientation="Horizontal"
                                                    Margin="0,4,0,0"/>
-                                        <Grid x:Name="AgyHiddenRestoreRow" Margin="0,4,0,0" Visibility="Collapsed">
+                                        <Grid x:Name="AgyHiddenRestoreRow" Margin="0,3,0,0" Visibility="Collapsed">
                                             <Grid.ColumnDefinitions>
                                                 <ColumnDefinition Width="*"/>
                                                 <ColumnDefinition Width="Auto"/>
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock x:Name="AgyHiddenSummaryText"
-                                                       Text="1 removed account"
-                                                       FontFamily="{StaticResource UiFont}"
-                                                       FontSize="11"
-                                                       Foreground="#FF8B8981"
-                                                       VerticalAlignment="Center"/>
+                                            <WrapPanel x:Name="AgyHiddenLeftWrap"
+                                                       Orientation="Horizontal"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,8,0">
+                                                <TextBlock x:Name="AgyHiddenSummaryText"
+                                                           Text="1 removed"
+                                                           FontFamily="{StaticResource UiFont}"
+                                                           FontSize="11"
+                                                           Foreground="#FF8B8981"
+                                                           VerticalAlignment="Center"/>
+                                                <WrapPanel x:Name="AgyHiddenChipsRow"
+                                                           Orientation="Horizontal"
+                                                           VerticalAlignment="Center"/>
+                                            </WrapPanel>
                                             <Button x:Name="AgyRestoreHiddenButton" Grid.Column="1"
                                                     Style="{StaticResource CompactPillButton}"
                                                     Padding="9,2.5"
@@ -1274,7 +1319,7 @@
                                         </Button>
                                     </Grid>
 
-                                    <Border Height="1" Background="#FFEAE7DC" Margin="44,5,0,5"/>
+                                    <Border Height="1" Background="#FFEAE7DC" Margin="44,4,0,4"/>
 
                                     <!-- 天气与降水提醒 -->
                                     <CheckBox x:Name="WeatherModuleBox">
@@ -1302,7 +1347,7 @@
                                         </Grid>
                                     </CheckBox>
 
-                                    <Border Height="1" Background="#FFEAE7DC" Margin="44,5,0,5"/>
+                                    <Border Height="1" Background="#FFEAE7DC" Margin="44,4,0,4"/>
 
                                     <!-- AirPods 蓝牙交互 -->
                                     <CheckBox x:Name="AirPodsModuleBox">
@@ -1325,7 +1370,7 @@
                                         </Grid>
                                     </CheckBox>
 
-                                    <Border Height="1" Background="#FFEAE7DC" Margin="44,5,0,5"/>
+                                    <Border Height="1" Background="#FFEAE7DC" Margin="44,4,0,4"/>
 
                                     <!-- 剪贴板与文件中转站 -->
                                     <CheckBox x:Name="ShelfModuleBox">

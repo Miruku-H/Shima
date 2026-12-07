@@ -484,6 +484,242 @@ internal static class V12FeaturesTests
             });
         });
 
+        // 6. 双源合并（shima-quota-sync 2 号 SHA-16 + agy-powertools 4 号原始邮箱）去重合并、零邮箱泄露与设置项清单
+        RunCase("AgyQuotaProvider: 双源合并 4 账号规范去重（shima 覆盖热号 + agy 保留冷号）且 GetSettingsAccountItems 完整零泄露", () =>
+        {
+            var dir = CreateTempDir("v12-agy-dual-merge");
+            try
+            {
+                const long NowMs = 1_796_601_900_000L;
+                var syncDir = Path.Combine(dir, "shima-quota-sync");
+                var legacyDir = Path.Combine(dir, "agy-powertools");
+                var convDir = Path.Combine(dir, "conv");
+                Directory.CreateDirectory(syncDir);
+                Directory.CreateDirectory(legacyDir);
+                Directory.CreateDirectory(convDir);
+
+                static string Sha16(string email)
+                {
+                    var bytes = System.Text.Encoding.UTF8.GetBytes(email.Trim().ToLowerInvariant());
+                    return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes), 0, 8).ToLowerInvariant();
+                }
+
+                var e1 = string.Concat("acct1", "@", "merge.invalid");
+                var e2 = string.Concat("acct2", "@", "merge.invalid");
+                var e3 = string.Concat("acct3", "@", "merge.invalid");
+                var e4 = string.Concat("acct4", "@", "merge.invalid");
+                var h1 = Sha16(e1);
+                var h2 = Sha16(e2);
+
+                // shima-quota-sync 仅见过 2 个号（使用 16 位小写 SHA-256 前缀，更新更鲜活）
+                File.WriteAllText(Path.Combine(syncDir, "account-timeline.json"), $$"""
+                [
+                  { "email": "{{h1}}", "sinceMs": {{NowMs - 80_000}} },
+                  { "email": "{{h2}}", "sinceMs": {{NowMs - 20_000}} },
+                  { "email": "{{h1}}", "sinceMs": {{NowMs - 5_000}} }
+                ]
+                """);
+                File.WriteAllText(Path.Combine(syncDir, "quota-samples.json"), $$"""
+                [
+                  { "id": "{{h1}}::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 1_000}}, "fraction": 0.91 },
+                  { "id": "{{h1}}::3p-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 1_000}}, "fraction": 0.00 },
+                  { "id": "{{h2}}::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 15_000}}, "fraction": 0.98 }
+                ]
+                """);
+
+                // agy-powertools 保留了全部 4 个历史号（使用原始邮箱，时间戳较旧）
+                File.WriteAllText(Path.Combine(legacyDir, "account-timeline.json"), $$"""
+                [
+                  { "email": "{{e3}}", "sinceMs": {{NowMs - 500_000}} },
+                  { "email": "{{e4}}", "sinceMs": {{NowMs - 400_000}} },
+                  { "email": "{{e2}}", "sinceMs": {{NowMs - 300_000}} },
+                  { "email": "{{e1}}", "sinceMs": {{NowMs - 200_000}} }
+                ]
+                """);
+                File.WriteAllText(Path.Combine(legacyDir, "quota-samples.json"), $$"""
+                [
+                  { "id": "{{e1}}::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 100_000}}, "fraction": 0.40 },
+                  { "id": "{{e2}}::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 100_000}}, "fraction": 0.50 },
+                  { "id": "{{e3}}::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 100_000}}, "fraction": 0.72 },
+                  { "id": "{{e4}}::gemini-5h", "resetTimeMs": {{NowMs + 3_600_000}}, "lastAt": {{NowMs - 100_000}}, "fraction": 0.65 }
+                ]
+                """);
+
+                var hidden = new HashSet<string>(StringComparer.Ordinal);
+                using var provider = new AgyQuotaProvider([syncDir, legacyDir], convDir, clockMs: () => NowMs, isHostProcessAlive: () => false);
+                provider.SetHiddenAccountFilter(k => hidden.Contains(k));
+
+                var snap = provider.RefreshNowForTest();
+                if (snap.Accounts.Count != 4)
+                    return (false, $"双源合并去重后应为 4 个账号，实得 {snap.Accounts.Count}");
+
+                var active = snap.Accounts.FirstOrDefault(a => a.IsActive);
+                var activeGem = active?.Pools.FirstOrDefault(p => p.Key == "gemini")?.Window5h?.EffectiveFraction;
+                if (active is null || activeGem is null || Math.Abs(activeGem.Value - 0.91) > 0.001)
+                    return (false, $"活跃号应命中 shima 最新样本 (0.91)，实得 {activeGem}");
+
+                // 验证 e2 也命中了 shima 最新 0.98 而非旧 0.50
+                var hasFreshE2 = snap.Accounts.Any(a =>
+                    a.Pools.Any(p => p.Key == "gemini" && p.Window5h is { } w && Math.Abs(w.EffectiveFraction - 0.98) < 0.001));
+                var hasLegacyE3 = snap.Accounts.Any(a =>
+                    a.Pools.Any(p => p.Key == "gemini" && p.Window5h is { } w && Math.Abs(w.EffectiveFraction - 0.72) < 0.001));
+                var hasLegacyE4 = snap.Accounts.Any(a =>
+                    a.Pools.Any(p => p.Key == "gemini" && p.Window5h is { } w && Math.Abs(w.EffectiveFraction - 0.65) < 0.001));
+                if (!hasFreshE2 || !hasLegacyE3 || !hasLegacyE4)
+                    return (false, $"合并数据不完整: e2={hasFreshE2} e3={hasLegacyE3} e4={hasLegacyE4}");
+
+                // 验证 SettingsAccountItems 包含全部 4 项、零 '@' 泄露且隐藏后仍可单独恢复
+                var items4 = provider.GetSettingsAccountItems();
+                if (items4.Count != 4 || items4.Any(i => i.Key.Contains('@') || i.QuotaSummary.Contains('@')))
+                    return (false, $"GetSettingsAccountItems 异常或含 @: count={items4.Count}");
+                if (!items4.Any(i => i.IsActive && i.QuotaSummary.Contains("91%")))
+                    return (false, $"活跃账号摘要未包含 91%: {string.Join(" | ", items4.Select(i => i.QuotaSummary))}");
+
+                hidden.Add(items4[2].Key);
+                hidden.Add(items4[3].Key);
+                provider.NotifyHiddenAccountsChanged();
+                var itemsAfterHide = provider.GetSettingsAccountItems();
+                if (provider.CurrentSnapshot?.Accounts.Count != 2
+                    || itemsAfterHide.Count(i => !i.IsHidden) != 2
+                    || itemsAfterHide.Count(i => i.IsHidden) != 2)
+                {
+                    return (false, $"隐藏 2 号后状态异常: snap={provider.CurrentSnapshot?.Accounts.Count} vis={itemsAfterHide.Count(i => !i.IsHidden)} hid={itemsAfterHide.Count(i => i.IsHidden)}");
+                }
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 7. SettingsWindow 账号管理卡片（逐个删除 + 单项恢复 + 全部恢复）与设置页全屏切换/复原
+        RunCase("SettingsWindow: AGY 账号卡片逐个删除与单项/全部恢复，及全屏模式切换与尺寸轮廓复原", () =>
+        {
+            return RunSta(() =>
+            {
+                var prevLang = Loc.Current;
+                Loc.SetLanguage(UiLanguage.Zh, notify: false);
+                var cfg = new AppConfig { IsReadOnly = true, Language = UiLanguage.Zh, ShelfEnabled = true };
+                var hidden = new HashSet<string>(StringComparer.Ordinal);
+                var allItems = new List<AgySettingsAccountItem>
+                {
+                    new("k1", 1, "主号", true, false, "G 5h 91% · C 5h 0%", 1_796_601_900_000L),
+                    new("k2", 2, "副号", false, false, "G 5h 98% · C 5h 100%", 1_796_600_900_000L),
+                    new("k3", 3, "", false, false, "G 7d 100%", 1_796_535_000_000L),
+                    new("k4", 4, "工作", false, false, "G 5h 100% · C 5h 98%", 1_796_535_000_000L),
+                };
+
+                SettingsBridge? bridgeRef = null;
+                var bridge = new SettingsBridge
+                {
+                    Config = cfg,
+                    ToggleExpanded = () => { },
+                    Exit = () => { },
+                    SetDotMode = _ => { },
+                    SetPulse = _ => { },
+                    SetAirPodsEarDetection = _ => { },
+                    SetLyrics = _ => { },
+                    SetLyricTranslation = _ => { },
+                    SetLyricOffset = _ => { },
+                    SetWeather = _ => { },
+                    SetLocation = (_, _, _) => { },
+                    HotkeyLabel = _ => "Ctrl+Alt+I",
+                    SetHotkey = (_, c) => c,
+                    SubscribeHotkeyFired = _ => { },
+                    UnsubscribeHotkeyFired = _ => { },
+                    SetAutoStart = _ => true,
+                    AutoStartEnabled = () => false,
+                    SetStartMenu = _ => true,
+                    StartMenuRegistered = () => false,
+                    OpenConfigFolder = () => { },
+                    IsProviderEnabled = _ => true,
+                    GetAgyQuotaConnected = () => true,
+                    GetAgyAccountItems = () => allItems.Select(x => x with { IsHidden = hidden.Contains(x.Key) }).ToList(),
+                    SetAgyAccountAlias = (k, a) =>
+                    {
+                        var idx = allItems.FindIndex(x => x.Key == k);
+                        if (idx >= 0) allItems[idx] = allItems[idx] with { Alias = a };
+                    },
+                    GetHiddenAgyAccountCount = () => hidden.Count,
+                    HideAgyAccount = k => { hidden.Add(k); bridgeRef?.NotifyChanged(); },
+                    UnhideAgyAccount = k => { hidden.Remove(k); bridgeRef?.NotifyChanged(); },
+                    RestoreHiddenAgyAccounts = () => { hidden.Clear(); bridgeRef?.NotifyChanged(); },
+                    Providers =
+                    [
+                        new("power", "电源", _ => { }),
+                        new("volume", "音量", _ => { }),
+                        new("usb", "U 盘插拔", _ => { }),
+                        new("network", "网络状态", _ => { }),
+                    ],
+                };
+                bridgeRef = bridge;
+
+                var win = new SettingsWindow(bridge);
+                try
+                {
+                    win.SelectTabForTest(1);
+                    FlushDispatcher();
+
+                    var rmBtns = win.GetAgyRemoveButtonsForTest();
+                    if (rmBtns.Count != 4)
+                        return (false, $"4 个富信息账号应渲染 4 个删除按钮，实得 {rmBtns.Count}");
+
+                    // 删除第 3、第 4 个账号
+                    rmBtns[3].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    FlushDispatcher();
+                    rmBtns = win.GetAgyRemoveButtonsForTest();
+                    rmBtns[2].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    FlushDispatcher();
+
+                    var singleRestoreBtns = win.GetAgyRestoreSingleButtonsForTest();
+                    if (win.GetAgyAliasBoxesForTest().Count != 2 || singleRestoreBtns.Count != 2)
+                        return (false, $"删 2 个后应剩 2 显 + 2 单项恢复胶囊，实得 vis={win.GetAgyAliasBoxesForTest().Count} chips={singleRestoreBtns.Count}");
+
+                    // 点击第 1 个单项恢复胶囊 -> 恢复为 3 显 + 1 隐
+                    singleRestoreBtns[0].RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    FlushDispatcher();
+                    if (win.GetAgyAliasBoxesForTest().Count != 3 || win.GetAgyRestoreSingleButtonsForTest().Count != 1)
+                        return (false, $"单项恢复后应为 3 显 + 1 隐，实得 vis={win.GetAgyAliasBoxesForTest().Count} chips={win.GetAgyRestoreSingleButtonsForTest().Count}");
+
+                    // 全屏切换与复原
+                    var origW = win.Width;
+                    var origH = win.Height;
+                    win.SetFullScreenForTest(true, new Rect(0, 0, 1440, 900));
+                    FlushDispatcher();
+                    if (!win.IsFullScreen
+                        || Math.Abs(win.Width - 1440) > 0.5
+                        || Math.Abs(win.Height - 900) > 0.5
+                        || win.BackdropStroke.Visibility != Visibility.Collapsed
+                        || win.ContentShell.Margin != new Thickness(0)
+                        || !string.Equals(win.FullScreenButtonForTest.Content as string, "\uE73F", StringComparison.Ordinal))
+                    {
+                        return (false, $"进入全屏状态异常: fs={win.IsFullScreen} {win.Width}x{win.Height} stroke={win.BackdropStroke.Visibility}");
+                    }
+
+                    win.SetFullScreenForTest(false);
+                    FlushDispatcher();
+                    if (win.IsFullScreen
+                        || Math.Abs(win.Width - origW) > 0.5
+                        || Math.Abs(win.Height - origH) > 0.5
+                        || win.BackdropStroke.Visibility != Visibility.Visible
+                        || win.ContentShell.Margin != new Thickness(1)
+                        || !string.Equals(win.FullScreenButtonForTest.Content as string, "\uE740", StringComparison.Ordinal))
+                    {
+                        return (false, $"退出全屏未复原: fs={win.IsFullScreen} {win.Width}x{win.Height} stroke={win.BackdropStroke.Visibility}");
+                    }
+
+                    return (true, "ok");
+                }
+                finally
+                {
+                    win.Close();
+                    Loc.SetLanguage(prevLang, notify: false);
+                }
+            });
+        });
+
         Console.WriteLine($"V12FeaturesTests 汇总：{passed} 通过，{failed} 失败");
         return (passed, failed);
     }
@@ -505,7 +741,9 @@ internal static class V12FeaturesTests
                 RenderModulesSettingsShot(Path.Combine(outDir, "v12-modules-5accts-zh.png"), UiLanguage.Zh, hiddenCount: 0);
                 RenderModulesSettingsShot(Path.Combine(outDir, "v12-modules-hidden-zh.png"), UiLanguage.Zh, hiddenCount: 2);
                 RenderModulesSettingsShot(Path.Combine(outDir, "v12-modules-hidden-en.png"), UiLanguage.En, hiddenCount: 2);
-                return (true, "5 screenshots rendered");
+                RenderRichAccountsSettingsShot(Path.Combine(outDir, "v12-modules-4rich-zh.png"), fullScreen: false);
+                RenderRichAccountsSettingsShot(Path.Combine(outDir, "v12-modules-fullscreen-zh.png"), fullScreen: true);
+                return (true, "7 screenshots rendered");
             }
             finally
             {
@@ -654,6 +892,96 @@ internal static class V12FeaturesTests
                 dc.DrawRectangle(new VisualBrush(root) { Stretch = Stretch.None }, null, new Rect(20, 20, w, h));
             }
             SaveVisualPng(dv, w + 40, h + 40, path);
+        }
+        finally
+        {
+            win.Close();
+        }
+    }
+
+    private static void RenderRichAccountsSettingsShot(string path, bool fullScreen)
+    {
+        Loc.SetLanguage(UiLanguage.Zh, notify: false);
+        var cfg = new AppConfig
+        {
+            IsReadOnly = true,
+            Language = UiLanguage.Zh,
+            ShelfEnabled = true,
+            ClipboardRetention = ClipboardRetentionMode.FiveHours,
+            FilesRetention = FilesRetentionMode.ClearOnExit,
+        };
+        var items = new List<AgySettingsAccountItem>
+        {
+            new("k1", 1, "主号", true, false, "G 5h 91% · C 5h 0%", 1_796_601_900_000L),
+            new("k2", 2, "副号", false, false, "G 5h 98% · C 5h 100%", 1_796_600_900_000L),
+            new("k3", 3, "", false, false, "G 7d 100%", 1_796_535_000_000L),
+            new("k4", 4, "备号", false, !fullScreen, "G 5h 100% · C 5h 98%", 1_796_535_000_000L),
+        };
+        var bridge = new SettingsBridge
+        {
+            Config = cfg,
+            ToggleExpanded = () => { },
+            Exit = () => { },
+            SetDotMode = _ => { },
+            SetPulse = _ => { },
+            SetAirPodsEarDetection = _ => { },
+            SetLyrics = _ => { },
+            SetLyricTranslation = _ => { },
+            SetLyricOffset = _ => { },
+            SetWeather = _ => { },
+            SetLocation = (_, _, _) => { },
+            HotkeyLabel = _ => "Ctrl+Alt+I",
+            SetHotkey = (_, c) => c,
+            SubscribeHotkeyFired = _ => { },
+            UnsubscribeHotkeyFired = _ => { },
+            SetAutoStart = _ => true,
+            AutoStartEnabled = () => true,
+            SetStartMenu = _ => true,
+            StartMenuRegistered = () => true,
+            OpenConfigFolder = () => { },
+            IsProviderEnabled = _ => true,
+            GetAgyQuotaConnected = () => true,
+            GetAgyAccountItems = () => items,
+            SetAgyAccountAlias = (_, _) => { },
+            GetHiddenAgyAccountCount = () => items.Count(x => x.IsHidden),
+            Providers =
+            [
+                new("power", Loc.ProviderLabel("power", "Power"), _ => { }),
+                new("volume", Loc.ProviderLabel("volume", "Volume"), _ => { }),
+                new("usb", Loc.ProviderLabel("usb", "USB Drives"), _ => { }),
+                new("network", Loc.ProviderLabel("network", "Network"), _ => { }),
+            ],
+        };
+
+        var win = new SettingsWindow(bridge);
+        try
+        {
+            win.SelectTabForTest(1);
+            if (fullScreen)
+                win.SetFullScreenForTest(true, new Rect(0, 0, 1440, 900));
+            FlushDispatcher();
+
+            var root = (FrameworkElement)win.Content;
+            var w = (int)Math.Ceiling(win.Width);
+            var h = (int)Math.Ceiling(win.Height);
+            root.Measure(new Size(w, h));
+            root.Arrange(new Rect(0, 0, w, h));
+            root.UpdateLayout();
+
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                if (fullScreen)
+                {
+                    dc.DrawRectangle(new VisualBrush(root) { Stretch = Stretch.None }, null, new Rect(0, 0, w, h));
+                }
+                else
+                {
+                    dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x18, 0x1A, 0x20)), null, new Rect(0, 0, w + 40, h + 40));
+                    dc.DrawRectangle(new VisualBrush(root) { Stretch = Stretch.None }, null, new Rect(20, 20, w, h));
+                }
+            }
+            SaveVisualPng(dv, fullScreen ? w : w + 40, fullScreen ? h : h + 40, path);
         }
         finally
         {

@@ -23,7 +23,8 @@ public static class AgyQuotaParser
         long CheckpointAtMs,
         long ObservedTokens,
         int ObservedRequests,
-        bool IsActive);
+        bool IsActive,
+        int SourcePriority = 0);
 
     private sealed record BuiltAccountData(
         string AccountHash,
@@ -38,6 +39,7 @@ public static class AgyQuotaParser
 
     private sealed record TimelineSummary(
         string LatestAccountHash,
+        long LatestSinceMs,
         Dictionary<string, long> FirstSinceMsByAccount);
 
     public static AgyQuotaSnapshot CreateEmptySnapshot(long nowMs) => new(
@@ -69,15 +71,109 @@ public static class AgyQuotaParser
         return ParseQuotaSamples(quotaJson, timelineJson, nowMs);
     }
 
+    /// <summary>
+    /// Reads and merges multiple local quota directories (e.g. <c>shima-quota-sync</c> + <c>agy-powertools</c>)
+    /// in priority order (index 0 = highest priority). Accounts present in multiple sources are deduplicated
+    /// via canonical account key hashing and merged per-bucket with the freshest sample winning (priority
+    /// breaks exact timestamp ties), while historical accounts present only in secondary sources are preserved.
+    /// </summary>
+    public static AgyQuotaSnapshot ParseFromMultipleFiles(
+        IReadOnlyList<(string QuotaSamplesPath, string? TimelinePath)> sources,
+        long nowMs)
+    {
+        if (sources is null || sources.Count == 0)
+            return CreateEmptySnapshot(nowMs);
+
+        var payloads = new List<(string QuotaJson, string? TimelineJson, int Priority)>(sources.Count);
+        for (var i = 0; i < sources.Count; i++)
+        {
+            var (samplesPath, timelinePath) = sources[i];
+            if (string.IsNullOrWhiteSpace(samplesPath) || !File.Exists(samplesPath))
+                continue;
+
+            var quotaJson = TryReadSharedUtf8(samplesPath);
+            if (string.IsNullOrWhiteSpace(quotaJson))
+                continue;
+
+            var timelineJson = string.IsNullOrWhiteSpace(timelinePath)
+                ? null
+                : TryReadSharedUtf8(timelinePath);
+            payloads.Add((quotaJson, timelineJson, i));
+        }
+
+        if (payloads.Count == 0)
+            return CreateEmptySnapshot(nowMs);
+
+        if (payloads.Count == 1)
+            return ParseQuotaSamples(payloads[0].QuotaJson, payloads[0].TimelineJson, nowMs);
+
+        return ParseMergedQuotaSamples(payloads, nowMs);
+    }
+
     public static AgyQuotaSnapshot ParseQuotaSamples(string quotaJson, string? timelineJson, long nowMs)
     {
         if (string.IsNullOrWhiteSpace(quotaJson))
             return CreateEmptySnapshot(nowMs);
 
         var timeline = ParseTimeline(timelineJson);
-        var entries = ParseRawEntries(quotaJson);
+        var entries = ParseRawEntries(quotaJson, sourcePriority: 0);
         if (entries.Count == 0)
             return CreateEmptySnapshot(nowMs);
+
+        return BuildSnapshotFromParsed(entries, timeline, nowMs);
+    }
+
+    internal static AgyQuotaSnapshot ParseMergedQuotaSamples(
+        IReadOnlyList<(string QuotaJson, string? TimelineJson, int Priority)> sources,
+        long nowMs)
+    {
+        if (sources is null || sources.Count == 0)
+            return CreateEmptySnapshot(nowMs);
+
+        var allEntries = new List<RawSampleEntry>();
+        var mergedFirstSince = new Dictionary<string, long>(StringComparer.Ordinal);
+        var bestLatestHash = string.Empty;
+        var bestLatestSinceMs = long.MinValue;
+        var bestLatestPriority = int.MaxValue;
+
+        for (var i = 0; i < sources.Count; i++)
+        {
+            var (quotaJson, timelineJson, priority) = sources[i];
+            var parsed = ParseRawEntries(quotaJson, sourcePriority: priority);
+            if (parsed.Count == 0)
+                continue;
+
+            allEntries.AddRange(parsed);
+
+            var tl = ParseTimeline(timelineJson);
+            foreach (var (acctHash, sinceMs) in tl.FirstSinceMsByAccount)
+            {
+                if (!mergedFirstSince.TryGetValue(acctHash, out var existingMin) || sinceMs < existingMin)
+                    mergedFirstSince[acctHash] = sinceMs;
+            }
+
+            if (!string.IsNullOrEmpty(tl.LatestAccountHash)
+                && (tl.LatestSinceMs > bestLatestSinceMs
+                    || (tl.LatestSinceMs == bestLatestSinceMs && priority < bestLatestPriority)))
+            {
+                bestLatestSinceMs = tl.LatestSinceMs;
+                bestLatestPriority = priority;
+                bestLatestHash = tl.LatestAccountHash;
+            }
+        }
+
+        if (allEntries.Count == 0)
+            return CreateEmptySnapshot(nowMs);
+
+        var mergedTimeline = new TimelineSummary(bestLatestHash, bestLatestSinceMs, mergedFirstSince);
+        return BuildSnapshotFromParsed(allEntries, mergedTimeline, nowMs);
+    }
+
+    private static AgyQuotaSnapshot BuildSnapshotFromParsed(
+        List<RawSampleEntry> entries,
+        TimelineSummary timeline,
+        long nowMs)
+    {
 
         var byAccount = new Dictionary<string, List<RawSampleEntry>>(StringComparer.Ordinal);
         foreach (var entry in entries)
@@ -332,7 +428,10 @@ public static class AgyQuotaParser
         if (candidate.CheckpointAtMs != existing.CheckpointAtMs)
             return candidate.CheckpointAtMs > existing.CheckpointAtMs;
 
-        return candidate.IsActive && !existing.IsActive;
+        if (candidate.IsActive != existing.IsActive)
+            return candidate.IsActive && !existing.IsActive;
+
+        return candidate.SourcePriority < existing.SourcePriority;
     }
 
     private static void ConsiderWindow(
@@ -359,7 +458,7 @@ public static class AgyQuotaParser
         }
     }
 
-    private static List<RawSampleEntry> ParseRawEntries(string quotaJson)
+    private static List<RawSampleEntry> ParseRawEntries(string quotaJson, int sourcePriority = 0)
     {
         var list = new List<RawSampleEntry>();
         var byteLen = Encoding.UTF8.GetByteCount(quotaJson);
@@ -388,7 +487,7 @@ public static class AgyQuotaParser
             {
                 try
                 {
-                    if (TryParseRawSampleEntry(item, out var entry))
+                    if (TryParseRawSampleEntry(item, sourcePriority, out var entry))
                         list.Add(entry);
                 }
                 catch (Exception ex)
@@ -402,7 +501,7 @@ public static class AgyQuotaParser
         return list;
     }
 
-    private static bool TryParseRawSampleEntry(JsonElement item, out RawSampleEntry entry)
+    private static bool TryParseRawSampleEntry(JsonElement item, int sourcePriority, out RawSampleEntry entry)
     {
         entry = default!;
         if (item.ValueKind != JsonValueKind.Object) return false;
@@ -558,7 +657,8 @@ public static class AgyQuotaParser
             CheckpointAtMs: bestCpAtMs,
             ObservedTokens: bestTokens,
             ObservedRequests: bestRequests,
-            IsActive: isActive);
+            IsActive: isActive,
+            SourcePriority: sourcePriority);
         return true;
     }
 
@@ -566,7 +666,7 @@ public static class AgyQuotaParser
     {
         var firstSinceByAccount = new Dictionary<string, long>(StringComparer.Ordinal);
         if (string.IsNullOrWhiteSpace(timelineJson))
-            return new TimelineSummary(string.Empty, firstSinceByAccount);
+            return new TimelineSummary(string.Empty, long.MinValue, firstSinceByAccount);
 
         var byteLen = Encoding.UTF8.GetByteCount(timelineJson);
         JsonDocument doc;
@@ -577,13 +677,13 @@ public static class AgyQuotaParser
         catch (Exception ex)
         {
             Diag.Log($"[agy-quota] account-timeline.json parse failed: {ex.GetType().Name} (bytes={byteLen}, msg={SanitizeDiagMessage(ex.Message)})");
-            return new TimelineSummary(string.Empty, firstSinceByAccount);
+            return new TimelineSummary(string.Empty, long.MinValue, firstSinceByAccount);
         }
 
         using (doc)
         {
             if (doc.RootElement.ValueKind != JsonValueKind.Array)
-                return new TimelineSummary(string.Empty, firstSinceByAccount);
+                return new TimelineSummary(string.Empty, long.MinValue, firstSinceByAccount);
 
             var latestHash = string.Empty;
             var latestSinceMs = long.MinValue;
@@ -625,7 +725,7 @@ public static class AgyQuotaParser
                 entryIndex++;
             }
 
-            return new TimelineSummary(latestHash, firstSinceByAccount);
+            return new TimelineSummary(latestHash, latestSinceMs, firstSinceByAccount);
         }
     }
 
@@ -671,7 +771,16 @@ public static class AgyQuotaParser
     {
         if (string.IsNullOrWhiteSpace(rawAccountIdentifier)) return string.Empty;
 
-        var bytes = Encoding.UTF8.GetBytes(rawAccountIdentifier.Trim().ToLowerInvariant());
+        var normalized = rawAccountIdentifier.Trim().ToLowerInvariant();
+        // Normalize raw email identifiers (from agy-powertools) into the same 16-hex lowercase SHA-256
+        // prefix that shima-quota-sync writes, so the same account deduplicates across both sources.
+        if (normalized.Contains('@', StringComparison.Ordinal))
+        {
+            var rawEmailBytes = Encoding.UTF8.GetBytes(normalized);
+            normalized = Convert.ToHexString(SHA256.HashData(rawEmailBytes), 0, 8).ToLowerInvariant();
+        }
+
+        var bytes = Encoding.UTF8.GetBytes(normalized);
         var legacy = Convert.ToHexString(SHA256.HashData(bytes), 0, 8);
 
         // 有本机盐时改用 HMAC-SHA256(盐, 账号)：配置文件里的键无法再靠对常见邮箱做 SHA-256 字典比对反推。

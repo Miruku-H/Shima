@@ -272,6 +272,101 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     }
 
     /// <summary>
+    /// Returns privacy-safe account descriptors (both visible and hidden) for the Settings UI
+    /// account manager, including active flag, concise quota summary, and hidden state.
+    /// Never exposes raw emails or file paths.
+    /// </summary>
+    public IReadOnlyList<AgySettingsAccountItem> GetSettingsAccountItems()
+    {
+        IReadOnlyList<AgyAccountQuota> rawAccounts;
+        IReadOnlyList<AgyAccountQuota> visibleAccounts;
+        Func<string, string?>? resolver;
+        Func<string, bool>? hiddenFilter;
+        lock (_stateGate)
+        {
+            rawAccounts = _rawSnapshot?.Accounts ?? _currentSnapshot?.Accounts ?? _lastKnownAccounts;
+            visibleAccounts = _currentSnapshot?.Accounts ?? [];
+            resolver = _aliasResolver;
+            hiddenFilter = _hiddenAccountFilter;
+        }
+
+        if (rawAccounts.Count == 0)
+        {
+            try
+            {
+                rawAccounts = ReadBestQuotaSnapshot(_clockMs()).Accounts;
+            }
+            catch
+            {
+                rawAccounts = [];
+            }
+        }
+
+        if (rawAccounts.Count == 0)
+            return [];
+
+        string? visibleActiveKey = null;
+        foreach (var v in visibleAccounts)
+        {
+            if (v.IsActive && !string.IsNullOrEmpty(v.AccountKey))
+            {
+                visibleActiveKey = v.AccountKey;
+                break;
+            }
+        }
+
+        var list = new List<AgySettingsAccountItem>(rawAccounts.Count);
+        foreach (var acct in rawAccounts.OrderBy(a => a.Index))
+        {
+            if (string.IsNullOrEmpty(acct.AccountKey)) continue;
+            var isHidden = hiddenFilter?.Invoke(acct.AccountKey) == true;
+            var alias = SanitizeAlias(resolver?.Invoke(acct.AccountKey) ?? acct.Alias);
+            var isActive = !isHidden && (visibleActiveKey is not null
+                ? string.Equals(acct.AccountKey, visibleActiveKey, StringComparison.Ordinal)
+                : acct.IsActive);
+            var summary = FormatSettingsQuotaSummary(acct.Pools);
+            list.Add(new AgySettingsAccountItem(
+                Key: acct.AccountKey,
+                Index: acct.Index,
+                Alias: alias,
+                IsActive: isActive,
+                IsHidden: isHidden,
+                QuotaSummary: summary,
+                LastSampleAtMs: acct.LastSampleAtMs));
+        }
+        return list;
+    }
+
+    private static string FormatSettingsQuotaSummary(IReadOnlyList<AgyPoolGroup> pools)
+    {
+        if (pools is null || pools.Count == 0)
+            return string.Empty;
+
+        var parts = new List<string>(2);
+        foreach (var pool in pools)
+        {
+            var tag = string.Equals(pool.Key, "gemini", StringComparison.OrdinalIgnoreCase)
+                ? "G"
+                : string.Equals(pool.Key, "3p", StringComparison.OrdinalIgnoreCase)
+                    ? "C"
+                    : CompactPoolLabel(pool.ShortName);
+
+            if (pool.Window5h is { } w5)
+            {
+                parts.Add($"{tag} 5h {AgyQuotaFormat.FormatCompactPercent(w5.EffectiveFraction)}");
+            }
+            else if (pool.WindowWeekly is { } ww)
+            {
+                parts.Add($"{tag} 7d {AgyQuotaFormat.FormatCompactPercent(ww.EffectiveFraction)}");
+            }
+
+            if (parts.Count >= 2) break;
+        }
+
+        return string.Join(" · ", parts);
+    }
+
+    /// <summary>
     /// Resolves the privacy-safe display label for an account: sanitized local alias (&lt;= 6 chars)
     /// when configured, otherwise <c>"Acct N"</c> (or localized equivalent).
     /// </summary>
@@ -1705,14 +1800,15 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     }
 
     /// <summary>
-    /// 按优先级读取所有本地额度目录（优先 shima-quota-sync，回落 agy-powertools），
-    /// 选取采样时间戳更新的有效源；时间戳相同时优先靠前的目录（shima-quota-sync）。
+    /// 按优先级读取并合并所有本地额度目录（优先 shima-quota-sync，次选 agy-powertools）：
+    /// 同账号按规范哈希去重并以最新采样为准（同刻优先靠前目录），同时保留仅存于历史源的备号。
     /// </summary>
     private AgyQuotaSnapshot ReadBestQuotaSnapshot(long nowMs)
     {
-        AgyQuotaSnapshot? best = null;
-        var bestFreshness = long.MinValue;
+        if (_pluginDataDirs.Length == 0)
+            return AgyQuotaParser.CreateEmptySnapshot(nowMs);
 
+        var sources = new List<(string QuotaSamplesPath, string? TimelinePath)>(_pluginDataDirs.Length);
         for (var i = 0; i < _pluginDataDirs.Length; i++)
         {
             var dir = _pluginDataDirs[i];
@@ -1722,29 +1818,13 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             if (!File.Exists(samplesPath)) continue;
 
             var timelinePath = Path.Combine(dir, "account-timeline.json");
-            var candidate = AgyQuotaParser.ParseFromFiles(samplesPath, timelinePath, nowMs);
-            if (!candidate.HasQuotaData) continue;
-
-            var freshness = GetSourceFreshnessMs(candidate);
-            if (best is null || freshness > bestFreshness)
-            {
-                best = candidate;
-                bestFreshness = freshness;
-            }
+            sources.Add((samplesPath, timelinePath));
         }
 
-        return best ?? AgyQuotaParser.CreateEmptySnapshot(nowMs);
-    }
+        if (sources.Count == 0)
+            return AgyQuotaParser.CreateEmptySnapshot(nowMs);
 
-    private static long GetSourceFreshnessMs(AgyQuotaSnapshot snapshot)
-    {
-        var maxTs = snapshot.LastQuotaSyncMs ?? 0L;
-        foreach (var acct in snapshot.Accounts)
-        {
-            if (acct.LastSampleAtMs is { } ts && ts > maxTs)
-                maxTs = ts;
-        }
-        return maxTs;
+        return AgyQuotaParser.ParseFromMultipleFiles(sources, nowMs);
     }
 
     private AgyQuotaSnapshot ExecuteSingleRefresh(bool requireStarted = false)

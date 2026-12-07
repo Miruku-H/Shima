@@ -98,7 +98,11 @@ public sealed class SettingsBridge
     public IReadOnlyList<(string Key, int Index, string Alias)> AgyAccountAliases => GetAgyAccountAliases?.Invoke() ?? Array.Empty<(string, int, string)>();
     public void ApplyAgyAccountAlias(string accountKey, string alias) => SetAgyAccountAlias?.Invoke(accountKey, alias);
 
+    public Func<IReadOnlyList<AgySettingsAccountItem>>? GetAgyAccountItems { get; set; }
+    public IReadOnlyList<AgySettingsAccountItem> AgyAccountItems => GetAgyAccountItems?.Invoke() ?? [];
+
     public Action<string>? HideAgyAccount { get; set; }
+    public Action<string>? UnhideAgyAccount { get; set; }
     public Action? RestoreHiddenAgyAccounts { get; set; }
     public Func<int>? GetHiddenAgyAccountCount { get; set; }
     public int HiddenAgyAccountCount => GetHiddenAgyAccountCount?.Invoke() ?? Config.HiddenAgyAccountCount;
@@ -106,6 +110,15 @@ public sealed class SettingsBridge
     {
         if (HideAgyAccount is { } custom) { custom(accountKey); return; }
         if (Config.HideAgyAccount(accountKey))
+        {
+            Config.Save();
+            NotifyChanged();
+        }
+    }
+    public void ApplyUnhideAgyAccount(string accountKey)
+    {
+        if (UnhideAgyAccount is { } custom) { custom(accountKey); return; }
+        if (Config.UnhideAgyAccount(accountKey))
         {
             Config.Save();
             NotifyChanged();

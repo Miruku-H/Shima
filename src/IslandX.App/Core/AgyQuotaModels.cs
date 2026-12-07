@@ -82,6 +82,19 @@ public sealed record AgyAccountQuota(
     string? Alias = null,
     TimeSpan? FiveHourEstimatedDepletion = null);
 
+/// <summary>
+/// Privacy-safe account descriptor for Settings UI account management (aliases, quota summary, remove/restore).
+/// Never carries email addresses or file paths.
+/// </summary>
+public sealed record AgySettingsAccountItem(
+    string Key,
+    int Index,
+    string Alias,
+    bool IsActive,
+    bool IsHidden,
+    string QuotaSummary,
+    long? LastSampleAtMs);
+
 public sealed record AgyQuotaSnapshot(
     IReadOnlyList<AgyPoolGroup> Pools,
     AgyPoolWindow? LowestWindow,

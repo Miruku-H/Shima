@@ -40,6 +40,8 @@ public partial class SettingsWindow : Window
     private bool _switchingTab;
     private bool _showingResetAllFeedback;
     private bool _isClosed;
+    private bool _isFullScreen;
+    private Rect? _restoreBounds;
     private int _activeTab = TabGeneral;
 
     /// <summary>正在等哪个热键被按到（"按一下试试"）；null 表示没在等。</summary>
@@ -55,8 +57,11 @@ public partial class SettingsWindow : Window
     private UpdateSnapshot _currentUpdateSnapshot;
     private readonly CancellationTokenSource _closeCts = new();
     private readonly List<(string Id, string FallbackLabel, CheckBox Box, TextBlock LabelText)> _providerBoxes = [];
-    private readonly List<(string Key, int Index, TextBlock PrefixLabel, TextBox Box, TextBlock Placeholder, Button? RemoveBtn)> _agyAliasInputs = [];
+    private readonly List<(string Key, int Index, TextBlock PrefixLabel, TextBox Box, TextBlock Placeholder, Button? RemoveBtn, TextBlock? ActiveBadge)> _agyAliasInputs = [];
+    private readonly List<Button> _agyRestoreSingleButtons = [];
     private string _agyAliasesSignature = string.Empty;
+    private string _agyHiddenChipsSignature = string.Empty;
+    private int _agyVisibleRealCount;
 
     /// <summary>
     /// 反查行政区用。按需创建、随窗口释放 —— 每次点按钮新建一个是经典的
@@ -118,6 +123,12 @@ public partial class SettingsWindow : Window
     }
 
     internal int ActiveTabIndex => _activeTab;
+
+    internal bool IsFullScreen => _isFullScreen;
+
+    internal Button FullScreenButtonForTest => FullScreenButton;
+
+    internal void SetFullScreenForTest(bool enable, Rect? targetBounds = null) => SetFullScreen(enable, targetBounds);
 
     /// <summary>供离线渲染测试直接抓取的根视觉元素。</summary>
     internal FrameworkElement RenderRoot => RootGrid;
@@ -279,6 +290,20 @@ public partial class SettingsWindow : Window
     {
         if (w < 4 || h < 4) return;
 
+        if (_isFullScreen)
+        {
+            var fullRect = new RectangleGeometry(new Rect(0, 0, w, h));
+            fullRect.Freeze();
+            Backdrop.Data = fullRect;
+            BackdropStroke.Visibility = Visibility.Collapsed;
+            ContentShell.Margin = new Thickness(0);
+            ContentShell.Clip = fullRect;
+            return;
+        }
+
+        BackdropStroke.Visibility = Visibility.Visible;
+        ContentShell.Margin = new Thickness(1);
+
         // 内缩半个描边宽度，否则 1px 的线有一半画在几何之外、被窗口边缘切掉
         var outer = Rendering.Squircle.Build(new Rect(0.5, 0.5, w - 1, h - 1), 18);
         Backdrop.Data = outer;
@@ -286,13 +311,82 @@ public partial class SettingsWindow : Window
         ContentShell.Clip = Rendering.Squircle.Build(new Rect(0, 0, w - 2, h - 2), 17);
     }
 
+    private Rect GetCurrentMonitorWorkAreaDip()
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        return WindowCentering.TryGetMonitorWorkAreaDip(hwnd, out var monitorWorkArea, out _, out _)
+            && monitorWorkArea.Width > 0 && monitorWorkArea.Height > 0
+                ? monitorWorkArea
+                : SystemParameters.WorkArea;
+    }
+
+    private void ToggleFullScreen() => SetFullScreen(!_isFullScreen);
+
+    private void SetFullScreen(bool enable, Rect? targetBoundsOverride = null)
+    {
+        if (_isFullScreen == enable) return;
+
+        if (enable)
+        {
+            var curW = ActualWidth > 1 ? ActualWidth : Width;
+            var curH = ActualHeight > 1 ? ActualHeight : Height;
+            _restoreBounds = new Rect(Left, Top, curW, curH);
+
+            var target = targetBoundsOverride ?? GetCurrentMonitorWorkAreaDip();
+            _isFullScreen = true;
+            Left = target.Left;
+            Top = target.Top;
+            Width = Math.Max(640, target.Width);
+            Height = Math.Max(480, target.Height);
+        }
+        else
+        {
+            _isFullScreen = false;
+            if (_restoreBounds is { } rb && rb.Width >= 520 && rb.Height >= 360)
+            {
+                Left = rb.Left;
+                Top = rb.Top;
+                Width = rb.Width;
+                Height = rb.Height;
+            }
+            else
+            {
+                Width = 810;
+                Height = 668;
+                FitToWorkArea();
+            }
+        }
+
+        UpdateFullScreenButtonState();
+        UpdateShape(Width, Height);
+        PositionNavActivePill(_activeTab, animate: false);
+        RefreshSegmentLabelsAndPosition(animate: false);
+    }
+
+    private void UpdateFullScreenButtonState()
+    {
+        FullScreenButton.Content = _isFullScreen ? "\uE73F" : "\uE740";
+        FullScreenButton.ToolTip = _isFullScreen
+            ? Loc.Settings.ExitFullScreenTooltip
+            : Loc.Settings.FullScreenTooltip;
+    }
+
     /// <summary>
-    /// 标题栏拖动。<see cref="Window.DragMove"/> 必须在按下的那一刻调用 ——
+    /// 标题栏拖动与双击全屏。<see cref="Window.DragMove"/> 必须在按下的那一刻调用 ——
     /// 它内部靠 WM_NCLBUTTONDOWN 接管，晚一步（比如在 MouseMove 里）会抛异常。
     /// </summary>
     private void OnTitleBarDrag(object sender, MouseButtonEventArgs e)
     {
         if (e.ChangedButton != MouseButton.Left || e.ButtonState != MouseButtonState.Pressed) return;
+
+        if (e.ClickCount == 2)
+        {
+            ToggleFullScreen();
+            e.Handled = true;
+            return;
+        }
+
+        if (_isFullScreen) return;
 
         try { DragMove(); }
         catch (InvalidOperationException) { /* 按键已被释放，忽略 */ }
@@ -613,6 +707,7 @@ public partial class SettingsWindow : Window
         {
             ResetPageFeedbackText.Text = Loc.Settings.ResetPageDone;
         }
+        UpdateFullScreenButtonState();
         CloseButton.ToolTip = Loc.Settings.CloseTooltipWithKey;
 
         var (pageTitle, pageSubtitle) = Loc.Settings.PageMeta(_activeTab);
@@ -642,15 +737,17 @@ public partial class SettingsWindow : Window
         ModuleMediaHintText.Text = Loc.Settings.ModuleMediaHint;
         ModuleAgyQuotaLabelText.Text = Loc.Settings.ModuleAgyQuotaLabel;
         ModuleAgyQuotaHintText.Text = Loc.Settings.ModuleAgyQuotaHint;
-        AgyAliasesTitleText.Text = Loc.Settings.AgyAliasesTitle;
+        AgyAliasesTitleText.Text = Loc.Settings.AgyAccountsTitle(_agyVisibleRealCount);
         AgyAliasesHintText.Text = Loc.Settings.AgyAliasesHint;
-        foreach (var (_, index, prefixLabel, _, placeholder, removeBtn) in _agyAliasInputs)
+        foreach (var (_, index, prefixLabel, _, placeholder, removeBtn, activeBadge) in _agyAliasInputs)
         {
             prefixLabel.Text = Loc.Island.AgyAccountShort(index);
             placeholder.Text = Loc.Settings.AgyAliasesPlaceholder;
             if (removeBtn is not null) removeBtn.ToolTip = Loc.Settings.AgyAccountRemoveTooltip;
+            if (activeBadge is not null) activeBadge.Text = Loc.Settings.AgyAccountActiveBadge;
         }
         AgyRestoreHiddenButton.Content = Loc.Settings.AgyRestoreHiddenButton;
+        _agyHiddenChipsSignature = string.Empty;
         SyncAgyHiddenRestoreRow();
         SyncAgySyncRow();
         ModuleWeatherLabelText.Text = Loc.Settings.ModuleWeatherLabel;
@@ -881,42 +978,156 @@ public partial class SettingsWindow : Window
 
     internal Button AgyRestoreHiddenButtonForTest => AgyRestoreHiddenButton;
 
-    private void SyncAgyHiddenRestoreRow()
+    internal IReadOnlyList<Button> GetAgyRestoreSingleButtonsForTest() => _agyRestoreSingleButtons;
+
+    private void SyncAgyHiddenRestoreRow(IReadOnlyList<AgySettingsAccountItem>? hiddenItems = null)
     {
-        var hiddenCount = _bridge.HiddenAgyAccountCount;
+        var items = hiddenItems;
+        if (items is null)
+        {
+            var all = _bridge.AgyAccountItems;
+            if (all.Count > 0)
+            {
+                var list = new List<AgySettingsAccountItem>();
+                for (var i = 0; i < all.Count; i++)
+                {
+                    if (all[i].IsHidden) list.Add(all[i]);
+                }
+                items = list;
+            }
+            else
+            {
+                items = [];
+            }
+        }
+
+        var hiddenCount = Math.Max(_bridge.HiddenAgyAccountCount, items.Count);
         if (hiddenCount > 0)
         {
             AgyHiddenSummaryText.Text = Loc.Settings.AgyHiddenAccountsSummary(hiddenCount);
             AgyRestoreHiddenButton.Content = Loc.Settings.AgyRestoreHiddenButton;
             AgyHiddenRestoreRow.Visibility = Visibility.Visible;
+
+            var chipsSig = BuildHiddenChipsSignature(items);
+            if (!string.Equals(chipsSig, _agyHiddenChipsSignature, StringComparison.Ordinal))
+            {
+                _agyHiddenChipsSignature = chipsSig;
+                AgyHiddenChipsRow.Children.Clear();
+                _agyRestoreSingleButtons.Clear();
+
+                var chipStyle = TryFindResource("AgyRestoreChipButton") as Style;
+                for (var i = 0; i < items.Count; i++)
+                {
+                    var item = items[i];
+                    var display = !string.IsNullOrEmpty(item.Alias)
+                        ? item.Alias
+                        : Loc.Island.AgyAccountShort(item.Index);
+                    var capturedKey = item.Key;
+                    var chip = new Button
+                    {
+                        Content = $"↺ {display}",
+                        Tag = capturedKey,
+                        ToolTip = Loc.Settings.AgyAccountRestoreSingleTooltip,
+                    };
+                    if (chipStyle is not null)
+                        chip.Style = chipStyle;
+                    chip.Click += (_, _) =>
+                    {
+                        if (_loading) return;
+                        _bridge.ApplyUnhideAgyAccount(capturedKey);
+                        SyncAgyAliases();
+                    };
+                    AgyHiddenChipsRow.Children.Add(chip);
+                    _agyRestoreSingleButtons.Add(chip);
+                }
+            }
         }
         else
         {
+            _agyHiddenChipsSignature = string.Empty;
+            AgyHiddenChipsRow.Children.Clear();
+            _agyRestoreSingleButtons.Clear();
             AgyHiddenRestoreRow.Visibility = Visibility.Collapsed;
         }
     }
 
+    private static string BuildHiddenChipsSignature(IReadOnlyList<AgySettingsAccountItem> items)
+    {
+        if (items.Count == 0) return string.Empty;
+        var sb = new System.Text.StringBuilder(items.Count * 20);
+        sb.Append(Loc.Current).Append('#');
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (i > 0) sb.Append('|');
+            sb.Append(items[i].Index).Append(':').Append(items[i].Key).Append(':').Append(items[i].Alias);
+        }
+        return sb.ToString();
+    }
+
     private void SyncAgyAliases()
     {
-        var bridgeAliases = _bridge.AgyAccountAliases;
-        var hiddenCount = _bridge.HiddenAgyAccountCount;
+        var richItems = _bridge.AgyAccountItems;
+        var hasRichSource = richItems.Count > 0;
+        var visibleItems = new List<AgySettingsAccountItem>();
+        var hiddenItems = new List<AgySettingsAccountItem>();
+
+        if (hasRichSource)
+        {
+            for (var i = 0; i < richItems.Count; i++)
+            {
+                if (richItems[i].IsHidden) hiddenItems.Add(richItems[i]);
+                else visibleItems.Add(richItems[i]);
+            }
+        }
+        else
+        {
+            var bridgeAliases = _bridge.AgyAccountAliases;
+            for (var i = 0; i < bridgeAliases.Count; i++)
+            {
+                var (k, idx, al) = bridgeAliases[i];
+                visibleItems.Add(new AgySettingsAccountItem(k, idx, al, IsActive: false, IsHidden: false, QuotaSummary: string.Empty, LastSampleAtMs: null));
+            }
+        }
+
+        var hiddenCount = Math.Max(_bridge.HiddenAgyAccountCount, hiddenItems.Count);
         var agyEnabled = AgyQuotaBox.IsChecked == true;
-        var shouldShow = agyEnabled || bridgeAliases.Count > 0 || hiddenCount > 0;
+        var shouldShow = agyEnabled || visibleItems.Count > 0 || hiddenCount > 0;
 
         if (!shouldShow)
         {
+            _agyVisibleRealCount = 0;
             AgyAliasesPanel.Visibility = Visibility.Collapsed;
             return;
         }
 
         AgyAliasesPanel.Visibility = Visibility.Visible;
-        SyncAgyHiddenRestoreRow();
+        SyncAgyHiddenRestoreRow(hiddenItems);
 
-        var isRealAccounts = bridgeAliases.Count > 0;
-        var effective = isRealAccounts
-            ? bridgeAliases
-            : (hiddenCount > 0 ? Array.Empty<(string Key, int Index, string Alias)>() : FallbackAliasSlots);
-        var sig = (isRealAccounts ? "R:" : "F:") + BuildAliasSignature(effective);
+        var isRealAccounts = visibleItems.Count > 0;
+        _agyVisibleRealCount = isRealAccounts ? visibleItems.Count : 0;
+        AgyAliasesTitleText.Text = Loc.Settings.AgyAccountsTitle(_agyVisibleRealCount);
+
+        IReadOnlyList<AgySettingsAccountItem> effective;
+        if (isRealAccounts)
+        {
+            effective = visibleItems;
+        }
+        else if (hiddenCount > 0)
+        {
+            effective = [];
+        }
+        else
+        {
+            var fb = new AgySettingsAccountItem[FallbackAliasSlots.Length];
+            for (var i = 0; i < FallbackAliasSlots.Length; i++)
+            {
+                var (k, idx, al) = FallbackAliasSlots[i];
+                fb[i] = new AgySettingsAccountItem(k, idx, al, IsActive: false, IsHidden: false, QuotaSummary: string.Empty, LastSampleAtMs: null);
+            }
+            effective = fb;
+        }
+
+        var sig = (isRealAccounts ? "R:" : "F:") + BuildAccountItemsSignature(effective);
 
         if (string.Equals(sig, _agyAliasesSignature, StringComparison.Ordinal)
             && _agyAliasInputs.Count == effective.Count)
@@ -927,7 +1138,7 @@ public partial class SettingsWindow : Window
                 for (var i = 0; i < effective.Count; i++)
                 {
                     var sanitized = SanitizeAliasInput(effective[i].Alias);
-                    var (_, _, _, box, placeholder, _) = _agyAliasInputs[i];
+                    var (_, _, _, box, placeholder, _, _) = _agyAliasInputs[i];
                     if (!box.IsKeyboardFocusWithin)
                     {
                         box.Text = sanitized;
@@ -947,40 +1158,90 @@ public partial class SettingsWindow : Window
         _agyAliasInputs.Clear();
 
         var uiFont = ResolveUiFont();
+        var monoFont = (TryFindResource("MonoFont") as FontFamily) ?? new FontFamily("Cascadia Mono, Consolas, Microsoft YaHei UI");
         var compactStyle = TryFindResource("CompactAliasTextBox") as Style;
         var removeStyle = TryFindResource("AgyAccountRemoveButton") as Style;
-        var prefixBrush = Frozen(0xFF, 0x5E, 0x5D, 0x59);
+        var prefixBrush = Frozen(0xFF, 0x3E, 0x3D, 0x39);
+        var activePrefixBrush = Frozen(0xFF, 0x14, 0x14, 0x13);
         var placeholderBrush = Frozen(0xFF, 0x9B, 0x98, 0x8F);
+        var cardBg = Frozen(0xFF, 0xF3, 0xF0, 0xE6);
+        var cardBorder = Frozen(0xFF, 0xE2, 0xDF, 0xD2);
+        var activeCardBg = Frozen(0xFF, 0xF7, 0xF9, 0xF4);
+        var activeCardBorder = Frozen(0xFF, 0xC4, 0xDE, 0xCB);
+        var activeDotBrush = Frozen(0xFF, 0x1F, 0x9D, 0x4D);
+        var activeBadgeBg = Frozen(0x1E, 0x1F, 0x9D, 0x4D);
+        var activeBadgeFg = Frozen(0xFF, 0x16, 0x61, 0x34);
+        var summaryBrush = Frozen(0xFF, 0x6E, 0x6C, 0x65);
 
         _syncingAliases = true;
         try
         {
             for (var i = 0; i < effective.Count; i++)
             {
-                var (key, index, rawAlias) = effective[i];
-                var alias = SanitizeAliasInput(rawAlias);
+                var item = effective[i];
+                var key = item.Key;
+                var index = item.Index;
+                var alias = SanitizeAliasInput(item.Alias);
+                var hasSummary = isRealAccounts && !string.IsNullOrWhiteSpace(item.QuotaSummary);
 
-                var itemPanel = new StackPanel
+                var topRow = new StackPanel
                 {
                     Orientation = Orientation.Horizontal,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(0, 0, isRealAccounts ? 8 : 10, 2),
                 };
+
+                if (isRealAccounts && item.IsActive)
+                {
+                    topRow.Children.Add(new Border
+                    {
+                        Width = 6,
+                        Height = 6,
+                        CornerRadius = new CornerRadius(3),
+                        Background = activeDotBrush,
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 5, 0),
+                    });
+                }
 
                 var prefixLabel = new TextBlock
                 {
                     Text = Loc.Island.AgyAccountShort(index),
                     FontFamily = uiFont,
                     FontSize = 11.5,
-                    Foreground = prefixBrush,
+                    FontWeight = item.IsActive ? FontWeights.SemiBold : FontWeights.Normal,
+                    Foreground = item.IsActive ? activePrefixBrush : prefixBrush,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(0, 0, 5, 0),
                 };
+                topRow.Children.Add(prefixLabel);
+
+                TextBlock? activeBadge = null;
+                if (isRealAccounts && item.IsActive)
+                {
+                    activeBadge = new TextBlock
+                    {
+                        Text = Loc.Settings.AgyAccountActiveBadge,
+                        FontFamily = uiFont,
+                        FontSize = 9.5,
+                        FontWeight = FontWeights.Medium,
+                        Foreground = activeBadgeFg,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    topRow.Children.Add(new Border
+                    {
+                        CornerRadius = new CornerRadius(5),
+                        Background = activeBadgeBg,
+                        Padding = new Thickness(5, 0.5, 5, 1),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Margin = new Thickness(0, 0, 5, 0),
+                        Child = activeBadge,
+                    });
+                }
 
                 var inputHost = new Grid
                 {
-                    Width = isRealAccounts ? 66 : 68,
-                    Height = 26,
+                    Width = isRealAccounts ? 58 : 66,
+                    Height = 22,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
 
@@ -998,10 +1259,10 @@ public partial class SettingsWindow : Window
                 {
                     Text = Loc.Settings.AgyAliasesPlaceholder,
                     FontFamily = uiFont,
-                    FontSize = 11,
+                    FontSize = 10.5,
                     Foreground = placeholderBrush,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(8, 0, 6, 0),
+                    Margin = new Thickness(7, 0, 5, 0),
                     IsHitTestVisible = false,
                     Visibility = string.IsNullOrEmpty(alias) ? Visibility.Visible : Visibility.Collapsed,
                 };
@@ -1037,8 +1298,7 @@ public partial class SettingsWindow : Window
 
                 inputHost.Children.Add(box);
                 inputHost.Children.Add(placeholder);
-                itemPanel.Children.Add(prefixLabel);
-                itemPanel.Children.Add(inputHost);
+                topRow.Children.Add(inputHost);
 
                 Button? removeBtn = null;
                 if (isRealAccounts)
@@ -1047,7 +1307,7 @@ public partial class SettingsWindow : Window
                     {
                         Tag = capturedKey,
                         ToolTip = Loc.Settings.AgyAccountRemoveTooltip,
-                        Margin = new Thickness(2, 0, 0, 0),
+                        Margin = new Thickness(3, 0, 0, 0),
                     };
                     if (removeStyle is not null)
                         removeBtn.Style = removeStyle;
@@ -1057,11 +1317,45 @@ public partial class SettingsWindow : Window
                         _bridge.ApplyHideAgyAccount(capturedKey);
                         SyncAgyAliases();
                     };
-                    itemPanel.Children.Add(removeBtn);
+                    topRow.Children.Add(removeBtn);
                 }
 
-                AgyAliasesRow.Children.Add(itemPanel);
-                _agyAliasInputs.Add((key, index, prefixLabel, box, placeholder, removeBtn));
+                if (isRealAccounts)
+                {
+                    var cardContent = new StackPanel();
+                    cardContent.Children.Add(topRow);
+                    if (hasSummary)
+                    {
+                        cardContent.Children.Add(new TextBlock
+                        {
+                            Text = item.QuotaSummary,
+                            FontFamily = monoFont,
+                            FontSize = 9.5,
+                            Foreground = summaryBrush,
+                            Margin = new Thickness(1, 2, 0, 0),
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                        });
+                    }
+
+                    var chipCard = new Border
+                    {
+                        CornerRadius = new CornerRadius(8),
+                        Background = item.IsActive ? activeCardBg : cardBg,
+                        BorderBrush = item.IsActive ? activeCardBorder : cardBorder,
+                        BorderThickness = new Thickness(1),
+                        Padding = new Thickness(6, 1.5, 4, 1.5),
+                        Margin = new Thickness(0, 0, 5, 2),
+                        Child = cardContent,
+                    };
+                    AgyAliasesRow.Children.Add(chipCard);
+                }
+                else
+                {
+                    topRow.Margin = new Thickness(0, 0, 10, 2);
+                    AgyAliasesRow.Children.Add(topRow);
+                }
+
+                _agyAliasInputs.Add((key, index, prefixLabel, box, placeholder, removeBtn, activeBadge));
             }
         }
         finally
@@ -1094,7 +1388,7 @@ public partial class SettingsWindow : Window
 
     private void CommitFocusedAliasBox()
     {
-        foreach (var (key, _, _, box, placeholder, _) in _agyAliasInputs)
+        foreach (var (key, _, _, box, placeholder, _, _) in _agyAliasInputs)
         {
             if (box.IsKeyboardFocusWithin)
             {
@@ -1104,14 +1398,20 @@ public partial class SettingsWindow : Window
         }
     }
 
-    private static string BuildAliasSignature(IReadOnlyList<(string Key, int Index, string Alias)> items)
+    private static string BuildAccountItemsSignature(IReadOnlyList<AgySettingsAccountItem> items)
     {
         if (items.Count == 0) return string.Empty;
-        var sb = new System.Text.StringBuilder(items.Count * 16);
+        var sb = new System.Text.StringBuilder(items.Count * 28);
         for (var i = 0; i < items.Count; i++)
         {
             if (i > 0) sb.Append('|');
-            sb.Append(items[i].Index).Append(':').Append(items[i].Key);
+            sb.Append(items[i].Index)
+              .Append(':')
+              .Append(items[i].Key)
+              .Append(':')
+              .Append(items[i].IsActive ? '1' : '0')
+              .Append(':')
+              .Append(items[i].QuotaSummary);
         }
         return sb.ToString();
     }
@@ -1590,20 +1890,34 @@ public partial class SettingsWindow : Window
         ResetAllButton.Click += (_, _) => ShowResetAllConfirm(show: true);
         ResetAllCancelButton.Click += (_, _) => ShowResetAllConfirm(show: false);
         ResetAllConfirmButton.Click += (_, _) => HandleResetAllConfirmed();
+        FullScreenButton.Click += (_, _) => ToggleFullScreen();
         CloseButton.Click += (_, _) => Close();
 
         SidebarHeader.MouseLeftButtonDown += OnTitleBarDrag;
         PageHeader.MouseLeftButtonDown += OnTitleBarDrag;
         SizeChanged += (_, _) => UpdateShape();
 
-        // Esc 关闭。系统标题栏没了，键盘途径得自己给 ——
-        // 而这个窗口是可激活的（不像岛体），所以收得到键盘事件
+        // F11 切换全屏；Esc 在全屏时先退出全屏，否则关闭窗口。
         PreviewKeyDown += (_, e) =>
         {
+            // 正在录热键时由录入路径接管
+            if (ExpandHotkeyBox.IsKeyboardFocusWithin || DotHotkeyBox.IsKeyboardFocusWithin) return;
+
+            if (e.Key == Key.F11)
+            {
+                ToggleFullScreen();
+                e.Handled = true;
+                return;
+            }
+
             if (e.Key != Key.Escape) return;
 
-            // 正在录热键时 Esc 该被录入路径吃掉，不该关窗
-            if (ExpandHotkeyBox.IsKeyboardFocusWithin || DotHotkeyBox.IsKeyboardFocusWithin) return;
+            if (_isFullScreen)
+            {
+                SetFullScreen(false);
+                e.Handled = true;
+                return;
+            }
 
             // 未提交的输入由 OnClosing 统一提交（与 Alt+F4 等其他关窗途径同一条路径）
             Close();
