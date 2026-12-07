@@ -237,7 +237,7 @@ public partial class IslandWindow : Window
     private string? _lastTipText;
     private bool ProgressVisualAnimating => !_progressSpring.IsAtRest || !_progressHoverSpring.IsAtRest
         || !_progressThumbSpring.IsAtRest || !_progressStretchSpring.IsAtRest;
-    private readonly SpringValue _lightSurface = new(0, 260, 32.25);
+    private readonly SpringValue _lightSurface = new(0, 780, 55.86);
     private readonly SpringValue _milestoneBannerOpacity = new(0, 320, 35.8);
     private readonly SpringValue _milestoneBannerSwap = new(1, 680, 52.2);
     private string? _progressActivityKey;
@@ -275,6 +275,9 @@ public partial class IslandWindow : Window
         Color.FromArgb(0x00, 0x1D, 0x1D, 0x1F));
 
     // ===== 自适应亮面（深色桌面背景自动平滑切换为 #F5F5F7 白岛，支持 Auto / Dark / Light 三态）=====
+    private static readonly TimeSpan BackdropSteadyInterval = TimeSpan.FromMilliseconds(220);
+    private static readonly TimeSpan BackdropFastConfirmInterval = TimeSpan.FromMilliseconds(75);
+    private static readonly TimeSpan BackdropForegroundDelay = TimeSpan.FromMilliseconds(65);
     private readonly BackdropContrastSampler _backdropSampler = new();
     private readonly DispatcherTimer _backdropSampleTimer;
     private SurfaceThemeMode _surfaceThemeMode = SurfaceThemeMode.Auto;
@@ -709,7 +712,7 @@ public partial class IslandWindow : Window
         _dotLeaveTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(DotHoverPolicy.LeaveGraceMs) };
         _dotLeaveTimer.Tick += (_, _) => OnDotLeaveGraceTick();
 
-        _backdropSampleTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+        _backdropSampleTimer = new DispatcherTimer { Interval = BackdropSteadyInterval };
         _backdropSampleTimer.Tick += (_, _) => SampleBackdropContrastOnce();
 
 #if DEBUG
@@ -1420,10 +1423,16 @@ public partial class IslandWindow : Window
         uint dwmsEventTime)
     {
         if (_isClosed) return;
-        // 仅在当前处于全屏让位隐藏态时立即复检，常态可见时零额外开销
+        // 全屏让位隐藏态时立即复检；常态可见且处于自动亮面时，前台切窗后 65ms 立即触发一次背景亮度采样
         if (Visibility != Visibility.Visible)
         {
             RunGuards();
+        }
+        else if (_surfaceThemeMode == SurfaceThemeMode.Auto
+            && _adaptiveLightSurfaceEnabled
+            && !_lightSurfaceTestOverride)
+        {
+            ScheduleFastBackdropSample();
         }
     }
 
@@ -5397,7 +5406,14 @@ public partial class IslandWindow : Window
             else ApplySurfaceTheme(1.0);
         }
 
+        else if (mode == SurfaceThemeMode.Auto)
+        {
+            _backdropSampler.Hysteresis.Reset(_lightSurface.Target > 0.5);
+        }
+
         SyncBackdropSamplingTimer();
+        if (mode == SurfaceThemeMode.Auto)
+            ScheduleFastBackdropSample();
     }
 
     public void SetAdaptiveLightSurfaceEnabled(bool enabled)
@@ -5436,12 +5452,33 @@ public partial class IslandWindow : Window
         if (shouldRun)
         {
             if (!_backdropSampleTimer.IsEnabled)
+            {
+                _backdropSampleTimer.Interval = BackdropSteadyInterval;
                 _backdropSampleTimer.Start();
+            }
         }
         else if (_backdropSampleTimer.IsEnabled)
         {
             _backdropSampleTimer.Stop();
+            _backdropSampleTimer.Interval = BackdropSteadyInterval;
         }
+    }
+
+    private void ScheduleFastBackdropSample()
+    {
+        if (_isClosed
+            || _surfaceThemeMode != SurfaceThemeMode.Auto
+            || !_adaptiveLightSurfaceEnabled
+            || _lightSurfaceTestOverride
+            || (_hwnd != IntPtr.Zero && Visibility != Visibility.Visible)
+            || WindowState == WindowState.Minimized)
+        {
+            return;
+        }
+
+        _backdropSampleTimer.Stop();
+        _backdropSampleTimer.Interval = BackdropForegroundDelay;
+        _backdropSampleTimer.Start();
     }
 
     private void SampleBackdropContrastOnce()
@@ -5449,6 +5486,7 @@ public partial class IslandWindow : Window
         if (_isClosed || _surfaceThemeMode != SurfaceThemeMode.Auto || !_adaptiveLightSurfaceEnabled || _lightSurfaceTestOverride) return;
         if (Visibility != Visibility.Visible || WindowState == WindowState.Minimized || _hwnd == IntPtr.Zero) return;
 
+        var nextInterval = BackdropSteadyInterval;
         try
         {
             var dpi = VisualTreeHelper.GetDpi(this);
@@ -5468,6 +5506,9 @@ public partial class IslandWindow : Window
                 out var wantLight,
                 out _))
             {
+                if (_backdropSampler.Hysteresis.HasPendingFlip)
+                    nextInterval = BackdropFastConfirmInterval;
+
                 var target = wantLight ? 1.0 : 0.0;
                 if (Math.Abs(_lightSurface.Target - target) > 0.01)
                 {
@@ -5479,6 +5520,13 @@ public partial class IslandWindow : Window
         catch
         {
             // 屏幕锁屏或句柄重建期间安全跳过
+        }
+        finally
+        {
+            if (_backdropSampleTimer.IsEnabled && _backdropSampleTimer.Interval != nextInterval)
+            {
+                _backdropSampleTimer.Interval = nextInterval;
+            }
         }
     }
 

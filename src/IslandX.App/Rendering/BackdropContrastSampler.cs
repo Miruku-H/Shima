@@ -45,6 +45,9 @@ internal sealed partial class BackdropContrastSampler : IDisposable
 
         public bool IsLightSurface { get; private set; }
 
+        /// <summary>首采已检测到亮度跨过反向阈值、正在等待二次确认（供调度层切到短间隔快速确认）。</summary>
+        public bool HasPendingFlip => _consecutiveDark > 0 || _consecutiveLight > 0;
+
         public bool Update(double luminance)
         {
             if (!double.IsFinite(luminance)) return IsLightSurface;

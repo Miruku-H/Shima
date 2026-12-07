@@ -124,12 +124,16 @@ internal static class RenderV2Tests
             // 死区 (0.28) 保持浅色态不变
             var deadbandFromLight1 = state.Update(0.28);
             var deadbandFromLight2 = state.Update(0.28);
-            // 单次亮色毛刺 (0.45) 后立即落回死区 -> 防抖不切回黑岛
+            // 单次亮色毛刺 (0.45) 后立即落回死区 -> 防抖不切回黑岛，但首采期间应标记 HasPendingFlip 触发快速二次确认
             var singleBrightSpike = state.Update(0.45);
+            var pendingAfterSpike = state.HasPendingFlip;
             var backToDeadband = state.Update(0.28);
-            // 连续两次亮色 (0.45, 0.45) -> 切回深色黑岛
+            var clearedAfterDeadband = !state.HasPendingFlip;
+            // 连续两次亮色 (0.45, 0.45) -> 切回深色黑岛并清除 pending
             var bright1 = state.Update(0.45);
+            var pendingBeforeConfirm = state.HasPendingFlip;
             var bright2 = state.Update(0.45);
+            var clearedAfterConfirm = !state.HasPendingFlip;
             // 死区 (0.28) 保持深色态不变
             var deadbandFromDark = state.Update(0.28);
             // 单次暗色毛刺 (0.10) 不切白岛，连续两次 (0.10, 0.10) 切回白岛
@@ -140,8 +144,8 @@ internal static class RenderV2Tests
 
             var hOk = afterDark
                 && deadbandFromLight1 && deadbandFromLight2
-                && singleBrightSpike && backToDeadband
-                && bright1 && !bright2
+                && singleBrightSpike && pendingAfterSpike && backToDeadband && clearedAfterDeadband
+                && bright1 && pendingBeforeConfirm && !bright2 && clearedAfterConfirm
                 && !deadbandFromDark
                 && !singleDarkSpike && !backToDeadband2
                 && !darkReturn1 && darkReturn2;
