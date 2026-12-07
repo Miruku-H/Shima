@@ -6,7 +6,7 @@
     <title>Shima 島 — a minimal Dynamic Island for Windows</title>
     <meta name="theme-color" content="#f6f4ec" id="theme-color" />
     <script>
-      /* Day / Night before first paint: follows the system (the header switch was removed 2026-12-06); one transition style is drawn at random per visit */
+      /* Pre-paint boot: detect Day/Night + Language before first paint, arm smooth loader curtain, preload active wallpaper */
       (function () {
         var d = document.documentElement, n = false, mq = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
         n = !!(mq && mq.matches); try { localStorage.removeItem("shima-theme"); } catch (e) { /* storage blocked */ }
@@ -14,6 +14,16 @@
         d.style.setProperty("--x-vm", v); d.style.setProperty("--x-tv", v); d.style.setProperty("--x-st", v);
         if (n) d.classList.add("x-night");
         var m = document.getElementById("theme-color"); if (m) m.setAttribute("content", n ? "#14120f" : "#f6f4ec");
+        var sl = null; try { sl = localStorage.getItem("shima-lang"); } catch (e) {}
+        var lang = sl === "zh" || sl === "en" ? sl : "en";
+        d.lang = lang === "zh" ? "zh-CN" : "en";
+        d.dataset.lang = lang;
+        d.classList.add("x-booting");
+        window.__shimaBootT0 = (window.performance && performance.now) ? performance.now() : Date.now();
+        var pl = document.createElement("link");
+        pl.rel = "preload"; pl.as = "image"; pl.fetchPriority = "high";
+        pl.href = n ? "shima-hero-night.jpg" : "shima-hero-day.jpg";
+        document.head.appendChild(pl);
       })();
     </script>
     <link rel="icon" href="/favicon.ico" sizes="any" />
@@ -21,19 +31,30 @@
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="preconnect" href="https://fonts.loli.net" />
     <link rel="preconnect" href="https://gstatic.loli.net" crossorigin />
-    <!-- web fonts never block rendering: China-reachable mirror of the Google Fonts CSS API, applied once loaded -->
+    <!-- web fonts never block first paint: China-reachable mirror of the Google Fonts CSS API, applied once loaded -->
     <link
+      id="x-fonts"
       rel="stylesheet"
       href="https://fonts.loli.net/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,300;0,8..60,400;1,8..60,300&family=Noto+Serif+SC:wght@300;400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
       media="print"
-      onload="this.media='all'"
+      onload="this.media='all';this.dataset.loaded='1'"
     />
     <noscript>
       <link rel="stylesheet" href="https://fonts.loli.net/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,300;0,8..60,400;1,8..60,300&family=Noto+Serif+SC:wght@300;400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
-      <style>.x-rev, .x-word { opacity: 1 !important; transform: none !important; }</style>
+      <style>#x-loader { display: none !important; } .page { opacity: 1 !important; pointer-events: auto !important; } .x-rev, .x-word { opacity: 1 !important; transform: none !important; }</style>
     </noscript>
-    <link rel="stylesheet" href="hark.css" />
     <style>
+      *, *::before, *::after { box-sizing: border-box; }
+      html, body { overscroll-behavior-y: contain; }
+      html { -webkit-text-size-adjust: 100%; scroll-behavior: smooth; }
+      body { margin: 0; -webkit-font-smoothing: antialiased; }
+      figure { margin-inline: 0; }
+      a { color: inherit; }
+      p { margin: 0; text-wrap: pretty; }
+      h1, h2, h3 { margin: 0; text-wrap: balance; }
+      :focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; border-radius: 6px; }
+      @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+
       :root {
         --cream: #f6f4ec;
         --cream-2: #faf9f5;
@@ -41,10 +62,123 @@
         --gray: #5e5d59;
         --hair: #e8e6dc;
         --serif: "Source Serif 4", Georgia, "Noto Serif SC", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "PingFang SC", "Microsoft YaHei", serif;
-        --ui: Inter, "Noto Serif SC", -apple-system, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+        --ui: Inter, -apple-system, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
         --mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, Menlo, "PingFang SC", "Microsoft YaHei", monospace;
         --spring: cubic-bezier(0.22, 1.2, 0.36, 1);
         --x-max: 1120px;
+      }
+
+      /* ===== Shima smooth boot loader & choreographed entrance ===== */
+      #x-loader {
+        position: fixed; inset: 0; z-index: 9999;
+        display: flex; align-items: center; justify-content: center;
+        background: #f6f4ec; color: #141413;
+        opacity: 1; visibility: visible;
+        transition: opacity .54s cubic-bezier(.22, 1, .36, 1), visibility 0s linear .54s;
+        pointer-events: auto;
+      }
+      html.x-night #x-loader { background: #14120f; color: #f3ede2; }
+      html:not(.x-booting) #x-loader { opacity: 0; visibility: hidden; pointer-events: none; }
+      html.x-booted #x-loader { display: none; }
+      .x-ld-inner {
+        display: flex; flex-direction: column; align-items: center; gap: 20px;
+        transition: transform .5s cubic-bezier(.22, 1, .36, 1), opacity .36s ease;
+        will-change: transform, opacity;
+      }
+      html:not(.x-booting) .x-ld-inner { transform: translateY(-16px) scale(.94); opacity: 0; }
+      .x-ld-pill {
+        position: relative;
+        height: 40px; width: 174px; border-radius: 999px;
+        background: #141413; color: #faf9f5;
+        display: inline-flex; align-items: center; justify-content: space-between;
+        padding: 0 15px 0 14px; gap: 10px;
+        box-shadow: 0 14px 36px -12px rgba(20, 20, 19, .28), 0 0 0 1px rgba(20, 20, 19, .06);
+        overflow: hidden;
+        animation: x-ld-open .62s cubic-bezier(.22, 1.24, .36, 1) both;
+        will-change: transform, width;
+      }
+      html.x-night .x-ld-pill {
+        background: #f3ede2; color: #14120f;
+        box-shadow: 0 14px 38px -10px rgba(0, 0, 0, .55), 0 0 0 1px rgba(255, 255, 255, .14);
+      }
+      .x-ld-pill::after {
+        content: ""; position: absolute; inset: 0; border-radius: inherit;
+        background: linear-gradient(105deg, transparent 28%, rgba(255, 255, 255, .14) 50%, transparent 72%);
+        transform: translateX(-115%);
+        animation: x-ld-sheen 1.8s ease-in-out .35s infinite;
+        pointer-events: none;
+      }
+      html.x-night .x-ld-pill::after {
+        background: linear-gradient(105deg, transparent 28%, rgba(20, 18, 15, .09) 50%, transparent 72%);
+      }
+      .x-ld-dot {
+        width: 8px; height: 8px; border-radius: 50%; flex: none;
+        background: #d9b25e;
+        box-shadow: 0 0 0 0 rgba(217, 178, 94, .45);
+        animation: x-ld-pulse 1.5s ease-in-out infinite;
+      }
+      html.x-night .x-ld-dot { background: #a87a26; }
+      .x-ld-word {
+        font-family: var(--serif); font-weight: 400; font-size: 15px; letter-spacing: .02em;
+        white-space: nowrap;
+        animation: x-ld-fade .45s ease .16s both;
+      }
+      .x-ld-wave {
+        display: inline-flex; align-items: center; gap: 2.5px; height: 14px; flex: none;
+        animation: x-ld-fade .45s ease .22s both;
+      }
+      .x-ld-wave i {
+        width: 2.5px; height: 14px; border-radius: 2px;
+        background: currentColor; opacity: .72;
+        transform: scaleY(.32);
+        animation: x-ld-bar 1.05s cubic-bezier(.45, .05, .55, .95) infinite;
+      }
+      .x-ld-wave i:nth-child(2) { animation-delay: .12s; }
+      .x-ld-wave i:nth-child(3) { animation-delay: .24s; }
+      .x-ld-wave i:nth-child(4) { animation-delay: .36s; }
+      .x-ld-wave i:nth-child(5) { animation-delay: .48s; }
+      .x-ld-track {
+        width: 124px; height: 2px; border-radius: 999px;
+        background: rgba(20, 20, 19, .1); overflow: hidden;
+      }
+      html.x-night .x-ld-track { background: rgba(243, 237, 226, .14); }
+      .x-ld-track i {
+        display: block; width: 100%; height: 100%; border-radius: inherit;
+        background: currentColor; opacity: .58;
+        transform-origin: 0 50%;
+        transform: scaleX(var(--ld-p, .14));
+        transition: transform .42s cubic-bezier(.22, 1, .36, 1);
+      }
+      @keyframes x-ld-open {
+        0% { transform: scale(.72); width: 40px; padding: 0 16px; }
+        100% { transform: scale(1); width: 174px; padding: 0 15px 0 14px; }
+      }
+      @keyframes x-ld-fade { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+      @keyframes x-ld-bar { 0%, 100% { transform: scaleY(.28); opacity: .45; } 50% { transform: scaleY(1); opacity: .95; } }
+      @keyframes x-ld-pulse { 0%, 100% { transform: scale(.9); opacity: .75; } 50% { transform: scale(1.12); opacity: 1; } }
+      @keyframes x-ld-sheen { 0% { transform: translateX(-115%); } 65%, 100% { transform: translateX(120%); } }
+
+      /* keep page invisible while booting; stagger-reveal cleanly on enter */
+      html.x-booting .page { opacity: 0; pointer-events: none; }
+      html.x-booting .x-lang__thumb { transition: none !important; }
+      html.x-booting .x-nav { opacity: 0; transform: translateY(-8px); }
+      html.x-booting .x-hero__copy > * { opacity: 0; transform: translateY(14px); }
+      html.x-booting .x-scr-wrap { opacity: 0; transform: translateY(18px) scale(.985); }
+      html.x-entering .page { opacity: 1; transition: opacity .42s ease; }
+      html.x-entering .x-nav { opacity: 1; transform: none; transition: opacity .55s cubic-bezier(.22, 1, .36, 1) .04s, transform .65s cubic-bezier(.22, 1, .36, 1) .04s, border-color .3s ease; }
+      html.x-entering .x-hero__copy > * { opacity: 1; transform: none; transition: opacity .72s cubic-bezier(.22, 1, .36, 1), transform .78s cubic-bezier(.22, 1, .36, 1); }
+      html.x-entering .x-hero__copy > :nth-child(1) { transition-delay: .06s; }
+      html.x-entering .x-hero__copy > :nth-child(2) { transition-delay: .12s; }
+      html.x-entering .x-hero__copy > :nth-child(3) { transition-delay: .18s; }
+      html.x-entering .x-hero__copy > :nth-child(4) { transition-delay: .24s; }
+      html.x-entering .x-hero__copy > :nth-child(5) { transition-delay: .28s; }
+      html.x-entering .x-scr-wrap { opacity: 1; transform: none; transition: opacity .8s cubic-bezier(.22, 1, .36, 1) .2s, transform .9s cubic-bezier(.22, 1, .36, 1) .2s; }
+      @media (prefers-reduced-motion: reduce) {
+        #x-loader { transition-duration: .2s; }
+        .x-ld-inner, .x-ld-pill, .x-ld-pill::after, .x-ld-dot, .x-ld-word, .x-ld-wave, .x-ld-wave i { animation: none !important; transition: none !important; }
+        .x-ld-wave i { transform: scaleY(.65); }
+        html.x-booting .x-nav, html.x-booting .x-hero__copy > *, html.x-booting .x-scr-wrap { transform: none; opacity: 1; }
+        html.x-entering .page { transition: opacity .22s ease; }
       }
       html { background: var(--cream); }
       body {
@@ -1055,6 +1189,16 @@
     </style>
   </head>
   <body>
+    <div id="x-loader" aria-hidden="true">
+      <div class="x-ld-inner">
+        <div class="x-ld-pill">
+          <span class="x-ld-dot"></span>
+          <span class="x-ld-word">Shima 島</span>
+          <span class="x-ld-wave"><i></i><i></i><i></i><i></i><i></i></span>
+        </div>
+        <div class="x-ld-track"><i id="x-ld-bar"></i></div>
+      </div>
+    </div>
     <div class="page" id="top">
       <header class="x-nav" id="nav">
         <div class="x-nav__in">
@@ -1470,8 +1614,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
       <i style="left:97%;top:30%;--d:.8;--tw:5.7s;--dl:-1.2s"></i>
     </div>
     <dialog class="x-lb" id="lb" aria-label="Real screenshot"><button type="button" class="x-lb__x" id="lb-x" aria-label="Close"><span><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 2.5l9 9M11.5 2.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></span></button><div id="lb-fig"></div></dialog>
-    <script src="hark.js"></script>
-    <script src="shima-fx.js?v=20261206c" defer></script>
+    <script src="shima-fx.js?v=20261207a" defer></script>
     <script>
       /* reload always starts at the top, so the hero intro replays */
       (function () {
@@ -2134,8 +2277,17 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           if ("ResizeObserver" in window) new ResizeObserver(onRs).observe(mount);
           document.addEventListener("shima:lang", function () { self.relabel(); });
           this.remeasure();
-          if (opts.welcome && !RM) this.runWelcome();
-          else { this.sync("entry"); if (this.cur.onShow) this.cur.onShow(this.mode); if (opts.onReady) opts.onReady(this); }
+          if (opts.welcome && !RM) {
+            if (document.documentElement.classList.contains("x-booting")) {
+              this.wOnFlag = true;
+              this.wTimers = [];
+              document.addEventListener("shima:revealed", function () {
+                setTimeout(function () { if (self.wOnFlag) self.runWelcome(); }, 180);
+              }, { once: true });
+            } else {
+              this.runWelcome();
+            }
+          } else { this.sync("entry"); if (this.cur.onShow) this.cur.onShow(this.mode); if (opts.onReady) opts.onReady(this); }
           Loop.paint();
         }
         Island.views = {};
@@ -3355,12 +3507,16 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           window.addEventListener("online", function () { isl.banner({ t: ["已重新连接", "Back online"], icon: SV(16, BI.on) }, 2200); });
         });
 
-        /* ---------- feature islands: music, pods, agy ---------- */
+        /* ---------- feature islands: music, pods, agy, clip, sys, adapt (mounted right after initial reveal) ---------- */
         function deskMount(name) {
           var d = deskOf(name); if (!d) return null;
           var m = h("div", "xi-mount x-demo-isl"); d.insertBefore(m, d.firstChild); return m;
         }
         function heroMusic() { return window.shimaHero && window.shimaHero.views.music; }
+        var featuresMounted = false;
+        function mountFeatures() {
+          if (featuresMounted) return;
+          featuresMounted = true;
         guard("music", deskOf("music"), function () {
           var mMount = deskMount("music");
           if (mMount) mMount.parentNode._isl = new Island(mMount, { views: ["music"], initial: "music", top: 18, theme: "auto", autoLight: pageLight });
@@ -3818,6 +3974,27 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
           }
         }
         });
+          syncPage();
+        } /* end mountFeatures */
+
+        /* mount below-the-fold feature demos once the initial curtain lifts (or as soon as user approaches #features) */
+        var scheduleFeatures = function () {
+          if ("requestIdleCallback" in window) requestIdleCallback(mountFeatures, { timeout: 350 });
+          else setTimeout(mountFeatures, 80);
+        };
+        if (document.documentElement.classList.contains("x-booting")) {
+          document.addEventListener("shima:revealed", scheduleFeatures, { once: true });
+          setTimeout(mountFeatures, 2400);
+        } else {
+          scheduleFeatures();
+        }
+        var featSec = document.getElementById("features");
+        if (featSec && "IntersectionObserver" in window) {
+          var fio = new IntersectionObserver(function (es) {
+            if (es[0] && es[0].isIntersecting) { mountFeatures(); fio.disconnect(); }
+          }, { rootMargin: "700px 0px" });
+          fio.observe(featSec);
+        }
 
         /* re-measure every island once web fonts land (or after 1.5s if they never do) */
         onFonts(function () { Island.all.forEach(function (i) { i.remeasure(); i.apply(); }); });
@@ -4123,6 +4300,102 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         };
 
         applyTheme(init);
+      })();
+    </script>
+    <script>
+      /* ===== Shima boot orchestrator: holds curtain until i18n, active wallpaper, WebGL plate & critical fonts settle ===== */
+      (function () {
+        var root = document.documentElement;
+        var loader = document.getElementById("x-loader");
+        var RM = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        var t0 = window.__shimaBootT0 || performance.now();
+        var MIN_MS = RM ? 120 : 480;
+        var MAX_MS = 1800;
+        var FONT_CAP_MS = 680;
+        var prog = 0.28, revealed = false;
+
+        function setP(v) {
+          if (v <= prog) return;
+          prog = Math.min(1, v);
+          if (loader) loader.style.setProperty("--ld-p", prog.toFixed(3));
+        }
+        setP(0.36);
+
+        var isNight = root.classList.contains("x-night");
+        var heroImg = document.getElementById(isNight ? "hero-img-night" : "hero-img");
+        if (isNight && heroImg) heroImg.loading = "eager";
+
+        var imgReady = new Promise(function (resolve) {
+          if (!heroImg) { resolve(); return; }
+          var finish = function () {
+            if (heroImg.decode) heroImg.decode().then(resolve, resolve);
+            else resolve();
+          };
+          if (heroImg.complete && heroImg.naturalWidth) finish();
+          else {
+            heroImg.addEventListener("load", finish, { once: true });
+            heroImg.addEventListener("error", resolve, { once: true });
+          }
+        }).then(function () { setP(0.76); });
+
+        var fxReady = new Promise(function (resolve) {
+          if (window.__shimaFxDone) { resolve(); return; }
+          document.addEventListener("shima:fx-ready", resolve, { once: true });
+        }).then(function () { setP(0.9); });
+
+        var fontsReady = new Promise(function (resolve) {
+          var done = false, ok = function () { if (done) return; done = true; resolve(); };
+          setTimeout(ok, FONT_CAP_MS);
+          var waitFonts = function () {
+            if (!document.fonts) { ok(); return; }
+            Promise.race([
+              Promise.all([
+                document.fonts.load('300 40px "Source Serif 4"').catch(function () {}),
+                document.fonts.load('400 16px "Inter"').catch(function () {}),
+                document.fonts.ready
+              ]),
+              new Promise(function (r) { setTimeout(r, FONT_CAP_MS); })
+            ]).then(ok, ok);
+          };
+          var fl = document.getElementById("x-fonts");
+          if (fl && fl.media === "print" && fl.dataset.loaded !== "1") {
+            fl.addEventListener("load", waitFonts, { once: true });
+            fl.addEventListener("error", ok, { once: true });
+          } else {
+            waitFonts();
+          }
+        }).then(function () { setP(0.96); });
+
+        function doReveal() {
+          if (revealed) return;
+          revealed = true;
+          setP(1);
+          requestAnimationFrame(function () {
+            requestAnimationFrame(function () {
+              root.classList.remove("x-booting");
+              root.classList.add("x-entering");
+              document.dispatchEvent(new CustomEvent("shima:revealed"));
+              setTimeout(function () {
+                root.classList.add("x-booted");
+                root.classList.remove("x-entering");
+              }, RM ? 260 : 980);
+            });
+          });
+        }
+
+        function scheduleReveal() {
+          var elapsed = ((window.performance && performance.now) ? performance.now() : Date.now()) - t0;
+          var wait = Math.max(0, MIN_MS - elapsed);
+          if (wait > 0) setTimeout(doReveal, wait);
+          else doReveal();
+        }
+
+        /* Hard safety cap so slow networks or blocked mirrors never trap the visitor */
+        var capTimer = setTimeout(doReveal, MAX_MS);
+        Promise.all([imgReady, fxReady, fontsReady]).then(function () {
+          clearTimeout(capTimer);
+          scheduleReveal();
+        });
       })();
     </script>
   </body>

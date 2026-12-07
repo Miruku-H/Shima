@@ -305,7 +305,7 @@ const SCENE = (() => {
   let gl, fgl, cvB, cvF, PB, PS, PF, PP, quadB, quadF, ptsBuf, T = {}, maxTex = 4096;
   let wantAdapt = false, parts = [], meteors = [], lastF = 0, lastNow = 0, omega = 0, dirty = true, fxDirty = true, lastFxDrawn = false;
   let FB = [], CP = {}, SC = {}, dts = [];
-  let imgD = null, imgN = null, ready = false; /* Shima: the two photos, and whether the engine runs */
+  let imgD = null, imgN = null, ready = false, fxReady = false, rafId = 0; /* Shima: the two photos, base plate ready, full crossfade shaders ready, on-demand rAF */
   /* the music lives in the picture's own pieces (user, 2026-11-15: no separate visualiser layer): while it plays the
      gears turn with the mid band, the pendulum swings once per beat, the 24-hour ring and the motto drift, the zodiac
      band glows with the low end and the beat, the motto lights with the melody. live eases in/out over ~1 s */
@@ -733,17 +733,22 @@ const SCENE = (() => {
   }
 
   /* ------------------------------------------------------------------ sizes and render scale */
-  function sizeCanvases() {
+  function sizeBase() {
     cvB.width = Math.max(1, Math.round(W * RS)); cvB.height = Math.max(1, Math.round(H * RS));
+    dirty = true;
+  }
+  function sizeCanvases() {
+    sizeBase();
+    if (!fxReady) return;
     cvF.width = Math.max(1, Math.round(W * RSF)); cvF.height = Math.max(1, Math.round(H * RSF));
     for (const b of FB) { gl.deleteFramebuffer(b.fb); gl.deleteTexture(b.t); }
     FB = [fbo(cvB.width, cvB.height), fbo(cvB.width, cvB.height)];
     dirty = fxDirty = true;
   }
-  function init() {
+  function initMetrics() {
     W = innerWidth; H = innerHeight; DPR = window.devicePixelRatio || 1;
     RSMAX = Math.min(2, DPR);
-    if (!RS || RS > RSMAX || !init.done) RS = Math.min(RSMAX, 1.5);
+    if (!RS || RS > RSMAX || !initMetrics.done) RS = Math.min(RSMAX, 1.5);
     RSF = Math.min(RS, 1.25);
     TD = Math.min(RSMAX, maxTex / Math.max(W, H));
     const r = rng(41), R = Math.min(W * 0.23, H * 0.37);
@@ -756,6 +761,21 @@ const SCENE = (() => {
       { x: W * 0.53, y: -g * 0.03, r: g * 0.13, n: 20, dir: 1 },
       { x: W * 0.53 + g * 0.13 * 1.78, y: -g * 0.01, r: g * 0.09, n: 14, dir: -1 },
     ];
+    initMetrics.done = true;
+  }
+  function buildActivePlate(nt) {
+    const key = nt ? "nightPlate" : "dayPlate";
+    if (T[key]) { gl.deleteTexture(T[key]); T[key] = null; }
+    T[key] = texture(plate(nt));
+  }
+  function initBase(nt) {
+    initMetrics();
+    sizeBase();
+    buildActivePlate(nt);
+    dirty = true;
+  }
+  function init() {
+    initMetrics();
     sizeCanvases();
     /* the intro line stops short of the dial instead of running under it (user, 2026-11-15) */
     { const le = document.querySelector(".lede");
@@ -773,9 +793,10 @@ const SCENE = (() => {
     freeTextures();
     const { R, cx, cy } = S;
     T.dayPlate = texture(plate(false)); T.nightPlate = texture(plate(true));
-    T.gears = S.gears.map((gg) => { const sz = 2 * (gg.r * 1.14 + 2); const mkG = (nt) => { const [c, x] = mk(sz, sz); gear(x, sz / 2, sz / 2, gg.r, gg.n, nt ? GOLD : hex("#b89a62"), nt ? 0.55 : 0.28); return texture(c); }; return [mkG(false), mkG(true)]; });
     T.con = texture(constellations());
     { const [c] = mk(1, 1); T.empty = texture(c); }
+    if (SHOW_CLOCK) {
+    T.gears = S.gears.map((gg) => { const sz = 2 * (gg.r * 1.14 + 2); const mkG = (nt) => { const [c, x] = mk(sz, sz); gear(x, sz / 2, sz / 2, gg.r, gg.n, nt ? GOLD : hex("#b89a62"), nt ? 0.55 : 0.28); return texture(c); }; return [mkG(false), mkG(true)]; });
     { const [c, x] = mk(R * 0.3, R * 1.25); x.strokeStyle = css(GOLD, 0.85); x.lineWidth = 2; x.beginPath(); x.moveTo(R * 0.15, 0); x.lineTo(R * 0.15, R * 0.95); x.stroke(); x.beginPath(); x.arc(R * 0.15, R * 1.04, R * 0.09, 0, TAU); x.fillStyle = css(GOLD, 0.9); x.fill(); T.pend = texture(c); }
     { const sz = R * 2.3, [c, x] = mk(sz, sz); x.translate(sz / 2, sz / 2);
       x.beginPath(); x.arc(0, 0, R * 1.08, 0, TAU); x.fillStyle = "#1f1a1c"; x.fill();
@@ -831,6 +852,7 @@ const SCENE = (() => {
     /* the music's pieces (2026-11-15): a brass tick for the spectrum ring */
     { const [c, x] = mk(64, 6); const g = x.createLinearGradient(0, 0, 64, 0); g.addColorStop(0, css(GOLD_D, 0.9)); g.addColorStop(1, css(GOLD, 0.95));
       x.fillStyle = g; x.beginPath(); x.roundRect ? x.roundRect(0, 1, 64, 4, 2) : x.rect(0, 1, 64, 4); x.fill(); T.tick = texture(c); }
+    }
     buildSurfaces();
   }
 
@@ -1107,8 +1129,11 @@ const SCENE = (() => {
     else if (p90 < 12.5 && RS < RSMAX) n = Math.min(RSMAX, RS + 0.25);
     if (n !== RS) { RS = n; RSF = Math.min(RS, 1.25); sizeCanvases(); }
   }
+  function kick() {
+    if (!rafId && ready) rafId = requestAnimationFrame(frame);
+  }
   function frame(now) {
-    requestAnimationFrame(frame);
+    rafId = 0;
     if (F.hold != null) { now = F.hold; lastNow = now - 16; }
     if (document.hidden) { lastNow = now; return; }
     const dt = Math.min(0.05, Math.max(0.001, (now - (lastNow || now)) / 1000)); lastNow = now;
@@ -1149,17 +1174,19 @@ const SCENE = (() => {
       if (!xf) { const th = TH(); if (th) { th.apply(F.v); if (th.sync) th.sync(F.v); } }
     }
     if (moved || dirty) setV(v, f);
-    if (F.xf) {
+    let meteorOn = false;
+    if (F.xf && fxReady) {
       if (horo) {
-        const meteorOn = meteors.some((m) => now >= m.t && now - m.t < m.life * 1000);
+        meteorOn = meteors.some((m) => now >= m.t && now - m.t < m.life * 1000);
         if (moved || ringOn || dirty || meteorOn || ringOn !== S.wasRing) drawHoro(v, f, now);
       } else if (moved || dirty) drawComposite(v, now);
       dirty = false;
     } else if (dirty) { drawSingle(v, v >= 0.5 ? 1 : 0); dirty = false; }
     S.wasRing = ringOn;
-    const fxOn = horo && ((f > 0.0005 && f < 0.9995 && F.active) || ringOn || parts.length > 0 || (F.frozen && f > 0 && f < 1));
-    if (fxOn || lastFxDrawn || fxDirty) { drawFx(f, now, fxOn); lastFxDrawn = fxOn; fxDirty = false; }
-    if (ended && !ringOn) wantAdapt = true; else if (ended) setTimeout(() => { wantAdapt = true; }, 1800);
+    const fxOn = fxReady && horo && ((f > 0.0005 && f < 0.9995 && F.active) || ringOn || parts.length > 0 || (F.frozen && f > 0 && f < 1));
+    if (fxReady && (fxOn || lastFxDrawn || fxDirty)) { drawFx(f, now, fxOn); lastFxDrawn = fxOn; fxDirty = false; }
+    if (ended && !ringOn) wantAdapt = true; else if (ended) setTimeout(() => { wantAdapt = true; kick(); }, 1800);
+    if (F.active || ringOn || dirty || fxOn || meteorOn || AU.live > 0.002 || parts.length > 0 || wantAdapt) kick();
   }
   /* Shima: every scene runs 3 s; the scene is picked once per page load, not by the slider */
   function secs() { return 3; }
@@ -1172,52 +1199,84 @@ const SCENE = (() => {
     try { sessionStorage.setItem("shima-fx", String(sc)); } catch (e) { /* storage blocked: still random */ }
     return sc;
   }
+  function ensureFx() {
+    if (fxReady) return true;
+    if (!ready || !imgD.complete || !imgD.naturalWidth || !imgN.complete || !imgN.naturalWidth) {
+      if (imgN) imgN.loading = "eager";
+      return false;
+    }
+    try {
+      fgl = cvF.getContext("webgl", { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true });
+      if (!fgl) return false;
+      PS = program(gl, VS, FS_SKY); PF = program(fgl, VS, FS_FX); PP = program(fgl, VS_P, FS_P);
+      CP = { 1: program(gl, VS, FS_CAMPANA), 2: program(gl, VS, FS_VITRUM), 4: program(gl, VS, FS_NAVIS), 5: program(gl, VS, FS_INCENSUM), 6: program(gl, VS, FS_ECLIPSIS) };
+      quadF = quad(fgl); ptsBuf = fgl.createBuffer();
+      fxReady = true;
+      init();
+      setupScene(F.scene);
+      return true;
+    } catch (e) {
+      fxReady = false;
+      return false;
+    }
+  }
   function toggle(night) {
-    if (!ready) return false; /* Shima: tells the header toggle to keep its plain fade */
+    if (!ready || !ensureFx()) { root.classList.remove("x-fx"); return false; } /* Shima: tells the header toggle to keep its plain fade */
     const to = night ? 1 : 0;
     if (!F.active) { UI.measure(); buildSurfaces(); setupScene(F.scene); } /* Shima: measured where the page stands now (sticky stage, scroll, language) */
     // reduced motion: a cut, and the panels' surfaces follow the text's ink at once (the night text on day panels was unreadable)
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { F.v = to; F.active = false; UI.wipesNight(to >= 0.5); dirty = true; const th = TH(); if (th) { th.apply(to); if (th.sync) th.sync(to); } return true; }
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { F.v = to; F.active = false; UI.wipesNight(to >= 0.5); dirty = true; const th = TH(); if (th) { th.apply(to); if (th.sync) th.sync(to); } kick(); return true; }
     const now = performance.now();
     F.from = F.v; F.to = to; F.dir = to > F.from ? 1 : -1; F.level = 6;
     F.dur = secs() * 1000 * Math.max(0.3, Math.abs(to - F.from)); F.t0 = now; F.active = true; F.ring = -1e9;
     if (F.scene === 3) planMeteors(now);
+    kick();
     return true;
   }
   const loaded = (img) => (img.complete && img.naturalWidth ? Promise.resolve() : new Promise((res, rej) => {
     img.addEventListener("load", res, { once: true }); img.addEventListener("error", rej, { once: true });
   }));
+  function signalReady() {
+    if (window.__shimaFxDone) return;
+    window.__shimaFxDone = true;
+    document.dispatchEvent(new CustomEvent("shima:fx-ready"));
+  }
 
   function run() {
     cvB = document.getElementById("gl"); cvF = document.getElementById("glfx");
     /* Shima: the two photos are the page's own hero images */
     imgD = document.getElementById("hero-img"); imgN = document.getElementById("hero-img-night");
-    if (!cvB || !cvF || !imgD || !imgN) return;
-    /* Shima: without WebGL (or a shader that will not build) say nothing; the page keeps its plain fade */
+    if (!cvB || !cvF || !imgD || !imgN) { signalReady(); return; }
+    /* Shima: compile only the lightweight base plate shader on boot; transition shaders + DOM split initialize lazily on theme switch */
     try {
       gl = cvB.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: "high-performance" });
-      fgl = cvF.getContext("webgl", { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true });
-      if (!gl || !fgl) return;
+      if (!gl) { signalReady(); return; }
       maxTex = Math.min(8192, gl.getParameter(gl.MAX_TEXTURE_SIZE));
-      PB = program(gl, VS, FS_Q); PS = program(gl, VS, FS_SKY); PF = program(fgl, VS, FS_FX); PP = program(fgl, VS_P, FS_P);
-      CP = { 1: program(gl, VS, FS_CAMPANA), 2: program(gl, VS, FS_VITRUM), 4: program(gl, VS, FS_NAVIS), 5: program(gl, VS, FS_INCENSUM), 6: program(gl, VS, FS_ECLIPSIS) };
-      quadB = quad(gl); quadF = quad(fgl); ptsBuf = fgl.createBuffer();
-    } catch (e) { return; }
+      PB = program(gl, VS, FS_Q);
+      quadB = quad(gl);
+    } catch (e) { signalReady(); return; }
     mixEl = document.getElementById("mixText");
     F.scene = pickScene();
-    imgN.loading = "eager";
-    Promise.all([imgD, imgN].map(loaded)).then(() => {
+    const th0 = TH();
+    const initNight = (th0 && th0.mix ? clamp(th0.mix()) : (root.classList.contains("x-night") ? 1 : 0)) >= 0.5;
+    const activeImg = initNight ? imgN : imgD;
+    if (initNight) imgN.loading = "eager";
+    const qs = new URLSearchParams(location.search);
+    const freezeStill = qs.has("fx") && qs.has("p");
+    if (freezeStill) imgN.loading = "eager";
+    const bootImgs = freezeStill ? [imgD, imgN] : [activeImg];
+    Promise.all(bootImgs.map(loaded)).then(() => {
       /* Shima: start from the page's theme (html.x-night, or wherever its plain fade stands) */
       const th = TH();
       F.v = th && th.mix ? clamp(th.mix()) : root.classList.contains("x-night") ? 1 : 0;
       if (th && th.sync) th.sync(F.v);
-      try { init(); } catch (e) { return; }
-      setupScene(F.scene);
+      try { initBase(F.v >= 0.5); } catch (e) { signalReady(); return; }
       ready = true;
+      drawSingle(F.v, F.v >= 0.5 ? 1 : 0);
+      dirty = false;
       root.classList.add("x-fx");
       /* ?fx=4&p=0.5 freezes scene 4 at point p of its fade, for stills (the cathedral's ?d=&p=) */
-      const qs = new URLSearchParams(location.search);
-      if (qs.has("fx") && qs.has("p")) {
+      if (freezeStill && ensureFx()) {
         const now = performance.now(); F.hold = now; F.frozen = true; F.dir = 1; F.dur = secs() * 1000;
         F.v = clamp(parseFloat(qs.get("p"))); const dn = document.getElementById("dn"); if (dn) dn.setAttribute("aria-checked", String(F.v >= 0.5));
         F.active = true; F.t0 = 1e15; F.from = F.to = F.v;
@@ -1226,15 +1285,38 @@ const SCENE = (() => {
           for (let i = 0; i < 40; i++) { emit(f - i * 0.004, 0.004, 1 / 60); stepParts(1 / 60); }
         }
         dirty = true;
+        kick();
       }
+      signalReady();
       let rt = 0;
-      addEventListener("resize", () => { clearTimeout(rt); rt = setTimeout(() => { init(); if (!F.active) setupScene(F.scene); }, 150); });
-      addEventListener("scroll", () => { if (F.xf) dirty = true; }, { passive: true });
-      if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { UI.measure(); build(); if (!F.active) setupScene(F.scene); dirty = true; });
-      /* Shima: a language switch rewrites the [data-i] text; split it again and measure */
-      document.addEventListener("shima:lang", () => { UI.relang(); if (!F.active) setupScene(F.scene); dirty = true; });
-      requestAnimationFrame(frame);
-    }).catch(() => { /* Shima: a photo failed to load: keep the plain fade */ });
+      addEventListener("resize", () => {
+        clearTimeout(rt);
+        rt = setTimeout(() => {
+          if (fxReady) { init(); if (!F.active) setupScene(F.scene); }
+          else { initBase(F.v >= 0.5); }
+          kick();
+        }, 150);
+      });
+      addEventListener("scroll", () => { if (F.xf) { dirty = true; kick(); } }, { passive: true });
+      if (document.fonts && document.fonts.ready) {
+        document.fonts.ready.then(() => {
+          if (!fxReady) return;
+          UI.measure();
+          if (SHOW_CLOCK) build();
+          if (!F.active) setupScene(F.scene);
+          dirty = true;
+          kick();
+        });
+      }
+      /* Shima: a language switch rewrites the [data-i] text; split it again and measure only if transition UI was registered */
+      document.addEventListener("shima:lang", () => {
+        if (!fxReady) return;
+        UI.relang();
+        if (!F.active) setupScene(F.scene);
+        dirty = true;
+        kick();
+      });
+    }).catch(() => { signalReady(); /* Shima: a photo failed to load: keep the plain fade */ });
   }
   return { run, toggle, F, S: () => S, AU, name: () => ["", "I", "II", "III", "IV", "V", "VI"][F.scene] + " " + NAMES[F.scene] };
 })();
