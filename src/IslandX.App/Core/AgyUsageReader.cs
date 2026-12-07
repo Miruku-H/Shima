@@ -101,12 +101,18 @@ public sealed partial class AgyUsageReader
         IReadOnlyList<UsageEvent> Events,
         int? LastStepStatus,
         string? LatestModelName,
-        bool TransientBusy = false);
+        bool TransientBusy = false,
+        AgyContextWindowSnapshot? LatestContext = null,
+        AgyTaskChecklistProgress? LatestChecklist = null);
 
     internal sealed record FastProbeDbState(
         int? LastStepStatus,
         string? LatestModelName,
-        bool Cacheable = true);
+        bool Cacheable = true,
+        AgyContextWindowSnapshot? LatestContext = null,
+        AgyTaskChecklistProgress? LatestChecklist = null,
+        int TurnStartIdx = TurnBoundaryUnknown,
+        bool ChecklistTransientBusy = false);
 
     private sealed record CachedDb(FileStamp Stamp, DbReadResult Result);
 
@@ -136,7 +142,8 @@ public sealed partial class AgyUsageReader
         long InputTokens,
         long CacheReadTokens,
         long OutputTokens,
-        int[] StepIndices);
+        int[] StepIndices,
+        AgyContextWindowSnapshot? ContextWindow = null);
 
     public AgyUsageReader(Func<bool>? isHostProcessAlive = null)
     {
@@ -336,10 +343,13 @@ public sealed partial class AgyUsageReader
 
             var taskModel = ToSafeShortTaskModelName(concreteModelName ?? ResolveKnownFallbackModel(fallbackModelName));
             var taskPhase = hasStepPhase ? MapTaskPhase(state.LastStepStatus) : "Running";
+            var taskContext = state.LatestContext is { IsValid: true } ctx
+                ? ctx with { SampledAtMs = effectiveWalMs > 0 ? effectiveWalMs : nowMs }
+                : null;
             taskCandidates.Add((
                 effectiveWalMs,
                 opaqueKey,
-                new AgyRunningTaskInfo(taskKey, taskPhase, elapsed, taskModel)));
+                new AgyRunningTaskInfo(taskKey, taskPhase, elapsed, taskModel, taskContext, state.LatestChecklist)));
 
             if (hasStepPhase)
             {
@@ -545,6 +555,29 @@ public sealed partial class AgyUsageReader
             lock (_cacheGate)
             {
                 _fastProbeCache[dbPath] = new CachedFastProbe(stamp, state);
+            }
+            return state;
+        }
+
+        // 瞬时锁库时不覆盖缓存：模型与上下文属于会话级状态可安全沿用；
+        // 清单属于轮次级状态，仅在本次清单读取本身遇锁且确认仍处于同一用户轮次时沿用，避免把上一轮旧清单带入新一轮。
+        lock (_cacheGate)
+        {
+            if (_fastProbeCache.TryGetValue(dbPath, out var prev))
+            {
+                var canKeepChecklist = state.LatestChecklist is null
+                    && state.ChecklistTransientBusy
+                    && state.TurnStartIdx >= NoUserInputTurnBoundary
+                    && prev.State.TurnStartIdx == state.TurnStartIdx
+                    && prev.State.LatestChecklist is { } prevChecklist
+                    && prevChecklist.SourceStepIdx > state.TurnStartIdx;
+
+                return state with
+                {
+                    LatestModelName = state.LatestModelName ?? prev.State.LatestModelName,
+                    LatestContext = state.LatestContext ?? prev.State.LatestContext,
+                    LatestChecklist = state.LatestChecklist ?? (canKeepChecklist ? prev.State.LatestChecklist : null),
+                };
             }
         }
         return state;
@@ -762,8 +795,9 @@ public sealed partial class AgyUsageReader
         }
 
         return _cache.TryGetValue(path, out var previous)
-            // 步骤状态置空：此刻读不到最新状态，交给"瞬时锁 + .db-shm 仍在变 → Running"的兜底判定
-            ? previous.Result with { TransientBusy = true, LastStepStatus = null }
+            // 步骤状态与轮次清单置空：此刻读不到最新步骤与轮次边界，交给"瞬时锁 + .db-shm 仍在变 → Running"兜底，
+            // 且不把上一轮旧清单带入可能已开始的新一轮
+            ? previous.Result with { TransientBusy = true, LastStepStatus = null, LatestChecklist = null }
             : result;
     }
 
@@ -843,7 +877,7 @@ public sealed partial class AgyUsageReader
         // (3) effective .db-wal / observed .db-shm freshness within <= 90s of nowMs,
         // (4) last step status in {1, 2, 8} (or transient lock with live .db-shm mutation -> "Running" task).
         var runningCandidates = new List<(long EffectiveWalMs, AgyRunningConversation Conversation)>();
-        var taskEntries = new List<(long EffectiveWalMs, string OpaqueKey, string Phase, string? ModelName)>();
+        var taskEntries = new List<(long EffectiveWalMs, string OpaqueKey, string Phase, string? ModelName, AgyContextWindowSnapshot? Context, AgyTaskChecklistProgress? Checklist)>();
 
         for (var i = 0; i < selected.Count; i++)
         {
@@ -872,7 +906,16 @@ public sealed partial class AgyUsageReader
                 : ResolveKnownFallbackModel(activeModelName);
 
             var taskPhase = hasStepPhase ? MapTaskPhase(result.LastStepStatus) : "Running";
-            taskEntries.Add((cand.EffectiveWalMs, opaqueKey, taskPhase, ToSafeShortTaskModelName(concreteOrFallback)));
+            var taskContext = result.LatestContext is { IsValid: true } ctx
+                ? ctx with { SampledAtMs = cand.EffectiveWalMs > 0 ? cand.EffectiveWalMs : nowMs }
+                : null;
+            taskEntries.Add((
+                cand.EffectiveWalMs,
+                opaqueKey,
+                taskPhase,
+                ToSafeShortTaskModelName(concreteOrFallback),
+                taskContext,
+                result.LatestChecklist));
 
             if (hasStepPhase)
             {
@@ -907,7 +950,7 @@ public sealed partial class AgyUsageReader
             taskCandidates.Add((
                 entry.EffectiveWalMs,
                 entry.OpaqueKey,
-                new AgyRunningTaskInfo(taskKey, entry.Phase, elapsed, entry.ModelName)));
+                new AgyRunningTaskInfo(taskKey, entry.Phase, elapsed, entry.ModelName, entry.Context, entry.Checklist)));
         }
 
         PruneActiveRuns(activeOpaqueKeys);
@@ -1364,7 +1407,7 @@ public sealed partial class AgyUsageReader
             var hasStepType = true;
             var prepRc = NativeSqlite.PrepareV2(
                 db,
-                "SELECT status, step_type FROM steps ORDER BY idx DESC LIMIT 20",
+                "SELECT idx, status, step_type FROM steps ORDER BY idx DESC LIMIT 20",
                 -1,
                 out tailStmt,
                 out _);
@@ -1386,7 +1429,7 @@ public sealed partial class AgyUsageReader
 
                 prepRc = NativeSqlite.PrepareV2(
                     db,
-                    "SELECT status FROM steps ORDER BY idx DESC LIMIT 1",
+                    "SELECT idx, status FROM steps ORDER BY idx DESC LIMIT 1",
                     -1,
                     out tailStmt,
                     out _);
@@ -1418,9 +1461,9 @@ public sealed partial class AgyUsageReader
                     break;
 
                 scanned++;
-                int? rowStatus = NativeSqlite.ColumnType(tailStmt, 0) == NativeSqlite.SQLITE_NULL
+                int? rowStatus = NativeSqlite.ColumnType(tailStmt, 1) == NativeSqlite.SQLITE_NULL
                     ? null
-                    : NativeSqlite.ColumnInt(tailStmt, 0);
+                    : NativeSqlite.ColumnInt(tailStmt, 1);
 
                 if (!hasNewest)
                 {
@@ -1472,13 +1515,17 @@ public sealed partial class AgyUsageReader
                 return new FastProbeDbState(lastStepStatus, null, Cacheable: true);
 
             string? latestModelName = null;
+            AgyContextWindowSnapshot? latestContext = null;
             var cacheable = true;
             nint genStmt = 0;
             try
             {
+                // Walk gen_metadata newest-first via PK B-tree and stop as soon as both latest
+                // model name and latest valid context window are found (typically 1 row, while still
+                // finding earlier valid context consistently with the full ReadSingleDatabaseWithState scan).
                 var prepRc = NativeSqlite.PrepareV2(
                     db,
-                    "SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT 1",
+                    "SELECT data FROM gen_metadata ORDER BY idx DESC",
                     -1,
                     out genStmt,
                     out _);
@@ -1489,24 +1536,40 @@ public sealed partial class AgyUsageReader
                 }
                 else if (prepRc == NativeSqlite.SQLITE_OK && genStmt != 0)
                 {
-                    var stepRc = NativeSqlite.Step(genStmt);
-                    if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
+                    int stepRc;
+                    var foundBoth = false;
+                    while ((stepRc = NativeSqlite.Step(genStmt)) == NativeSqlite.SQLITE_ROW)
                     {
-                        cacheable = false;
-                    }
-                    else if (stepRc == NativeSqlite.SQLITE_ROW)
-                    {
-                        var rowIdx = NativeSqlite.ColumnInt(genStmt, 0);
-                        var blobPtr = NativeSqlite.ColumnBlob(genStmt, 1);
-                        var blobLen = NativeSqlite.ColumnBytes(genStmt, 1);
-                        if (blobPtr != 0 && blobLen > 0)
+                        var blobPtr = NativeSqlite.ColumnBlob(genStmt, 0);
+                        var blobLen = NativeSqlite.ColumnBytes(genStmt, 0);
+                        if (blobPtr == 0 || blobLen <= 0) continue;
+
+                        var span = new ReadOnlySpan<byte>((void*)blobPtr, blobLen);
+                        if (!TryDecodeFastProbeGeneration(
+                                span,
+                                needModel: latestModelName is null,
+                                needContext: latestContext is null,
+                                out var rowModel,
+                                out var rowContext))
                         {
-                            var span = new ReadOnlySpan<byte>((void*)blobPtr, blobLen);
-                            var decoded = DecodeGeneration(span, rowIdx);
-                            if (decoded is not null && !string.IsNullOrWhiteSpace(decoded.ModelName))
-                                latestModelName = decoded.ModelName;
+                            continue;
+                        }
+
+                        if (latestModelName is null && !string.IsNullOrWhiteSpace(rowModel))
+                            latestModelName = rowModel;
+
+                        if (latestContext is null && rowContext is { IsValid: true })
+                            latestContext = rowContext;
+
+                        if (latestModelName is not null && latestContext is not null)
+                        {
+                            foundBoth = true;
+                            break;
                         }
                     }
+
+                    if (!foundBoth && stepRc != NativeSqlite.SQLITE_DONE)
+                        cacheable = false;
                 }
             }
             finally
@@ -1514,7 +1577,18 @@ public sealed partial class AgyUsageReader
                 if (genStmt != 0) _ = NativeSqlite.Finalize(genStmt);
             }
 
-            return new FastProbeDbState(lastStepStatus, latestModelName, Cacheable: cacheable);
+            var latestChecklist = QueryLatestChecklistProgress(db, out var turnStartIdx, out var checklistBusy);
+            if (checklistBusy)
+                cacheable = false;
+
+            return new FastProbeDbState(
+                lastStepStatus,
+                latestModelName,
+                Cacheable: cacheable,
+                LatestContext: latestContext,
+                LatestChecklist: latestChecklist,
+                TurnStartIdx: turnStartIdx,
+                ChecklistTransientBusy: checklistBusy);
         }
         catch
         {
@@ -1557,6 +1631,8 @@ public sealed partial class AgyUsageReader
             var neededStepIndices = new HashSet<int>();
             var latestGenIdx = int.MinValue;
             string? latestModelName = null;
+            var latestContextIdx = int.MinValue;
+            AgyContextWindowSnapshot? latestContext = null;
 
             nint genStmt = 0;
             try
@@ -1583,7 +1659,15 @@ public sealed partial class AgyUsageReader
 
                         var span = new ReadOnlySpan<byte>((void*)blobPtr, blobLen);
                         var decoded = DecodeGeneration(span, rowIdx);
-                        if (decoded is not null && !string.IsNullOrWhiteSpace(decoded.ModelName))
+                        if (decoded is null) continue;
+
+                        if (decoded.ContextWindow is { IsValid: true } ctx && decoded.Index >= latestContextIdx)
+                        {
+                            latestContextIdx = decoded.Index;
+                            latestContext = ctx;
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(decoded.ModelName))
                         {
                             generations.Add(decoded);
                             if (decoded.Index >= latestGenIdx)
@@ -1613,9 +1697,17 @@ public sealed partial class AgyUsageReader
                 var turn1Status = QueryLastStepStatus(db, out var turn1Busy);
                 if (turn1Busy)
                     return TransientBusyDbResult;
-                return turn1Status is null
-                    ? EmptyDbResult
-                    : new DbReadResult([], turn1Status, null);
+                if (turn1Status is null)
+                    return latestContext is null ? EmptyDbResult : new DbReadResult([], null, null, LatestContext: latestContext);
+
+                AgyTaskChecklistProgress? turn1Checklist = null;
+                if (TryMapRunningPhase(turn1Status, out _))
+                {
+                    turn1Checklist = QueryLatestChecklistProgress(db, out _, out var turn1CheckBusy);
+                    if (turn1CheckBusy)
+                        return TransientBusyDbResult;
+                }
+                return new DbReadResult([], turn1Status, null, LatestContext: latestContext, LatestChecklist: turn1Checklist);
             }
 
             var stepTimes = new Dictionary<int, long>(neededStepIndices.Count);
@@ -1744,6 +1836,14 @@ public sealed partial class AgyUsageReader
                     return TransientBusyDbResult;
             }
 
+            AgyTaskChecklistProgress? latestChecklist = null;
+            if (TryMapRunningPhase(lastStepStatus, out _))
+            {
+                latestChecklist = QueryLatestChecklistProgress(db, out _, out var checklistBusy);
+                if (checklistBusy)
+                    return TransientBusyDbResult;
+            }
+
             var events = new List<UsageEvent>(generations.Count);
             foreach (var g in generations)
             {
@@ -1768,7 +1868,12 @@ public sealed partial class AgyUsageReader
                 events.Add(new UsageEvent(dedupeKey, g.ModelName, minTs, totalTokens));
             }
 
-            return new DbReadResult(events, lastStepStatus, latestModelName);
+            return new DbReadResult(
+                events,
+                lastStepStatus,
+                latestModelName,
+                LatestContext: latestContext,
+                LatestChecklist: latestChecklist);
         }
         catch
         {
@@ -1783,6 +1888,97 @@ public sealed partial class AgyUsageReader
 
     // ===== Minimal zero-allocation protobuf wire decoder =====
 
+    /// <summary>
+    /// Lightweight fast-probe decoder for <c>gen_metadata.data</c>: extracts only model name and/or
+    /// context window stats as needed, skipping usage/request/step fields with zero allocations when
+    /// walking backward past rows that omit context breakdown.
+    /// </summary>
+    private static bool TryDecodeFastProbeGeneration(
+        ReadOnlySpan<byte> data,
+        bool needModel,
+        bool needContext,
+        out string? modelName,
+        out AgyContextWindowSnapshot? contextWindow)
+    {
+        modelName = null;
+        contextWindow = null;
+        var modelName21 = string.Empty;
+        var modelName19 = string.Empty;
+        var offset = 0;
+
+        while (offset < data.Length)
+        {
+            if (!TryReadVarint(data, ref offset, out var tag)) return false;
+            var fieldNumber = (int)(tag >> 3);
+            var wireType = (int)(tag & 7);
+            if (fieldNumber <= 0) return false;
+
+            if (fieldNumber == 1 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var chatBytes)) return false;
+                if (!DecodeFastProbeChatModel(chatBytes, needModel, needContext, ref modelName21, ref modelName19, ref contextWindow))
+                    return false;
+            }
+            else
+            {
+                if (!SkipField(data, ref offset, wireType)) return false;
+            }
+        }
+
+        if (needModel)
+        {
+            var resolved = !string.IsNullOrEmpty(modelName21) ? modelName21 : modelName19;
+            if (!string.IsNullOrEmpty(resolved))
+                modelName = resolved;
+        }
+
+        return true;
+    }
+
+    private static bool DecodeFastProbeChatModel(
+        ReadOnlySpan<byte> data,
+        bool needModel,
+        bool needContext,
+        ref string modelName21,
+        ref string modelName19,
+        ref AgyContextWindowSnapshot? contextWindow)
+    {
+        var offset = 0;
+        while (offset < data.Length)
+        {
+            if (!TryReadVarint(data, ref offset, out var tag)) return false;
+            var fieldNumber = (int)(tag >> 3);
+            var wireType = (int)(tag & 7);
+            if (fieldNumber <= 0) return false;
+
+            if (needModel && fieldNumber == 21 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var bytes)) return false;
+                if (string.IsNullOrEmpty(modelName21))
+                    modelName21 = Encoding.UTF8.GetString(bytes);
+            }
+            else if (needModel && fieldNumber == 19 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var bytes)) return false;
+                if (string.IsNullOrEmpty(modelName19))
+                    modelName19 = Encoding.UTF8.GetString(bytes);
+            }
+            else if (needContext && fieldNumber == 9 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var field9Bytes)) return false;
+                var decodedCtx = TryDecodeChatModelField9Context(field9Bytes);
+                if (decodedCtx is not null)
+                    contextWindow = decodedCtx;
+            }
+            else
+            {
+                if (!SkipField(data, ref offset, wireType)) return false;
+            }
+        }
+
+        return true;
+    }
+
     internal static DecodedGeneration? DecodeGeneration(ReadOnlySpan<byte> data, int rowIdx)
     {
         var offset = 0;
@@ -1793,6 +1989,7 @@ public sealed partial class AgyUsageReader
         long inputTokens = 0;
         long cacheReadTokens = 0;
         long outputTokens = 0;
+        AgyContextWindowSnapshot? contextWindow = null;
         List<int>? stepIndices = null;
 
         while (offset < data.Length)
@@ -1805,7 +2002,7 @@ public sealed partial class AgyUsageReader
             if (fieldNumber == 1 && wireType == 2)
             {
                 if (!TryReadBytes(data, ref offset, out var chatBytes)) return null;
-                if (!DecodeChatModel(chatBytes, ref modelName21, ref modelName19, ref inputTokens, ref cacheReadTokens, ref outputTokens, ref requestId))
+                if (!DecodeChatModel(chatBytes, ref modelName21, ref modelName19, ref inputTokens, ref cacheReadTokens, ref outputTokens, ref requestId, ref contextWindow))
                     return null;
             }
             else if (fieldNumber == 2 && wireType == 0)
@@ -1846,7 +2043,8 @@ public sealed partial class AgyUsageReader
             InputTokens: inputTokens,
             CacheReadTokens: cacheReadTokens,
             OutputTokens: outputTokens,
-            StepIndices: stepIndices is null ? [] : [.. stepIndices]);
+            StepIndices: stepIndices is null ? [] : [.. stepIndices],
+            ContextWindow: contextWindow);
     }
 
     private static bool DecodeChatModel(
@@ -1856,7 +2054,8 @@ public sealed partial class AgyUsageReader
         ref long inputTokens,
         ref long cacheReadTokens,
         ref long outputTokens,
-        ref string requestId)
+        ref string requestId,
+        ref AgyContextWindowSnapshot? contextWindow)
     {
         var offset = 0;
         while (offset < data.Length)
@@ -1883,6 +2082,14 @@ public sealed partial class AgyUsageReader
                 if (!TryReadBytes(data, ref offset, out var usageBytes)) return false;
                 if (!DecodeUsage(usageBytes, ref inputTokens, ref cacheReadTokens, ref outputTokens))
                     return false;
+            }
+            else if (fieldNumber == 9 && wireType == 2)
+            {
+                if (!TryReadBytes(data, ref offset, out var field9Bytes)) return false;
+                // Isolate field 9 wire drift so context decode errors never break model/usage extraction.
+                var decodedCtx = TryDecodeChatModelField9Context(field9Bytes);
+                if (decodedCtx is not null)
+                    contextWindow = decodedCtx;
             }
             else if (fieldNumber == 20 && wireType == 2)
             {
@@ -2102,6 +2309,12 @@ public sealed partial class AgyUsageReader
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_step")]
         internal static partial int Step(nint stmt);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_reset")]
+        internal static partial int Reset(nint stmt);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_bind_int")]
+        internal static partial int BindInt(nint stmt, int idx, int value);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_finalize")]
         internal static partial int Finalize(nint stmt);

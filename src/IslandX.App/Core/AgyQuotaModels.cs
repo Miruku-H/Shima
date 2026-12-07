@@ -46,6 +46,96 @@ public sealed record AgyRunningConversation(
     string PoolKey,
     string Phase);
 
+public enum AgyContextTone
+{
+    Unknown,
+    Normal,
+    Warning,
+    Critical,
+}
+
+public enum AgyContextCategoryKind
+{
+    ChatMessages,
+    SystemPrompt,
+    Tools,
+    McpTools,
+    Skills,
+    Rules,
+    Subagents,
+    Plugins,
+    OtherInstructions,
+    Other,
+}
+
+public sealed record AgyContextCategorySlice(
+    AgyContextCategoryKind Kind,
+    bool IsInstructionsAndTools,
+    long Tokens);
+
+/// <summary>
+/// Privacy-safe per-conversation context window occupancy snapshot decoded strictly read-only
+/// from local Antigravity <c>gen_metadata</c> protobuf stats. Never carries chat text or file paths.
+/// </summary>
+public sealed record AgyContextWindowSnapshot(
+    long UsedTokens,
+    long MaxContextTokens,
+    IReadOnlyList<AgyContextCategorySlice> Categories,
+    long SampledAtMs,
+    double? TokensPerMinute = null,
+    TimeSpan? EstimatedTimeToFull = null,
+    long? LastCompactedSavedTokens = null,
+    long? LastCompactedAtMs = null)
+{
+    public IReadOnlyList<AgyContextCategorySlice> Categories { get; init; } = Categories ?? [];
+
+    public bool IsValid => MaxContextTokens > 0 && UsedTokens >= 0;
+
+    public double UsageFraction => IsValid ? (double)UsedTokens / MaxContextTokens : 0.0;
+
+    public double ClampedFraction => Math.Clamp(UsageFraction, 0.0, 1.0);
+
+    public long FreeTokens => IsValid ? Math.Max(0L, MaxContextTokens - UsedTokens) : 0L;
+
+    public long OverflowTokens => IsValid ? Math.Max(0L, UsedTokens - MaxContextTokens) : 0L;
+
+    public bool IsOverflow => IsValid && UsedTokens > MaxContextTokens;
+
+    public AgyContextTone Tone => IsValid
+        ? AgyQuotaFormat.ClassifyContextTone(UsageFraction)
+        : AgyContextTone.Unknown;
+
+    public bool HasBreakdown => Categories.Count > 0;
+}
+
+/// <summary>
+/// Privacy-safe per-conversation checklist progress snapshot decoded from applied
+/// <c>update_steps</c> tool calls. Task titles are discarded during streaming parse and never stored.
+/// </summary>
+public sealed record AgyTaskChecklistProgress(
+    int Done,
+    int InProgress,
+    int Pending,
+    int Skipped,
+    int Failed,
+    int Total,
+    int SourceStepIdx)
+{
+    public bool HasValidProgress => Total > 0 && Done >= 0 && Done <= Total;
+
+    public double CompletionFraction => HasValidProgress ? (double)Done / Total : 0.0;
+
+    /// <summary>
+    /// Strict completion percentage: returns 100 only when all items are done,
+    /// avoiding premature rounding up to 100%.
+    /// </summary>
+    public int StrictPercent =>
+        !HasValidProgress ? 0
+        : Done >= Total ? 100
+        : Done <= 0 ? 0
+        : Math.Clamp((int)Math.Round(CompletionFraction * 100.0, MidpointRounding.AwayFromZero), 1, 99);
+}
+
 /// <summary>
 /// Privacy-safe running task descriptor exposed for UI popovers:
 /// never carries file paths, workspace directories, user prompts, emails, or conversation titles.
@@ -54,23 +144,30 @@ public sealed record AgyRunningTaskInfo(
     string TaskKey,
     string Phase,
     TimeSpan Elapsed,
-    string? ModelName);
+    string? ModelName,
+    AgyContextWindowSnapshot? Context = null,
+    AgyTaskChecklistProgress? Checklist = null);
 
 public enum AgyMilestoneKind
 {
     QuotaDrop10,
     AltFiveHourReady,
+    ContextWarning80,
+    ContextCritical92,
+    ContextOverflow,
+    ContextCompacted,
 }
 
 /// <summary>
-/// Privacy-safe quota milestone notification event (account label uses local alias or "Acct N", never email).
+/// Privacy-safe quota/context milestone notification event (account label uses local alias or "Acct N", never email).
 /// </summary>
 public sealed record AgyMilestoneEvent(
     AgyMilestoneKind Kind,
     string AccountLabel,
     string PoolLabel,
     int Percent,
-    string? ActiveModel);
+    string? ActiveModel,
+    long SavedTokens = 0);
 
 public sealed record AgyAccountQuota(
     int Index,
@@ -131,6 +228,24 @@ public static class AgyQuotaFormat
         if (clamped < 0.10) return AgyQuotaTone.Critical;
         if (clamped < 0.25) return AgyQuotaTone.Warning;
         return AgyQuotaTone.Ok;
+    }
+
+    public static AgyContextTone ClassifyContextTone(double? fraction)
+    {
+        if (fraction is not { } f || !double.IsFinite(f) || f < 0.0)
+            return AgyContextTone.Unknown;
+
+        if (f >= 0.92) return AgyContextTone.Critical;
+        if (f >= 0.80) return AgyContextTone.Warning;
+        return AgyContextTone.Normal;
+    }
+
+    public static string FormatContextPercent(AgyContextWindowSnapshot? context)
+    {
+        if (context is null || !context.IsValid) return "--";
+        if (context.IsOverflow) return "100%+";
+        var rounded = (int)Math.Round(context.ClampedFraction * 100.0, MidpointRounding.AwayFromZero);
+        return $"{Math.Clamp(rounded, 0, 100)}%";
     }
 
     public static string FormatPercent(double fraction)

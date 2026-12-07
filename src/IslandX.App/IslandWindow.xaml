@@ -1613,18 +1613,40 @@
                     BorderBrush="#28FFFFFF"
                     BorderThickness="1"
                     CornerRadius="14"
-                    Padding="12,9,12,9"
-                    MinWidth="208"
-                    MaxWidth="280">
+                    Padding="11,9,11,8"
+                    MinWidth="248"
+                    MaxWidth="296">
                 <StackPanel>
-                    <TextBlock x:Name="AgyTasksPopoverHeader"
-                               Text="Running tasks"
-                               FontFamily="{StaticResource UiFont}"
-                               FontSize="11"
-                               FontWeight="SemiBold"
-                               Foreground="#99FFFFFF"
-                               Margin="0,0,0,5"/>
+                    <Grid Margin="0,0,0,4">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <TextBlock x:Name="AgyTasksPopoverHeader"
+                                   Grid.Column="0"
+                                   Text="Running tasks"
+                                   FontFamily="{StaticResource UiFont}"
+                                   FontSize="11"
+                                   FontWeight="SemiBold"
+                                   Foreground="#99FFFFFF"
+                                   VerticalAlignment="Center"/>
+                        <TextBlock x:Name="AgyTasksPopoverPinState"
+                                   Grid.Column="1"
+                                   FontFamily="{StaticResource UiFont}"
+                                   FontSize="9.5"
+                                   Foreground="#66FFFFFF"
+                                   HorizontalAlignment="Right"
+                                   VerticalAlignment="Center"
+                                   Margin="8,0,0,0"/>
+                    </Grid>
                     <StackPanel x:Name="AgyTasksPopoverRows"/>
+                    <TextBlock x:Name="AgyTasksPopoverMoreText"
+                               FontFamily="{StaticResource UiFont}"
+                               FontSize="10"
+                               Foreground="#66FFFFFF"
+                               HorizontalAlignment="Right"
+                               Margin="0,3,0,0"
+                               Visibility="Collapsed"/>
                 </StackPanel>
             </Border>
         </Grid>

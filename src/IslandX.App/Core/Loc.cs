@@ -884,6 +884,53 @@ public static class Loc
         public static string AgyQuotaDropMilestone(string label, int percent) => Pick(
             $"AGY {label} · {percent}%",
             $"AGY {label} · {percent}%");
+        public static string AgyTasksPinned => Pick("Pinned", "已固定");
+        public static string AgyTasksHoverPreview => Pick("Hover", "悬停预览");
+        public static string AgyTasksMore(int max) => Pick($"Top {max} shown", $"仅列出前 {max} 项");
+        public static string AgyContextTitle => Pick("Context", "上下文");
+        public static string AgyContextUsedSuffix => Pick("used", "已用");
+        public static string AgyContextUsedRow => Pick("Used", "已用");
+        public static string AgyContextFree => Pick("Free", "剩余");
+        public static string AgyContextEmpty => Pick(
+            "No context usage recorded yet. Stats appear after the first generation.",
+            "这个会话还没有产生上下文占用，首次生成后开始统计。");
+        public static string AgyContextCategoryLabel(AgyContextCategoryKind kind) => kind switch
+        {
+            AgyContextCategoryKind.ChatMessages => Pick("Chat Messages", "对话消息"),
+            AgyContextCategoryKind.SystemPrompt => Pick("System Prompt", "系统提示"),
+            AgyContextCategoryKind.Tools => Pick("Tools", "系统工具"),
+            AgyContextCategoryKind.McpTools => Pick("MCP Tools", "MCP 工具"),
+            AgyContextCategoryKind.Skills => Pick("Skills", "技能"),
+            AgyContextCategoryKind.Rules => Pick("Rules", "规则"),
+            AgyContextCategoryKind.Subagents => Pick("Subagents", "子代理"),
+            AgyContextCategoryKind.Plugins => Pick("Plugins", "插件"),
+            AgyContextCategoryKind.OtherInstructions => Pick("Other Instructions", "其他指令"),
+            _ => Pick("Other", "其他"),
+        };
+        public static string AgyContextCompactedAlert(string saved) => Pick(
+            $"Context compacted · Freed {saved}",
+            $"已压缩上下文 · 释放 {saved}");
+        public static string AgyContextOverflowAlert(string over) => Pick(
+            $"Over context limit by {over}; output may truncate.",
+            $"已超出窗口上限 {over}，继续生成会被截断。");
+        public static string AgyContextCriticalAlert(string? eta) => string.IsNullOrEmpty(eta)
+            ? Pick("Nearly full.", "即将写满。")
+            : Pick($"Nearly full, ~{eta} to limit.", $"即将写满，约 {eta} 后触顶。");
+        public static string AgyContextWarningAlert(string pct, string? eta) => string.IsNullOrEmpty(eta)
+            ? Pick($"{pct} used.", $"已用 {pct}。")
+            : Pick($"{pct} used, ~{eta} to limit.", $"已用 {pct}，约 {eta} 后触顶。");
+        public static string AgyContextMilestoneWarning(int pct) => Pick(
+            $"Context {pct}%",
+            $"上下文 {pct}%");
+        public static string AgyContextMilestoneCritical(int pct) => Pick(
+            $"Context {pct}% · Compact soon",
+            $"上下文 {pct}% · 建议压缩");
+        public static string AgyContextMilestoneOverflow => Pick(
+            "Context overflow",
+            "上下文已溢出");
+        public static string AgyContextMilestoneCompacted(string saved) => Pick(
+            $"Compacted · Freed {saved}",
+            $"已压缩 · 释放 {saved}");
 
         // 中转站（剪贴板 / 文件）与剪贴板通知
         public static string ShelfClipboardTitle => Pick("Clipboard", "剪贴板");

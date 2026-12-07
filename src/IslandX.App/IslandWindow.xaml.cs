@@ -337,6 +337,10 @@ public partial class IslandWindow : Window
         BatteryCharged,
         AgyQuotaDrop,
         AgyAltReady,
+        AgyContextWarning,
+        AgyContextCritical,
+        AgyContextOverflow,
+        AgyContextCompacted,
         CapsLock,
         MicMute,
         Brightness,
@@ -821,6 +825,11 @@ public partial class IslandWindow : Window
         };
 
         WireInteractions();
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsVisible)
+                CloseAgyTasksPopover();
+        };
         WelcomeView.Completed += OnWelcomeCompletedMaybePlayQueuedUpdate;
 
         _languageChangedHandler = OnIslandLanguageChanged;
@@ -1248,6 +1257,7 @@ public partial class IslandWindow : Window
     protected override void OnClosing(System.ComponentModel.CancelEventArgs e)
     {
         UnregisterHotKeys();
+        CloseAgyTasksPopover();
         base.OnClosing(e);
     }
 
@@ -1281,6 +1291,7 @@ public partial class IslandWindow : Window
         StopMediaBannerTimer();
         StopMilestoneBannerTimer();
         CloseAgyTasksPopover();
+        DisposeAgyContextPreviewWindow();
         UnbindAgyQuota();
         UnbindRecentMedia();
         UnbindMedia();
@@ -1701,26 +1712,9 @@ public partial class IslandWindow : Window
 
     private void RunGuards()
     {
-        if (WindowInterop.ShouldYieldToFullscreen(_hwnd, _fullscreenBehavior))
-        {
-            if (Visibility == Visibility.Visible)
-            {
-                Visibility = Visibility.Hidden;
-                SyncBackdropSamplingTimer();
-            }
-            if (_guardTimer.Interval != GuardHiddenRecoveryInterval)
-                _guardTimer.Interval = GuardHiddenRecoveryInterval;
+        if (ApplyFullscreenYield(WindowInterop.ShouldYieldToFullscreen(_hwnd, _fullscreenBehavior)))
             return;
-        }
 
-        if (_guardTimer.Interval != GuardNormalInterval)
-            _guardTimer.Interval = GuardNormalInterval;
-
-        if (Visibility != Visibility.Visible)
-        {
-            Visibility = Visibility.Visible;
-            SyncBackdropSamplingTimer();
-        }
         WindowInterop.ReassertTopmost(this);
 
         // 居中看门狗：防止屏幕旋转、DPI 变动或分辨率切换后胶囊位置漂移
@@ -1735,6 +1729,36 @@ public partial class IslandWindow : Window
         // 从全屏游戏让位回来时，渲染循环早就停了 —— 频谱或 AGY 活动环会冻在最后一帧上，
         // 这里做一次看门狗：该律动或运行动画就重新开循环。
         if (!_renderHooked && (IsPulsing || IsAgyAnimating)) HookRender();
+    }
+
+    internal void ApplyFullscreenYieldForTest(bool shouldYield) => ApplyFullscreenYield(shouldYield);
+
+    private bool ApplyFullscreenYield(bool shouldYield)
+    {
+        if (shouldYield)
+        {
+            // 独立 Topmost 上下文预览窗无 Owner，全屏让位时必须先同步关闭任务浮层与预览窗，
+            // 避免主窗隐藏后预览卡残留置顶覆盖全屏画面，且恢复主窗后不自动弹出过期预览。
+            CloseAgyTasksPopover();
+            if (Visibility == Visibility.Visible)
+            {
+                Visibility = Visibility.Hidden;
+                SyncBackdropSamplingTimer();
+            }
+            if (_guardTimer.Interval != GuardHiddenRecoveryInterval)
+                _guardTimer.Interval = GuardHiddenRecoveryInterval;
+            return true;
+        }
+
+        if (_guardTimer.Interval != GuardNormalInterval)
+            _guardTimer.Interval = GuardNormalInterval;
+
+        if (Visibility != Visibility.Visible)
+        {
+            Visibility = Visibility.Visible;
+            SyncBackdropSamplingTimer();
+        }
+        return false;
     }
 
     // ================= 活动绑定 =================
@@ -4672,6 +4696,7 @@ public partial class IslandWindow : Window
         || IsScrolling
         || IsLyricScrolling
         || IsAgyAnimating
+        || IsAgyTaskSheenAnimating
         || IsMarqueeScrolling
         || IsChartAnimating;
 
@@ -4840,6 +4865,7 @@ public partial class IslandWindow : Window
         StepLyricScroll(dt);
         StepMarquees(dt);
         if (IsChartAnimating) Chart.Step(dt);
+        if (IsAgyTaskSheenAnimating) StepAgyTaskSheen(dt);
 
         foreach (var spring in _allSprings)
         {
@@ -6144,6 +6170,63 @@ public partial class IslandWindow : Window
                 DarkAccent: darkAcc,
                 LightAccent: lightAcc);
             TryEnqueueMilestoneBanner(item);
+            return;
+        }
+
+        if (ev.Kind == AgyMilestoneKind.ContextWarning80)
+        {
+            TryEnqueueMilestoneBanner(new SideBannerItem(
+                Kind: SideBannerKind.AgyContextWarning,
+                OwnerProviderId: Providers.AgyQuotaProvider.ProviderKey,
+                Text: Loc.Island.AgyContextMilestoneWarning(ev.Percent),
+                Glyph: null,
+                UseDot: true,
+                DarkAccent: Color.FromArgb(0xFF, 0xFF, 0xD6, 0x0A),
+                LightAccent: Color.FromArgb(0xFF, 0xB2, 0x50, 0x00),
+                DwellMs: 3000));
+            return;
+        }
+
+        if (ev.Kind == AgyMilestoneKind.ContextCritical92)
+        {
+            TryEnqueueMilestoneBanner(new SideBannerItem(
+                Kind: SideBannerKind.AgyContextCritical,
+                OwnerProviderId: Providers.AgyQuotaProvider.ProviderKey,
+                Text: Loc.Island.AgyContextMilestoneCritical(ev.Percent),
+                Glyph: null,
+                UseDot: true,
+                DarkAccent: Color.FromArgb(0xFF, 0xFF, 0x45, 0x3A),
+                LightAccent: Color.FromArgb(0xFF, 0xD7, 0x00, 0x15),
+                DwellMs: 3500));
+            return;
+        }
+
+        if (ev.Kind == AgyMilestoneKind.ContextOverflow)
+        {
+            TryEnqueueMilestoneBanner(new SideBannerItem(
+                Kind: SideBannerKind.AgyContextOverflow,
+                OwnerProviderId: Providers.AgyQuotaProvider.ProviderKey,
+                Text: Loc.Island.AgyContextMilestoneOverflow,
+                Glyph: null,
+                UseDot: true,
+                DarkAccent: Color.FromArgb(0xFF, 0xFF, 0x45, 0x3A),
+                LightAccent: Color.FromArgb(0xFF, 0xD7, 0x00, 0x15),
+                DwellMs: 3500));
+            return;
+        }
+
+        if (ev.Kind == AgyMilestoneKind.ContextCompacted)
+        {
+            var savedLabel = AgyQuotaFormat.FormatTokens(Math.Max(0L, ev.SavedTokens));
+            TryEnqueueMilestoneBanner(new SideBannerItem(
+                Kind: SideBannerKind.AgyContextCompacted,
+                OwnerProviderId: Providers.AgyQuotaProvider.ProviderKey,
+                Text: Loc.Island.AgyContextMilestoneCompacted(savedLabel),
+                Glyph: null,
+                UseDot: true,
+                DarkAccent: Color.FromArgb(0xFF, 0x34, 0xC7, 0x59),
+                LightAccent: Color.FromArgb(0xFF, 0x24, 0x8A, 0x3D),
+                DwellMs: 3600));
         }
     }
 
