@@ -20,7 +20,7 @@ An open-source evolution of [fttawa/IslandX](https://github.com/fttawa/IslandX) 
 
 ---
 
-Shima lives at the top center of your screen as a quiet capsule. When music plays, your AirPods case opens, or a file is dragged near, it springs open with fluid physics-based motion. When idle, it detaches from rendering entirely — CPU usage sits at ~0%.
+Shima brings an **iOS-style fluid Dynamic Island** to the top center of your Windows desktop. At rest it sits as a quiet capsule; when music plays, your AirPods case opens, a file is dragged near, or your Antigravity (`agy`) AI Agent runs, it springs open with staggered physics-based motion. When idle, it detaches from rendering entirely — CPU usage sits at ~0%.
 
 > [!NOTE]
 > **Lyrics & weather are off by default**: For privacy, live lyrics (which look up track names on `music.163.com`) and weather/rain forecasts never connect automatically. To enable lyrics on first run, **right-click the system tray icon → Settings → Music & Lyrics → enable Show live lyrics** (and **Weather** for forecasts).

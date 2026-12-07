@@ -106,15 +106,15 @@ enHtml = mustReplace(
 
 enHtml = mustReplace(
   enHtml,
-  '<meta name="description" content="Shima 島 是一款 MIT 开源的 Windows 10/11 灵动岛（Dynamic Island）桌面软件：主打 Antigravity（AGY）双池额度监控与 AirPods 原生 BLE 电量弹窗和入耳检测，另有音乐逐句歌词、剪贴板中转与系统隐私感知。完全本地运行、零遥测，空闲 CPU 约 0%。" />',
-  '<meta name="description" content="Shima 島 is a free, MIT open-source Dynamic Island for Windows 10/11: featuring local Antigravity (AGY) dual-pool quota monitoring, native AirPods BLE battery popups with in-ear auto-pause/resume, live lyrics, clipboard history, and file shelf. 100% local, zero telemetry, ~0% idle CPU." />',
+  '<meta name="description" content="Shima 島 是一款 MIT 开源的 iOS 风格 Windows 10/11 灵动岛（iOS-style Dynamic Island for Windows）：主打 Antigravity（agy）AI Agent 双池额度监控与 AirPods 原生 BLE 电量弹窗和入耳检测，另有音乐逐句歌词、剪贴板中转与系统隐私感知。完全本地运行、零遥测，空闲 CPU 约 0%。" />',
+  '<meta name="description" content="Shima 島 is a free, MIT open-source, iOS-style fluid Dynamic Island for Windows 10/11: featuring local Antigravity (agy) AI Agent dual-pool quota monitoring, native AirPods BLE battery popups with in-ear auto-pause/resume, live lyrics, clipboard history, and file shelf. 100% local, zero telemetry, ~0% idle CPU." />',
   "meta description"
 );
 
 enHtml = mustReplace(
   enHtml,
-  '<meta name="keywords" content="Windows 灵动岛, 开源灵动岛, Dynamic Island for Windows, Antigravity 额度监控, AGY quota, AirPods Windows 弹窗, IslandX, Shima" />',
-  '<meta name="keywords" content="Dynamic Island for Windows, open source Dynamic Island Windows 11, Antigravity quota monitor, AGY quota Windows, AirPods battery popup Windows, IslandX, Shima" />',
+  '<meta name="keywords" content="Windows 灵动岛, 开源灵动岛, iOS 风格灵动岛, iOS-style Dynamic Island for Windows, Antigravity 额度监控, agy, agent-agy, AI Agent quota, AirPods Windows 弹窗, IslandX, Shima" />',
+  '<meta name="keywords" content="iOS-style Dynamic Island for Windows, open source Dynamic Island Windows 11, Antigravity quota monitor, agy, agent-agy, AI Agent quota Windows, AirPods battery popup Windows, IslandX, Shima" />',
   "meta keywords"
 );
 
@@ -141,8 +141,8 @@ enHtml = mustReplace(
 
 enHtml = mustReplace(
   enHtml,
-  '<meta property="og:description" content="MIT 开源的 Windows 10/11 灵动岛：支持 Antigravity (AGY) 双池额度监控、AirPods 原生 BLE 电量与入耳检测、逐句歌词、剪贴板与文件中转。完全本地运行、零遥测，空闲 CPU 约 0%。" />',
-  '<meta property="og:description" content="MIT open-source Dynamic Island for Windows 10/11 with Antigravity (AGY) dual-pool quota tracking, native AirPods BLE battery popups &amp; in-ear detection, live lyrics, and clipboard/file shelf. 100% local, zero telemetry, ~0% idle CPU." />',
+  '<meta property="og:description" content="MIT 开源的 iOS 风格 Windows 10/11 灵动岛：支持 Antigravity (agy) AI Agent 双池额度监控、AirPods 原生 BLE 电量与入耳检测、逐句歌词、剪贴板与文件中转。完全本地运行、零遥测，空闲 CPU 约 0%。" />',
+  '<meta property="og:description" content="MIT open-source, iOS-style Dynamic Island for Windows 10/11 with Antigravity (agy) AI Agent dual-pool quota tracking, native AirPods BLE battery popups &amp; in-ear detection, live lyrics, and clipboard/file shelf. 100% local, zero telemetry, ~0% idle CPU." />',
   "og:description"
 );
 
@@ -169,8 +169,8 @@ enHtml = mustReplace(
 
 enHtml = mustReplace(
   enHtml,
-  '<meta name="twitter:description" content="MIT 开源的 Windows 10/11 灵动岛：Antigravity (AGY) 额度监控、AirPods 原生 BLE 电量与入耳检测、逐句歌词、剪贴板中转。完全本地运行，空闲 CPU 约 0%。" />',
-  '<meta name="twitter:description" content="MIT open-source Dynamic Island for Windows 10/11: Antigravity (AGY) quota tracking, native AirPods BLE battery &amp; in-ear detection, live lyrics, clipboard &amp; file shelf. 100% local, ~0% idle CPU." />',
+  '<meta name="twitter:description" content="MIT 开源的 iOS 风格 Windows 10/11 灵动岛：Antigravity (agy) AI Agent 额度监控、AirPods 原生 BLE 电量与入耳检测、逐句歌词、剪贴板中转。完全本地运行，空闲 CPU 约 0%。" />',
+  '<meta name="twitter:description" content="MIT open-source, iOS-style Dynamic Island for Windows 10/11: Antigravity (agy) AI Agent quota tracking, native AirPods BLE battery &amp; in-ear detection, live lyrics, clipboard &amp; file shelf. 100% local, ~0% idle CPU." />',
   "twitter:description"
 );
 
@@ -183,7 +183,7 @@ const enJsonLd = {
       name: "Shima 島",
       alternateName: ["Shima", "IslandX Shima", "Shima Dynamic Island"],
       description:
-        "Free, MIT open-source Dynamic Island for Windows 10 and Windows 11. Features local Antigravity (AGY) dual-pool quota monitoring, native AirPods BLE open-case battery popups with in-ear auto-pause/resume and anti-crosstalk, live lyrics, WASAPI spectrum, clipboard history, temporary file shelf, and real-time light/dark adaptation. 100% local, zero telemetry, ~0% idle CPU.",
+        "Free, MIT open-source, iOS-style fluid Dynamic Island for Windows 10 and Windows 11. Features local Antigravity (agy) AI Agent dual-pool quota monitoring, native AirPods BLE open-case battery popups with in-ear auto-pause/resume and anti-crosstalk, live lyrics, WASAPI spectrum, clipboard history, temporary file shelf, and real-time light/dark adaptation. 100% local, zero telemetry, ~0% idle CPU.",
       applicationCategory: "UtilitiesApplication",
       operatingSystem: "Windows 10 (1809+), Windows 11 (x64)",
       softwareVersion: "1.2.3",
