@@ -13,7 +13,7 @@ internal static class SideAlertsTests
 {
     public static (int Passed, int Failed) Run()
     {
-        Console.WriteLine("=== 右侧快捷状态轻提示回归测试（#1 大写/麦静音 · #3 亮度 · #7 下载完成 · #8 省电/勿扰）===");
+        Console.WriteLine("=== 右侧快捷状态轻提示回归测试（#1 大写/麦静音 · #3 亮度 · #7 下载完成 · #8 省电）===");
         var passed = 0;
         var failed = 0;
 
@@ -40,7 +40,7 @@ internal static class SideAlertsTests
             }
         }
 
-        RunCase("1. ToggleEdgeFilter / BrightnessEdgeFilter / FocusAssistEdgeFilter 基线静默与翻转去重", () =>
+        RunCase("1. ToggleEdgeFilter / BrightnessEdgeFilter 基线静默与翻转去重", () =>
         {
             var tf = new SideAlertsProvider.ToggleEdgeFilter();
             tf.Seed(false);
@@ -55,19 +55,9 @@ internal static class SideAlertsTests
             var bStep = bf.TryAccept(75, out var bVal1);
             var bClamp = bf.TryAccept(140, out var bVal2);
 
-            var ff = new SideAlertsProvider.FocusAssistEdgeFilter();
-            ff.Seed(FocusAssistMode.Off);
-            var fDup = ff.TryAccept(FocusAssistMode.Off);
-            var fPrio = ff.TryAccept(FocusAssistMode.PriorityOnly);
-            var fAlarm = ff.TryAccept(FocusAssistMode.AlarmsOnly);
-            var fParseOk = SideAlertsProvider.ParseFocusAssistProfile(0) == FocusAssistMode.Off
-                && SideAlertsProvider.ParseFocusAssistProfile(1) == FocusAssistMode.PriorityOnly
-                && SideAlertsProvider.ParseFocusAssistProfile(2) == FocusAssistMode.AlarmsOnly;
-
             var ok = !tDup && tFlip1 && !tDup2 && tFlip2
-                && !bBase && !bDup && bStep && bVal1 == 75 && bClamp && bVal2 == 100
-                && !fDup && fPrio && fAlarm && fParseOk;
-            return (ok, $"t=({tDup},{tFlip1},{tDup2},{tFlip2}), b=({bBase},{bDup},{bStep}:{bVal1},{bClamp}:{bVal2}), f=({fDup},{fPrio},{fAlarm},{fParseOk})");
+                && !bBase && !bDup && bStep && bVal1 == 75 && bClamp && bVal2 == 100;
+            return (ok, $"t=({tDup},{tFlip1},{tDup2},{tFlip2}), b=({bBase},{bDup},{bStep}:{bVal1},{bClamp}:{bVal2})");
         });
 
         RunCase("2. TryReadPowerBroadcastBrightness 正确解析 Win32 POWERBROADCAST_SETTING 负载", () =>
@@ -163,14 +153,7 @@ internal static class SideAlertsTests
             }
         });
 
-        RunCase("5. 本机 Win11 WNF Focus Assist 查询可用且零异常", () =>
-        {
-            var queried = SideAlertsProvider.TryQueryFocusAssist(out var mode);
-            var validEnum = Enum.IsDefined(mode);
-            return (queried && validEnum, $"queried={queried}, mode={mode}");
-        });
-
-        RunCase("6. STA UI：4 类快捷侧边弹窗（就地替换 / 可点击下载 / 电池页免打扰 / 隐私让路 / 双语 / 0 CPU 收起）", () =>
+        RunCase("5. STA UI：快捷侧边弹窗（就地替换 / 可点击下载 / 电池页免打扰 / 隐私让路 / 双语 / 0 CPU 收起）", () =>
         {
             return RunSta(() =>
             {
@@ -257,10 +240,10 @@ internal static class SideAlertsTests
                     win.ExpireMilestoneBannerForTest();
                     StepUntilSettled(win, 140);
 
-                    // 5) Focus Assist 弹出且遇到隐私点立刻让路，结束后严格 0 CPU 停稳
-                    win.TriggerFocusAssistForTest(FocusAssistMode.PriorityOnly);
+                    // 5) 省电横幅遇到隐私点立刻让路，结束后严格 0 CPU 停稳
+                    win.TriggerPowerSaverToggledForTest(false);
                     StepFrames(win, 60);
-                    var focusOk = win.IsMilestoneBannerActive && win.MilestoneBannerText == Loc.Island.SideFocusAssistPriority;
+                    var powerOffOk = win.IsMilestoneBannerActive && win.MilestoneBannerText == Loc.Island.SidePowerSaverOff;
 
                     win.SetPrivacyDemoOverride(new PrivacyStatus(CameraActive: true, MicrophoneActive: false, LocationActive: false));
                     StepFrames(win, 90);
@@ -272,8 +255,8 @@ internal static class SideAlertsTests
 
                     var ok = capsOnOk && capsReplaced && brightInPlace && micZhOk
                         && dlHitOk && dlCleared && powerDndOk && powerPopupOk
-                        && focusOk && privacyWins && idleZeroCpu;
-                    return (ok, $"caps=({capsOnOk},{capsReplaced}), br={brightInPlace}, micZh={micZhOk}, dl=({dlHitOk},{dlCleared}), pwr=({powerDndOk},{powerPopupOk}), focus={focusOk}, priv={privacyWins}, idle={idleZeroCpu}");
+                        && powerOffOk && privacyWins && idleZeroCpu;
+                    return (ok, $"caps=({capsOnOk},{capsReplaced}), br={brightInPlace}, micZh={micZhOk}, dl=({dlHitOk},{dlCleared}), pwr=({powerDndOk},{powerPopupOk},{powerOffOk}), priv={privacyWins}, idle={idleZeroCpu}");
                 }
                 finally
                 {

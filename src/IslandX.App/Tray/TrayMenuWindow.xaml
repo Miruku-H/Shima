@@ -338,6 +338,13 @@
             </Setter>
         </Style>
 
+        <!-- ===== 语言两段胶囊按钮（复用外观槽视觉，独立 GroupName） ===== -->
+        <Style x:Key="LangPillButton" TargetType="RadioButton" BasedOn="{StaticResource ThemePillButton}">
+            <Setter Property="GroupName" Value="TrayLanguage"/>
+            <Setter Property="MinWidth" Value="42"/>
+            <Setter Property="Padding" Value="7,0"/>
+        </Style>
+
         <!-- ===== 中转站并排快捷卡片按钮（柔白宣纸微抬卡） ===== -->
         <Style x:Key="ShelfPillButton" TargetType="Button">
             <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
@@ -485,6 +492,13 @@
                                            Foreground="#FF8B8981"
                                            VerticalAlignment="Center"
                                            Margin="4,1,0,0"/>
+                                <TextBlock x:Name="VersionBadgeText"
+                                           Text="v1.2.1"
+                                           FontFamily="{StaticResource MonoFont}"
+                                           FontSize="9.5"
+                                           Foreground="#FF8B8981"
+                                           VerticalAlignment="Center"
+                                           Margin="6,2,0,0"/>
                             </StackPanel>
                         </StackPanel>
 
@@ -627,6 +641,48 @@
                                 <RadioButton x:Name="ThemeAutoButton" Style="{StaticResource ThemePillButton}" Content="Auto"/>
                                 <RadioButton x:Name="ThemeDarkButton" Style="{StaticResource ThemePillButton}" Content="Dark"/>
                                 <RadioButton x:Name="ThemeLightButton" Style="{StaticResource ThemePillButton}" Content="Light"/>
+                            </UniformGrid>
+                        </Grid>
+                    </Border>
+                </Grid>
+
+                <!-- ===== 界面语言两段快切（EN | 中文，同款弹簧浮白滑块） ===== -->
+                <Grid x:Name="LanguageRow" Margin="10,2,10,4" MinHeight="32">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*" MinWidth="4"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                        <TextBlock Style="{StaticResource MenuIcon}" Margin="0,0,8,0" Foreground="#FF141413" Text="&#xE774;"/>
+                        <TextBlock x:Name="LanguageLabel" Style="{StaticResource MenuLabel}" Foreground="#FF141413" Text="Language"/>
+                    </StackPanel>
+                    <Border Grid.Column="2"
+                            CornerRadius="9"
+                            Background="#FFEAE7DC"
+                            BorderBrush="#FFDFDCD0"
+                            BorderThickness="1"
+                            Padding="2.5"
+                            VerticalAlignment="Center">
+                        <Grid x:Name="LangSegHost">
+                            <Border x:Name="LangThumb"
+                                    CornerRadius="6.5"
+                                    Background="#FFFFFFFF"
+                                    BorderBrush="#14141413"
+                                    BorderThickness="1"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Stretch"
+                                    IsHitTestVisible="False">
+                                <Border.Effect>
+                                    <DropShadowEffect Color="#141413" BlurRadius="6" ShadowDepth="1.5" Direction="270" Opacity="0.10"/>
+                                </Border.Effect>
+                                <Border.RenderTransform>
+                                    <TranslateTransform x:Name="LangThumbShift" X="0"/>
+                                </Border.RenderTransform>
+                            </Border>
+                            <UniformGrid x:Name="LangPillGrid" Rows="1" Columns="2">
+                                <RadioButton x:Name="LangEnButton" Style="{StaticResource LangPillButton}" Content="EN"/>
+                                <RadioButton x:Name="LangZhButton" Style="{StaticResource LangPillButton}" Content="中文"/>
                             </UniformGrid>
                         </Grid>
                     </Border>

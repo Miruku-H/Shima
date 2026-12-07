@@ -720,6 +720,152 @@ internal static class V12FeaturesTests
             });
         });
 
+        // 8. v1.2.1 新增回归：自定义留存时长 / 截屏豁免 / 托盘版本号与语言快切 / 120fps / AGY 尾部 20 步活跃态扫描
+        RunCase("v1.2.1: 自定义留存时长(分/时)、截屏进程豁免、120fps 帧率元数据与托盘版本号/语言快切", () =>
+        {
+            // (a) AppConfig 自定义留存与越界夹紧 + ShelfStore 生效
+            var dir = CreateTempDir("v121-custom-ret");
+            try
+            {
+                var cfgPath = Path.Combine(dir, "config.json");
+                var cfg = new AppConfig
+                {
+                    PersistencePathOverride = cfgPath,
+                    ClipboardRetention = ClipboardRetentionMode.Custom,
+                    ClipboardCustomRetentionMinutes = 45,
+                    FilesRetention = FilesRetentionMode.Custom,
+                    FilesCustomRetentionMinutes = 99_999, // 超上限应夹紧至 43200
+                };
+                cfg.Save();
+                var loaded = AppConfig.LoadFromFile(cfgPath);
+                if (loaded.ClipboardRetention != ClipboardRetentionMode.Custom
+                    || loaded.EffectiveClipboardRetentionTtl != TimeSpan.FromMinutes(45)
+                    || loaded.FilesCustomRetentionMinutes != AppConfig.MaxCustomRetentionMinutes
+                    || loaded.EffectiveFilesRetentionTtl != TimeSpan.FromMinutes(AppConfig.MaxCustomRetentionMinutes))
+                {
+                    return (false, $"自定义留存回读异常: clip={loaded.EffectiveClipboardRetentionTtl} filesMin={loaded.FilesCustomRetentionMinutes}");
+                }
+
+                // ShelfStore 45 分钟自定义 TTL 精确淘汰
+                var t0 = new DateTime(2026, 12, 7, 8, 0, 0, DateTimeKind.Utc);
+                var now = t0;
+                using (var store = new ShelfStore(dir, () => now))
+                {
+                    store.SetRetention(TimeSpan.FromMinutes(45), TimeSpan.FromMinutes(120));
+                    store.AddText("short-lived");
+                    now = t0.AddMinutes(30);
+                    if (store.EvictExpired() != 0 || store.Clipboard.Count != 1)
+                        return (false, "30 分钟时不应淘汰 45 分钟自定义剪贴板条目");
+                    now = t0.AddMinutes(46);
+                    if (store.EvictExpired() != 1 || store.Clipboard.Count != 0)
+                        return (false, "46 分钟时应淘汰 45 分钟自定义剪贴板条目");
+                }
+
+                loaded.ResetSection(SettingsSection.Modules);
+                if (loaded.ClipboardRetention != ClipboardRetentionMode.FiveHours
+                    || loaded.ClipboardCustomRetentionMinutes != AppConfig.DefaultCustomRetentionMinutes)
+                {
+                    return (false, "ResetSection(Modules) 未重置自定义留存时长");
+                }
+
+                // (b) 截屏工具进程名豁免判定
+                var snipOk = IslandX.Interop.WindowInterop.IsScreenshotOverlayProcessName("ScreenClippingHost")
+                    && IslandX.Interop.WindowInterop.IsScreenshotOverlayProcessName("SnippingTool.exe")
+                    && IslandX.Interop.WindowInterop.IsScreenshotOverlayProcessName("Snipaste")
+                    && !IslandX.Interop.WindowInterop.IsScreenshotOverlayProcessName("chrome")
+                    && !IslandX.Interop.WindowInterop.IsScreenshotOverlayProcessName("Antigravity");
+                if (!snipOk)
+                    return (false, "截屏进程名豁免判定异常");
+
+                // (c) STA 验证：120fps 默认帧率元数据、TrayMenuWindow 版本号与语言快切、SettingsWindow 自定义留存行展开
+                return RunSta(() =>
+                {
+                    var prevLang = Loc.Current;
+                    Loc.SetLanguage(UiLanguage.En, notify: false);
+                    var uiCfg = new AppConfig { IsReadOnly = true, Language = UiLanguage.En, ShelfEnabled = true };
+                    var bridge = new SettingsBridge
+                    {
+                        Config = uiCfg,
+                        ToggleExpanded = () => { },
+                        Exit = () => { },
+                        SetDotMode = _ => { },
+                        SetPulse = _ => { },
+                        SetAirPodsEarDetection = _ => { },
+                        SetLyrics = _ => { },
+                        SetLyricTranslation = _ => { },
+                        SetLyricOffset = _ => { },
+                        SetWeather = _ => { },
+                        SetLocation = (_, _, _) => { },
+                        HotkeyLabel = _ => "Ctrl+Alt+I",
+                        SetHotkey = (_, c) => c,
+                        SubscribeHotkeyFired = _ => { },
+                        UnsubscribeHotkeyFired = _ => { },
+                        SetAutoStart = _ => true,
+                        AutoStartEnabled = () => false,
+                        SetStartMenu = _ => true,
+                        StartMenuRegistered = () => false,
+                        OpenConfigFolder = () => { },
+                        IsProviderEnabled = _ => true,
+                    };
+
+                    var tray = new IslandX.Tray.TrayMenuWindow(bridge);
+                    var sw = new SettingsWindow(bridge);
+                    try
+                    {
+                        // 120fps 元数据检查
+                        var defaultFps = System.Windows.Media.Animation.Timeline.DesiredFrameRateProperty
+                            .GetMetadata(typeof(System.Windows.Media.Animation.Timeline))?.DefaultValue as int?;
+                        if (defaultFps != SettingsWindow.TargetTimelineFrameRate)
+                            return (false, $"WPF Timeline 默认帧率应为 120，实得 {defaultFps}");
+
+                        // 托盘版本号 + EN/中文快切
+                        tray.PrepareForRenderTest();
+                        var expectedVer = $"v{UpdateService.GetCurrentAppVersion()}";
+                        if (!string.Equals(tray.VersionBadgeText.Text, expectedVer, StringComparison.Ordinal))
+                            return (false, $"托盘版本号异常: expected={expectedVer}, actual={tray.VersionBadgeText.Text}");
+
+                        tray.LangZhButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                        FlushDispatcher();
+                        if (Loc.Current != UiLanguage.Zh || uiCfg.Language != UiLanguage.Zh)
+                            return (false, $"托盘切中文未生效: loc={Loc.Current} cfg={uiCfg.Language}");
+
+                        tray.LangEnButton.RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                        FlushDispatcher();
+                        if (Loc.Current != UiLanguage.En || uiCfg.Language != UiLanguage.En)
+                            return (false, $"托盘切英文未生效: loc={Loc.Current} cfg={uiCfg.Language}");
+
+                        // 设置页切换自定义留存展开输入框并提交
+                        sw.SelectTabForTest(1);
+                        bridge.ApplyClipboardRetention(ClipboardRetentionMode.Custom);
+                        bridge.ApplyFilesRetention(FilesRetentionMode.Custom);
+                        FlushDispatcher();
+                        if (sw.ClipCustomRetentionRow.Visibility != Visibility.Visible
+                            || sw.FilesCustomRetentionRow.Visibility != Visibility.Visible)
+                        {
+                            return (false, $"选中自定义后输入框未展开: clip={sw.ClipCustomRetentionRow.Visibility} files={sw.FilesCustomRetentionRow.Visibility}");
+                        }
+
+                        bridge.ApplyClipboardCustomRetentionMinutes(90);
+                        FlushDispatcher();
+                        if (uiCfg.ClipboardCustomRetentionMinutes != 90 || sw.ClipCustomRetentionBox.Text != "90")
+                            return (false, $"自定义 90 分钟同步异常: cfg={uiCfg.ClipboardCustomRetentionMinutes} box={sw.ClipCustomRetentionBox.Text}");
+
+                        return (true, "ok");
+                    }
+                    finally
+                    {
+                        tray.ForceDisposeClose();
+                        sw.Close();
+                        Loc.SetLanguage(prevLang, notify: false);
+                    }
+                });
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
         Console.WriteLine($"V12FeaturesTests 汇总：{passed} 通过，{failed} 失败");
         return (passed, failed);
     }
@@ -743,7 +889,9 @@ internal static class V12FeaturesTests
                 RenderModulesSettingsShot(Path.Combine(outDir, "v12-modules-hidden-en.png"), UiLanguage.En, hiddenCount: 2);
                 RenderRichAccountsSettingsShot(Path.Combine(outDir, "v12-modules-4rich-zh.png"), fullScreen: false);
                 RenderRichAccountsSettingsShot(Path.Combine(outDir, "v12-modules-fullscreen-zh.png"), fullScreen: true);
-                return (true, "7 screenshots rendered");
+                RenderTrayMenuV121Shot(Path.Combine(outDir, "v12-tray-v121-zh.png"), UiLanguage.Zh);
+                RenderTrayMenuV121Shot(Path.Combine(outDir, "v12-tray-v121-en.png"), UiLanguage.En);
+                return (true, "9 screenshots rendered");
             }
             finally
             {
@@ -907,8 +1055,10 @@ internal static class V12FeaturesTests
             IsReadOnly = true,
             Language = UiLanguage.Zh,
             ShelfEnabled = true,
-            ClipboardRetention = ClipboardRetentionMode.FiveHours,
-            FilesRetention = FilesRetentionMode.ClearOnExit,
+            ClipboardRetention = fullScreen ? ClipboardRetentionMode.Custom : ClipboardRetentionMode.FiveHours,
+            ClipboardCustomRetentionMinutes = 90,
+            FilesRetention = fullScreen ? FilesRetentionMode.Custom : FilesRetentionMode.ClearOnExit,
+            FilesCustomRetentionMinutes = 360,
         };
         var items = new List<AgySettingsAccountItem>
         {
@@ -986,6 +1136,54 @@ internal static class V12FeaturesTests
         finally
         {
             win.Close();
+        }
+    }
+
+    private static void RenderTrayMenuV121Shot(string path, UiLanguage lang)
+    {
+        Loc.SetLanguage(lang, notify: false);
+        var cfg = new AppConfig { IsReadOnly = true, Language = lang, ShelfEnabled = true };
+        var bridge = new SettingsBridge
+        {
+            Config = cfg,
+            ToggleExpanded = () => { },
+            Exit = () => { },
+            SetDotMode = _ => { },
+            SetPulse = _ => { },
+            SetAirPodsEarDetection = _ => { },
+            SetLyrics = _ => { },
+            SetLyricTranslation = _ => { },
+            SetLyricOffset = _ => { },
+            SetWeather = _ => { },
+            SetLocation = (_, _, _) => { },
+            HotkeyLabel = _ => "Ctrl+Alt+I",
+            SetHotkey = (_, c) => c,
+            SubscribeHotkeyFired = _ => { },
+            UnsubscribeHotkeyFired = _ => { },
+            SetAutoStart = _ => true,
+            AutoStartEnabled = () => true,
+            SetStartMenu = _ => true,
+            StartMenuRegistered = () => true,
+            OpenConfigFolder = () => { },
+            IsProviderEnabled = _ => true,
+        };
+        var tray = new IslandX.Tray.TrayMenuWindow(bridge);
+        try
+        {
+            var size = tray.PrepareForRenderTest();
+            var w = (int)Math.Ceiling(size.Width);
+            var h = (int)Math.Ceiling(size.Height);
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x18, 0x1A, 0x20)), null, new Rect(0, 0, w + 24, h + 24));
+                dc.DrawRectangle(new VisualBrush(tray.RenderRoot) { Stretch = Stretch.None }, null, new Rect(12, 12, w, h));
+            }
+            SaveVisualPng(dv, w + 24, h + 24, path);
+        }
+        finally
+        {
+            tray.ForceDisposeClose();
         }
     }
 

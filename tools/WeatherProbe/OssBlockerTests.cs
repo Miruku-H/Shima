@@ -42,8 +42,8 @@ internal static class OssBlockerTests
             }
         }
 
-        // ---- 1a. BLK-01: SideAlertsProvider 原生回调先反注册再释放委托（同线程三路 + 键盘钩子异常隔离） ----
-        RunCase("1. [BLK-01] SideAlertsProvider 三处原生回调均在反注册完成前保持委托强根并隔离钩子异常", () =>
+        // ---- 1a. BLK-01: SideAlertsProvider 原生回调先反注册再释放委托（同线程两路 + 键盘钩子异常隔离） ----
+        RunCase("1. [BLK-01] SideAlertsProvider 两处原生回调均在反注册完成前保持委托强根并隔离钩子异常", () =>
         {
             var native = new WeakRefTrackingNativeHost();
             var staResult = RunOnDedicatedStaDispatcher(dispatcher =>
@@ -59,11 +59,10 @@ internal static class OssBlockerTests
 
                 provider.StartAsync().GetAwaiter().GetResult();
 
-                // 强制 GC 验证注册期内三路委托仍被强根持有
+                // 强制 GC 验证注册期内两路委托仍被强根持有
                 ForceFullGc();
                 var aliveWhileActive = native.IsKeyboardDelegateAlive
-                    && native.IsBrightnessDelegateAlive
-                    && native.IsFocusDelegateAlive;
+                    && native.IsBrightnessDelegateAlive;
 
                 // 验证 OnLowLevelKeyboard 在异常路径下不越界抛出且仍调用 CallNextHookEx
                 native.ThrowOnReadVk = true;
@@ -76,20 +75,17 @@ internal static class OssBlockerTests
 
                 provider.Stop();
 
-                // Stop 完成后三路委托根均已释放（不造成永久泄漏）
+                // Stop 完成后两路委托根均已释放（不造成永久泄漏）
                 ForceFullGc();
                 var releasedAfterStop = !native.IsKeyboardDelegateAlive
-                    && !native.IsBrightnessDelegateAlive
-                    && !native.IsFocusDelegateAlive;
+                    && !native.IsBrightnessDelegateAlive;
                 var allUnregisteredWhileAlive = native.KeyboardUnhookCount == 1
                     && native.KeyboardAliveDuringUnhook
                     && native.BrightnessUnregisterCount == 1
-                    && native.BrightnessAliveDuringUnregister
-                    && native.FocusUnsubscribeCount == 1
-                    && native.FocusAliveDuringUnsubscribe;
+                    && native.BrightnessAliveDuringUnregister;
 
                 return (aliveWhileActive && hookCaughtAndChained && allUnregisteredWhileAlive && releasedAfterStop,
-                    $"activeAlive={aliveWhileActive}, caughtChain={hookCaughtAndChained}, unregAlive=({native.KeyboardAliveDuringUnhook},{native.BrightnessAliveDuringUnregister},{native.FocusAliveDuringUnsubscribe}), released={releasedAfterStop}, counts=({native.KeyboardUnhookCount},{native.BrightnessUnregisterCount},{native.FocusUnsubscribeCount})");
+                    $"activeAlive={aliveWhileActive}, caughtChain={hookCaughtAndChained}, unregAlive=({native.KeyboardAliveDuringUnhook},{native.BrightnessAliveDuringUnregister}), released={releasedAfterStop}, counts=({native.KeyboardUnhookCount},{native.BrightnessUnregisterCount})");
             });
 
             return staResult;
@@ -712,8 +708,6 @@ internal static class OssBlockerTests
     {
         private WeakReference<SideAlertsProvider.LowLevelKeyboardProc>? _kbWeak;
         private WeakReference<SideAlertsProvider.DeviceNotifyCallbackRoutine>? _brightnessWeak;
-        private WeakReference<SideAlertsProvider.WnfUserCallback>? _focusWeak;
-
         public bool ThrowOnReadVk { get; set; }
         public bool ThrowOnReadCapsLock { get; set; }
         public int KeyboardSetCount { get; private set; }
@@ -725,12 +719,8 @@ internal static class OssBlockerTests
         public int BrightnessUnregisterCount { get; private set; }
         public bool BrightnessAliveDuringUnregister { get; private set; }
 
-        public int FocusUnsubscribeCount { get; private set; }
-        public bool FocusAliveDuringUnsubscribe { get; private set; }
-
         public bool IsKeyboardDelegateAlive => _kbWeak is not null && _kbWeak.TryGetTarget(out _);
         public bool IsBrightnessDelegateAlive => _brightnessWeak is not null && _brightnessWeak.TryGetTarget(out _);
-        public bool IsFocusDelegateAlive => _focusWeak is not null && _focusWeak.TryGetTarget(out _);
 
         public SideAlertsProvider.LowLevelKeyboardProc? TryGetKeyboardDelegate()
             => _kbWeak is not null && _kbWeak.TryGetTarget(out var d) ? d : null;
@@ -783,26 +773,6 @@ internal static class OssBlockerTests
             ForceFullGc();
             BrightnessUnregisterCount++;
             BrightnessAliveDuringUnregister = IsBrightnessDelegateAlive;
-        }
-
-        public bool TrySubscribeFocusAssist(SideAlertsProvider.WnfUserCallback callback, out IntPtr sub)
-        {
-            _focusWeak = new WeakReference<SideAlertsProvider.WnfUserCallback>(callback);
-            sub = (IntPtr)0x3001;
-            return true;
-        }
-
-        public void UnsubscribeFocusAssist(IntPtr sub)
-        {
-            ForceFullGc();
-            FocusUnsubscribeCount++;
-            FocusAliveDuringUnsubscribe = IsFocusDelegateAlive;
-        }
-
-        public bool TryQueryFocusAssist(out FocusAssistMode mode)
-        {
-            mode = FocusAssistMode.Off;
-            return true;
         }
     }
 

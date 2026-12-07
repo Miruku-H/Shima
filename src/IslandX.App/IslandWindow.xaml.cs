@@ -336,7 +336,6 @@ public partial class IslandWindow : Window
         Brightness,
         DownloadComplete,
         PowerSaverToggle,
-        FocusAssist,
     }
 
     private sealed record SideBannerItem(
@@ -357,7 +356,6 @@ public partial class IslandWindow : Window
     private Action<int>? _sideBrightnessHandler;
     private Action<Providers.DownloadCompletedEvent>? _sideDownloadHandler;
     private Action<bool>? _sidePowerSaverHandler;
-    private Action<Providers.FocusAssistMode>? _sideFocusHandler;
 
     private const int MilestoneBannerDurationMs = 3000;
     private const int MilestoneBannerMaxQueue = 4;
@@ -484,7 +482,11 @@ public partial class IslandWindow : Window
     private readonly DispatcherTimer _collapseTimer;
     private readonly DispatcherTimer _dotLeaveTimer;
     private readonly DispatcherTimer _progressTimer;
+    private static readonly TimeSpan GuardNormalInterval = TimeSpan.FromSeconds(3);
+    private static readonly TimeSpan GuardHiddenRecoveryInterval = TimeSpan.FromMilliseconds(200);
     private readonly DispatcherTimer _guardTimer;
+    private NativeMethods.WinEventDelegate? _foregroundWinEventProc;
+    private IntPtr _foregroundWinEventHook;
 
     private ActivityScheduler? _scheduler;
     private IslandActivity? _activity;
@@ -724,8 +726,8 @@ public partial class IslandWindow : Window
             if (!_renderHooked && (IsPulsing || IsAgyAnimating)) HookRender();
         };
 
-        // 置顶权巡检 + 全屏让位
-        _guardTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+        // 置顶权巡检 + 全屏让位（正常可见 3s 零开销；让位隐藏期间自动切至 200ms 快速恢复）
+        _guardTimer = new DispatcherTimer { Interval = GuardNormalInterval };
         _guardTimer.Tick += (_, _) => RunGuards();
 
         Loaded += OnLoaded;
@@ -1189,6 +1191,7 @@ public partial class IslandWindow : Window
 
         _progressTimer.Start();
         _guardTimer.Start();
+        InstallForegroundWinEventHook();
         SyncBackdropSamplingTimer();
 
         ApplySurfaceTheme(_lightSurface.Current, force: true);
@@ -1230,6 +1233,7 @@ public partial class IslandWindow : Window
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _progressTimer.Stop();
         _guardTimer.Stop();
+        UninstallForegroundWinEventHook();
         _collapseTimer.Stop();
         _dotLeaveTimer.Stop();
         _backdropSampleTimer.Stop();
@@ -1362,6 +1366,67 @@ public partial class IslandWindow : Window
         }
     }
 
+    private void InstallForegroundWinEventHook()
+    {
+        if (_isClosed || _foregroundWinEventHook != IntPtr.Zero) return;
+        try
+        {
+            _foregroundWinEventProc = OnForegroundWindowChanged;
+            _foregroundWinEventHook = NativeMethods.SetWinEventHook(
+                NativeMethods.EVENT_SYSTEM_FOREGROUND,
+                NativeMethods.EVENT_SYSTEM_FOREGROUND,
+                IntPtr.Zero,
+                _foregroundWinEventProc,
+                0,
+                0,
+                NativeMethods.WINEVENT_OUTOFCONTEXT | NativeMethods.WINEVENT_SKIPOWNPROCESS);
+            if (_foregroundWinEventHook == IntPtr.Zero)
+                _foregroundWinEventProc = null;
+        }
+        catch
+        {
+            _foregroundWinEventHook = IntPtr.Zero;
+            _foregroundWinEventProc = null;
+        }
+    }
+
+    private void UninstallForegroundWinEventHook()
+    {
+        var hook = _foregroundWinEventHook;
+        var proc = _foregroundWinEventProc;
+        _foregroundWinEventHook = IntPtr.Zero;
+        try
+        {
+            if (hook != IntPtr.Zero)
+                _ = NativeMethods.UnhookWinEvent(hook);
+        }
+        catch
+        {
+        }
+        finally
+        {
+            if (proc is not null) GC.KeepAlive(proc);
+            _foregroundWinEventProc = null;
+        }
+    }
+
+    private void OnForegroundWindowChanged(
+        IntPtr hWinEventHook,
+        uint eventType,
+        IntPtr hwnd,
+        int idObject,
+        int idChild,
+        uint dwEventThread,
+        uint dwmsEventTime)
+    {
+        if (_isClosed) return;
+        // 仅在当前处于全屏让位隐藏态时立即复检，常态可见时零额外开销
+        if (Visibility != Visibility.Visible)
+        {
+            RunGuards();
+        }
+    }
+
     private void RunGuards()
     {
         if (WindowInterop.ShouldYieldToFullscreen(_hwnd))
@@ -1371,8 +1436,13 @@ public partial class IslandWindow : Window
                 Visibility = Visibility.Hidden;
                 SyncBackdropSamplingTimer();
             }
+            if (_guardTimer.Interval != GuardHiddenRecoveryInterval)
+                _guardTimer.Interval = GuardHiddenRecoveryInterval;
             return;
         }
+
+        if (_guardTimer.Interval != GuardNormalInterval)
+            _guardTimer.Interval = GuardNormalInterval;
 
         if (Visibility != Visibility.Visible)
         {
@@ -5957,14 +6027,12 @@ public partial class IslandWindow : Window
         _sideBrightnessHandler = pct => DispatchSideAlert(() => OnBrightnessChanged(pct));
         _sideDownloadHandler = ev => DispatchSideAlert(() => OnDownloadCompleted(ev));
         _sidePowerSaverHandler = isOn => DispatchSideAlert(() => OnPowerSaverToggled(isOn));
-        _sideFocusHandler = mode => DispatchSideAlert(() => OnFocusAssistChanged(mode));
 
         provider.CapsLockChanged += _sideCapsHandler;
         provider.MicMuteChanged += _sideMicMuteHandler;
         provider.BrightnessChanged += _sideBrightnessHandler;
         provider.DownloadCompleted += _sideDownloadHandler;
         provider.PowerSaverToggled += _sidePowerSaverHandler;
-        provider.FocusAssistChanged += _sideFocusHandler;
     }
 
     public void UnbindSideAlerts()
@@ -5976,7 +6044,6 @@ public partial class IslandWindow : Window
             if (_sideBrightnessHandler is not null) p.BrightnessChanged -= _sideBrightnessHandler;
             if (_sideDownloadHandler is not null) p.DownloadCompleted -= _sideDownloadHandler;
             if (_sidePowerSaverHandler is not null) p.PowerSaverToggled -= _sidePowerSaverHandler;
-            if (_sideFocusHandler is not null) p.FocusAssistChanged -= _sideFocusHandler;
         }
         _sideAlerts = null;
         _sideCapsHandler = null;
@@ -5984,7 +6051,6 @@ public partial class IslandWindow : Window
         _sideBrightnessHandler = null;
         _sideDownloadHandler = null;
         _sidePowerSaverHandler = null;
-        _sideFocusHandler = null;
     }
 
     private void DispatchSideAlert(Action action)
@@ -6076,28 +6142,6 @@ public partial class IslandWindow : Window
         TryEnqueueMilestoneBanner(item);
     }
 
-    private void OnFocusAssistChanged(Providers.FocusAssistMode mode)
-    {
-        var active = mode != Providers.FocusAssistMode.Off;
-        var text = mode switch
-        {
-            Providers.FocusAssistMode.PriorityOnly => Loc.Island.SideFocusAssistPriority,
-            Providers.FocusAssistMode.AlarmsOnly => Loc.Island.SideFocusAssistAlarms,
-            _ => Loc.Island.SideFocusAssistOff,
-        };
-        var item = new SideBannerItem(
-            Kind: SideBannerKind.FocusAssist,
-            OwnerProviderId: string.Empty,
-            Text: text,
-            Glyph: "\uE708",
-            UseDot: false,
-            DarkAccent: active ? Color.FromArgb(0xFF, 0xBF, 0x5A, 0xF2) : Color.FromArgb(0xFF, 0xA1, 0xA1, 0xAA),
-            LightAccent: active ? Color.FromArgb(0xFF, 0x7C, 0x3A, 0xED) : Color.FromArgb(0xFF, 0x6E, 0x6E, 0x73),
-            DwellMs: 2000,
-            ReplaceActiveSameKind: true);
-        TryEnqueueMilestoneBanner(item);
-    }
-
     private void StopMilestoneBannerTimer()
     {
         _milestoneBannerTimer?.Stop();
@@ -6148,7 +6192,6 @@ public partial class IslandWindow : Window
     internal void TriggerDownloadCompletedForTest(string fullPath, string fileName, Action? onClickOverride = null)
         => OnDownloadCompleted(new Providers.DownloadCompletedEvent(fullPath, fileName), onClickOverride);
     internal void TriggerPowerSaverToggledForTest(bool isOn) => OnPowerSaverToggled(isOn);
-    internal void TriggerFocusAssistForTest(Providers.FocusAssistMode mode) => OnFocusAssistChanged(mode);
     internal bool ClickMilestoneBannerForTest() => InvokeActiveMilestoneBannerClick();
     internal void ExpireMilestoneBannerForTest() => OnMilestoneBannerTimeout(null, EventArgs.Empty);
 

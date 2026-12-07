@@ -1349,15 +1349,22 @@ public sealed partial class AgyUsageReader
         }
     }
 
+    private const int ActiveStepTailWindow = 20;
+
     private static int? QueryLastStepStatus(nint db, out bool transientError)
     {
         transientError = false;
         nint tailStmt = 0;
         try
         {
+            // Real Antigravity DBs include `step_type` and update finished steps in-place to status=3;
+            // scan the newest 20 steps so an in-flight parallel run_command (status=2) behind faster
+            // sibling steps (status=3) never drops running state. Minimal schemas without `step_type`
+            // keep single-tail LIMIT 1 semantics.
+            var hasStepType = true;
             var prepRc = NativeSqlite.PrepareV2(
                 db,
-                "SELECT status FROM steps ORDER BY idx DESC LIMIT 1",
+                "SELECT status, step_type FROM steps ORDER BY idx DESC LIMIT 20",
                 -1,
                 out tailStmt,
                 out _);
@@ -1369,27 +1376,68 @@ public sealed partial class AgyUsageReader
             }
 
             if (prepRc != NativeSqlite.SQLITE_OK || tailStmt == 0)
-                return null;
-
-            var stepRc = NativeSqlite.Step(tailStmt);
-            if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
             {
-                transientError = true;
-                return null;
+                hasStepType = false;
+                if (tailStmt != 0)
+                {
+                    _ = NativeSqlite.Finalize(tailStmt);
+                    tailStmt = 0;
+                }
+
+                prepRc = NativeSqlite.PrepareV2(
+                    db,
+                    "SELECT status FROM steps ORDER BY idx DESC LIMIT 1",
+                    -1,
+                    out tailStmt,
+                    out _);
+
+                if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+                {
+                    transientError = true;
+                    return null;
+                }
+
+                if (prepRc != NativeSqlite.SQLITE_OK || tailStmt == 0)
+                    return null;
             }
 
-            if (stepRc == NativeSqlite.SQLITE_ROW
-                && NativeSqlite.ColumnType(tailStmt, 0) != NativeSqlite.SQLITE_NULL)
+            var maxRows = hasStepType ? ActiveStepTailWindow : 1;
+            int? newestStatus = null;
+            var hasNewest = false;
+            var scanned = 0;
+            while (scanned < maxRows)
             {
-                return NativeSqlite.ColumnInt(tailStmt, 0);
+                var stepRc = NativeSqlite.Step(tailStmt);
+                if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
+                {
+                    transientError = true;
+                    return null;
+                }
+
+                if (stepRc != NativeSqlite.SQLITE_ROW)
+                    break;
+
+                scanned++;
+                int? rowStatus = NativeSqlite.ColumnType(tailStmt, 0) == NativeSqlite.SQLITE_NULL
+                    ? null
+                    : NativeSqlite.ColumnInt(tailStmt, 0);
+
+                if (!hasNewest)
+                {
+                    newestStatus = rowStatus;
+                    hasNewest = true;
+                }
+
+                if (hasStepType && TryMapRunningPhase(rowStatus, out _))
+                    return rowStatus;
             }
+
+            return newestStatus;
         }
         finally
         {
             if (tailStmt != 0) _ = NativeSqlite.Finalize(tailStmt);
         }
-
-        return null;
     }
 
     internal static unsafe FastProbeDbState ReadFastProbeState(string dbPath)
@@ -1580,12 +1628,33 @@ public sealed partial class AgyUsageReader
                 try
                 {
                     var hasStatusColumn = true;
+                    var hasStepTypeColumn = true;
                     var prepRc = NativeSqlite.PrepareV2(
                         db,
-                        "SELECT idx, metadata, status FROM steps",
+                        "SELECT idx, metadata, status, step_type FROM steps",
                         -1,
                         out stepStmt,
                         out _);
+
+                    if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+                        return TransientBusyDbResult;
+
+                    if (prepRc != NativeSqlite.SQLITE_OK || stepStmt == 0)
+                    {
+                        hasStepTypeColumn = false;
+                        if (stepStmt != 0)
+                        {
+                            _ = NativeSqlite.Finalize(stepStmt);
+                            stepStmt = 0;
+                        }
+
+                        prepRc = NativeSqlite.PrepareV2(
+                            db,
+                            "SELECT idx, metadata, status FROM steps",
+                            -1,
+                            out stepStmt,
+                            out _);
+                    }
 
                     if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
                         return TransientBusyDbResult;
@@ -1613,16 +1682,29 @@ public sealed partial class AgyUsageReader
 
                     if (prepRc == NativeSqlite.SQLITE_OK && stepStmt != 0)
                     {
+                        var maxActiveStepIdx = -1;
+                        int? lastActiveStepStatus = null;
                         int stepsRc;
                         while ((stepsRc = NativeSqlite.Step(stepStmt)) == NativeSqlite.SQLITE_ROW)
                         {
                             var stepIdx = NativeSqlite.ColumnInt(stepStmt, 0);
-                            if (hasStatusColumn && stepIdx >= maxStepIdx)
+                            if (hasStatusColumn)
                             {
-                                maxStepIdx = stepIdx;
-                                lastStepStatus = NativeSqlite.ColumnType(stepStmt, 2) == NativeSqlite.SQLITE_NULL
+                                int? rowStatus = NativeSqlite.ColumnType(stepStmt, 2) == NativeSqlite.SQLITE_NULL
                                     ? null
                                     : NativeSqlite.ColumnInt(stepStmt, 2);
+
+                                if (stepIdx >= maxStepIdx)
+                                {
+                                    maxStepIdx = stepIdx;
+                                    lastStepStatus = rowStatus;
+                                }
+
+                                if (hasStepTypeColumn && TryMapRunningPhase(rowStatus, out _) && stepIdx >= maxActiveStepIdx)
+                                {
+                                    maxActiveStepIdx = stepIdx;
+                                    lastActiveStepStatus = rowStatus;
+                                }
                             }
 
                             if (!neededStepIndices.Contains(stepIdx)) continue;
@@ -1639,6 +1721,14 @@ public sealed partial class AgyUsageReader
 
                         if (stepsRc != NativeSqlite.SQLITE_DONE)
                             return TransientBusyDbResult;
+
+                        if (hasStatusColumn
+                            && hasStepTypeColumn
+                            && maxActiveStepIdx >= 0
+                            && maxActiveStepIdx >= maxStepIdx - (ActiveStepTailWindow - 1))
+                        {
+                            lastStepStatus = lastActiveStepStatus;
+                        }
                     }
                 }
                 finally

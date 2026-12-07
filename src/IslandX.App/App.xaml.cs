@@ -11,6 +11,11 @@ namespace IslandX;
 
 public partial class App : Application
 {
+    static App()
+    {
+        Settings.SettingsWindow.EnsureHighFrameRateTimelines();
+    }
+
     private const string MediaProviderId = "media";
     private const string AgySyncToolRepoUrl = "https://github.com/Miruku-H/shima-quota-sync";
     private const int AutoUpdateCheckDelayMs = 8_000;
@@ -469,8 +474,8 @@ public partial class App : Application
         _shelf = shelf;
         // 必须在 Load() 之前应用用户留存时长，避免长留存（如 7 天 / 永不过期）在启动时被默认 5h 误清
         shelf.SetRetention(
-            AppConfig.GetClipboardRetentionTtl(config.ClipboardRetention),
-            AppConfig.GetFilesRetentionTtl(config.FilesRetention));
+            config.EffectiveClipboardRetentionTtl,
+            config.EffectiveFilesRetentionTtl);
         shelf.Load();
         island.BindShelf(shelf);
         island.SetShelfDropEnabled(_config?.ShelfEnabled ?? true);
@@ -536,8 +541,8 @@ public partial class App : Application
                     _config.Save();
                 }
                 _shelf?.SetRetention(
-                    AppConfig.GetClipboardRetentionTtl(mode),
-                    AppConfig.GetFilesRetentionTtl(_config?.FilesRetention ?? FilesRetentionMode.FiveHours));
+                    AppConfig.GetClipboardRetentionTtl(mode, _config?.ClipboardCustomRetentionMinutes ?? AppConfig.DefaultCustomRetentionMinutes),
+                    _config?.EffectiveFilesRetentionTtl ?? AppConfig.GetFilesRetentionTtl(FilesRetentionMode.FiveHours));
                 _bridge?.NotifyChanged();
             },
             SetFilesRetention = mode =>
@@ -548,8 +553,36 @@ public partial class App : Application
                     _config.Save();
                 }
                 _shelf?.SetRetention(
-                    AppConfig.GetClipboardRetentionTtl(_config?.ClipboardRetention ?? ClipboardRetentionMode.FiveHours),
-                    AppConfig.GetFilesRetentionTtl(mode));
+                    _config?.EffectiveClipboardRetentionTtl ?? AppConfig.GetClipboardRetentionTtl(ClipboardRetentionMode.FiveHours),
+                    AppConfig.GetFilesRetentionTtl(mode, _config?.FilesCustomRetentionMinutes ?? AppConfig.DefaultCustomRetentionMinutes));
+                _bridge?.NotifyChanged();
+            },
+            SetClipboardCustomRetentionMinutes = minutes =>
+            {
+                var clamped = AppConfig.ClampCustomRetentionMinutes(minutes);
+                if (_config is not null)
+                {
+                    _config.ClipboardCustomRetentionMinutes = clamped;
+                    _config.ClipboardRetention = ClipboardRetentionMode.Custom;
+                    _config.Save();
+                }
+                _shelf?.SetRetention(
+                    TimeSpan.FromMinutes(clamped),
+                    _config?.EffectiveFilesRetentionTtl ?? AppConfig.GetFilesRetentionTtl(FilesRetentionMode.FiveHours));
+                _bridge?.NotifyChanged();
+            },
+            SetFilesCustomRetentionMinutes = minutes =>
+            {
+                var clamped = AppConfig.ClampCustomRetentionMinutes(minutes);
+                if (_config is not null)
+                {
+                    _config.FilesCustomRetentionMinutes = clamped;
+                    _config.FilesRetention = FilesRetentionMode.Custom;
+                    _config.Save();
+                }
+                _shelf?.SetRetention(
+                    _config?.EffectiveClipboardRetentionTtl ?? AppConfig.GetClipboardRetentionTtl(ClipboardRetentionMode.FiveHours),
+                    TimeSpan.FromMinutes(clamped));
                 _bridge?.NotifyChanged();
             },
             SetLanguage = SetLanguage,
@@ -1362,8 +1395,8 @@ public partial class App : Application
                 ApplyWeatherEnabledLive(config.WeatherEnabled);
                 ApplyToggleableProvidersLive();
                 _shelf?.SetRetention(
-                    AppConfig.GetClipboardRetentionTtl(config.ClipboardRetention),
-                    AppConfig.GetFilesRetentionTtl(config.FilesRetention));
+                    config.EffectiveClipboardRetentionTtl,
+                    config.EffectiveFilesRetentionTtl);
                 _agyQuota?.NotifyAliasesChanged();
                 _island?.RefreshPinnedWeatherPeek();
                 break;

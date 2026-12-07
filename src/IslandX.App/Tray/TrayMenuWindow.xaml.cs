@@ -169,6 +169,7 @@ public partial class TrayMenuWindow : Window
 
         UpdateShape(GetCurrentCardSize(new Size(CardWidth, Math.Max(120.0, size.Height - ShadowMargin.Top - ShadowMargin.Bottom))));
         PositionThemeThumb(_bridge.SurfaceTheme, animate: false);
+        PositionLangThumb(Loc.Current, animate: false);
         RootHost.UpdateLayout();
         return size;
     }
@@ -334,6 +335,10 @@ public partial class TrayMenuWindow : Window
         ThemeDarkButton.Click += (_, _) => OnThemePillClicked(SurfaceThemeMode.Dark);
         ThemeLightButton.Click += (_, _) => OnThemePillClicked(SurfaceThemeMode.Light);
         ThemePillGrid.SizeChanged += (_, _) => PositionThemeThumb(_bridge.SurfaceTheme, animate: false);
+
+        LangEnButton.Click += (_, _) => OnLanguagePillClicked(UiLanguage.En);
+        LangZhButton.Click += (_, _) => OnLanguagePillClicked(UiLanguage.Zh);
+        LangPillGrid.SizeChanged += (_, _) => PositionLangThumb(Loc.Current, animate: false);
     }
 
     private void OnThemePillClicked(SurfaceThemeMode mode)
@@ -341,6 +346,13 @@ public partial class TrayMenuWindow : Window
         if (_syncing) return;
         _bridge.ApplySurfaceTheme(mode);
         UpdateAppearanceSelection(_bridge.SurfaceTheme, animateThumb: true);
+    }
+
+    private void OnLanguagePillClicked(UiLanguage language)
+    {
+        if (_syncing) return;
+        _bridge.ApplyLanguage(language);
+        UpdateLanguageSelection(Loc.Current, animateThumb: true);
     }
 
     private void WireToggle(CheckBox box, Action<bool> onChanged)
@@ -425,10 +437,12 @@ public partial class TrayMenuWindow : Window
         if (_isClosed) return;
 
         Title = Loc.Tray.MenuWindowTitle;
+        VersionBadgeText.Text = $"v{UpdateService.GetCurrentAppVersion()}";
         ToggleExpandLabel.Text = Loc.Tray.ToggleExpand;
         DotModeLabel.Text = Loc.Tray.DotMode;
         ResetPositionLabel.Text = Loc.Tray.ResetPosition;
         AppearanceLabel.Text = Loc.Tray.AppearanceLabel;
+        LanguageLabel.Text = Loc.Tray.LanguageLabel;
         ThemeAutoButton.Content = Loc.Settings.SurfaceAuto;
         ThemeDarkButton.Content = Loc.Settings.SurfaceDark;
         ThemeLightButton.Content = Loc.Settings.SurfaceLight;
@@ -437,6 +451,7 @@ public partial class TrayMenuWindow : Window
         SettingsButtonLabel.Text = Loc.Tray.SettingsItem;
         ExitButtonLabel.Text = Loc.Tray.QuitShima;
         UpdateStatePill(_bridge.Config.DotMode);
+        UpdateLanguageSelection(Loc.Current, animateThumb: false);
         UpdateUpdateRow(_bridge.UpdateSnapshot);
     }
 
@@ -455,6 +470,7 @@ public partial class TrayMenuWindow : Window
 
             DotModeToggle.IsChecked = cfg.DotMode;
             UpdateAppearanceSelection(_bridge.SurfaceTheme, animateThumb: false);
+            UpdateLanguageSelection(Loc.Current, animateThumb: false);
 
             if (!cfg.ShelfEnabled)
             {
@@ -527,6 +543,43 @@ public partial class TrayMenuWindow : Window
             EasingFunction = new BackEase { Amplitude = 0.24, EasingMode = EasingMode.EaseOut },
         };
         ThemeThumbShift.BeginAnimation(TranslateTransform.XProperty, slide);
+    }
+
+    private void UpdateLanguageSelection(UiLanguage language, bool animateThumb = false)
+    {
+        LangEnButton.IsChecked = language == UiLanguage.En;
+        LangZhButton.IsChecked = language == UiLanguage.Zh;
+        PositionLangThumb(language, animateThumb);
+    }
+
+    private void PositionLangThumb(UiLanguage language, bool animate)
+    {
+        var idx = language == UiLanguage.Zh ? 1 : 0;
+        var totalW = LangPillGrid.ActualWidth;
+        if (totalW < 12)
+        {
+            LangThumb.Width = 0;
+            return;
+        }
+
+        var cellW = totalW / 2.0;
+        var targetX = idx * cellW;
+        LangThumb.Width = Math.Max(1.0, cellW);
+
+        if (!animate || _suppressAnimations || !IsVisible)
+        {
+            LangThumbShift.BeginAnimation(TranslateTransform.XProperty, null);
+            LangThumbShift.X = targetX;
+            return;
+        }
+
+        var slide = new DoubleAnimation
+        {
+            To = targetX,
+            Duration = TimeSpan.FromMilliseconds(220),
+            EasingFunction = new BackEase { Amplitude = 0.24, EasingMode = EasingMode.EaseOut },
+        };
+        LangThumbShift.BeginAnimation(TranslateTransform.XProperty, slide);
     }
 
     private void UpdateStatePill(bool dotMode)

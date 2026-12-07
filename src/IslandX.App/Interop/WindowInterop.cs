@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Windows;
 using System.Windows.Interop;
 
@@ -41,6 +42,11 @@ internal static class WindowInterop
     /// <param name="islandHwnd">岛体窗口句柄；给出时几何判定只认与岛体同一显示器上的全屏窗口（多屏时副屏全屏不影响主屏岛体）。</param>
     internal static bool ShouldYieldToFullscreen(IntPtr islandHwnd = default)
     {
+        // 截屏工具的冻结覆层（Win+Shift+S ScreenClippingHost / Snipaste / PixPin 等）本身就位于顶层；
+        // 若期间将岛体设为 Hidden，截屏结束覆层撤走后岛体会空窗消失片刻再回来，故截屏期间不触发隐藏。
+        if (IsForegroundScreenshotOverlay())
+            return false;
+
         if (NativeMethods.SHQueryUserNotificationState(out var state) == 0
             && state is NativeMethods.UserNotificationState.Busy
                 or NativeMethods.UserNotificationState.RunningD3dFullScreen
@@ -51,6 +57,49 @@ internal static class WindowInterop
 
         // QUNS 对无边框全屏（多数现代游戏、浏览器 F11 / 网页视频全屏）并不总能报出 BUSY，补一道几何判定。
         return IsForegroundCoveringMonitor(islandHwnd);
+    }
+
+    private static readonly string[] ScreenshotOverlayProcesses =
+    [
+        "ScreenClippingHost",
+        "SnippingTool",
+        "Snipaste",
+        "PixPin",
+        "ShareX",
+        "FSCapture",
+    ];
+
+    internal static bool IsScreenshotOverlayProcessName(string? processName)
+    {
+        if (string.IsNullOrWhiteSpace(processName)) return false;
+        var clean = processName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
+            ? processName[..^4]
+            : processName;
+        for (var i = 0; i < ScreenshotOverlayProcesses.Length; i++)
+        {
+            if (string.Equals(clean, ScreenshotOverlayProcesses[i], StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool IsForegroundScreenshotOverlay()
+    {
+        try
+        {
+            var fg = NativeMethods.GetForegroundWindow();
+            if (fg == IntPtr.Zero) return false;
+
+            _ = NativeMethods.GetWindowThreadProcessId(fg, out var pid);
+            if (pid == 0 || pid == (uint)Environment.ProcessId) return false;
+
+            using var proc = Process.GetProcessById((int)pid);
+            return IsScreenshotOverlayProcessName(proc.ProcessName);
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     /// <summary>不参与全屏判定的系统外壳窗口类（桌面、任务栏、开始菜单 / 搜索 / 任务视图等沉浸式外壳）。</summary>

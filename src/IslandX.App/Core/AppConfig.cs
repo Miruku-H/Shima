@@ -53,6 +53,7 @@ public enum ClipboardRetentionMode
     OneDay,
     SevenDays,
     Never,
+    Custom,
 }
 
 /// <summary>文件中转站条目的保留时长。</summary>
@@ -63,6 +64,7 @@ public enum FilesRetentionMode
     TwelveHours,
     OneDay,
     ClearOnExit,
+    Custom,
 }
 
 /// <summary>设置窗口可恢复默认的分页。</summary>
@@ -98,14 +100,30 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>剪贴板与文件中转站模块。默认启用，关闭后隐藏工具栏入口并停止剪贴板监听。</summary>
     public bool ShelfEnabled { get; set; } = true;
 
+    public const int MinCustomRetentionMinutes = 1;
+    public const int MaxCustomRetentionMinutes = 43_200; // 30 天
+    public const int DefaultCustomRetentionMinutes = 180; // 3 小时
+
     /// <summary>剪贴板历史留存时长。默认 5 小时。</summary>
     public ClipboardRetentionMode ClipboardRetention { get; set; } = ClipboardRetentionMode.FiveHours;
 
     /// <summary>文件中转站留存时长。默认 5 小时。</summary>
     public FilesRetentionMode FilesRetention { get; set; } = FilesRetentionMode.FiveHours;
 
+    /// <summary>剪贴板自定义留存时长（分钟，范围 1..43200）。当 <see cref="ClipboardRetention"/> 为 Custom 时生效。</summary>
+    public int ClipboardCustomRetentionMinutes { get; set; } = DefaultCustomRetentionMinutes;
+
+    /// <summary>文件中转站自定义留存时长（分钟，范围 1..43200）。当 <see cref="FilesRetention"/> 为 Custom 时生效。</summary>
+    public int FilesCustomRetentionMinutes { get; set; } = DefaultCustomRetentionMinutes;
+
+    /// <summary>规范化自定义留存分钟数至合法区间 [1, 43200]。</summary>
+    public static int ClampCustomRetentionMinutes(int minutes) =>
+        Math.Clamp(minutes, MinCustomRetentionMinutes, MaxCustomRetentionMinutes);
+
     /// <summary>将剪贴板留存档位折算为 TTL；返回 <c>null</c> 表示永不过期。</summary>
-    public static TimeSpan? GetClipboardRetentionTtl(ClipboardRetentionMode mode) => mode switch
+    public static TimeSpan? GetClipboardRetentionTtl(
+        ClipboardRetentionMode mode,
+        int customMinutes = DefaultCustomRetentionMinutes) => mode switch
     {
         ClipboardRetentionMode.OneHour => TimeSpan.FromHours(1),
         ClipboardRetentionMode.FiveHours => TimeSpan.FromHours(5),
@@ -113,19 +131,31 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         ClipboardRetentionMode.OneDay => TimeSpan.FromHours(24),
         ClipboardRetentionMode.SevenDays => TimeSpan.FromDays(7),
         ClipboardRetentionMode.Never => null,
+        ClipboardRetentionMode.Custom => TimeSpan.FromMinutes(ClampCustomRetentionMinutes(customMinutes)),
         _ => TimeSpan.FromHours(5),
     };
 
     /// <summary>将文件中转站留存档位折算为 TTL；返回 <c>null</c> 表示不按定时器淘汰（退出时清空）。</summary>
-    public static TimeSpan? GetFilesRetentionTtl(FilesRetentionMode mode) => mode switch
+    public static TimeSpan? GetFilesRetentionTtl(
+        FilesRetentionMode mode,
+        int customMinutes = DefaultCustomRetentionMinutes) => mode switch
     {
         FilesRetentionMode.OneHour => TimeSpan.FromHours(1),
         FilesRetentionMode.FiveHours => TimeSpan.FromHours(5),
         FilesRetentionMode.TwelveHours => TimeSpan.FromHours(12),
         FilesRetentionMode.OneDay => TimeSpan.FromHours(24),
         FilesRetentionMode.ClearOnExit => null,
+        FilesRetentionMode.Custom => TimeSpan.FromMinutes(ClampCustomRetentionMinutes(customMinutes)),
         _ => TimeSpan.FromHours(5),
     };
+
+    [JsonIgnore]
+    public TimeSpan? EffectiveClipboardRetentionTtl =>
+        GetClipboardRetentionTtl(ClipboardRetention, ClipboardCustomRetentionMinutes);
+
+    [JsonIgnore]
+    public TimeSpan? EffectiveFilesRetentionTtl =>
+        GetFilesRetentionTtl(FilesRetention, FilesCustomRetentionMinutes);
 
     /// <summary>频谱随音乐律动。</summary>
     public bool PulseEnabled { get; set; } = true;
@@ -605,6 +635,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             ClipboardRetention = ClipboardRetentionMode.FiveHours;
         if (!Enum.IsDefined(FilesRetention))
             FilesRetention = FilesRetentionMode.FiveHours;
+        ClipboardCustomRetentionMinutes = ClampCustomRetentionMinutes(ClipboardCustomRetentionMinutes);
+        FilesCustomRetentionMinutes = ClampCustomRetentionMinutes(FilesCustomRetentionMinutes);
 
         var latValid = Latitude is { } lat && double.IsFinite(lat) && lat is >= -90 and <= 90;
         var lonValid = Longitude is { } lon && double.IsFinite(lon) && lon is >= -180 and <= 180;
@@ -656,6 +688,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 ShelfEnabled = true;
                 ClipboardRetention = ClipboardRetentionMode.FiveHours;
                 FilesRetention = FilesRetentionMode.FiveHours;
+                ClipboardCustomRetentionMinutes = DefaultCustomRetentionMinutes;
+                FilesCustomRetentionMinutes = DefaultCustomRetentionMinutes;
                 WeatherEnabled = false;
                 lock (_gate)
                 {

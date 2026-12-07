@@ -201,6 +201,7 @@ public static class Loc
             ClipboardRetentionMode.OneDay => "24h",
             ClipboardRetentionMode.SevenDays => Pick("7d", "7天"),
             ClipboardRetentionMode.Never => Pick("Never", "永久"),
+            ClipboardRetentionMode.Custom => Pick("Custom", "自定义"),
             _ => "5h",
         };
         public static string FilesRetentionOptionLabel(FilesRetentionMode mode) => mode switch
@@ -210,8 +211,13 @@ public static class Loc
             FilesRetentionMode.TwelveHours => "12h",
             FilesRetentionMode.OneDay => "24h",
             FilesRetentionMode.ClearOnExit => Pick("On exit", "退出清空"),
+            FilesRetentionMode.Custom => Pick("Custom", "自定义"),
             _ => "5h",
         };
+        public static string RetentionUnitHours => Pick("hr", "小时");
+        public static string RetentionUnitMinutes => Pick("min", "分钟");
+        public static string RetentionUnitToggleTooltip => Pick("Click to switch hours / minutes", "点击切换小时 / 分钟");
+        public static string CustomRetentionHint => Pick("1 min – 30 days", "支持 1 分钟 – 30 天");
         public static string ModuleWeatherLabel => Pick("Weather & Rain Alerts", "天气与降水提醒");
         public static string ModuleWeatherHint => Pick(
             "Minute-level rain forecasts and severe weather warnings",
@@ -459,6 +465,7 @@ public static class Loc
         public static string MenuWindowTitle => Pick("Shima Menu", "Shima 菜单");
         public static string NotifyIconText => Pick("Shima", "Shima");
         public static string AppearanceLabel => Pick("Appearance", "外观");
+        public static string LanguageLabel => Pick("Language", "语言");
         public static string StatePillMode => Pick("Pill", "胶囊态");
         public static string StateDotMode => Pick("Dot", "灵动点");
         public static string ToggleExpand => Pick("Toggle Island", "展开 / 收起");
@@ -781,7 +788,7 @@ public static class Loc
         public static string PowerSaverTooltipOn => Pick("Battery Saver: On", "省电模式：已开启");
         public static string PowerSaverTooltipOff => Pick("Battery Saver: Off", "省电模式：未开启");
 
-        // 右侧快捷状态轻提示（大写锁定 / 麦克风静音 / 屏幕亮度 / 下载完成 / 省电与勿扰回执）
+        // 右侧快捷状态轻提示（大写锁定 / 麦克风静音 / 屏幕亮度 / 下载完成 / 省电回执）
         public static string SideCapsLockOn => Pick("Caps Lock On", "大写锁定已开");
         public static string SideCapsLockOff => Pick("Caps Lock Off", "大写锁定已关");
         public static string SideMicMuted => Pick("Mic Muted", "麦克风已静音");
@@ -790,8 +797,5 @@ public static class Loc
         public static string SideDownloadCompleted(string fileName) => Pick($"Downloaded · {fileName}", $"下载完成 · {fileName}");
         public static string SidePowerSaverOn => Pick("Energy Saver On", "已开启省电模式");
         public static string SidePowerSaverOff => Pick("Energy Saver Off", "已关闭省电模式");
-        public static string SideFocusAssistOff => Pick("Do Not Disturb Off", "勿扰模式已关");
-        public static string SideFocusAssistPriority => Pick("Priority Only", "仅优先通知");
-        public static string SideFocusAssistAlarms => Pick("Do Not Disturb On", "勿扰模式已开");
     }
 }

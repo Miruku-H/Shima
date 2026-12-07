@@ -272,7 +272,7 @@ public static class UiSmokeTests
                             && menu.AppearanceRow.Visibility == Visibility.Visible
                             && menu.ShelfSection.Visibility == Visibility.Visible
                             && menu.Backdrop.Data is not null
-                            && glyphs.Count == 8
+                            && glyphs.Count == 9
                             && uniqueGlyphs == glyphs.Count;
 
                         // 切到极简模式：关闭中转站、切灵动点模式与深色外观
@@ -311,7 +311,7 @@ public static class UiSmokeTests
                         }
 
                         results.Add((
-                            "TrayMenuWindow STA 冒烟：G3 轮廓完整、8 枚图标零重复、三态外观与极简折叠及 En↔Zh 实时同步",
+                            "TrayMenuWindow STA 冒烟：G3 轮廓完整、9 枚图标零重复、三态外观与极简折叠及 En↔Zh 实时同步",
                             normalOk && minimalOk && zhTrayOk,
                             $"normal={normalSize}(brand='{menu.BrandTitleText.Text}',pill='{menu.StatePillText.Text}',glyphs={glyphs.Count}/{uniqueGlyphs}), minimal={minimalSize}(dark={menu.ThemeDarkButton.IsChecked},shelfVis={menu.ShelfSection.Visibility}), zh={zhTrayOk}"));
                     }

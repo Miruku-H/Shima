@@ -18,6 +18,32 @@ namespace IslandX.Settings;
 /// </summary>
 public partial class SettingsWindow : Window
 {
+    private static int _highFrameRateConfigured;
+    internal const int TargetTimelineFrameRate = 120;
+
+    static SettingsWindow()
+    {
+        EnsureHighFrameRateTimelines();
+    }
+
+    /// <summary>将全进程 WPF Timeline 默认动画帧率从 60fps 提升至 120fps（适配高刷屏，全局仅注册一次）。</summary>
+    internal static void EnsureHighFrameRateTimelines()
+    {
+        if (Interlocked.Exchange(ref _highFrameRateConfigured, 1) != 0)
+            return;
+
+        try
+        {
+            Timeline.DesiredFrameRateProperty.OverrideMetadata(
+                typeof(Timeline),
+                new FrameworkPropertyMetadata { DefaultValue = TargetTimelineFrameRate });
+        }
+        catch (ArgumentException)
+        {
+            // 已由其他入口覆写，安全忽略
+        }
+    }
+
     private const string AgyQuotaProviderId = "agy-quota";
     private const string ClipboardProviderId = "clipboard";
 
@@ -35,6 +61,12 @@ public partial class SettingsWindow : Window
     /// <summary>正在初始化或同步 UI —— 此期间的 Checked 事件不该回写配置。</summary>
     private bool _loading = true;
     private bool _syncingOffset;
+    private bool _syncingRetention;
+    private bool _clipCustomUnitIsHours = true;
+    private bool _filesCustomUnitIsHours = true;
+    private bool _smoothScrollHooked;
+    private double _scrollTargetOffset;
+    private long _scrollLastTicks;
     private bool _syncingAliases;
     private bool _syncingFromBridge;
     private bool _switchingTab;
@@ -254,12 +286,15 @@ public partial class SettingsWindow : Window
     {
         if (LyricOffsetBox.IsKeyboardFocusWithin) CommitLyricOffset();
         else if (LatBox.IsKeyboardFocusWithin || LonBox.IsKeyboardFocusWithin || RegionBox.IsKeyboardFocusWithin) CommitLocation();
+        else if (ClipCustomRetentionBox.IsKeyboardFocusWithin) CommitCustomRetention(isClipboard: true);
+        else if (FilesCustomRetentionBox.IsKeyboardFocusWithin) CommitCustomRetention(isClipboard: false);
         else CommitFocusedAliasBox();
     }
 
     private void OnClosed(object? sender, EventArgs e)
     {
         _isClosed = true;
+        StopSmoothScroll();
         _closeCts.Cancel();
         _closeCts.Dispose();
         _testTimeout.Stop();
@@ -461,6 +496,7 @@ public partial class SettingsWindow : Window
             ResetPageFeedbackText.Visibility = Visibility.Collapsed;
         }
 
+        StopSmoothScroll();
         ContentScroll.ScrollToTop();
 
         if (animate && changed)
@@ -658,6 +694,7 @@ public partial class SettingsWindow : Window
             SyncAgySyncRow();
             SyncUpdateCard(_bridge.UpdateSnapshot);
             UpdateDependentStates();
+            SyncCustomRetentionControls(forceText: forceFields);
         }
         finally
         {
@@ -759,6 +796,11 @@ public partial class SettingsWindow : Window
         ModuleShelfHintText.Text = Loc.Settings.ModuleShelfHint;
         ClipboardRetentionLabelText.Text = Loc.Settings.ClipboardRetentionLabel;
         FilesRetentionLabelText.Text = Loc.Settings.FilesRetentionLabel;
+        ClipCustomRetentionHintText.Text = Loc.Settings.CustomRetentionHint;
+        FilesCustomRetentionHintText.Text = Loc.Settings.CustomRetentionHint;
+        ClipCustomUnitButton.ToolTip = Loc.Settings.RetentionUnitToggleTooltip;
+        FilesCustomUnitButton.ToolTip = Loc.Settings.RetentionUnitToggleTooltip;
+        SyncCustomRetentionControls(forceText: false);
         SystemEventsSection.Text = Loc.Settings.SectionSystemEvents;
         foreach (var (id, fallback, _, labelText) in _providerBoxes)
         {
@@ -847,6 +889,7 @@ public partial class SettingsWindow : Window
 
         var shelfOn = _bridge.Config.ShelfEnabled;
         ShelfRetentionPanel.Visibility = shelfOn ? Visibility.Visible : Visibility.Collapsed;
+        SyncCustomRetentionControls(forceText: false);
         if (shelfOn && PageModules.Visibility == Visibility.Visible)
         {
             _clipRetSeg?.Select(_bridge.Config.ClipboardRetention, animate: false, Dispatcher, () => _isClosed);
@@ -1802,6 +1845,25 @@ public partial class SettingsWindow : Window
             if (PageModules.Visibility == Visibility.Visible)
                 _filesRetSeg?.ApplyCurrent(animate: false);
         };
+        ClipCustomRetentionBox.LostFocus += (_, _) => CommitCustomRetention(isClipboard: true);
+        ClipCustomRetentionBox.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            CommitCustomRetention(isClipboard: true);
+            e.Handled = true;
+        };
+        ClipCustomUnitButton.Click += (_, _) => ToggleCustomRetentionUnit(isClipboard: true);
+        FilesCustomRetentionBox.LostFocus += (_, _) => CommitCustomRetention(isClipboard: false);
+        FilesCustomRetentionBox.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            CommitCustomRetention(isClipboard: false);
+            e.Handled = true;
+        };
+        FilesCustomUnitButton.Click += (_, _) => ToggleCustomRetentionUnit(isClipboard: false);
+
+        ContentScroll.PreviewMouseWheel += OnContentScrollPreviewMouseWheel;
+        ContentScroll.PreviewMouseDown += (_, _) => StopSmoothScroll();
 
         // Page 3: 音乐与歌词
         EnableMediaQuickButton.Click += (_, _) =>
@@ -2192,6 +2254,7 @@ public partial class SettingsWindow : Window
         ClipboardRetentionMode.OneDay,
         ClipboardRetentionMode.SevenDays,
         ClipboardRetentionMode.Never,
+        ClipboardRetentionMode.Custom,
     ];
 
     private static readonly FilesRetentionMode[] FilesRetentionOptions =
@@ -2201,13 +2264,14 @@ public partial class SettingsWindow : Window
         FilesRetentionMode.TwelveHours,
         FilesRetentionMode.OneDay,
         FilesRetentionMode.ClearOnExit,
+        FilesRetentionMode.Custom,
     ];
 
     private const double SegFontSize = 12.5;
-    private const double CompactRetentionFontSize = 11.0;
+    private const double CompactRetentionFontSize = 10.5;
     private static readonly Thickness DefaultSegPadding = new(14, 7, 14, 7);
     private static readonly Thickness CompactSegPadding = new(11, 6, 11, 6);
-    private static readonly Thickness RetentionSegPadding = new(8, 3.5, 8, 3.5);
+    private static readonly Thickness RetentionSegPadding = new(6.5, 3.5, 6.5, 3.5);
 
     private SlidingSegmentStrip<UiLanguage>? _langSeg;
     private SlidingSegmentStrip<SurfaceThemeMode>? _themeSeg;
@@ -2252,7 +2316,12 @@ public partial class SettingsWindow : Window
             ClipRetentionSegRoot,
             ClipRetentionOptions,
             Loc.Settings.ClipboardRetentionOptionLabel,
-            picked => { if (!_loading) _bridge.ApplyClipboardRetention(picked); },
+            picked =>
+            {
+                if (_loading) return;
+                _bridge.ApplyClipboardRetention(picked);
+                SyncCustomRetentionControls(forceText: true);
+            },
             uiFont,
             RetentionSegPadding,
             CompactRetentionFontSize,
@@ -2262,7 +2331,12 @@ public partial class SettingsWindow : Window
             FilesRetentionSegRoot,
             FilesRetentionOptions,
             Loc.Settings.FilesRetentionOptionLabel,
-            picked => { if (!_loading) _bridge.ApplyFilesRetention(picked); },
+            picked =>
+            {
+                if (_loading) return;
+                _bridge.ApplyFilesRetention(picked);
+                SyncCustomRetentionControls(forceText: true);
+            },
             uiFont,
             RetentionSegPadding,
             CompactRetentionFontSize,
@@ -2303,6 +2377,156 @@ public partial class SettingsWindow : Window
         var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
         brush.Freeze();
         return brush;
+    }
+
+    // ================= 120fps 平滑滚轮与自定义留存时长 =================
+
+    private void OnContentScrollPreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_isClosed || e.Delta == 0) return;
+        var maxScroll = ContentScroll.ScrollableHeight;
+        if (maxScroll <= 0.5) return;
+
+        if (!_smoothScrollHooked)
+        {
+            _scrollTargetOffset = ContentScroll.VerticalOffset;
+            _scrollLastTicks = Stopwatch.GetTimestamp();
+            CompositionTarget.Rendering += OnSmoothScrollRendering;
+            _smoothScrollHooked = true;
+        }
+
+        _scrollTargetOffset = Math.Clamp(_scrollTargetOffset - (e.Delta * 0.85), 0.0, maxScroll);
+        e.Handled = true;
+    }
+
+    private void OnSmoothScrollRendering(object? sender, EventArgs e)
+    {
+        if (_isClosed)
+        {
+            StopSmoothScroll();
+            return;
+        }
+
+        var nowTicks = Stopwatch.GetTimestamp();
+        var dt = _scrollLastTicks > 0
+            ? Math.Clamp((nowTicks - _scrollLastTicks) / (double)Stopwatch.Frequency, 0.001, 0.05)
+            : (1.0 / TargetTimelineFrameRate);
+        _scrollLastTicks = nowTicks;
+
+        var maxScroll = ContentScroll.ScrollableHeight;
+        _scrollTargetOffset = Math.Clamp(_scrollTargetOffset, 0.0, maxScroll);
+        var current = ContentScroll.VerticalOffset;
+        var diff = _scrollTargetOffset - current;
+
+        if (Math.Abs(diff) < 0.35 || maxScroll <= 0.5)
+        {
+            ContentScroll.ScrollToVerticalOffset(_scrollTargetOffset);
+            StopSmoothScroll();
+            return;
+        }
+
+        var alpha = 1.0 - Math.Exp(-18.0 * dt);
+        ContentScroll.ScrollToVerticalOffset(current + (diff * alpha));
+    }
+
+    private void StopSmoothScroll()
+    {
+        if (!_smoothScrollHooked) return;
+        CompositionTarget.Rendering -= OnSmoothScrollRendering;
+        _smoothScrollHooked = false;
+        _scrollLastTicks = 0;
+    }
+
+    private void SyncCustomRetentionControls(bool forceText)
+    {
+        var cfg = _bridge.Config;
+        var shelfOn = cfg.ShelfEnabled;
+        var clipCustom = shelfOn && cfg.ClipboardRetention == ClipboardRetentionMode.Custom;
+        var filesCustom = shelfOn && cfg.FilesRetention == FilesRetentionMode.Custom;
+
+        ClipCustomRetentionRow.Visibility = clipCustom ? Visibility.Visible : Visibility.Collapsed;
+        FilesCustomRetentionRow.Visibility = filesCustom ? Visibility.Visible : Visibility.Collapsed;
+
+        _syncingRetention = true;
+        try
+        {
+            var clipMin = AppConfig.ClampCustomRetentionMinutes(cfg.ClipboardCustomRetentionMinutes);
+            if (forceText || !ClipCustomRetentionBox.IsKeyboardFocusWithin)
+            {
+                _clipCustomUnitIsHours = clipMin >= 60 && (clipMin % 60 == 0);
+                ClipCustomRetentionBox.Text = (_clipCustomUnitIsHours ? clipMin / 60 : clipMin).ToString(CultureInfo.InvariantCulture);
+            }
+            ClipCustomUnitButton.Content = _clipCustomUnitIsHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+
+            var filesMin = AppConfig.ClampCustomRetentionMinutes(cfg.FilesCustomRetentionMinutes);
+            if (forceText || !FilesCustomRetentionBox.IsKeyboardFocusWithin)
+            {
+                _filesCustomUnitIsHours = filesMin >= 60 && (filesMin % 60 == 0);
+                FilesCustomRetentionBox.Text = (_filesCustomUnitIsHours ? filesMin / 60 : filesMin).ToString(CultureInfo.InvariantCulture);
+            }
+            FilesCustomUnitButton.Content = _filesCustomUnitIsHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+        }
+        finally
+        {
+            _syncingRetention = false;
+        }
+    }
+
+    private void ToggleCustomRetentionUnit(bool isClipboard)
+    {
+        if (_loading || _syncingRetention) return;
+
+        if (isClipboard)
+        {
+            _clipCustomUnitIsHours = !_clipCustomUnitIsHours;
+            ClipCustomUnitButton.Content = _clipCustomUnitIsHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+            CommitCustomRetention(isClipboard: true);
+        }
+        else
+        {
+            _filesCustomUnitIsHours = !_filesCustomUnitIsHours;
+            FilesCustomUnitButton.Content = _filesCustomUnitIsHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+            CommitCustomRetention(isClipboard: false);
+        }
+    }
+
+    private void CommitCustomRetention(bool isClipboard)
+    {
+        if (_loading || _syncingRetention) return;
+
+        var box = isClipboard ? ClipCustomRetentionBox : FilesCustomRetentionBox;
+        var unitBtn = isClipboard ? ClipCustomUnitButton : FilesCustomUnitButton;
+        var isHours = isClipboard ? _clipCustomUnitIsHours : _filesCustomUnitIsHours;
+
+        if (int.TryParse(box.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var rawVal) && rawVal > 0)
+        {
+            var rawMinutes = isHours
+                ? (long)rawVal * 60L
+                : rawVal;
+            var clampedMinutes = AppConfig.ClampCustomRetentionMinutes((int)Math.Clamp(rawMinutes, AppConfig.MinCustomRetentionMinutes, AppConfig.MaxCustomRetentionMinutes));
+
+            var displayIsHours = isHours && clampedMinutes >= 60 && (clampedMinutes % 60 == 0);
+            if (isClipboard) _clipCustomUnitIsHours = displayIsHours;
+            else _filesCustomUnitIsHours = displayIsHours;
+
+            _syncingRetention = true;
+            try
+            {
+                box.Text = (displayIsHours ? clampedMinutes / 60 : clampedMinutes).ToString(CultureInfo.InvariantCulture);
+                unitBtn.Content = displayIsHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+            }
+            finally
+            {
+                _syncingRetention = false;
+            }
+
+            if (isClipboard) _bridge.ApplyClipboardCustomRetentionMinutes(clampedMinutes);
+            else _bridge.ApplyFilesCustomRetentionMinutes(clampedMinutes);
+        }
+        else
+        {
+            SyncCustomRetentionControls(forceText: true);
+        }
     }
 
     /// <summary>

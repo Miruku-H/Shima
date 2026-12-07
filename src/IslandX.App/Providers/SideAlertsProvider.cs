@@ -10,17 +10,6 @@ using IslandX.Interop;
 namespace IslandX.Providers;
 
 /// <summary>
-/// Windows 勿扰 / 专注助手（Focus Assist / Quiet Hours）状态档位，对应
-/// <c>WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED</c> 的 4 字节负载值。
-/// </summary>
-public enum FocusAssistMode
-{
-    Off = 0,
-    PriorityOnly = 1,
-    AlarmsOnly = 2,
-}
-
-/// <summary>
 /// 浏览器下载完成轻提示记录。
 /// </summary>
 public sealed record DownloadCompletedEvent(string FullPath, string FileName);
@@ -31,7 +20,7 @@ public sealed record DownloadCompletedEvent(string FullPath, string FileName);
 ///   <item><b>#1 大写锁定 &amp; 麦克风静音</b>：轻量 <c>WH_KEYBOARD_LL</c> 仅过滤 <c>VK_CAPITAL</c>，配合 WASAPI <c>eCapture</c> 端点音量回调监听硬件/系统麦克风静音。</item>
 ///   <item><b>#3 屏幕亮度调节</b>：<c>PowerSettingRegisterNotification(GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS)</c> 原生事件回调，零 WMI、零轮询。</item>
 ///   <item><b>#7 浏览器下载完成</b>：<c>FileSystemWatcher</c> 监听用户 <c>Downloads</c> 目录，识别临时文件转正与直落文件并支持点击定位。</item>
-///   <item><b>#8 省电模式 &amp; 勿扰模式切换回执</b>：复用 <see cref="PowerSaverService"/> 状态流，并经 WNF 订阅 <c>WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED</c>。</item>
+///   <item><b>#8 省电模式切换回执</b>：复用 <see cref="PowerSaverService"/> 状态流。</item>
 /// </list>
 /// 本 Provider 不抢占主岛槽位，所有事件交由 <c>IslandWindow</c> 统一右侧横幅协调器渲染，
 /// 并接入系统通知开关（<c>Id = "side-alerts"</c>）支持随时热启停。
@@ -39,9 +28,6 @@ public sealed record DownloadCompletedEvent(string FullPath, string FileName);
 public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 {
     public const string ProviderKey = "side-alerts";
-
-    // WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED（Windows 10/11 原生勿扰/专注模式状态）
-    internal const ulong WnfShelQuietHoursActiveProfileChanged = 0x0D83063EA3BF1C75UL;
 
     // GUID_VIDEO_CURRENT_MONITOR_BRIGHTNESS
     private static readonly Guid GuidVideoCurrentMonitorBrightness = new("aded5e82-b909-4619-9949-f5d71dac0bcb");
@@ -73,7 +59,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
     private readonly ToggleEdgeFilter _micMuteFilter = new();
     private readonly ToggleEdgeFilter _powerSaverFilter = new();
     private readonly BrightnessEdgeFilter _brightnessFilter = new();
-    private readonly FocusAssistEdgeFilter _focusFilter = new();
     private readonly DownloadCompletionFilter _downloadFilter;
 
     // #1a CapsLock 低层键盘钩子
@@ -99,12 +84,8 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
     // #7 Downloads 目录 FileSystemWatcher
     private FileSystemWatcher? _downloadsWatcher;
 
-    // #8a 省电模式状态回执
+    // #8 省电模式状态回执
     private Action<PowerSaverState>? _powerSaverHandler;
-
-    // #8b Focus Assist WNF 订阅
-    private WnfUserCallback? _wnfFocusCallback;
-    private IntPtr _wnfFocusSub;
 
     private volatile bool _active;
     private volatile bool _disposed;
@@ -156,7 +137,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
     public event Action<int>? BrightnessChanged;
     public event Action<DownloadCompletedEvent>? DownloadCompleted;
     public event Action<bool>? PowerSaverToggled;
-    public event Action<FocusAssistMode>? FocusAssistChanged;
 
     internal bool IsActive => _active;
 
@@ -182,7 +162,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 _micMuteFilter.Reset();
                 _powerSaverFilter.Reset();
                 _brightnessFilter.Reset();
-                _focusFilter.Reset();
                 _downloadFilter.Reset();
 
                 if (_powerProvider?.PowerSaver is { } saver)
@@ -200,7 +179,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                     if (_enableMicWatcher)
                         StartMicMuteWatcherLocked();
                     StartBrightnessWatcherLocked();
-                    StartFocusAssistWatcherLocked();
                 }
             }
         }
@@ -250,9 +228,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         AudioInterop.IMMDeviceEnumerator? MicEnumerator,
         MicDeviceNotificationClient? MicDeviceClient,
         IntPtr BrightnessSub,
-        DeviceNotifyCallbackRoutine? BrightnessCallback,
-        IntPtr WnfFocusSub,
-        WnfUserCallback? WnfFocusCallback);
+        DeviceNotifyCallbackRoutine? BrightnessCallback);
 
     private DetachedResources DetachCoreLocked()
     {
@@ -291,10 +267,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         var brightnessCallback = _brightnessCallback;
         _brightnessSub = IntPtr.Zero;
 
-        var wnfFocusSub = _wnfFocusSub;
-        var wnfFocusCallback = _wnfFocusCallback;
-        _wnfFocusSub = IntPtr.Zero;
-
         return new DetachedResources(
             powerSaver,
             powerSaverHandler,
@@ -307,9 +279,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             micEnumerator,
             micDeviceClient,
             brightnessSub,
-            brightnessCallback,
-            wnfFocusSub,
-            wnfFocusCallback);
+            brightnessCallback);
     }
 
     private void CleanupDetachedResources(DetachedResources d)
@@ -323,7 +293,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         UnhookCapsLock(d.KbHook, d.KbProc, d.KbDispatcher);
         DisposeMicWatcher(d.MicEndpoint, d.MicCallback, d.MicEnumerator, d.MicDeviceClient);
         UnregisterBrightnessWatcher(d.BrightnessSub, d.BrightnessCallback);
-        UnsubscribeFocusAssistWatcher(d.WnfFocusSub, d.WnfFocusCallback);
     }
 
     private void TrackDelegateRoot(Delegate callback)
@@ -352,16 +321,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         {
             if (ReferenceEquals(_brightnessCallback, callback))
                 _brightnessCallback = null;
-        }
-        ReleaseDelegateRoot(callback);
-    }
-
-    private void ReleaseFocusCallbackRoot(WnfUserCallback callback)
-    {
-        lock (_gate)
-        {
-            if (ReferenceEquals(_wnfFocusCallback, callback))
-                _wnfFocusCallback = null;
         }
         ReleaseDelegateRoot(callback);
     }
@@ -961,95 +920,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         }
     }
 
-    // ================= #8b Focus Assist / 勿扰模式 WNF 订阅 =================
-
-    private void StartFocusAssistWatcherLocked()
-    {
-        WnfUserCallback? cb = null;
-        try
-        {
-            if (_native.TryQueryFocusAssist(out var initialMode))
-                _focusFilter.Seed(initialMode);
-
-            cb = OnFocusAssistWnfCallback;
-            TrackDelegateRoot(cb);
-            _wnfFocusCallback = cb;
-
-            if (_native.TrySubscribeFocusAssist(cb, out var sub) && sub != IntPtr.Zero)
-            {
-                _wnfFocusSub = sub;
-            }
-            else
-            {
-                if (ReferenceEquals(_wnfFocusCallback, cb)) _wnfFocusCallback = null;
-                ReleaseDelegateRoot(cb);
-            }
-        }
-        catch (Exception ex)
-        {
-            Diag.Log($"[side-alerts] Focus Assist WNF start failed: {ex.GetType().Name}");
-            if (cb is not null)
-            {
-                if (ReferenceEquals(_wnfFocusCallback, cb)) _wnfFocusCallback = null;
-                ReleaseDelegateRoot(cb);
-            }
-            _wnfFocusSub = IntPtr.Zero;
-        }
-    }
-
-    private void UnsubscribeFocusAssistWatcher(IntPtr sub, WnfUserCallback? callback)
-    {
-        try
-        {
-            if (sub != IntPtr.Zero)
-                _native.UnsubscribeFocusAssist(sub);
-        }
-        catch
-        {
-        }
-        finally
-        {
-            if (callback is not null)
-            {
-                GC.KeepAlive(callback);
-                ReleaseFocusCallbackRoot(callback);
-            }
-        }
-    }
-
-    private uint OnFocusAssistWnfCallback(
-        ulong stateName,
-        uint changeStamp,
-        IntPtr typeId,
-        IntPtr callbackContext,
-        IntPtr buffer,
-        uint bufferSize)
-    {
-        if (!_active || _disposed) return 0;
-
-        try
-        {
-            FocusAssistMode mode;
-            if (buffer != IntPtr.Zero && bufferSize >= 4)
-            {
-                var raw = unchecked((uint)Marshal.ReadInt32(buffer));
-                mode = ParseFocusAssistProfile(raw);
-            }
-            else if (!_native.TryQueryFocusAssist(out mode))
-            {
-                return 0;
-            }
-
-            if (_focusFilter.TryAccept(mode))
-                SafeInvoke(FocusAssistChanged, mode, nameof(FocusAssistChanged));
-        }
-        catch
-        {
-        }
-
-        return 0;
-    }
-
     private static void SafeInvoke<T>(Action<T>? handler, T value, string eventName)
     {
         if (handler is null) return;
@@ -1065,40 +935,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             }
         }
     }
-
-    internal static bool TryQueryFocusAssist(out FocusAssistMode mode)
-    {
-        mode = FocusAssistMode.Off;
-        try
-        {
-            var stateName = WnfShelQuietHoursActiveProfileChanged;
-            var buf = new byte[16];
-            var size = (uint)buf.Length;
-            var status = NtQueryWnfStateData(
-                ref stateName,
-                IntPtr.Zero,
-                IntPtr.Zero,
-                out _,
-                buf,
-                ref size);
-
-            if (status != 0 || size < 4) return false;
-            var raw = BitConverter.ToUInt32(buf, 0);
-            mode = ParseFocusAssistProfile(raw);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    internal static FocusAssistMode ParseFocusAssistProfile(uint raw) => raw switch
-    {
-        1 => FocusAssistMode.PriorityOnly,
-        >= 2 => FocusAssistMode.AlarmsOnly,
-        _ => FocusAssistMode.Off,
-    };
 
     // ================= 纯状态过滤器（供生产逻辑与单元测试共享）=================
 
@@ -1166,37 +1002,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 }
                 _last = clamped;
                 accepted = clamped;
-                return true;
-            }
-        }
-    }
-
-    internal sealed class FocusAssistEdgeFilter
-    {
-        private readonly Lock _lock = new();
-        private FocusAssistMode? _last;
-
-        public void Reset()
-        {
-            lock (_lock) _last = null;
-        }
-
-        public void Seed(FocusAssistMode mode)
-        {
-            lock (_lock) _last = mode;
-        }
-
-        public bool TryAccept(FocusAssistMode mode)
-        {
-            lock (_lock)
-            {
-                if (_last is null)
-                {
-                    _last = mode;
-                    return false;
-                }
-                if (_last.Value == mode) return false;
-                _last = mode;
                 return true;
             }
         }
@@ -1323,9 +1128,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         bool ReadCapsLockOn();
         bool TryRegisterBrightness(DeviceNotifyCallbackRoutine callback, out IntPtr handle);
         void UnregisterBrightness(IntPtr handle);
-        bool TrySubscribeFocusAssist(WnfUserCallback callback, out IntPtr sub);
-        void UnsubscribeFocusAssist(IntPtr sub);
-        bool TryQueryFocusAssist(out FocusAssistMode mode);
     }
 
     private sealed class Win32SideAlertsNative : ISideAlertsNative
@@ -1366,26 +1168,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
         public void UnregisterBrightness(IntPtr handle)
             => _ = PowerSettingUnregisterNotification(handle);
-
-        public bool TrySubscribeFocusAssist(WnfUserCallback callback, out IntPtr sub)
-        {
-            var rc = RtlSubscribeWnfStateChangeNotification(
-                out sub,
-                WnfShelQuietHoursActiveProfileChanged,
-                0,
-                callback,
-                IntPtr.Zero,
-                IntPtr.Zero,
-                0,
-                0);
-            return rc == 0 && sub != IntPtr.Zero;
-        }
-
-        public void UnsubscribeFocusAssist(IntPtr sub)
-            => _ = RtlUnsubscribeWnfNotificationWaitForCompletion(sub);
-
-        public bool TryQueryFocusAssist(out FocusAssistMode mode)
-            => SideAlertsProvider.TryQueryFocusAssist(out mode);
     }
 
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
@@ -1400,15 +1182,6 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         public IntPtr Callback;
         public IntPtr Context;
     }
-
-    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    internal delegate uint WnfUserCallback(
-        ulong stateName,
-        uint changeStamp,
-        IntPtr typeId,
-        IntPtr callbackContext,
-        IntPtr buffer,
-        uint bufferSize);
 
     [DllImport("user32.dll", SetLastError = true)]
     private static extern IntPtr SetWindowsHookEx(int idHook, LowLevelKeyboardProc lpfn, IntPtr hMod, uint dwThreadId);
@@ -1435,27 +1208,4 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
     [DllImport("powrprof.dll", ExactSpelling = true)]
     private static extern uint PowerSettingUnregisterNotification(IntPtr registrationHandle);
-
-    [DllImport("ntdll.dll", ExactSpelling = true)]
-    private static extern uint NtQueryWnfStateData(
-        ref ulong stateName,
-        IntPtr typeId,
-        IntPtr explicitScope,
-        out uint changeStamp,
-        byte[] buffer,
-        ref uint bufferSize);
-
-    [DllImport("ntdll.dll", ExactSpelling = true)]
-    private static extern uint RtlSubscribeWnfStateChangeNotification(
-        out IntPtr subscription,
-        ulong stateName,
-        uint changeStamp,
-        WnfUserCallback callback,
-        IntPtr callbackContext,
-        IntPtr typeId,
-        uint serializationGroup,
-        uint flags);
-
-    [DllImport("ntdll.dll", ExactSpelling = true)]
-    private static extern uint RtlUnsubscribeWnfNotificationWaitForCompletion(IntPtr subscription);
 }

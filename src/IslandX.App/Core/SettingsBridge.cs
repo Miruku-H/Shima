@@ -35,6 +35,8 @@ public sealed class SettingsBridge
     public Action<bool> SetShelfEnabled { get; init; } = _ => { };
     public Action<ClipboardRetentionMode>? SetClipboardRetention { get; set; }
     public Action<FilesRetentionMode>? SetFilesRetention { get; set; }
+    public Action<int>? SetClipboardCustomRetentionMinutes { get; set; }
+    public Action<int>? SetFilesCustomRetentionMinutes { get; set; }
     public void ApplyClipboardRetention(ClipboardRetentionMode mode)
     {
         if (SetClipboardRetention is { } custom) { custom(mode); return; }
@@ -46,6 +48,24 @@ public sealed class SettingsBridge
     {
         if (SetFilesRetention is { } custom) { custom(mode); return; }
         Config.FilesRetention = mode;
+        Config.Save();
+        NotifyChanged();
+    }
+    public void ApplyClipboardCustomRetentionMinutes(int minutes)
+    {
+        var clamped = AppConfig.ClampCustomRetentionMinutes(minutes);
+        if (SetClipboardCustomRetentionMinutes is { } custom) { custom(clamped); return; }
+        Config.ClipboardCustomRetentionMinutes = clamped;
+        Config.ClipboardRetention = ClipboardRetentionMode.Custom;
+        Config.Save();
+        NotifyChanged();
+    }
+    public void ApplyFilesCustomRetentionMinutes(int minutes)
+    {
+        var clamped = AppConfig.ClampCustomRetentionMinutes(minutes);
+        if (SetFilesCustomRetentionMinutes is { } custom) { custom(clamped); return; }
+        Config.FilesCustomRetentionMinutes = clamped;
+        Config.FilesRetention = FilesRetentionMode.Custom;
         Config.Save();
         NotifyChanged();
     }
