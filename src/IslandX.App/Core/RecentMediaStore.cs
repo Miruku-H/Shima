@@ -29,6 +29,15 @@ public sealed record RecentMediaItem
 
     /// <summary>封面提取的主色调（#RRGGBB）；无封面或未提取时为 null。</summary>
     public string? AccentColorHex { get; init; }
+
+    /// <summary>来源播放器的曲目 ID（如网易云 <c>ncm:1419449691</c>），用于冷启动精准恢复对应歌曲。</summary>
+    public string? SourceTrackId { get; init; }
+
+    /// <summary>上次暂停或退出时的播放进度（秒）；未知时为 null。</summary>
+    public double? LastPositionSeconds { get; init; }
+
+    /// <summary>曲目总时长（秒）；未知时为 null。</summary>
+    public double? DurationSeconds { get; init; }
 }
 
 /// <summary>
@@ -167,6 +176,9 @@ public sealed class RecentMediaStore
                                 dirty = true;
                             }
 
+                            var sourceTrackId = NormalizeSourceTrackId(raw.SourceTrackId);
+                            var (lastPosSec, durSec) = NormalizeProgressSeconds(raw.LastPositionSeconds, raw.DurationSeconds);
+
                             _items.Add(new RecentMediaItem
                             {
                                 Title = title,
@@ -177,6 +189,9 @@ public sealed class RecentMediaStore
                                 PlayedAtUtc = playedAt,
                                 ArtworkPath = artPath,
                                 AccentColorHex = accentHex,
+                                SourceTrackId = sourceTrackId,
+                                LastPositionSeconds = lastPosSec,
+                                DurationSeconds = durSec,
                             });
 
                             if (_items.Count >= _maxItems)
@@ -217,7 +232,10 @@ public sealed class RecentMediaStore
         DateTimeOffset? playedAtUtc = null,
         byte[]? artworkBytes = null,
         string? accentColorHex = null,
-        string? sourceAppDisplayName = null)
+        string? sourceAppDisplayName = null,
+        string? sourceTrackId = null,
+        double? lastPositionSeconds = null,
+        double? durationSeconds = null)
     {
         if (string.IsNullOrWhiteSpace(title)) return null;
 
@@ -276,6 +294,11 @@ public sealed class RecentMediaStore
                     ? existing.SourceAppDisplayName
                     : ResolveSourceAppDisplayName(finalAppId));
             var finalAccent = normAccent ?? existing?.AccentColorHex;
+            var finalTrackId = NormalizeSourceTrackId(sourceTrackId) ?? existing?.SourceTrackId;
+            var (normPos, normDur) = NormalizeProgressSeconds(lastPositionSeconds, durationSeconds);
+            var finalPos = normPos ?? existing?.LastPositionSeconds;
+            var finalDur = normDur ?? existing?.DurationSeconds;
+            if (finalPos is { } p && finalDur is { } d && p > d) finalPos = d;
 
             recorded = new RecentMediaItem
             {
@@ -287,6 +310,9 @@ public sealed class RecentMediaStore
                 PlayedAtUtc = playedAt,
                 ArtworkPath = finalArtPath,
                 AccentColorHex = finalAccent,
+                SourceTrackId = finalTrackId,
+                LastPositionSeconds = finalPos,
+                DurationSeconds = finalDur,
             };
 
             if (existingIdx >= 0)
@@ -376,6 +402,120 @@ public sealed class RecentMediaStore
 
         if (updated) RaiseChanged();
         return updated;
+    }
+
+    /// <summary>
+    /// 原地更新指定曲目的上次播放进度、总时长与可选的曲目 ID（不改变 MRU 顺序）。
+    /// 仅在进度变化 >= 1 秒、时长补齐或曲目 ID 补齐时写盘。
+    /// </summary>
+    public bool UpdatePlaybackProgress(
+        string title,
+        string? artist,
+        double? positionSeconds,
+        double? durationSeconds,
+        string? sourceTrackId = null)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return false;
+
+        var normTitle = title.Trim();
+        var normArtist = (artist ?? "").Trim();
+        var normTrackId = NormalizeSourceTrackId(sourceTrackId);
+        var (normPos, normDur) = NormalizeProgressSeconds(positionSeconds, durationSeconds);
+        if (normPos is null && normDur is null && normTrackId is null)
+            return false;
+
+        var updated = false;
+        lock (_gate)
+        {
+            var idx = FindIndexByKeyLocked(BuildTrackKey(normTitle, normArtist));
+            if (idx < 0 && _items.Count > 0
+                && string.Equals(NormalizeKeyPart(_items[0].Title), NormalizeKeyPart(normTitle), StringComparison.Ordinal))
+            {
+                idx = 0;
+            }
+            if (idx < 0) return false;
+
+            var current = _items[idx];
+            var nextDur = normDur ?? current.DurationSeconds;
+            var nextPos = normPos ?? current.LastPositionSeconds;
+            if (nextPos is { } p && nextDur is { } d && p > d) nextPos = d;
+            var nextTrackId = normTrackId ?? current.SourceTrackId;
+
+            var posChanged = nextPos is { } np && (current.LastPositionSeconds is not { } cp || Math.Abs(np - cp) >= 1.0);
+            var durChanged = nextDur is { } nd && (current.DurationSeconds is not { } cd || Math.Abs(nd - cd) >= 1.0);
+            var idChanged = !string.Equals(current.SourceTrackId, nextTrackId, StringComparison.Ordinal);
+
+            if (!posChanged && !durChanged && !idChanged)
+                return false;
+
+            _items[idx] = current with
+            {
+                LastPositionSeconds = nextPos,
+                DurationSeconds = nextDur,
+                SourceTrackId = nextTrackId,
+            };
+            SaveLocked();
+            updated = true;
+        }
+
+        if (updated) RaiseChanged();
+        return updated;
+    }
+
+    /// <summary>判断来源应用是否为常见浏览器（用于空闲音乐页优先展示专用音乐播放器曲目）。</summary>
+    public static bool IsBrowserSource(string? sourceAppId, string? sourceAppDisplayName = null)
+    {
+        var combined = $"{sourceAppId} {sourceAppDisplayName}";
+        if (string.IsNullOrWhiteSpace(combined)) return false;
+
+        return combined.Contains("chrome", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("msedge", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("edge", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("firefox", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("brave", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("opera", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("vivaldi", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("arc.exe", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 选择空闲音乐播放器卡片的默认展示曲目索引：
+    /// 优先停在最近一次专用音乐播放器（如网易云 / Spotify / QQ 音乐）的曲目上；
+    /// 若所有历史记录都来自浏览器，则回落最新一条（索引 0）。
+    /// </summary>
+    public static int PickPreferredIdleTrackIndex(IReadOnlyList<RecentMediaItem> items)
+    {
+        if (items is null || items.Count == 0) return -1;
+
+        for (var i = 0; i < items.Count; i++)
+        {
+            if (!IsBrowserSource(items[i].SourceAppId, items[i].SourceAppDisplayName))
+                return i;
+        }
+
+        return 0;
+    }
+
+    private static string? NormalizeSourceTrackId(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var clean = raw.Trim();
+        return clean.Length is > 0 and <= 64 ? clean : null;
+    }
+
+    private static (double? Position, double? Duration) NormalizeProgressSeconds(double? position, double? duration)
+    {
+        double? cleanDur = duration is { } d && double.IsFinite(d) && d > 0 && d <= 86_400 * 7
+            ? Math.Round(d, 1)
+            : null;
+        double? cleanPos = position is { } p && double.IsFinite(p) && p >= 0 && p <= 86_400 * 7
+            ? Math.Round(p, 1)
+            : null;
+
+        if (cleanPos is { } pos && cleanDur is { } dur && pos > dur)
+            cleanPos = dur;
+
+        return (cleanPos, cleanDur);
     }
 
     /// <summary>删除指定条目并同步清理孤立封面。</summary>
@@ -874,6 +1014,9 @@ public sealed class RecentMediaStore
                     PlayedAtUtc = item.PlayedAtUtc.ToUniversalTime(),
                     ArtworkFile = ExtractArtworkFileName(item.ArtworkPath),
                     AccentColorHex = item.AccentColorHex,
+                    SourceTrackId = item.SourceTrackId,
+                    LastPositionSeconds = item.LastPositionSeconds,
+                    DurationSeconds = item.DurationSeconds,
                 }).ToList(),
             };
 
@@ -984,5 +1127,8 @@ public sealed class RecentMediaStore
         public string? ArtworkFile { get; set; }
         public string? ArtworkPath { get; set; }
         public string? AccentColorHex { get; set; }
+        public string? SourceTrackId { get; set; }
+        public double? LastPositionSeconds { get; set; }
+        public double? DurationSeconds { get; set; }
     }
 }

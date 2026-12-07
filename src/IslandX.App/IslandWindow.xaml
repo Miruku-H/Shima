@@ -757,7 +757,7 @@
                 </StackPanel>
             </Grid>
 
-            <!-- ===== 最近播放卡片（无活跃媒体时点击工具栏音乐图标展开，Width=380 对应 420 岛宽左右各 20 内边距）===== -->
+            <!-- ===== 空闲音乐页（无活跃媒体时点击工具栏音乐图标展开，停在上一次播放的同款播放器界面）===== -->
             <Grid x:Name="RecentMediaContent"
                   Opacity="0"
                   Visibility="Collapsed"
@@ -769,78 +769,179 @@
                     <TranslateTransform x:Name="RecentMediaShift"/>
                 </Grid.RenderTransform>
 
-                <StackPanel x:Name="RecentMediaBody">
-                    <!-- 顶部标题行：左侧 "Recently Played"，右侧条数 / 点击反馈提示 -->
-                    <Grid Margin="0,0,0,8">
+                <Grid x:Name="RecentMediaBody">
+                    <!-- 有最近播放记录：与实时 Now Playing 100% 同源的播放器卡片（88×88 封面 + 歌名/歌手 + 上次进度 + 播控） -->
+                    <Grid x:Name="RecentPlayerPanel" VerticalAlignment="Center" Visibility="Collapsed">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
                         </Grid.ColumnDefinitions>
 
-                        <TextBlock x:Name="RecentMediaHeader"
-                                   Text="Recently Played"
-                                   FontFamily="{StaticResource UiFont}"
-                                   FontSize="16"
-                                   FontWeight="SemiBold"
-                                   Foreground="#FAFFFFFF"
-                                   VerticalAlignment="Center"/>
+                        <Grid x:Name="RecentPlayerArt"
+                              Grid.Column="0"
+                              Width="88" Height="88"
+                              VerticalAlignment="Center">
+                            <Border x:Name="RecentPlayerArtBackdrop" Background="#1AFFFFFF"/>
+                            <TextBlock x:Name="RecentPlayerArtFallback"
+                                       Text="&#xE8D6;"
+                                       FontFamily="{StaticResource IconFont}"
+                                       FontSize="30"
+                                       Foreground="#59FFFFFF"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
+                            <Image x:Name="RecentPlayerArtwork"
+                                   Stretch="UniformToFill"
+                                   RenderOptions.BitmapScalingMode="HighQuality"/>
+                        </Grid>
 
-                        <TextBlock x:Name="RecentMediaSub"
-                                   Grid.Column="1"
-                                   FontFamily="{StaticResource UiFont}"
-                                   FontSize="11.5"
-                                   Foreground="#88FFFFFF"
-                                   HorizontalAlignment="Right"
-                                   VerticalAlignment="Center"
-                                   Margin="10,0,0,0"
-                                   TextTrimming="CharacterEllipsis"/>
-                    </Grid>
+                        <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
+                            <TextBlock x:Name="RecentPlayerTitle"
+                                       FontFamily="{StaticResource UiFont}"
+                                       FontSize="17"
+                                       FontWeight="SemiBold"
+                                       Foreground="#FAFFFFFF"
+                                       MaxHeight="46"
+                                       TextWrapping="Wrap"
+                                       TextTrimming="CharacterEllipsis"/>
 
-                    <!-- 空态面板 -->
-                    <Border x:Name="RecentMediaEmptyPanel"
-                            Background="#10FFFFFF"
-                            BorderBrush="#14FFFFFF"
-                            BorderThickness="1"
-                            CornerRadius="12"
-                            Padding="14,14"
-                            Visibility="Collapsed">
-                        <StackPanel Orientation="Horizontal"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center">
-                            <Border x:Name="RecentMediaEmptyIconBg"
-                                    Width="32" Height="32"
-                                    CornerRadius="10"
-                                    Background="#16FFFFFF"
-                                    VerticalAlignment="Center"
-                                    Margin="0,0,10,0">
-                                <TextBlock x:Name="RecentMediaEmptyGlyph"
-                                           Text="&#xE8D6;"
-                                           FontFamily="{StaticResource IconFont}"
-                                           FontSize="14"
-                                           Foreground="#73FFFFFF"
-                                           HorizontalAlignment="Center"
-                                           VerticalAlignment="Center"/>
-                            </Border>
-                            <StackPanel VerticalAlignment="Center">
-                                <TextBlock x:Name="RecentMediaEmptyTitle"
-                                           Text="No recent media"
-                                           FontFamily="{StaticResource UiFont}"
-                                           FontSize="13"
-                                           FontWeight="Medium"
-                                           Foreground="#D4FFFFFF"/>
-                                <TextBlock x:Name="RecentMediaEmptySubtitle"
-                                           Text="Tracks you play will appear here"
+                            <TextBlock x:Name="RecentPlayerArtist"
+                                       FontFamily="{StaticResource UiFont}"
+                                       FontSize="12"
+                                       Foreground="#99FFFFFF"
+                                       Margin="0,3,0,0"
+                                       TextTrimming="CharacterEllipsis"/>
+
+                            <!-- 上次暂停进度条（静态呈现上次停靠位置） -->
+                            <Grid x:Name="RecentPlayerProgressHost" Margin="0,12,0,0" Height="4">
+                                <Border x:Name="RecentPlayerProgressTrack"
+                                        Height="4"
+                                        CornerRadius="2"
+                                        Background="#2EFFFFFF"/>
+                                <Border x:Name="RecentPlayerProgressFill"
+                                        Height="4"
+                                        CornerRadius="2"
+                                        Background="#FAFFFFFF"
+                                        HorizontalAlignment="Left"
+                                        Width="0"/>
+                            </Grid>
+
+                            <!-- 进度条正下方时间行：左右两端对齐，11pt 等宽数字 -->
+                            <Grid Margin="0,3,0,0" IsHitTestVisible="False">
+                                <TextBlock x:Name="RecentPlayerElapsed"
+                                           Text="00:00"
                                            FontFamily="{StaticResource UiFont}"
                                            FontSize="11"
-                                           Foreground="#75FFFFFF"
-                                           Margin="0,1.5,0,0"/>
+                                           LineHeight="16"
+                                           LineStackingStrategy="BlockLineHeight"
+                                           Foreground="#A6FFFFFF"
+                                           HorizontalAlignment="Left"
+                                           VerticalAlignment="Center"
+                                           Typography.NumeralAlignment="Tabular"/>
+                                <TextBlock x:Name="RecentPlayerRemaining"
+                                           Text="--:--"
+                                           FontFamily="{StaticResource UiFont}"
+                                           FontSize="11"
+                                           LineHeight="16"
+                                           LineStackingStrategy="BlockLineHeight"
+                                           Foreground="#A6FFFFFF"
+                                           HorizontalAlignment="Right"
+                                           VerticalAlignment="Center"
+                                           Typography.NumeralAlignment="Tabular"/>
+                            </Grid>
+
+                            <!-- 居中播控：|< 切上一条历史 / ▶ 恢复或冷启动播放当前曲目 / >| 切下一条历史 -->
+                            <StackPanel Orientation="Horizontal"
+                                        HorizontalAlignment="Center"
+                                        Margin="0,8,0,0">
+                                <Border x:Name="RecentPrevButton" Style="{StaticResource TransportButton}">
+                                    <Border Style="{StaticResource TransportCircle}">
+                                        <TextBlock x:Name="RecentPrevGlyph" Text="&#xE892;" Style="{StaticResource TransportGlyph}"/>
+                                    </Border>
+                                </Border>
+                                <Border x:Name="RecentPlayButton" Style="{StaticResource TransportButton}" Margin="8,0,0,0">
+                                    <Border Style="{StaticResource TransportCircle}">
+                                        <TextBlock x:Name="RecentPlayGlyph" Text="&#xE768;" Style="{StaticResource TransportGlyph}" Margin="1.5,0,0,0"/>
+                                    </Border>
+                                </Border>
+                                <Border x:Name="RecentNextButton" Style="{StaticResource TransportButton}" Margin="8,0,0,0">
+                                    <Border Style="{StaticResource TransportCircle}">
+                                        <TextBlock x:Name="RecentNextGlyph" Text="&#xE893;" Style="{StaticResource TransportGlyph}"/>
+                                    </Border>
+                                </Border>
                             </StackPanel>
                         </StackPanel>
-                    </Border>
+                    </Grid>
 
-                    <!-- 最近播放列表（最多 4 条，干净紧凑、不溢出） -->
+                    <!-- 空态面板（尚无任何播放历史时展示） -->
+                    <StackPanel x:Name="RecentMediaEmptyWrapper" Visibility="Collapsed">
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="RecentMediaHeader"
+                                       Text="Recently Played"
+                                       FontFamily="{StaticResource UiFont}"
+                                       FontSize="16"
+                                       FontWeight="SemiBold"
+                                       Foreground="#FAFFFFFF"
+                                       VerticalAlignment="Center"/>
+                            <TextBlock x:Name="RecentMediaSub"
+                                       Grid.Column="1"
+                                       FontFamily="{StaticResource UiFont}"
+                                       FontSize="11.5"
+                                       Foreground="#88FFFFFF"
+                                       HorizontalAlignment="Right"
+                                       VerticalAlignment="Center"
+                                       Margin="10,0,0,0"
+                                       TextTrimming="CharacterEllipsis"/>
+                        </Grid>
+
+                        <Border x:Name="RecentMediaEmptyPanel"
+                                Background="#10FFFFFF"
+                                BorderBrush="#14FFFFFF"
+                                BorderThickness="1"
+                                CornerRadius="12"
+                                Padding="14,14"
+                                Visibility="Collapsed">
+                            <StackPanel Orientation="Horizontal"
+                                        HorizontalAlignment="Center"
+                                        VerticalAlignment="Center">
+                                <Border x:Name="RecentMediaEmptyIconBg"
+                                        Width="32" Height="32"
+                                        CornerRadius="10"
+                                        Background="#16FFFFFF"
+                                        VerticalAlignment="Center"
+                                        Margin="0,0,10,0">
+                                    <TextBlock x:Name="RecentMediaEmptyGlyph"
+                                               Text="&#xE8D6;"
+                                               FontFamily="{StaticResource IconFont}"
+                                               FontSize="14"
+                                               Foreground="#73FFFFFF"
+                                               HorizontalAlignment="Center"
+                                               VerticalAlignment="Center"/>
+                                </Border>
+                                <StackPanel VerticalAlignment="Center">
+                                    <TextBlock x:Name="RecentMediaEmptyTitle"
+                                               Text="No recent media"
+                                               FontFamily="{StaticResource UiFont}"
+                                               FontSize="13"
+                                               FontWeight="Medium"
+                                               Foreground="#D4FFFFFF"/>
+                                    <TextBlock x:Name="RecentMediaEmptySubtitle"
+                                               Text="Tracks you play will appear here"
+                                               FontFamily="{StaticResource UiFont}"
+                                               FontSize="11"
+                                               Foreground="#75FFFFFF"
+                                               Margin="0,1.5,0,0"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Border>
+                    </StackPanel>
+
+                    <!-- 兼容占位（已升级为播放器样式，仅保留命名避免外部测试/引用破坏） -->
                     <StackPanel x:Name="RecentMediaRows" Visibility="Collapsed"/>
-                </StackPanel>
+                </Grid>
             </Grid>
 
                     <!-- 切歌时的旧内容快照，与新内容交叉淡化。

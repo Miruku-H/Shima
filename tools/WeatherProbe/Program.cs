@@ -1775,20 +1775,24 @@ static bool RunPowerAndRecentMediaUiTests(string? shotDir)
                 var popOk = win.IsRecentMediaActive
                     && win.RecentMediaContent.Visibility == Visibility.Visible
                     && win.RecentMediaContent.Opacity > 0.95
-                    && win.RecentMediaRows.Children.Count == 4
+                    && win.RecentPlayerPanel.Visibility == Visibility.Visible
+                    && win.RecentPlayerTitle.Text == "晴天"
                     && win.RecentMediaEmptyPanel.Visibility == Visibility.Collapsed
-                    && win.RecentMediaTargetHeight is >= 220 and <= 290;
+                    && Math.Abs(win.RecentMediaTargetHeight - 176) <= 1.0;
 
                 if (!string.IsNullOrWhiteSpace(shotDir))
                 {
                     var p = Path.Combine(shotDir, "music-recent-populated.png");
                     var cropH = (int)Math.Ceiling(win.RecentMediaTargetHeight + 88);
                     var (sOk, sInfo) = RenderElementToPng(rootGrid, win, p, canvasW: 880, canvasH: Math.Ceiling(win.Height), cropW: 480, cropH: cropH, scale: 2.0, refreshProgress: false, alignTop: true);
-                    results.Add(("截图 4 导出并校验（Music Recently Played · 4 Tracks + Dock）", sOk, sInfo));
+                    results.Add(("截图 4 导出并校验（Music Idle Last-Played Player + Dock）", sOk, sInfo));
                 }
 
-                // 点击第 1 首曲目 -> 异步触发 TryResumeOrLaunchAsync 并更新反馈文案
-                win.ClickRecentMediaItemForTest(sampleTracks[0]);
+                // 切换下一首历史再切回第 1 首 -> 触发播放恢复并更新反馈文案
+                win.StepRecentPlayerTrackForTest(+1);
+                var stepNextOk = win.DisplayedRecentMediaItem?.Title == "Spring Day";
+                win.StepRecentPlayerTrackForTest(-1);
+                win.ClickRecentMediaItemForTest(win.DisplayedRecentMediaItem ?? sampleTracks[0]);
                 var waitDeadline = Environment.TickCount64 + 3000;
                 while (Volatile.Read(ref resumedTitle) is null && Environment.TickCount64 < waitDeadline)
                 {
@@ -1796,14 +1800,14 @@ static bool RunPowerAndRecentMediaUiTests(string? shotDir)
                     Thread.Sleep(15);
                 }
                 FlushUi(System.Windows.Threading.DispatcherPriority.Background);
-                var resumeInvokedOk = string.Equals(Volatile.Read(ref resumedTitle), "晴天", StringComparison.Ordinal);
+                var resumeInvokedOk = stepNextOk && string.Equals(Volatile.Read(ref resumedTitle), "晴天", StringComparison.Ordinal);
 
                 // 空态验证 + 截图
                 win.RenderRecentMediaForTest([], fixedNow);
                 win.SetToolbarOpenInstantForTest(true);
                 var emptyOk = win.IsRecentMediaActive
                     && win.RecentMediaEmptyPanel.Visibility == Visibility.Visible
-                    && win.RecentMediaRows.Visibility == Visibility.Collapsed
+                    && win.RecentPlayerPanel.Visibility == Visibility.Collapsed
                     && win.RecentMediaEmptyTitle.Text == "No recent media";
 
                 if (!string.IsNullOrWhiteSpace(shotDir))
@@ -1843,9 +1847,9 @@ static bool RunPowerAndRecentMediaUiTests(string? shotDir)
                     && !win.IsRenderHooked;
 
                 results.Add((
-                    "Music Tab 空闲可点 -> 最近播放（限 4 条 / 点击恢复 / 空态）-> 实时播放无缝切回 Now Playing 且闲时 0 CPU",
+                    "Music Tab 空闲可点 -> 上次播放播放器样式（切曲 / 点击恢复 / 空态）-> 实时播放无缝切回 Now Playing 且闲时 0 CPU",
                     musicUsableIdle && openedViaDock && popOk && resumeInvokedOk && emptyOk && liveTakeoverOk,
-                    $"usable={musicUsableIdle}, dockClick={openedViaDock}, pop={popOk}(rows={win.RecentMediaRows.Children.Count},h={win.RecentMediaTargetHeight:F0}), resume={resumeInvokedOk}({resumedTitle ?? "null"}), empty={emptyOk}, live={liveTakeoverOk}(hook={win.IsRenderHooked})"));
+                    $"usable={musicUsableIdle}, dockClick={openedViaDock}, pop={popOk}(title='{win.RecentPlayerTitle.Text}',h={win.RecentMediaTargetHeight:F0}), resume={resumeInvokedOk}({resumedTitle ?? "null"}), empty={emptyOk}, live={liveTakeoverOk}(hook={win.IsRenderHooked})"));
 
                 // ---- D. 中文双语岛体卡片截图（Battery PowerSaver ON / Music Recently Played / AGY Quota）----
                 if (!string.IsNullOrWhiteSpace(shotDir))

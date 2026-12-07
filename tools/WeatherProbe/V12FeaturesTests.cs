@@ -891,7 +891,9 @@ internal static class V12FeaturesTests
                 RenderRichAccountsSettingsShot(Path.Combine(outDir, "v12-modules-fullscreen-zh.png"), fullScreen: true);
                 RenderTrayMenuV121Shot(Path.Combine(outDir, "v12-tray-v121-zh.png"), UiLanguage.Zh);
                 RenderTrayMenuV121Shot(Path.Combine(outDir, "v12-tray-v121-en.png"), UiLanguage.En);
-                return (true, "9 screenshots rendered");
+                RenderIdleMusicPlayerShot(Path.Combine(outDir, "v12-idle-player-dark.png"), lightSurface: false);
+                RenderIdleMusicPlayerShot(Path.Combine(outDir, "v12-idle-player-light.png"), lightSurface: true);
+                return (true, "11 screenshots rendered");
             }
             finally
             {
@@ -1184,6 +1186,80 @@ internal static class V12FeaturesTests
         finally
         {
             tray.ForceDisposeClose();
+        }
+    }
+
+    private static void RenderIdleMusicPlayerShot(string path, bool lightSurface)
+    {
+        var win = new IslandWindow();
+        try
+        {
+            win.SetSurfaceThemeMode(lightSurface ? SurfaceThemeMode.Light : SurfaceThemeMode.Dark);
+            win.SetLightSurfaceForTest(lightSurface, immediate: true);
+
+            var sample = new RecentMediaItem[]
+            {
+                new()
+                {
+                    Title = "Colors (feat. Shion)",
+                    Artist = "Kirara Magic / Shion",
+                    Album = "Colors (feat. Shion)",
+                    SourceAppId = "cloudmusic.exe",
+                    SourceAppDisplayName = "NetEase Music",
+                    PlayedAtUtc = new DateTimeOffset(2026, 12, 7, 0, 52, 0, TimeSpan.Zero),
+                    AccentColorHex = "#DDB87D",
+                    SourceTrackId = "ncm:1419449691",
+                    LastPositionSeconds = 161,
+                    DurationSeconds = 229,
+                },
+                new()
+                {
+                    Title = "In My Room (feat. KMNZ LIZ)",
+                    Artist = "キツネDJ / KMNZ",
+                    SourceAppId = "cloudmusic.exe",
+                    SourceAppDisplayName = "NetEase Music",
+                    PlayedAtUtc = new DateTimeOffset(2026, 12, 7, 0, 48, 0, TimeSpan.Zero),
+                    AccentColorHex = "#D88D7A",
+                    LastPositionSeconds = 85,
+                    DurationSeconds = 212,
+                },
+            };
+
+            win.RenderRecentMediaForTest(sample, new DateTimeOffset(2026, 12, 7, 1, 0, 0, TimeSpan.Zero));
+            StepFrames(win, 60);
+            FlushDispatcher();
+
+            var root = (FrameworkElement)win.Content;
+            var w = win.Width > 0 ? win.Width : 880;
+            var h = win.Height > 0 ? win.Height : 280;
+            root.Measure(new Size(w, h));
+            root.Arrange(new Rect(0, 0, w, h));
+            root.UpdateLayout();
+
+            var cropW = 480;
+            var cropH = 220;
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                var bg = lightSurface
+                    ? new SolidColorBrush(Color.FromRgb(0x19, 0x1A, 0x1E))
+                    : new SolidColorBrush(Color.FromRgb(0xF6, 0xF4, 0xEC));
+                dc.DrawRectangle(bg, null, new Rect(0, 0, cropW, cropH));
+                var vb = new VisualBrush(root)
+                {
+                    Stretch = Stretch.None,
+                    AlignmentX = AlignmentX.Left,
+                    AlignmentY = AlignmentY.Top,
+                    ViewboxUnits = BrushMappingMode.Absolute,
+                    Viewbox = new Rect((w - cropW) / 2.0, 0, cropW, cropH),
+                };
+                dc.DrawRectangle(vb, null, new Rect(0, 0, cropW, cropH));
+            }
+            SaveVisualPng(dv, cropW, cropH, path);
+        }
+        finally
+        {
+            win.Close();
         }
     }
 

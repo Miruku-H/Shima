@@ -4,23 +4,25 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
 using IslandX.Core;
 using IslandX.Providers;
+using IslandX.Rendering;
 
 namespace IslandX;
 
 /// <summary>
-/// 无活跃媒体时的「最近播放（Recently Played）」灵动岛展开卡片。
+/// 无活跃媒体时的「上次播放」播放器卡片（与实时 Now Playing 100% 同源视觉）：
 ///
 /// 交互与生命周期约定：
-/// - 工具栏左侧音乐图标（\uE8D6）始终可点；无实时媒体时点击展开本卡片，展示最近 3–4 首记录（或优雅空态）；
-/// - 点击任意行异步调用 <see cref="MediaSessionProvider.TryResumeOrLaunchAsync"/> 并给出轻提示，不阻塞 UI 线程；
+/// - 工具栏左侧音乐图标（\uE8D6）始终可点；无实时媒体时停在上一次播放的播放器界面
+///   （88×88 G3 圆角封面、歌名、艺人、上次进度条与时间戳、上一首/播放/下一首控件）；
+/// - 优先停在最近一次专用音乐播放器（如网易云音乐）的曲目上；点「上一首/下一首」可切换浏览历史曲目；
+/// - 点击「播放（▶）」异步调用 <see cref="MediaSessionProvider.TryResumeOrLaunchAsync"/> 恢复播放或冷启动播放器并精准续播对应歌曲；
 /// - 一旦实时媒体开始播放（SetActivity 收到 ProviderId=="media"），立刻清掉 _recentMediaActive，
-///   由 _recentMediaOpacity 与 _expandedOpacity 无缝交叉淡化切回实时 Now Playing 卡片，零闪烁且完整保留歌词/频谱/控件。
+///   以完全一致的 420×176 尺寸零跳变无缝切回实时 Now Playing 卡片。
 /// </summary>
 public partial class IslandWindow
 {
@@ -29,45 +31,12 @@ public partial class IslandWindow
     private const double RecentMediaPadV = 18;
     private const double RecentMediaMinHeight = ExpandedHeight;
     private const double RecentMediaMaxHeight = 290;
-    private const int RecentMediaMaxRows = 4;
-    private const double RecentMediaRowHeight = 44;
-    private const double RecentMediaRowGap = 4;
     private const int RecentMediaArtCacheLimit = 16;
+    private const double RecentPlayerProgressBarWidth = 276; // 380 - 88 - 16
 
-    /// <summary>最近播放卡片专属透明度弹簧（ζ≈1.0，无过冲闪烁），在构造函数中注册至 _allSprings。</summary>
+    /// <summary>空闲音乐播放器卡片专属透明度弹簧（ζ≈1.0，无过冲闪烁），在构造函数中注册至 _allSprings。</summary>
     private readonly SpringValue _recentMediaOpacity = new(0, 180, 26.8);
 
-    private static readonly Brush RecentRowRestBg = CreateFrozenBrush(0x0E, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentRowHoverBg = CreateFrozenBrush(0x1E, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentRowPressBg = CreateFrozenBrush(0x2B, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentRowRestBorder = CreateFrozenBrush(0x10, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentRowHoverBorder = CreateFrozenBrush(0x26, 0xFF, 0xFF, 0xFF);
-
-    private static readonly Brush RecentArtFallbackBg = CreateFrozenBrush(0x18, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentArtFallbackGlyph = CreateFrozenBrush(0xB8, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentTitleBrush = CreateFrozenBrush(0xF5, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentSubtitleBrush = CreateFrozenBrush(0x8C, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentTimeBrush = CreateFrozenBrush(0x70, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentPlayRestBg = CreateFrozenBrush(0x14, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentPlayHoverBg = CreateFrozenBrush(0x30, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentPlayRestGlyph = CreateFrozenBrush(0xA6, 0xFF, 0xFF, 0xFF);
-    private static readonly Brush RecentPlayHoverGlyph = CreateFrozenBrush(0xFA, 0xFF, 0xFF, 0xFF);
-
-    // 亮面（Adaptive White Island）最近播放配色
-    private static readonly Brush LightRecentRowRestBg = CreateFrozenBrush(0x0A, 0x00, 0x00, 0x00);
-    private static readonly Brush LightRecentRowHoverBg = CreateFrozenBrush(0x15, 0x00, 0x00, 0x00);
-    private static readonly Brush LightRecentRowPressBg = CreateFrozenBrush(0x20, 0x00, 0x00, 0x00);
-    private static readonly Brush LightRecentRowRestBorder = CreateFrozenBrush(0x12, 0x00, 0x00, 0x00);
-    private static readonly Brush LightRecentRowHoverBorder = CreateFrozenBrush(0x24, 0x00, 0x00, 0x00);
-    private static readonly Brush LightRecentArtFallbackBg = CreateFrozenBrush(0x10, 0x00, 0x00, 0x00);
-    private static readonly Brush LightRecentArtFallbackGlyph = CreateFrozenBrush(0xB3, 0x1D, 0x1D, 0x1F);
-    private static readonly Brush LightRecentTitleBrush = CreateFrozenBrush(0xF5, 0x1D, 0x1D, 0x1F);
-    private static readonly Brush LightRecentSubtitleBrush = CreateFrozenBrush(0x9E, 0x1D, 0x1D, 0x1F);
-    private static readonly Brush LightRecentTimeBrush = CreateFrozenBrush(0x80, 0x1D, 0x1D, 0x1F);
-    private static readonly Brush LightRecentPlayRestBg = CreateFrozenBrush(0x10, 0x00, 0x00, 0x00);
-    private static readonly Brush LightRecentPlayHoverBg = CreateFrozenBrush(0x22, 0x00, 0x00, 0x00);
-    private static readonly Brush LightRecentPlayRestGlyph = CreateFrozenBrush(0xAD, 0x1D, 0x1D, 0x1F);
-    private static readonly Brush LightRecentPlayHoverGlyph = CreateFrozenBrush(0xF5, 0x1D, 0x1D, 0x1F);
     private static readonly Brush DarkRecentEmptyBg = CreateFrozenBrush(0x10, 0xFF, 0xFF, 0xFF);
     private static readonly Brush DarkRecentEmptyBorder = CreateFrozenBrush(0x14, 0xFF, 0xFF, 0xFF);
     private static readonly Brush DarkRecentEmptyIconBg = CreateFrozenBrush(0x16, 0xFF, 0xFF, 0xFF);
@@ -81,25 +50,35 @@ public partial class IslandWindow
     private static readonly Brush LightRecentEmptyTitle = CreateFrozenBrush(0xE6, 0x1D, 0x1D, 0x1F);
     private static readonly Brush LightRecentEmptySub = CreateFrozenBrush(0x8A, 0x1D, 0x1D, 0x1F);
 
-    private readonly Dictionary<string, ImageSource?> _recentArtCache = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly Brush DarkPlayerArtBg = CreateFrozenBrush(0x1A, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush LightPlayerArtBg = CreateFrozenBrush(0x12, 0x00, 0x00, 0x00);
+    private static readonly Brush DarkPlayerArtGlyph = CreateFrozenBrush(0x59, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush LightPlayerArtGlyph = CreateFrozenBrush(0x66, 0x1D, 0x1D, 0x1F);
+    private static readonly Brush DarkPlayerTrackBg = CreateFrozenBrush(0x2E, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush LightPlayerTrackBg = CreateFrozenBrush(0x22, 0x00, 0x00, 0x00);
+    private static readonly Brush DarkPlayerFillBg = CreateFrozenBrush(0xFA, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush LightPlayerFillBg = CreateFrozenBrush(0xE8, 0x1D, 0x1D, 0x1F);
+    private static readonly Brush DarkPlayerTimeFg = CreateFrozenBrush(0xA6, 0xFF, 0xFF, 0xFF);
+    private static readonly Brush LightPlayerTimeFg = CreateFrozenBrush(0x9E, 0x1D, 0x1D, 0x1F);
 
-    // 封面在后台线程解码（Task.Run + OnLoad + Freeze），解码完成前先显示占位图块，
-    // 完成后回 UI 线程把等待中的图块原地换成封面。代次在显式清缓存时 +1，过期的解码结果直接丢弃。
-    private readonly Dictionary<string, List<Border>> _recentArtPending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ImageSource?> _recentArtCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<string>> _recentArtPending = new(StringComparer.OrdinalIgnoreCase);
     private int _recentArtGeneration;
 
     private MediaSessionProvider? _recentMediaProvider;
     private Action? _recentTracksChangedHandler;
     private Action<UiLanguage>? _recentMediaLanguageHandler;
     private DispatcherTimer? _recentMediaHintTimer;
-    private DispatcherTimer? _recentMediaTickTimer;
 
     private bool _recentMediaActive;
     private bool _recentMediaCardShown;
     private bool _recentMediaOpenedFromPill;
-    private double _recentMediaHeight = ExpandedHeight;
+    private bool _recentPlayerControlsWired;
+    private double _recentMediaHeight = MediaExpandedHeight;
     private string? _recentMediaHintFlash;
     private int _recentMediaLaunching;
+    private int _recentPlayerIndex = -1;
+    private RecentMediaItem? _displayedRecentItem;
 
     // 确定性 STA 测试与截图导出覆盖项（产品路径为 null）
     private IReadOnlyList<RecentMediaItem>? _recentMediaOverrideItems;
@@ -118,6 +97,7 @@ public partial class IslandWindow
 
     internal bool IsRecentMediaActive => _recentMediaActive;
     internal double RecentMediaTargetHeight => _recentMediaHeight;
+    internal RecentMediaItem? DisplayedRecentMediaItem => _displayedRecentItem;
 
     /// <summary>由 App 在第二阶段注入媒体 Provider，监听最近播放历史变化（传 null 解绑）。</summary>
     public void BindRecentMedia(MediaSessionProvider? provider)
@@ -153,14 +133,10 @@ public partial class IslandWindow
         StopRecentMediaTimers();
 
         if (_recentMediaProvider is not null && _recentTracksChangedHandler is not null)
-        {
             _recentMediaProvider.RecentTracksChanged -= _recentTracksChangedHandler;
-        }
 
         if (_recentMediaLanguageHandler is not null)
-        {
             Loc.Changed -= _recentMediaLanguageHandler;
-        }
 
         _recentTracksChangedHandler = null;
         _recentMediaLanguageHandler = null;
@@ -171,15 +147,62 @@ public partial class IslandWindow
     private void StopRecentMediaTimers()
     {
         _recentMediaHintTimer?.Stop();
-        _recentMediaTickTimer?.Stop();
+    }
+
+    private void EnsureRecentPlayerControlsWired()
+    {
+        if (_recentPlayerControlsWired) return;
+        _recentPlayerControlsWired = true;
+
+        RecentPlayerArt.Clip = Squircle.Build(new Rect(0, 0, ExpandedArtSize, ExpandedArtSize), 22);
+
+        WireRecentTransportButton(RecentPrevButton, () => StepRecentPlayerTrack(-1));
+        WireRecentTransportButton(RecentPlayButton, () =>
+        {
+            if (_displayedRecentItem is { } item)
+                TriggerRecentMediaResume(item);
+        });
+        WireRecentTransportButton(RecentNextButton, () => StepRecentPlayerTrack(+1));
+
+        RecentPlayerPanel.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            ToggleToolbar();
+        };
+    }
+
+    private void WireRecentTransportButton(Border button, Action onClick)
+    {
+        var pressed = false;
+        button.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            pressed = true;
+            button.Opacity = 0.72;
+        };
+        button.MouseLeave += (_, _) =>
+        {
+            pressed = false;
+            RefreshRecentNavButtonOpacity();
+        };
+        button.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            var wasPressed = pressed;
+            pressed = false;
+            RefreshRecentNavButtonOpacity();
+            if (wasPressed) onClick();
+        };
+        button.MouseRightButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            ToggleToolbar();
+        };
     }
 
     private void OnRecentTracksChanged()
     {
         if (_isClosed) return;
-
-        // 封面文件按内容 SHA-256 命名（同路径即同内容），解码成功的缓存可以继续复用，
-        // 否则每次切歌整张卡的封面都要重新异步解码、先闪占位图；只丢掉解码失败的条目以便重试。
         PruneFailedRecentArt();
 
         if (IsRecentMediaCardVisible)
@@ -194,7 +217,7 @@ public partial class IslandWindow
         }
     }
 
-    /// <summary>从右键工具栏点击音乐图标且无活跃媒体时打开「最近播放」卡片。</summary>
+    /// <summary>从右键工具栏点击音乐图标且无活跃媒体时打开「上次播放」播放器卡片。</summary>
     private void OpenRecentMediaCardFromToolbar()
     {
         if (_isClosed) return;
@@ -202,7 +225,10 @@ public partial class IslandWindow
         ClearCompetingOverlaysFor(OverlayTarget.RecentMedia);
 
         if (!_recentMediaActive)
+        {
             _recentMediaOpenedFromPill = !_expanded;
+            _recentPlayerIndex = -1; // 每次新打开时默认停在最近一次音乐播放器曲目上
+        }
 
         _recentMediaActive = true;
         _expanded = true;
@@ -214,7 +240,7 @@ public partial class IslandWindow
         ApplyState(animate: true);
     }
 
-    /// <summary>关闭最近播放卡片；必要时同步解除无实时媒体时的音乐锁定态。</summary>
+    /// <summary>关闭空闲音乐播放器卡片；必要时同步解除无实时媒体时的音乐锁定态。</summary>
     private void CloseRecentMediaCard(bool unlockMedia)
     {
         if (!_recentMediaActive && !_recentMediaCardShown) return;
@@ -247,6 +273,8 @@ public partial class IslandWindow
 
     private void PrepareRecentMediaForExpanded()
     {
+        EnsureRecentPlayerControlsWired();
+
         var entering = !_recentMediaCardShown;
         _recentMediaCardShown = true;
 
@@ -254,7 +282,6 @@ public partial class IslandWindow
         {
             if (_snapshotActive) EndContentTransition();
             RebuildRecentMediaCard();
-            StartRecentMediaTickTimer();
         }
         else if (RecentMediaContent.Visibility != Visibility.Visible)
         {
@@ -295,29 +322,6 @@ public partial class IslandWindow
         }
     }
 
-    private void StartRecentMediaTickTimer()
-    {
-        _recentMediaTickTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        _recentMediaTickTimer.Stop();
-        _recentMediaTickTimer.Tick -= OnRecentMediaTick;
-        _recentMediaTickTimer.Tick += OnRecentMediaTick;
-        _recentMediaTickTimer.Start();
-    }
-
-    private void OnRecentMediaTick(object? sender, EventArgs e)
-    {
-        if (_isClosed || !IsRecentMediaCardVisible)
-        {
-            _recentMediaTickTimer?.Stop();
-            return;
-        }
-
-        if (_recentMediaNowOverride is not null)
-            return;
-
-        RebuildRecentMediaCard();
-    }
-
     private IReadOnlyList<RecentMediaItem> GetDisplayRecentMediaItems()
     {
         if (_recentMediaOverrideItems is { } overridden)
@@ -326,77 +330,157 @@ public partial class IslandWindow
         return _recentMediaProvider?.RecentTracks ?? [];
     }
 
+    private void StepRecentPlayerTrack(int delta)
+    {
+        var items = GetDisplayRecentMediaItems();
+        if (items.Count <= 1) return;
+
+        if (_recentPlayerIndex < 0 || _recentPlayerIndex >= items.Count)
+            _recentPlayerIndex = RecentMediaStore.PickPreferredIdleTrackIndex(items);
+
+        _recentPlayerIndex = (_recentPlayerIndex + delta + items.Count) % items.Count;
+        _recentMediaHintFlash = null;
+        RebuildRecentMediaCard();
+    }
+
     private void RebuildRecentMediaCard()
     {
+        EnsureRecentPlayerControlsWired();
+
         if (RecentMediaContent.Visibility != Visibility.Visible)
             RecentMediaContent.Visibility = Visibility.Visible;
 
         var items = GetDisplayRecentMediaItems();
-        var visibleCount = Math.Min(RecentMediaMaxRows, items.Count);
-        var now = _recentMediaNowOverride ?? DateTimeOffset.UtcNow;
-
         RecentMediaHeader.Text = Loc.Island.RecentMediaHeader;
-        RefreshRecentMediaSub(items.Count);
+        RecentMediaSub.Text = string.Empty;
 
-        RecentMediaRows.Children.Clear();
-
-        if (visibleCount == 0)
+        if (items.Count == 0)
         {
-            RecentMediaRows.Visibility = Visibility.Collapsed;
+            _displayedRecentItem = null;
+            _recentPlayerIndex = -1;
+            RecentPlayerPanel.Visibility = Visibility.Collapsed;
+            RecentMediaEmptyWrapper.Visibility = Visibility.Visible;
+            RecentMediaEmptyPanel.Visibility = Visibility.Visible;
             RecentMediaEmptyTitle.Text = Loc.Island.RecentMediaEmptyTitle;
             RecentMediaEmptySubtitle.Text = Loc.Island.RecentMediaEmptySubtitle;
-            RecentMediaEmptyPanel.Visibility = Visibility.Visible;
+
+            RecentMediaEmptyWrapper.InvalidateMeasure();
+            RecentMediaEmptyWrapper.Measure(new Size(RecentMediaContentWidth, double.PositiveInfinity));
+            var emptyMeasured = RecentMediaEmptyWrapper.DesiredSize.Height;
+            if (emptyMeasured <= 0) emptyMeasured = 96;
+            _recentMediaHeight = Math.Clamp(
+                Math.Ceiling(emptyMeasured) + (2 * RecentMediaPadV),
+                RecentMediaMinHeight,
+                RecentMediaMaxHeight);
+            ApplyRecentMediaTheme(rebuildRowsIfVisible: false);
+            return;
+        }
+
+        if (_recentPlayerIndex < 0 || _recentPlayerIndex >= items.Count)
+            _recentPlayerIndex = RecentMediaStore.PickPreferredIdleTrackIndex(items);
+
+        var item = items[_recentPlayerIndex];
+        _displayedRecentItem = item;
+
+        RecentMediaEmptyWrapper.Visibility = Visibility.Collapsed;
+        RecentMediaEmptyPanel.Visibility = Visibility.Collapsed;
+        RecentPlayerPanel.Visibility = Visibility.Visible;
+
+        RecentPlayerTitle.Text = item.Title;
+        RefreshRecentPlayerSubtitle(item);
+        ApplyRecentPlayerArtwork(item);
+        ApplyRecentPlayerProgress(item);
+        RefreshRecentNavButtonOpacity();
+        ApplyRecentMediaTheme(rebuildRowsIfVisible: false);
+
+        // 与实时媒体播放器卡片（MediaExpandedHeight = 176）严格等高，恢复播放切回 Now Playing 零高度跳变
+        _recentMediaHeight = MediaExpandedHeight;
+    }
+
+    private void RefreshRecentPlayerSubtitle(RecentMediaItem item)
+    {
+        if (!string.IsNullOrWhiteSpace(_recentMediaHintFlash))
+        {
+            RecentPlayerArtist.Text = _recentMediaHintFlash;
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.Artist))
+        {
+            RecentPlayerArtist.Text = item.Artist.Trim();
+            return;
+        }
+
+        var app = !string.IsNullOrWhiteSpace(item.SourceAppDisplayName)
+            ? item.SourceAppDisplayName.Trim()
+            : RecentMediaStore.ResolveSourceAppDisplayName(item.SourceAppId);
+        RecentPlayerArtist.Text = !string.IsNullOrEmpty(app) ? app : item.Album.Trim();
+    }
+
+    private void ApplyRecentPlayerArtwork(RecentMediaItem item)
+    {
+        var artwork = ResolveRecentArtwork(item.ArtworkPath, out _);
+        if (artwork is not null)
+        {
+            RecentPlayerArtwork.Source = artwork;
+            RecentPlayerArtwork.Visibility = Visibility.Visible;
+            RecentPlayerArtFallback.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        RecentPlayerArtwork.Source = null;
+        RecentPlayerArtwork.Visibility = Visibility.Collapsed;
+        RecentPlayerArtFallback.Visibility = Visibility.Visible;
+
+        var accent = RecentMediaStore.TryParseAccentHex(item.AccentColorHex);
+        var light = _lightSurface.Current > 0.5;
+        if (accent is { } c)
+        {
+            RecentPlayerArtBackdrop.Background = CreateFrozenBrush(light ? (byte)0x26 : (byte)0x2E, c.R, c.G, c.B);
         }
         else
         {
-            RecentMediaEmptyPanel.Visibility = Visibility.Collapsed;
-            for (var i = 0; i < visibleCount; i++)
-            {
-                RecentMediaRows.Children.Add(
-                    BuildRecentMediaRow(items[i], now, isLast: i == visibleCount - 1));
-            }
-            RecentMediaRows.Visibility = Visibility.Visible;
+            RecentPlayerArtBackdrop.Background = light ? LightPlayerArtBg : DarkPlayerArtBg;
         }
-
-        RecentMediaEmptyPanel.InvalidateMeasure();
-        RecentMediaRows.InvalidateMeasure();
-        RecentMediaBody.InvalidateMeasure();
-        RecentMediaBody.Measure(new Size(RecentMediaContentWidth, double.PositiveInfinity));
-        var measured = RecentMediaBody.DesiredSize.Height;
-
-        if (measured <= 0)
-        {
-            measured = visibleCount == 0
-                ? 96
-                : 30 + (visibleCount * RecentMediaRowHeight) + (Math.Max(0, visibleCount - 1) * RecentMediaRowGap);
-        }
-
-        _recentMediaHeight = Math.Clamp(
-            Math.Ceiling(measured) + (2 * RecentMediaPadV),
-            RecentMediaMinHeight,
-            RecentMediaMaxHeight);
     }
 
-    private void RefreshRecentMediaSub(int totalCount)
+    private void ApplyRecentPlayerProgress(RecentMediaItem item)
     {
-        if (totalCount <= 0)
-        {
-            RecentMediaSub.Text = string.Empty;
-            return;
-        }
+        var trackWidth = RecentPlayerProgressHost.ActualWidth > 20
+            ? RecentPlayerProgressHost.ActualWidth
+            : RecentPlayerProgressBarWidth;
 
-        if (!string.IsNullOrWhiteSpace(_recentMediaHintFlash))
+        if (item.DurationSeconds is { } dur && dur > 0)
         {
-            RecentMediaSub.Text = _recentMediaHintFlash;
-            return;
-        }
+            var pos = Math.Clamp(item.LastPositionSeconds ?? 0.0, 0.0, dur);
+            var ratio = Math.Clamp(pos / dur, 0.0, 1.0);
+            var rem = Math.Max(0.0, dur - pos);
 
-        RecentMediaSub.Text = Loc.Island.RecentMediaCountHint(totalCount);
+            RecentPlayerProgressFill.Width = Math.Round(trackWidth * ratio, 1);
+            RecentPlayerElapsed.Text = MediaSessionProvider.FormatTrackTime(TimeSpan.FromSeconds(pos));
+            RecentPlayerRemaining.Text = "-" + MediaSessionProvider.FormatTrackTime(TimeSpan.FromSeconds(rem));
+        }
+        else
+        {
+            RecentPlayerProgressFill.Width = 0;
+            RecentPlayerElapsed.Text = "00:00";
+            RecentPlayerRemaining.Text = "--:--";
+        }
     }
 
-    private void FlashRecentMediaHint(string text, int durationMs = 1800)
+    private void RefreshRecentNavButtonOpacity()
+    {
+        var multi = GetDisplayRecentMediaItems().Count > 1;
+        RecentPrevButton.Opacity = multi ? 1.0 : 0.38;
+        RecentNextButton.Opacity = multi ? 1.0 : 0.38;
+        RecentPlayButton.Opacity = 1.0;
+    }
+
+    private void FlashRecentMediaHint(string text, int durationMs = 2200)
     {
         _recentMediaHintFlash = text;
+        if (_displayedRecentItem is not null)
+            RecentPlayerArtist.Text = text;
         RecentMediaSub.Text = text;
 
         _recentMediaHintTimer ??= new DispatcherTimer();
@@ -412,7 +496,9 @@ public partial class IslandWindow
         _recentMediaHintTimer?.Stop();
         if (_isClosed) return;
         _recentMediaHintFlash = null;
-        RefreshRecentMediaSub(GetDisplayRecentMediaItems().Count);
+        if (_displayedRecentItem is { } item)
+            RefreshRecentPlayerSubtitle(item);
+        RecentMediaSub.Text = string.Empty;
     }
 
     private void ApplyRecentMediaTheme(bool rebuildRowsIfVisible = false)
@@ -427,251 +513,38 @@ public partial class IslandWindow
         RecentMediaEmptyTitle.Foreground = light ? LightRecentEmptyTitle : DarkRecentEmptyTitle;
         RecentMediaEmptySubtitle.Foreground = light ? LightRecentEmptySub : DarkRecentEmptySub;
 
+        RecentPlayerTitle.Foreground = ThemeExpandedPrimaryBrush;
+        RecentPlayerArtist.Foreground = ThemeSecondaryBrush;
+        RecentPlayerArtFallback.Foreground = light ? LightPlayerArtGlyph : DarkPlayerArtGlyph;
+        if (RecentPlayerArtwork.Visibility != Visibility.Visible)
+        {
+            var accent = _displayedRecentItem is { } cur
+                ? RecentMediaStore.TryParseAccentHex(cur.AccentColorHex)
+                : null;
+            RecentPlayerArtBackdrop.Background = accent is { } c
+                ? CreateFrozenBrush(light ? (byte)0x26 : (byte)0x2E, c.R, c.G, c.B)
+                : (light ? LightPlayerArtBg : DarkPlayerArtBg);
+        }
+        else
+        {
+            RecentPlayerArtBackdrop.Background = light ? LightPlayerArtBg : DarkPlayerArtBg;
+        }
+        RecentPlayerProgressTrack.Background = light ? LightPlayerTrackBg : DarkPlayerTrackBg;
+        RecentPlayerProgressFill.Background = light ? LightPlayerFillBg : DarkPlayerFillBg;
+        RecentPlayerElapsed.Foreground = light ? LightPlayerTimeFg : DarkPlayerTimeFg;
+        RecentPlayerRemaining.Foreground = light ? LightPlayerTimeFg : DarkPlayerTimeFg;
+
+        var glyphFg = ThemeExpandedPrimaryBrush;
+        RecentPrevGlyph.Foreground = glyphFg;
+        RecentPlayGlyph.Foreground = glyphFg;
+        RecentNextGlyph.Foreground = glyphFg;
+
         if (rebuildRowsIfVisible && IsRecentMediaCardVisible)
             RebuildRecentMediaCard();
     }
 
-    private Border BuildRecentMediaRow(RecentMediaItem item, DateTimeOffset now, bool isLast)
-    {
-        var uiFont = ResolveUiFont();
-        var iconFont = ResolveIconFont();
-        var light = _lightSurface.Current > 0.5;
-
-        var rowRestBg = light ? LightRecentRowRestBg : RecentRowRestBg;
-        var rowHoverBg = light ? LightRecentRowHoverBg : RecentRowHoverBg;
-        var rowPressBg = light ? LightRecentRowPressBg : RecentRowPressBg;
-        var rowRestBorder = light ? LightRecentRowRestBorder : RecentRowRestBorder;
-        var rowHoverBorder = light ? LightRecentRowHoverBorder : RecentRowHoverBorder;
-        var titleBrush = light ? LightRecentTitleBrush : RecentTitleBrush;
-        var subBrush = light ? LightRecentSubtitleBrush : RecentSubtitleBrush;
-        var timeBrush = light ? LightRecentTimeBrush : RecentTimeBrush;
-        var playRestBg = light ? LightRecentPlayRestBg : RecentPlayRestBg;
-        var playHoverBg = light ? LightRecentPlayHoverBg : RecentPlayHoverBg;
-        var playRestGlyph = light ? LightRecentPlayRestGlyph : RecentPlayRestGlyph;
-        var playHoverGlyph = light ? LightRecentPlayHoverGlyph : RecentPlayHoverGlyph;
-
-        var grid = new Grid();
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        // 左侧 32×32 圆角缩略图或主色调音符回落块
-        var artTile = BuildRecentArtTile(item, iconFont, light);
-        Grid.SetColumn(artTile, 0);
-        grid.Children.Add(artTile);
-
-        // 中间：曲名 + 艺人/播放器副标题
-        var textPanel = new StackPanel
-        {
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(10, 0, 10, 0),
-        };
-
-        var titleText = new TextBlock
-        {
-            Text = item.Title,
-            FontFamily = uiFont,
-            FontSize = 13,
-            FontWeight = FontWeights.Medium,
-            Foreground = titleBrush,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        };
-        textPanel.Children.Add(titleText);
-
-        var subStr = FormatRecentMediaSubtitle(item);
-        if (!string.IsNullOrEmpty(subStr))
-        {
-            textPanel.Children.Add(new TextBlock
-            {
-                Text = subStr,
-                FontFamily = uiFont,
-                FontSize = 11,
-                Foreground = subBrush,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 1, 0, 0),
-            });
-        }
-
-        Grid.SetColumn(textPanel, 1);
-        grid.Children.Add(textPanel);
-
-        // 右侧：相对时间 + 轻量播放圆标
-        var rightPanel = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-
-        var relTime = RecentMediaStore.FormatRelativeTime(item.PlayedAtUtc, now);
-        if (!string.IsNullOrEmpty(relTime))
-        {
-            var timeText = new TextBlock
-            {
-                Text = relTime,
-                FontFamily = uiFont,
-                FontSize = 10.5,
-                Foreground = timeBrush,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 8, 0),
-            };
-            Typography.SetNumeralAlignment(timeText, FontNumeralAlignment.Tabular);
-            rightPanel.Children.Add(timeText);
-        }
-
-        var playGlyph = new TextBlock
-        {
-            Text = "\uE768",
-            FontFamily = iconFont,
-            FontSize = 9.5,
-            Foreground = playRestGlyph,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(1, 0, 0, 0),
-            IsHitTestVisible = false,
-        };
-
-        var playBadge = new Border
-        {
-            Width = 24,
-            Height = 24,
-            CornerRadius = new CornerRadius(12),
-            Background = playRestBg,
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = playGlyph,
-        };
-        rightPanel.Children.Add(playBadge);
-
-        Grid.SetColumn(rightPanel, 2);
-        grid.Children.Add(rightPanel);
-
-        var row = new Border
-        {
-            Height = RecentMediaRowHeight,
-            CornerRadius = new CornerRadius(11),
-            Background = rowRestBg,
-            BorderBrush = rowRestBorder,
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(6, 0, 8, 0),
-            Margin = new Thickness(0, 0, 0, isLast ? 0 : RecentMediaRowGap),
-            Cursor = Cursors.Hand,
-            Child = grid,
-            ToolTip = BuildRecentRowTooltip(item),
-        };
-
-        var pressed = false;
-        row.MouseEnter += (_, _) =>
-        {
-            row.Background = rowHoverBg;
-            row.BorderBrush = rowHoverBorder;
-            playBadge.Background = playHoverBg;
-            playGlyph.Foreground = playHoverGlyph;
-        };
-        row.MouseLeave += (_, _) =>
-        {
-            pressed = false;
-            row.Background = rowRestBg;
-            row.BorderBrush = rowRestBorder;
-            playBadge.Background = playRestBg;
-            playGlyph.Foreground = playRestGlyph;
-        };
-        row.MouseLeftButtonDown += (_, e) =>
-        {
-            e.Handled = true;
-            pressed = true;
-            row.Background = rowPressBg;
-        };
-        row.MouseLeftButtonUp += (_, e) =>
-        {
-            e.Handled = true;
-            var wasPressed = pressed;
-            pressed = false;
-            row.Background = row.IsMouseOver ? rowHoverBg : rowRestBg;
-            if (wasPressed) TriggerRecentMediaResume(item);
-        };
-        row.MouseRightButtonUp += (_, e) =>
-        {
-            // 允许在列表项上右键正常呼出/收起工具栏
-            e.Handled = true;
-            ToggleToolbar();
-        };
-
-        return row;
-    }
-
-    private Border BuildRecentArtTile(RecentMediaItem item, FontFamily iconFont, bool light)
-    {
-        var artwork = ResolveRecentArtwork(item.ArtworkPath, out var decodePending);
-        if (artwork is not null)
-        {
-            var tile = new Border
-            {
-                Width = 32,
-                Height = 32,
-                CornerRadius = new CornerRadius(8),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            ApplyRecentArtToTile(tile, artwork);
-            return tile;
-        }
-
-        var fallback = BuildRecentArtFallbackTile(item, iconFont, light);
-        if (decodePending && item.ArtworkPath is { } pendingPath
-            && _recentArtPending.TryGetValue(pendingPath, out var waiters))
-        {
-            waiters.Add(fallback);
-        }
-        return fallback;
-    }
-
-    private static void ApplyRecentArtToTile(Border tile, ImageSource artwork)
-    {
-        var imgBrush = new ImageBrush(artwork) { Stretch = Stretch.UniformToFill };
-        imgBrush.Freeze();
-        tile.Child = null;
-        tile.Background = imgBrush;
-        RenderOptions.SetBitmapScalingMode(tile, BitmapScalingMode.HighQuality);
-    }
-
-    private Border BuildRecentArtFallbackTile(RecentMediaItem item, FontFamily iconFont, bool light)
-    {
-
-        var accent = RecentMediaStore.TryParseAccentHex(item.AccentColorHex);
-        Brush tileBg = light ? LightRecentArtFallbackBg : RecentArtFallbackBg;
-        Brush glyphFg = light ? LightRecentArtFallbackGlyph : RecentArtFallbackGlyph;
-        if (accent is { } c)
-        {
-            tileBg = CreateFrozenBrush(light ? (byte)0x26 : (byte)0x2E, c.R, c.G, c.B);
-            glyphFg = light
-                ? CreateFrozenBrush(0xF0, (byte)(c.R * 0.65), (byte)(c.G * 0.65), (byte)(c.B * 0.65))
-                : CreateFrozenBrush(0xEB,
-                    (byte)Math.Min(255, c.R + 48),
-                    (byte)Math.Min(255, c.G + 48),
-                    (byte)Math.Min(255, c.B + 48));
-        }
-
-        return new Border
-        {
-            Width = 32,
-            Height = 32,
-            CornerRadius = new CornerRadius(8),
-            Background = tileBg,
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = "\uE8D6",
-                FontFamily = iconFont,
-                FontSize = 14,
-                Foreground = glyphFg,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center,
-                IsHitTestVisible = false,
-            },
-        };
-    }
-
     /// <summary>
-    /// 取缓存封面。未命中时：确定性测试 / 截图导出（覆盖列表）路径同步解码，保证一次渲染即完整；
-    /// 产品路径把文件读取与解码丢到线程池，<paramref name="pending"/>=true 表示调用方应先显示占位并登记等待。
+    /// 取缓存封面（176px 高清适配 88×88 @ 2× DPI）。未命中时确定性测试路径同步解码，产品路径后台异步解码并回填。
     /// </summary>
     private ImageSource? ResolveRecentArtwork(string? artworkPath, out bool pending)
     {
@@ -687,7 +560,7 @@ public partial class IslandWindow
 
         if (_recentMediaOverrideItems is not null)
         {
-            var loaded = RecentMediaStore.LoadArtwork(artworkPath, decodePixelWidth: 64);
+            var loaded = RecentMediaStore.LoadArtwork(artworkPath, decodePixelWidth: 176);
             _recentArtCache[artworkPath] = loaded;
             return loaded;
         }
@@ -706,8 +579,7 @@ public partial class IslandWindow
         ImageSource? loaded = null;
         try
         {
-            // LoadArtwork 内部 OnLoad + Freeze，冻结后的位图可以跨线程交给 UI
-            loaded = await Task.Run(() => RecentMediaStore.LoadArtwork(artworkPath, decodePixelWidth: 64)).ConfigureAwait(false);
+            loaded = await Task.Run(() => RecentMediaStore.LoadArtwork(artworkPath, decodePixelWidth: 176)).ConfigureAwait(false);
         }
         catch
         {
@@ -721,28 +593,28 @@ public partial class IslandWindow
         }
         catch
         {
-            // Dispatcher 已关闭：丢弃
         }
     }
 
     private void CompleteRecentArtworkDecode(string artworkPath, int generation, ImageSource? loaded)
     {
         if (_isClosed || generation != _recentArtGeneration) return;
-        if (!_recentArtPending.Remove(artworkPath, out var waiters)) return;
+        _recentArtPending.Remove(artworkPath);
 
         if (_recentArtCache.Count >= RecentMediaArtCacheLimit)
             _recentArtCache.Clear();
         _recentArtCache[artworkPath] = loaded;
 
         if (loaded is null) return;
-        foreach (var tile in waiters)
+        if (_displayedRecentItem is { } cur
+            && string.Equals(cur.ArtworkPath, artworkPath, StringComparison.OrdinalIgnoreCase))
         {
-            // 卡片若已重建，旧图块已脱离可视树，改它无害；新图块会直接命中缓存
-            ApplyRecentArtToTile(tile, loaded);
+            RecentPlayerArtwork.Source = loaded;
+            RecentPlayerArtwork.Visibility = Visibility.Visible;
+            RecentPlayerArtFallback.Visibility = Visibility.Collapsed;
         }
     }
 
-    /// <summary>显式清空封面缓存（解绑 Provider / 测试覆盖）：进行中的解码结果作废。</summary>
     private void ResetRecentArtCache()
     {
         _recentArtGeneration++;
@@ -761,33 +633,6 @@ public partial class IslandWindow
         foreach (var path in failed) _recentArtCache.Remove(path);
     }
 
-    private static string FormatRecentMediaSubtitle(RecentMediaItem item)
-    {
-        var artist = item.Artist?.Trim() ?? string.Empty;
-        var app = !string.IsNullOrWhiteSpace(item.SourceAppDisplayName)
-            ? item.SourceAppDisplayName.Trim()
-            : RecentMediaStore.ResolveSourceAppDisplayName(item.SourceAppId);
-
-        if (!string.IsNullOrEmpty(artist) && !string.IsNullOrEmpty(app))
-            return $"{artist} · {app}";
-        if (!string.IsNullOrEmpty(artist))
-            return artist;
-        if (!string.IsNullOrEmpty(app))
-            return app;
-        if (!string.IsNullOrWhiteSpace(item.Album))
-            return item.Album.Trim();
-        return string.Empty;
-    }
-
-    private static string BuildRecentRowTooltip(RecentMediaItem item)
-    {
-        var app = !string.IsNullOrWhiteSpace(item.SourceAppDisplayName)
-            ? item.SourceAppDisplayName.Trim()
-            : RecentMediaStore.ResolveSourceAppDisplayName(item.SourceAppId);
-
-        return Loc.Island.RecentMediaRowTooltip(item.Title, app);
-    }
-
     private void TriggerRecentMediaResume(RecentMediaItem item)
     {
         if (_isClosed) return;
@@ -799,7 +644,7 @@ public partial class IslandWindow
 
         FlashRecentMediaHint(
             Loc.Island.RecentMediaOpeningHint(appName),
-            durationMs: 2500);
+            durationMs: 3200);
 
         var resumeFunc = _recentMediaResumeOverride
             ?? (_recentMediaProvider is { } provider
@@ -842,7 +687,7 @@ public partial class IslandWindow
         });
     }
 
-    /// <summary>STA 测试与截图导出入口：用确定性曲目列表与时间戳渲染「最近播放」展开卡片。</summary>
+    /// <summary>STA 测试与截图导出入口：用确定性曲目列表与时间戳渲染「上次播放」播放器卡片。</summary>
     internal void RenderRecentMediaForTest(
         IReadOnlyList<RecentMediaItem> items,
         DateTimeOffset? nowOverride = null,
@@ -859,6 +704,7 @@ public partial class IslandWindow
         _recentMediaResumeOverride = resumeOverride;
         _recentMediaHintFlash = null;
         _recentMediaHintTimer?.Stop();
+        _recentPlayerIndex = -1;
         ResetRecentArtCache();
 
         _recentMediaActive = true;
@@ -878,4 +724,6 @@ public partial class IslandWindow
     }
 
     internal void ClickRecentMediaItemForTest(RecentMediaItem item) => TriggerRecentMediaResume(item);
+
+    internal void StepRecentPlayerTrackForTest(int delta) => StepRecentPlayerTrack(delta);
 }

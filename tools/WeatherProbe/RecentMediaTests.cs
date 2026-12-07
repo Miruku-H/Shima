@@ -370,6 +370,70 @@ public static class RecentMediaTests
             }
         }
 
+        // 12. 曲目 ID / 上次播放进度持久化、音乐播放器优先挑选与网易云 playingList 本地 ID 反查及 orpheus:// 协议构造
+        {
+            var dir = CreateTempDir("IdlePlayerAndNcm");
+            try
+            {
+                var store = new RecentMediaStore(dir);
+                var t0 = new DateTimeOffset(2026, 12, 7, 1, 0, 0, TimeSpan.Zero);
+                store.RecordTrack(
+                    "Colors (feat. Shion)", "Kirara Magic / Shion", "Colors",
+                    "cloudmusic.exe", t0, pngBlue, "#DDB87D",
+                    sourceTrackId: "ncm:1419449691", lastPositionSeconds: 161, durationSeconds: 229);
+                store.RecordTrack(
+                    "Random Short Video", "Someone", "",
+                    "Chrome.U45L23M3UC6LVQMGS2EGC5FH7U", t0.AddMinutes(5));
+
+                store.UpdatePlaybackProgress("Colors (feat. Shion)", "Kirara Magic / Shion", 165.0, 229.0);
+
+                var reloaded = new RecentMediaStore(dir);
+                reloaded.Load();
+                var items = reloaded.GetItems();
+                var prefIdx = RecentMediaStore.PickPreferredIdleTrackIndex(items);
+
+                var fakePlayingList = Path.Combine(dir, "playingList");
+                File.WriteAllText(fakePlayingList, """
+                {
+                  "list": [
+                    { "id": "1853327677", "track": { "id": 1853327677, "name": "In My Room (feat. KMNZ LIZ)", "artists": [{ "name": "キツネDJ" }, { "name": "KMNZ" }] } },
+                    { "id": "1419449691", "track": { "id": 1419449691, "name": "Colors (feat. Shion)", "artists": [{ "name": "Kirara Magic" }] } }
+                  ]
+                }
+                """, Encoding.UTF8);
+
+                var directId = MediaSessionProvider.ResolveNetEaseSongId(items[1], fakePlayingList);
+                var fallbackItem = new RecentMediaItem
+                {
+                    Title = "In My Room (feat. KMNZ LIZ)",
+                    Artist = "キツネDJ / KMNZ",
+                    SourceAppId = "cloudmusic.exe",
+                    SourceAppDisplayName = "NetEase Music",
+                    PlayedAtUtc = t0,
+                };
+                var fallbackId = MediaSessionProvider.ResolveNetEaseSongId(fallbackItem, fakePlayingList);
+                var playUri = MediaSessionProvider.BuildNetEasePlayUri(fallbackId);
+                var rejectBadUri = MediaSessionProvider.BuildNetEasePlayUri("123;calc.exe") is null;
+
+                var ok = items.Count == 2
+                    && prefIdx == 1
+                    && items[1].SourceTrackId == "ncm:1419449691"
+                    && items[1].LastPositionSeconds == 165.0
+                    && items[1].DurationSeconds == 229.0
+                    && directId == "1419449691"
+                    && fallbackId == "1853327677"
+                    && playUri == "orpheus://song/1853327677/?autoplay=1"
+                    && rejectBadUri;
+
+                Check("曲目 ID/上次进度持久化、空闲音乐优先挑专用播放器、网易云 playingList 反查与 orpheus:// 校验", ok,
+                    $"prefIdx={prefIdx}, direct={directId}, fb={fallbackId}, uri={playUri}, pos={items.ElementAtOrDefault(1)?.LastPositionSeconds}");
+            }
+            finally
+            {
+                CleanupTempDir(dir);
+            }
+        }
+
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
     }

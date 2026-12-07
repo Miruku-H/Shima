@@ -1018,10 +1018,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     }
 
     /// <summary>
-    /// 恢复播放或启动最近播放条目对应的来源应用：
-    /// 1) 若存在与 <paramref name="item"/> 同源的活跃 SMTC 会话（或未指定条目时的当前会话），直接发送播放恢复指令；
-    /// 2) 若播放器已关闭/无匹配会话，则按 <c>SourceAppId</c> 解析实际可执行文件、KnownFolder 路径、
-    ///    开始菜单快捷方式或 Packaged AUMID（<c>explorer.exe shell:AppsFolder\&lt;aumid&gt;</c>）安全拉起，绝不抛异常。
+    /// 恢复播放或启动最近播放条目对应的来源应用并自动续播对应曲目：
+    /// 1) 若存在与 <paramref name="item"/> 同源的活跃 SMTC 会话：曲目已匹配时直接续播，
+    ///    若网易云停在别的曲目且已知歌曲 ID 则走 <c>orpheus://song/{id}/?autoplay=1</c> 精准切歌播放；
+    /// 2) 若播放器已关闭/无匹配会话：网易云已知歌曲 ID 时优先经 <c>orpheus://</c> 拉起，
+    ///    否则按 <c>SourceAppId</c> 解析路径安全启动，并在后台等待 SMTC 会话就绪后自动补发播放指令（必要时二次精准定位曲目）。
     /// </summary>
     public async Task<bool> TryResumeOrLaunchAsync(RecentMediaItem? item = null)
     {
@@ -1030,7 +1031,16 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         try
         {
             var targetItem = item;
+            if (targetItem is null)
+            {
+                var recent = _recentStore.GetItems();
+                var prefIdx = RecentMediaStore.PickPreferredIdleTrackIndex(recent);
+                if (prefIdx >= 0 && prefIdx < recent.Count)
+                    targetItem = recent[prefIdx];
+            }
+
             var targetAppId = targetItem?.SourceAppId?.Trim() ?? "";
+            var ncmSongId = targetItem is not null ? ResolveNetEaseSongId(targetItem) : null;
 
             GlobalSystemMediaTransportControlsSessionManager? manager;
             GlobalSystemMediaTransportControlsSession? attached;
@@ -1047,28 +1057,318 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 var candidates = CollectResumeCandidates(manager, attached, targetAppId);
                 foreach (var session in candidates)
                 {
+                    if (!string.IsNullOrEmpty(ncmSongId) && targetItem is not null)
+                    {
+                        var loadedTitle = await TryReadSessionTitleAsync(session).ConfigureAwait(false);
+                        if (!IsSameTrackTitle(loadedTitle, targetItem.Title) && TryLaunchNetEaseSongUri(ncmSongId))
+                        {
+                            await WaitAndEnsureSessionPlayingAsync(manager, targetAppId, targetItem.Title, ncmSongId: null, maxWaitMs: 3_000).ConfigureAwait(false);
+                            return true;
+                        }
+                    }
+
                     if (await TryResumeSessionAsync(session).ConfigureAwait(false))
                         return true;
                 }
             }
 
-            // 未传条目且没有活跃会话时，回落尝试拉起最近一条历史记录的播放器
-            if (targetItem is null)
-            {
-                var recent = _recentStore.GetItems();
-                if (recent.Count > 0)
-                    targetAppId = recent[0].SourceAppId.Trim();
-            }
-
-            if (string.IsNullOrWhiteSpace(targetAppId))
+            if (string.IsNullOrWhiteSpace(targetAppId) && string.IsNullOrEmpty(ncmSongId))
                 return false;
 
-            // 2. 在后台线程解析并拉起来源播放器，绝不阻塞 UI 线程
-            return await Task.Run(() => TryLaunchSourceApp(targetAppId)).ConfigureAwait(false);
+            // 2. 播放器已关闭：优先网易云精准协议拉起，否则按 SourceAppId 安全启动
+            var launched = false;
+            var launchedViaOrpheus = false;
+            if (!string.IsNullOrEmpty(ncmSongId) && IsOrpheusProtocolRegistered())
+            {
+                launched = await Task.Run(() => TryLaunchNetEaseSongUri(ncmSongId)).ConfigureAwait(false);
+                launchedViaOrpheus = launched;
+            }
+
+            if (!launched && !string.IsNullOrWhiteSpace(targetAppId))
+            {
+                launched = await Task.Run(() => TryLaunchSourceApp(targetAppId)).ConfigureAwait(false);
+            }
+
+            if (!launched)
+                return false;
+
+            // 3. 冷启动完成后自动等待 SMTC 会话注册并补发精准切歌/播放指令，确保“关掉网易云后再点播放也能真正响起来且曲目对应”
+            var effectiveAppId = !string.IsNullOrWhiteSpace(targetAppId)
+                ? targetAppId
+                : (!string.IsNullOrEmpty(ncmSongId) ? "cloudmusic.exe" : "");
+            if (manager is not null && !string.IsNullOrWhiteSpace(effectiveAppId))
+            {
+                _ = WaitAndEnsureSessionPlayingAsync(
+                    manager,
+                    effectiveAppId,
+                    targetItem?.Title,
+                    ncmSongId: launchedViaOrpheus || !string.IsNullOrEmpty(ncmSongId) ? ncmSongId : null,
+                    maxWaitMs: 10_000);
+            }
+
+            return true;
         }
         catch (Exception ex)
         {
             System.Diagnostics.Debug.WriteLine($"[media] 恢复或拉起播放器失败: {ex.Message}");
+            return false;
+        }
+    }
+
+    private async Task WaitAndEnsureSessionPlayingAsync(
+        GlobalSystemMediaTransportControlsSessionManager? manager,
+        string targetAppId,
+        string? expectedTitle,
+        string? ncmSongId,
+        int maxWaitMs)
+    {
+        if (manager is null || _disposed) return;
+
+        var deadline = Environment.TickCount64 + maxWaitMs;
+        var reSentOrpheus = false;
+        var playAttempts = 0;
+
+        while (!_disposed && Environment.TickCount64 < deadline)
+        {
+            await Task.Delay(400).ConfigureAwait(false);
+            if (_disposed) return;
+
+            var candidates = CollectResumeCandidates(manager, attached: null, targetAppId);
+            if (candidates.Count == 0) continue;
+
+            var session = candidates[0];
+            try
+            {
+                var status = session.GetPlaybackInfo()?.PlaybackStatus;
+                var loadedTitle = await TryReadSessionTitleAsync(session).ConfigureAwait(false);
+
+                // 冷启动的网易云有时在 CEF 未就绪时丢掉首条 --webcmd，会话刚上线且曲目不对时补发一次精确协议
+                if (!reSentOrpheus
+                    && !string.IsNullOrEmpty(ncmSongId)
+                    && !string.IsNullOrWhiteSpace(expectedTitle)
+                    && !IsSameTrackTitle(loadedTitle, expectedTitle))
+                {
+                    reSentOrpheus = true;
+                    TryLaunchNetEaseSongUri(ncmSongId);
+                    await Task.Delay(900).ConfigureAwait(false);
+                    continue;
+                }
+
+                if (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
+                    return;
+
+                if (await TryResumeSessionAsync(session).ConfigureAwait(false))
+                {
+                    playAttempts++;
+                    await Task.Delay(600).ConfigureAwait(false);
+                    var after = session.GetPlaybackInfo()?.PlaybackStatus;
+                    if (after == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing || playAttempts >= 3)
+                        return;
+                }
+            }
+            catch
+            {
+                // 启动瞬间 WinRT 会话可能尚在初始化，等待下一轮重试
+            }
+        }
+    }
+
+    private static async Task<string?> TryReadSessionTitleAsync(GlobalSystemMediaTransportControlsSession session)
+    {
+        try
+        {
+            var props = await session.TryGetMediaPropertiesAsync().AsTask()
+                .WaitAsync(WinRtCallTimeout).ConfigureAwait(false);
+            return props?.Title?.Trim();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsSameTrackTitle(string? a, string? b)
+    {
+        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
+            return false;
+        return string.Equals(
+            RecentMediaStore.NormalizeKeyPart(a),
+            RecentMediaStore.NormalizeKeyPart(b),
+            StringComparison.Ordinal);
+    }
+
+    internal static bool IsNetEaseSource(string? sourceAppId, string? sourceAppDisplayName = null)
+    {
+        var combined = $"{sourceAppId} {sourceAppDisplayName}";
+        if (string.IsNullOrWhiteSpace(combined)) return false;
+        return combined.Contains("cloudmusic", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("netease", StringComparison.OrdinalIgnoreCase)
+            || combined.Contains("网易云", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal static string? ExtractSourceTrackId(string? sourceAppId, string? genre)
+    {
+        var ncmId = LyricsService.ExtractNcmId(genre);
+        if (!string.IsNullOrEmpty(ncmId) && IsNetEaseSource(sourceAppId))
+            return $"ncm:{ncmId}";
+        return null;
+    }
+
+    internal static string? BuildNetEasePlayUri(string? songId)
+    {
+        if (string.IsNullOrWhiteSpace(songId)) return null;
+        var clean = songId.Trim();
+        if (clean.Length is 0 or > 20) return null;
+        for (var i = 0; i < clean.Length; i++)
+        {
+            if (clean[i] is < '0' or > '9') return null;
+        }
+        return $"orpheus://song/{clean}/?autoplay=1";
+    }
+
+    /// <summary>
+    /// 解析网易云歌曲数字 ID：优先读 <see cref="RecentMediaItem.SourceTrackId"/>（<c>ncm:{id}</c>），
+    /// 缺失时只读查询本机 <c>%LOCALAPPDATA%\Netease\CloudMusic\webdata\file\playingList</c> 按规范歌名/艺人匹配。
+    /// </summary>
+    internal static string? ResolveNetEaseSongId(RecentMediaItem item, string? playingListPathOverride = null)
+    {
+        if (item is null) return null;
+
+        if (!string.IsNullOrWhiteSpace(item.SourceTrackId)
+            && item.SourceTrackId.StartsWith("ncm:", StringComparison.OrdinalIgnoreCase))
+        {
+            var digits = item.SourceTrackId[4..].Trim();
+            if (BuildNetEasePlayUri(digits) is not null)
+                return digits;
+        }
+
+        if (!IsNetEaseSource(item.SourceAppId, item.SourceAppDisplayName))
+            return null;
+
+        var path = playingListPathOverride;
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            if (string.IsNullOrWhiteSpace(localAppData)) return null;
+            path = Path.Combine(localAppData, "Netease", "CloudMusic", "webdata", "file", "playingList");
+        }
+
+        try
+        {
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length <= 2 || info.Length > 16 * 1024 * 1024)
+                return null;
+
+            var targetTitle = RecentMediaStore.NormalizeKeyPart(item.Title);
+            var targetArtist = RecentMediaStore.NormalizeKeyPart(item.Artist);
+            if (string.IsNullOrEmpty(targetTitle)) return null;
+
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var doc = System.Text.Json.JsonDocument.Parse(stream);
+            if (!doc.RootElement.TryGetProperty("list", out var listProp)
+                || listProp.ValueKind != System.Text.Json.JsonValueKind.Array)
+            {
+                return null;
+            }
+
+            string? titleOnlyMatch = null;
+            foreach (var entry in listProp.EnumerateArray())
+            {
+                if (entry.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                if (!entry.TryGetProperty("track", out var track) || track.ValueKind != System.Text.Json.JsonValueKind.Object)
+                    continue;
+                if (!track.TryGetProperty("name", out var nameProp) || nameProp.ValueKind != System.Text.Json.JsonValueKind.String)
+                    continue;
+
+                var candTitle = RecentMediaStore.NormalizeKeyPart(nameProp.GetString());
+                if (!string.Equals(candTitle, targetTitle, StringComparison.Ordinal))
+                    continue;
+
+                string? candId = null;
+                if (track.TryGetProperty("id", out var tidProp))
+                {
+                    candId = tidProp.ValueKind == System.Text.Json.JsonValueKind.String
+                        ? tidProp.GetString()
+                        : tidProp.ValueKind == System.Text.Json.JsonValueKind.Number
+                            ? tidProp.GetRawText()
+                            : null;
+                }
+                if (string.IsNullOrEmpty(candId) && entry.TryGetProperty("id", out var eidProp))
+                {
+                    candId = eidProp.ValueKind == System.Text.Json.JsonValueKind.String
+                        ? eidProp.GetString()
+                        : eidProp.ValueKind == System.Text.Json.JsonValueKind.Number
+                            ? eidProp.GetRawText()
+                            : null;
+                }
+
+                if (BuildNetEasePlayUri(candId) is null)
+                    continue;
+
+                if (string.IsNullOrEmpty(targetArtist))
+                    return candId!.Trim();
+
+                if (track.TryGetProperty("artists", out var artistsProp)
+                    && artistsProp.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var art in artistsProp.EnumerateArray())
+                    {
+                        if (art.ValueKind == System.Text.Json.JsonValueKind.Object
+                            && art.TryGetProperty("name", out var an)
+                            && an.ValueKind == System.Text.Json.JsonValueKind.String)
+                        {
+                            var candArt = RecentMediaStore.NormalizeKeyPart(an.GetString());
+                            if (!string.IsNullOrEmpty(candArt)
+                                && (targetArtist.Contains(candArt, StringComparison.Ordinal)
+                                    || candArt.Contains(targetArtist, StringComparison.Ordinal)))
+                            {
+                                return candId!.Trim();
+                            }
+                        }
+                    }
+                }
+
+                titleOnlyMatch ??= candId!.Trim();
+            }
+
+            return titleOnlyMatch;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static bool IsOrpheusProtocolRegistered()
+    {
+        try
+        {
+            using var hkcu = Registry.CurrentUser.OpenSubKey(@"Software\Classes\orpheus\shell\open\command");
+            if (!string.IsNullOrWhiteSpace(hkcu?.GetValue(null) as string)) return true;
+            using var hklm = Registry.LocalMachine.OpenSubKey(@"Software\Classes\orpheus\shell\open\command");
+            return !string.IsNullOrWhiteSpace(hklm?.GetValue(null) as string);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryLaunchNetEaseSongUri(string songId)
+    {
+        var uri = BuildNetEasePlayUri(songId);
+        if (uri is null) return false;
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = uri,
+                UseShellExecute = true,
+            });
+            return true;
+        }
+        catch
+        {
             return false;
         }
     }
@@ -1895,11 +2195,35 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         string album,
         string sourceAppId,
         byte[]? artBytes,
-        string? accentHex)
+        string? accentHex,
+        string? sourceTrackId = null,
+        double? lastPositionSeconds = null,
+        double? durationSeconds = null)
     {
         var recNow = DateTimeOffset.UtcNow;
         EnqueueRecentStoreWrite(() => _recentStore.RecordTrack(
-            title, artist, album, sourceAppId, recNow, artBytes, accentHex));
+            title,
+            artist,
+            album,
+            sourceAppId,
+            recNow,
+            artBytes,
+            accentHex,
+            sourceTrackId: sourceTrackId,
+            lastPositionSeconds: lastPositionSeconds,
+            durationSeconds: durationSeconds));
+    }
+
+    private void EnqueueRecentProgressUpdate(
+        string title,
+        string artist,
+        double? positionSeconds,
+        double? durationSeconds,
+        string? sourceTrackId = null)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return;
+        EnqueueRecentStoreWrite(() => _recentStore.UpdatePlaybackProgress(
+            title, artist, positionSeconds, durationSeconds, sourceTrackId));
     }
 
     private void ResetCachedStateLocked(bool clearTrackAndArtwork)
@@ -1999,11 +2323,29 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private void DetachSession()
     {
         GlobalSystemMediaTransportControlsSession? old;
+        string? saveTitle = null;
+        string saveArtist = "";
+        double? savePos = null;
+        double? saveDur = null;
+        string? saveTrackId = null;
+
         lock (_stateLock)
         {
             old = _session;
             _session = null;
+
+            if (_cachedHasRealTitle && !string.IsNullOrWhiteSpace(_cachedTitle))
+            {
+                saveTitle = _cachedTitle;
+                saveArtist = _cachedArtist;
+                savePos = _lastValidPosition?.TotalSeconds ?? (_timerElapsed > TimeSpan.Zero ? _timerElapsed.TotalSeconds : null);
+                saveDur = _cachedDuration?.TotalSeconds;
+                saveTrackId = ExtractSourceTrackId(_cachedSourceAppId, _cachedGenre);
+            }
         }
+
+        if (!string.IsNullOrWhiteSpace(saveTitle))
+            EnqueueRecentProgressUpdate(saveTitle, saveArtist, savePos, saveDur, saveTrackId);
 
         DetachAndUnsubscribeSession(old);
     }
@@ -2400,7 +2742,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 snap.Album,
                 snap.SourceAppId,
                 commit.ArtBytesToRecord,
-                RecentMediaStore.FormatAccentHex(commit.AccentToRecord));
+                RecentMediaStore.FormatAccentHex(commit.AccentToRecord),
+                sourceTrackId: ExtractSourceTrackId(snap.SourceAppId, snap.Genre),
+                durationSeconds: snap.TrackDuration?.TotalSeconds);
         }
         else if (commit.ShouldUpdateRecentArt)
         {
@@ -2920,7 +3264,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             if (shouldRecordOnResume)
             {
                 EnqueueRecentTrackRecord(
-                    title, artist, album, sourceAppId, artBytesToRecord, accentHexToRecord);
+                    title,
+                    artist,
+                    album,
+                    sourceAppId,
+                    artBytesToRecord,
+                    accentHexToRecord,
+                    sourceTrackId: ExtractSourceTrackId(sourceAppId, genre),
+                    lastPositionSeconds: lastValidPosition?.TotalSeconds,
+                    durationSeconds: cachedDuration?.TotalSeconds);
             }
 
             if (isPlaying)
@@ -2929,8 +3281,17 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             }
             else
             {
-                // 暂停时停止发布循环，避免重复 push 冲刷 AutoDismissAfter 计时器
+                // 暂停时停止发布循环，避免重复 push 冲刷 AutoDismissAfter 计时器，并顺手持久化当前暂停进度
                 SetTickTimer(Timeout.InfiniteTimeSpan);
+                if (!string.IsNullOrWhiteSpace(title))
+                {
+                    EnqueueRecentProgressUpdate(
+                        title,
+                        artist,
+                        lastValidPosition?.TotalSeconds ?? (timerElapsed > TimeSpan.Zero ? timerElapsed.TotalSeconds : null),
+                        cachedDuration?.TotalSeconds,
+                        ExtractSourceTrackId(sourceAppId, genre));
+                }
             }
 
             var (lyric, lyricSub) = CurrentLyric(
