@@ -1,15 +1,15 @@
 {
-  "version": "1.2.0",
-  "tag": "v1.2.0",
-  "publishedAt": "2026-12-06T12:40:54Z",
-  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.2.0",
-  "notesZh": "暖米黄宣纸风托盘菜单与设置中心全面重塑、后台听歌右侧音乐律动小球、剪贴板/中转站独立留存时长与 AGY 账号移出/恢复。\n\n### 新增\n\n- **后台听歌右侧音乐律动小球**：正在播放音乐、主岛不在音乐页且右侧槽位空闲时，自动弹出 32×32 独立黑/白自适应圆球，内嵌 6 频段封面主色实时频谱律动条；右侧有 AGY 旋转球、隐私点或横幅时自动让位；单击小球一键切回音乐页。\n- **剪贴板与文件中转站独立留存时长**：在「设置 → 功能模块」新增两组暖米黄滑动档位条，支持独立设置剪贴板留存（1h / 5h / 12h / 24h / 7 天 / 永久）与文件中转站留存（1h / 5h / 12h / 24h / 退出清空）。\n- **AGY 账号移出与一键恢复**：设置页支持逐项移出多余 AGY 账号（仅存本地不可逆盐哈希，移出活跃号自动补位），并可随时一键全部恢复。\n- **暖米黄宣纸风托盘菜单与设置中心重塑**：托盘右键菜单与设置中心全 6 页升级为官网同款常驻暖米黄宣纸质感与流体弹簧动效。\n\n### 修复\n\n- **测试配置零污染护栏**：探针与自检全局禁止覆写用户真实 config.json，杜绝重置歌词等个人设置。",
-  "notesEn": "Warm-cream editorial redesign for Tray Menu & Settings, right-side background music spectrum orb (click to jump back to music), independent Clipboard & File Shelf retention durations, and restorable AGY account removal.",
-  "exeSha256": "ea6e5d774333644893fadce36044d5a5d1515758aafbf83b323a74da875a3b18",
-  "exeSize": 199920615,
+  "version": "1.2.1",
+  "tag": "v1.2.1",
+  "publishedAt": "2026-12-07T00:47:52Z",
+  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.2.1",
+  "notesZh": "双源 AGY 账号去重合并、设置页账号管理与全屏/120fps 高帧率体验、自定义中转站留存时长、托盘菜单版本号与中英快切，以及命令期运行态与截屏恢复修复。\n\n### 新增\n\n- **设置页全屏与 120fps 高帧率**：右上角新增全屏切换按钮（支持双击标题栏与 F11），全进程 WPF 动画提升至 120fps，配合 120fps 弹簧平滑滚轮与阴影层缓存。\n- **托盘菜单直显版本号与语言快切**：顶部品牌栏显示当前版本号（v1.2.1），并新增「语言 EN | 中文」弹簧滑块一键切换。\n- **剪贴板与文件板自定义留存时长**：新增「自定义」档位，支持按小时或分钟自由设定（1 分钟 – 30 天）。\n- **AGY 账号管理卡片与单项恢复**：设置页展示各账号活跃状态、配额摘要、别名输入框与删除按钮，支持逐个恢复或全部恢复。\n\n### 修复\n\n- **双源 AGY 账号合并防丢失**：shima-quota-sync 与 agy-powertools 按规范哈希逐项去重合并，热号取实时采样、冷号完整保留。\n- **执行命令不掉运行态**：扫描实机对话尾部 20 步活跃态，杜绝命令执行期间右侧提示消失、恢复思考后重复弹横幅。\n- **截屏结束不消失**：截屏覆层期间不触发隐身，叠加前台事件钩子与 200ms 快速恢复。\n- **移除勿扰模式适配**：彻底移除 Windows 勿扰模式监听与侧边提示。",
+  "notesEn": "Dual-source AGY account merge & rich account manager (remove / individual restore), fullscreen 120fps Settings with smooth scrolling, custom Clipboard & File Shelf retention durations, tray version badge & instant EN/ZH toggle, command-execution running persistence, instant post-screenshot recovery, and removal of Focus Assist / DND alerts.",
+  "exeSha256": "b5e43498208e45f63685e011e06c67e1ca95a4efd61d8c07d0c01b86e423a2d1",
+  "exeSize": 199941095,
   "brSha256": null,
   "brSize": 0,
   "urls": [
-    "https://github.com/Miruku-H/Shima/releases/download/v1.2.0/Shima.exe"
+    "https://github.com/Miruku-H/Shima/releases/download/v1.2.1/Shima.exe"
   ]
 }
