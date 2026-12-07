@@ -22,6 +22,11 @@ internal static class Program
         // 全局防写护栏：探针绝不允许覆盖用户真实的 %APPDATA%\IslandX\config.json
         AppConfig.BlockDefaultPathWritesForTests = true;
 
+        if (args.Any(a => a.Equals("--diag", StringComparison.OrdinalIgnoreCase)))
+        {
+            return RunLiveBluetoothDiagnostic();
+        }
+
         if (args.Any(a => a.Equals("--sniff", StringComparison.OrdinalIgnoreCase)))
         {
             int seconds = 15;
@@ -60,6 +65,7 @@ internal static class Program
         TestIconLoaderAndPowerIntegrationEdgeCases();
         TestEarDetectionParserDebounceAndAutoPauseStateMachine();
         TestCrossModelRejectionAndSameModelConflictDisarm();
+        TestStrictOsBtAntiCrosstalkAndPrimaryHandoffAndRaceSafety();
         TestAllModelIconsCoverageAndGeometryIntegrity();
 
         Console.WriteLine();
@@ -389,12 +395,23 @@ internal static class Program
 
     private static void TestNearbyAppleHijackAndRssiBounds()
     {
-        Console.WriteLine("[11] Testing Anti-Hijack BLE Lock & RSSI Thresholds...");
+        Console.WriteLine("[11] Testing Anti-Hijack BLE Lock, Strict OS-BT Gate & RSSI Thresholds...");
         using var service = new AirPodsService();
 
         var pValid = Convert.FromHexString("071901142055887805000000000000000000000000000000000000");
+        var pPairingMode = Convert.FromHexString("071900142055887805000000000000000000000000000000000000");
         var pContinuityNearby = Convert.FromHexString("10050B1C9E1B112233445566778899");
         var nearbyPhone = Convert.FromHexString("101901142055887805000000000000000000000000000000000000");
+
+        // 本机经典蓝牙未连接时，一切外部开盖/配对模式 BLE 广播必须严格拒绝（绝不串台）
+        Assert(!service.ProcessAdvertisement(0x112233445566UL, AppleBleParser.AppleCompanyId, pValid, -50, overrideHasPaired: true),
+            "Disconnected OS BT strictly rejects nearby open-lid AirPods BLE packet");
+        Assert(!service.ProcessAdvertisement(0x112233445566UL, AppleBleParser.AppleCompanyId, pPairingMode, -50, overrideHasPaired: false),
+            "Disconnected OS BT strictly rejects stranger pairing-mode (byte2=0x00) BLE packet");
+
+        // 建立本机经典蓝牙连接后再校验 RSSI 门限、0x10 防抢占与地址锁
+        const string btId = "Bluetooth#Bluetooth001122334455-020000000099";
+        service.SimulateSystemBluetoothEventForTest(btId, "User AirPods", isPaired: true, isConnected: true, isEnumerationComplete: true);
 
         // 信号弱于 MinRssiDbm (-74) 拒绝接收（-75 / -76 dBm）
         Assert(!service.ProcessAdvertisement(0x112233445566UL, AppleBleParser.AppleCompanyId, pValid, -75, overrideHasPaired: true),
@@ -418,9 +435,9 @@ internal static class Program
             && service.CurrentStatus?.ModelName == "AirPods (3rd Gen)",
             "Accept AirPods packet at -72 dBm and resolve AirPods (3rd Gen) after 0x10 non-hijack");
 
-        // 15 秒锁定期内，陌生地址合法 0x07 帧也被屏蔽，原地址继续放行
-        Assert(!service.ProcessAdvertisement(0xAABBCCDDEEFFUL, AppleBleParser.AppleCompanyId, pValid, -40, overrideHasPaired: true),
-            "Different AirPods address blocked during 15s active lock");
+        // 活跃锁定期内，陌生地址合法 0x07 帧（含同距离强信号）被屏蔽，原地址继续放行
+        Assert(!service.ProcessAdvertisement(0xAABBCCDDEEFFUL, AppleBleParser.AppleCompanyId, pValid, -70, overrideHasPaired: true),
+            "Different AirPods address blocked during active lock");
         Assert(service.ProcessAdvertisement(0x112233445566UL, AppleBleParser.AppleCompanyId, pValid, -50, overrideHasPaired: true),
             "Locked active address continues receiving updates");
     }
@@ -607,7 +624,7 @@ internal static class Program
             try { if (System.IO.Directory.Exists(tempDir)) System.IO.Directory.Delete(tempDir, recursive: true); } catch { }
         }
 
-        // 3. ProcessAdvertisement 校验未配对拒绝 + 有效帧后地址锁定 + PowerProvider 单耳未充 <=10% 告警
+        // 3. ProcessAdvertisement 校验未配对/未连拒绝 + 有效帧后地址锁定 + PowerProvider 单耳未充 <=10% 告警
         using var service = new AirPodsService();
         var power = new PowerProvider(service);
         IslandActivity? critical = null;
@@ -618,12 +635,15 @@ internal static class Program
         Assert(!service.ProcessAdvertisement(0xAABBCCDDEEFFUL, AppleBleParser.AppleCompanyId, pValidHigh, -55, overrideHasPaired: false),
             "ProcessAdvertisement rejects unpaired environment cleanly");
 
-        Assert(service.ProcessAdvertisement(0x112233445566UL, AppleBleParser.AppleCompanyId, pValidHigh, -55, overrideHasPaired: true),
-            "ProcessAdvertisement accepts paired AirPods advertisement");
+        const string btId = "Bluetooth#Bluetooth001122334455-020000000077";
+        service.SimulateSystemBluetoothEventForTest(btId, "User AirPods Pro 2", isPaired: true, isConnected: true, isEnumerationComplete: true, resolvedModelName: "AirPods Pro 2");
 
-        // 异地同号段地址在 15s 锁定期内应被过滤
+        Assert(service.ProcessAdvertisement(0x112233445566UL, AppleBleParser.AppleCompanyId, pValidHigh, -55, overrideHasPaired: true),
+            "ProcessAdvertisement accepts connected paired AirPods advertisement");
+
+        // 异地同号段地址在活跃锁定期内应被过滤
         Assert(!service.ProcessAdvertisement(0x998877665544UL, AppleBleParser.AppleCompanyId, pValidHigh, -55, overrideHasPaired: true),
-            "ProcessAdvertisement filters secondary BLE address during 15s lock");
+            "ProcessAdvertisement filters secondary BLE address during active lock");
 
         // 左耳掉电至 5%（未充电），右耳 85%：需连发 2 帧防抖后触发 AirPods critical 告警
         var pLowBud = Convert.FromHexString("071901142075800805000000000000000000000000000000000000");
@@ -798,7 +818,7 @@ internal static class Program
         Assert(playCalls == 2 && mediaPlaying,
             "Re-wearing after charging restores playback cleanly");
 
-        // 4f. 双耳全摘 (2 -> 0) 后，仅戴回单耳 (0 -> 1) 不提前恢复，戴满双耳 (1 -> 2) 才恢复
+        // 4f. 双耳全摘 (2 -> 0) 后，60s 内重新戴回任意一只 (0 -> 1) 即按 iOS 原生手感立即恢复，随后戴回第二只 (1 -> 2) 保持播放不重复触发
         now = now.AddSeconds(5);
         service.InjectAdvertisement(AppleBleParser.AppleCompanyId, pNoneIn, -55);
         service.InjectAdvertisement(AppleBleParser.AppleCompanyId, pNoneIn, -55);
@@ -809,15 +829,15 @@ internal static class Program
         service.InjectAdvertisement(AppleBleParser.AppleCompanyId, pRightOnly, -55);
         service.InjectAdvertisement(AppleBleParser.AppleCompanyId, pRightOnly, -55);
         provider.WaitPendingActionsAsync().GetAwaiter().GetResult();
-        Assert(playCalls == 2 && !mediaPlaying,
-            "Partial re-wear (0 -> 1 after dual pause) waits for second earbud before resuming");
+        Assert(playCalls == 3 && mediaPlaying,
+            "Re-wearing single earbud (0 -> 1 after dual pause) immediately resumes playback like iOS");
 
         now = now.AddSeconds(3);
         service.InjectAdvertisement(AppleBleParser.AppleCompanyId, pBothIn, -55);
         service.InjectAdvertisement(AppleBleParser.AppleCompanyId, pBothIn, -55);
         provider.WaitPendingActionsAsync().GetAwaiter().GetResult();
         Assert(playCalls == 3 && mediaPlaying,
-            "Completing dual re-wear (1 -> 2) resumes playback");
+            "Completing dual re-wear (1 -> 2) stays playing without duplicate resume");
 
         // 5. 纯状态机边界校验：单耳模式、手动暂停不干涉、手动恢复取消挂单、60s 超时、开关关闭与断连重置
         static AirPodsStatus MakeStatus(bool left, bool right, bool osBt = true, bool hasEar = true) =>
@@ -980,20 +1000,20 @@ internal static class Program
         Assert(acceptedOwn && service.CurrentStatus is { ModelName: "AirPods (3rd Gen)", InEarCount: 2, HasNearbyBleConflict: false } && pauseCalls == 0,
             "Own AirPods (3rd Gen) accepted and establishes conflict-free baseline");
 
-        // 4. 25 秒内出现第二副同型号 AirPods (3rd Gen) (Addr B)：
-        //    锁保护拒绝覆写电量，但即时标记 HasNearbyBleConflict=true 并撤防入耳自动暂停
+        // 4. 25 秒内出现第二副同型号 AirPods (3rd Gen) (Addr B) 且随后与原主耳形成交错广播 (A -> B -> A)：
+        //    单帧阶段锁保护拒绝覆写电量且不误杀主副耳接力，A 再次发包确认交错后立即标记 HasNearbyBleConflict=true 并撤防入耳自动暂停
         bool acceptedConflictB = service.ProcessAdvertisementAtForTest(conflictAddrB, AppleBleParser.AppleCompanyId, pOwn3Single, -60, now.AddSeconds(3), overrideHasPaired: true);
         provider.WaitPendingActionsAsync().GetAwaiter().GetResult();
-        Assert(!acceptedConflictB && service.CurrentStatus is { LeftPct: 65, RightPct: 65, HasNearbyBleConflict: true },
-            "Second same-model BLE address rejected by lock while flagging HasNearbyBleConflict=true");
+        Assert(!acceptedConflictB && service.CurrentStatus is { LeftPct: 65, RightPct: 65 },
+            "Second same-model BLE address rejected by lock without corrupting battery");
 
-        // 冲突期间即使收到摘耳 2 帧也不得误停本机音乐
+        // 原主耳再次发包（A -> B -> A 交错实锤双设备并发）→ 即时标记 HasNearbyBleConflict=true，即使收到摘耳 2 帧也不得误停本机音乐
         now = now.AddSeconds(5);
         service.ProcessAdvertisementAtForTest(ownAddrA, AppleBleParser.AppleCompanyId, pOwn3Single, -58, now, overrideHasPaired: true);
         service.ProcessAdvertisementAtForTest(ownAddrA, AppleBleParser.AppleCompanyId, pOwn3Single, -58, now.AddMilliseconds(200), overrideHasPaired: true);
         provider.WaitPendingActionsAsync().GetAwaiter().GetResult();
-        Assert(pauseCalls == 0 && mediaPlaying,
-            "Ear detection auto-pause stays disarmed during same-model nearby BLE conflict");
+        Assert(service.CurrentStatus is { HasNearbyBleConflict: true } && pauseCalls == 0 && mediaPlaying,
+            "Interleaved same-model rival (A -> B -> A) flags HasNearbyBleConflict=true and disarms ear detection");
 
         // 5. 30 秒后（超过 25 秒冲突滑窗）仅剩自己一副设备：自动解除冲突并静默重建基线，随后真摘耳恢复生效
         now = now.AddSeconds(30);
@@ -1009,6 +1029,234 @@ internal static class Program
         provider.WaitPendingActionsAsync().GetAwaiter().GetResult();
         Assert(pauseCalls == 1 && !mediaPlaying,
             "Normal ear-removal auto-pause resumes working cleanly once nearby conflict clears");
+    }
+
+    private static void TestStrictOsBtAntiCrosstalkAndPrimaryHandoffAndRaceSafety()
+    {
+        Console.WriteLine("[19] Testing Strict OS-BT Anti-Crosstalk, Primary-Bud Handoff, RPA Rotation & Async Race Safety...");
+
+        var now = new DateTime(2026, 12, 7, 10, 30, 0, DateTimeKind.Utc);
+        const string ownMacHex = "020000000033";
+        const string ownBtId = "Bluetooth#Bluetooth020000000000-020000000033";
+
+        // 1. 复现前桌场景：本机仅配对 User AirPods (AirPods 3rd Gen)，未连接时前桌打开 AirPods 4 (ANC) 或同款 AirPods 3 均必须 100% 屏蔽
+        using (var svc = new AirPodsService())
+        {
+            int popups = 0;
+            svc.LidOpenedOrConnected += _ => popups++;
+            svc.ApplyPairedPnpResolutionForTest(
+                pairedByMac: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [ownMacHex] = "User AirPods" },
+                modelsByMac: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [ownMacHex] = "AirPods (3rd Gen)" },
+                byModel: new Dictionary<string, string>(StringComparer.Ordinal) { ["AirPods (3rd Gen)"] = "User AirPods" },
+                firstFriendlyName: "User AirPods");
+
+            var frontDeskAirPods4Open = MakeModelAirPodsPacket(0x201B, 0x55, 0xAA, 0x36);
+            var frontDeskAirPods4Pair = MakeModelAirPodsPacket(0x201B, 0x55, 0xAA, 0x36);
+            frontDeskAirPods4Pair[2] = 0x00;
+            var frontDeskSameModel3Open = MakeModelAirPodsPacket(0x2013, 0x55, 0xAA, 0x36);
+
+            bool a1 = svc.ProcessAdvertisementAtForTest(0x0200000000D1UL, AppleBleParser.AppleCompanyId, frontDeskAirPods4Open, -58, now, overrideHasPaired: true);
+            bool a2 = svc.ProcessAdvertisementAtForTest(0x0200000000D2UL, AppleBleParser.AppleCompanyId, frontDeskAirPods4Pair, -55, now.AddSeconds(1), overrideHasPaired: true);
+            bool a3 = svc.ProcessAdvertisementAtForTest(0x0200000000D3UL, AppleBleParser.AppleCompanyId, frontDeskSameModel3Open, -55, now.AddSeconds(2), overrideHasPaired: true);
+
+            Assert(!a1 && !a2 && !a3 && !svc.IsConnected && popups == 0 && svc.CurrentStatus is null,
+                "Disconnected PC strictly blocks front-desk AirPods 4 (ANC), pairing mode, and even same-model AirPods 3");
+
+            // 2. 启动竞态 Fail-Closed：刚连上本机经典蓝牙但 PnP 尚未完成 (pnpResolved=false) 时，前桌 AirPods 4 必须被拦截
+            svc.SimulateSystemBluetoothEventForTest(
+                ownBtId, "User AirPods", isPaired: true, isConnected: true,
+                isEnumerationComplete: false, resolvedModelName: null, pnpResolved: false);
+            using var coldSvc = new AirPodsService();
+            coldSvc.SimulateSystemBluetoothEventForTest(
+                ownBtId, "User AirPods", isPaired: true, isConnected: true,
+                isEnumerationComplete: false, resolvedModelName: null, pnpResolved: false);
+            bool prePnpAccepted = coldSvc.ProcessAdvertisementAtForTest(0x0200000000D4UL, AppleBleParser.AppleCompanyId, frontDeskAirPods4Open, -58, now, overrideHasPaired: true);
+            Assert(!prePnpAccepted && coldSvc.CurrentStatus is { DeviceName: "User AirPods", LeftPct: null, ModelName: "AirPods" },
+                "Pre-PnP startup race fails closed and blocks front-desk AirPods 4 from hijacking User AirPods");
+
+            coldSvc.ApplyPairedPnpResolutionForTest(
+                pairedByMac: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [ownMacHex] = "User AirPods" },
+                modelsByMac: new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { [ownMacHex] = "AirPods (3rd Gen)" },
+                byModel: new Dictionary<string, string>(StringComparer.Ordinal) { ["AirPods (3rd Gen)"] = "User AirPods" },
+                firstFriendlyName: "User AirPods");
+
+            bool postPnpForeign = coldSvc.ProcessAdvertisementAtForTest(0x0200000000D4UL, AppleBleParser.AppleCompanyId, frontDeskAirPods4Open, -58, now.AddSeconds(1), overrideHasPaired: true);
+            var ownAirPods3Dual = MakeModelAirPodsPacket(0x2013, 0x2B, 0x9A, 0x0F);
+            bool postPnpOwn = coldSvc.ProcessAdvertisementAtForTest(0x0200000000E1UL, AppleBleParser.AppleCompanyId, ownAirPods3Dual, -59, now.AddSeconds(2), overrideHasPaired: true);
+            Assert(!postPnpForeign && postPnpOwn && coldSvc.CurrentStatus is { DeviceName: "User AirPods", ModelName: "AirPods (3rd Gen)", LeftPct: 100, RightPct: 95, InEarCount: 2 },
+                "Post-PnP strictly rejects AirPods 4 (ANC) while accepting own AirPods (3rd Gen) as User AirPods");
+        }
+
+        // 3. 摘下主耳触发 Left->Right 主副耳切换与新 BLE RPA 地址：必须无缝接力暂停，绝不 45s 锁死或误撤防；戴回换新 RPA 自动恢复
+        {
+            var t = now;
+            bool playing = true;
+            int pauses = 0, plays = 0;
+            bool everSawConflict = false;
+
+            using var svc = new AirPodsService();
+            svc.StatusChanged += s => { if (s.HasNearbyBleConflict) everSawConflict = true; };
+            using var ear = new AirPodsEarDetectionProvider(
+                svc,
+                isPlaying: () => playing,
+                pauseAsync: () => { if (!playing) return Task.FromResult(false); pauses++; playing = false; return Task.FromResult(true); },
+                playAsync: () => { if (playing) return Task.FromResult(false); plays++; playing = true; return Task.FromResult(true); },
+                clock: () => t);
+            ear.StartAsync().GetAwaiter().GetResult();
+
+            svc.SimulateSystemBluetoothEventForTest(
+                ownBtId, "User AirPods", isPaired: true, isConnected: true,
+                isEnumerationComplete: true, resolvedModelName: "AirPods (3rd Gen)");
+
+            const ulong addrLeftPrimary = 0x0200000000F1UL;
+            const ulong addrRightHandoff = 0x0200000000F2UL;
+            const ulong addrRewearRpa = 0x0200000000F3UL;
+            const ulong addrTimedRotation = 0x0200000000F4UL;
+
+            // 双耳佩戴，左耳主广播 (flip=false, B5=0x2B, L=100%, R=95%)
+            var pBothLeftPrimary = MakeModelAirPodsPacket(0x2013, 0x2B, 0x9A, 0x0F);
+            svc.ProcessAdvertisementAtForTest(addrLeftPrimary, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            Assert(svc.CurrentStatus is { InEarCount: 2, HasNearbyBleConflict: false } && pauses == 0,
+                "Dual in-ear Left-primary baseline established cleanly");
+
+            // 摘下左耳：左耳停止广播，右耳接管为新 RPA (flip=true, B5=0x02, curr=R=95% inEar, anot=L=100% outOfEar -> byte6=0xA9)
+            var pRightOnlyRightPrimary = MakeModelAirPodsPacket(0x2013, 0x02, 0xA9, 0x0F);
+            t = t.AddMilliseconds(600);
+            svc.ProcessAdvertisementAtForTest(addrRightHandoff, AppleBleParser.AppleCompanyId, pRightOnlyRightPrimary, -60, t, overrideHasPaired: true);
+            t = t.AddMilliseconds(800); // total activeSilence = 1.4s >= 1.2s, candidateSpan = 0.8s >= 0.4s
+            bool promotedOut = svc.ProcessAdvertisementAtForTest(addrRightHandoff, AppleBleParser.AppleCompanyId, pRightOnlyRightPrimary, -60, t, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+
+            Assert(promotedOut && !everSawConflict && svc.CurrentStatus is { InEarCount: 1, LeftInEar: false, RightInEar: true } && pauses == 1 && !playing,
+                "Primary-bud handoff (Left->Right RPA change) promotes cleanly in ~1.4s without conflict and auto-pauses music");
+
+            // 10 秒后重新戴回左耳，主耳切回左耳新 RPA (flip=false, B5=0x2B) -> 无缝接力并自动恢复播放
+            t = t.AddSeconds(10);
+            svc.ProcessAdvertisementAtForTest(addrRewearRpa, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
+            t = t.AddMilliseconds(700);
+            bool promotedIn = svc.ProcessAdvertisementAtForTest(addrRewearRpa, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+
+            Assert(promotedIn && !everSawConflict && svc.CurrentStatus is { InEarCount: 2 } && plays == 1 && playing,
+                "Re-wear primary handoff (Right->Left new RPA) promotes cleanly and auto-resumes music");
+
+            // 4. 佩戴期间 15 分钟定期 RPA 轮换（不切主耳、不摘耳）：旧地址静默 4.5s 后新 RPA 无缝接力，不误撤防，后续摘耳立即生效
+            t = t.AddSeconds(4.5);
+            bool rotated = svc.ProcessAdvertisementAtForTest(addrTimedRotation, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            Assert(rotated && !everSawConflict && svc.CurrentStatus is { InEarCount: 2, HasNearbyBleConflict: false },
+                "Periodic RPA rotation seamlessly hands off after 4s silence without flagging conflict");
+
+            // 5. bothInCase (0x04) 在满电未充电时 1 帧即判定摘下暂停
+            t = t.AddSeconds(2);
+            var pBothInCaseNotCharging = MakeModelAirPodsPacket(0x2013, 0x24, 0x9A, 0x08);
+            svc.ProcessAdvertisementAtForTest(addrTimedRotation, AppleBleParser.AppleCompanyId, pBothInCaseNotCharging, -59, t, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            Assert(svc.CurrentStatus is { InEarCount: 0 } && pauses == 2 && !playing,
+                "bothInCase bit (0x04) triggers immediate 1-frame out-of-ear auto-pause even when not charging");
+        }
+
+        // 6. 远场同型号同学 (-70 dBm) 交错广播不破坏本机近场 (-58 dBm) 入耳检测，且近场强信号可抢占弱信号误锁
+        {
+            var t = now;
+            bool playing = true;
+            int pauses = 0;
+            using var svc = new AirPodsService();
+            using var ear = new AirPodsEarDetectionProvider(
+                svc,
+                isPlaying: () => playing,
+                pauseAsync: () => { if (!playing) return Task.FromResult(false); pauses++; playing = false; return Task.FromResult(true); },
+                playAsync: () => { if (playing) return Task.FromResult(false); playing = true; return Task.FromResult(true); },
+                clock: () => t);
+            ear.StartAsync().GetAwaiter().GetResult();
+
+            svc.SimulateSystemBluetoothEventForTest(
+                ownBtId, "User AirPods", isPaired: true, isConnected: true,
+                isEnumerationComplete: true, resolvedModelName: "AirPods (3rd Gen)");
+
+            const ulong distantClassmate = 0x0200000000A8UL;
+            const ulong ownCloseBuds = 0x0200000000A9UL;
+            var pClassmateSingle = MakeModelAirPodsPacket(0x2013, 0x28, 0x55, 0x0F);
+            var pOwnDual = MakeModelAirPodsPacket(0x2013, 0x2B, 0x9A, 0x0F);
+            var pOwnSingle = MakeModelAirPodsPacket(0x2013, 0x28, 0x9A, 0x0F);
+
+            // 远场同学先发了一帧 (-70 dBm)，紧接着本机近场强信号 (-58 dBm, +12 dB) 立刻抢占回来
+            svc.ProcessAdvertisementAtForTest(distantClassmate, AppleBleParser.AppleCompanyId, pClassmateSingle, -70, t, overrideHasPaired: true);
+            t = t.AddMilliseconds(300);
+            bool preempted = svc.ProcessAdvertisementAtForTest(ownCloseBuds, AppleBleParser.AppleCompanyId, pOwnDual, -58, t, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            Assert(preempted && svc.CurrentStatus is { LeftPct: 100, RightPct: 95, InEarCount: 2, HasNearbyBleConflict: false },
+                "Strong own AirPods (-58 dBm) immediately preempts accidental weak distant lock (-70 dBm)");
+
+            // 远场同学继续交错发包 (-70 dBm)，差值 12 dB > 8 dB -> 静默忽略且不影响本机入耳自动暂停
+            t = t.AddSeconds(1);
+            bool rivalRejected = !svc.ProcessAdvertisementAtForTest(distantClassmate, AppleBleParser.AppleCompanyId, pClassmateSingle, -70, t, overrideHasPaired: true);
+            t = t.AddSeconds(1);
+            svc.ProcessAdvertisementAtForTest(ownCloseBuds, AppleBleParser.AppleCompanyId, pOwnSingle, -58, t, overrideHasPaired: true);
+            t = t.AddMilliseconds(300);
+            svc.ProcessAdvertisementAtForTest(ownCloseBuds, AppleBleParser.AppleCompanyId, pOwnSingle, -58, t, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            Assert(rivalRejected && svc.CurrentStatus is { HasNearbyBleConflict: false, InEarCount: 1 } && pauses == 1 && !playing,
+                "Distant same-model classmate (-70 dBm) stays blocked without disarming close-range own ear detection (-58 dBm)");
+        }
+
+        // 7. 快摘快戴异步竞态防护：PauseAsync 尚未返回时用户已戴回耳机，最终媒体必须恢复为播放态，绝不戴着耳机被旧 Pause 停住
+        {
+            var t = now;
+            bool playing = true;
+            int pauseCalls = 0, playCalls = 0;
+            var pauseStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var releasePause = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            using var svc = new AirPodsService();
+            using var ear = new AirPodsEarDetectionProvider(
+                svc,
+                isPlaying: () => playing,
+                pauseAsync: async () =>
+                {
+                    pauseCalls++;
+                    pauseStarted.TrySetResult();
+                    await releasePause.Task.ConfigureAwait(false);
+                    playing = false;
+                    return true;
+                },
+                playAsync: () =>
+                {
+                    if (playing) return Task.FromResult(false);
+                    playCalls++;
+                    playing = true;
+                    return Task.FromResult(true);
+                },
+                clock: () => t);
+            ear.StartAsync().GetAwaiter().GetResult();
+
+            svc.SimulateSystemBluetoothEventForTest(
+                ownBtId, "User AirPods", isPaired: true, isConnected: true,
+                isEnumerationComplete: true, resolvedModelName: "AirPods (3rd Gen)");
+
+            var pDual = MakeModelAirPodsPacket(0x2013, 0x2B, 0x9A, 0x0F);
+            var pSingle = MakeModelAirPodsPacket(0x2013, 0x28, 0x9A, 0x0F);
+            svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, pDual, -58);
+
+            // 摘下一只 -> PauseAsync 进入执行中但尚未把 playing 改成 false
+            t = t.AddSeconds(1);
+            svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, pSingle, -58);
+            svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, pSingle, -58);
+            pauseStarted.Task.Wait(TimeSpan.FromSeconds(2));
+
+            // 此时 playing 仍为 true，用户立刻戴回耳机
+            t = t.AddMilliseconds(300);
+            svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, pDual, -58);
+            svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, pDual, -58);
+
+            // 放行迟到的 PauseAsync，随后排队的 Resume 必须把音乐恢复为播放态
+            releasePause.TrySetResult();
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+
+            Assert(pauseCalls == 1 && playCalls == 1 && playing,
+                "Quick remove-and-rewear while PauseAsync is in-flight reliably ends in Playing state");
+        }
     }
 
     private static void TestAllModelIconsCoverageAndGeometryIntegrity()
@@ -1130,5 +1378,99 @@ internal static class Program
             Console.Error.WriteLine($"[Sniff] Failed: {ex.Message}");
             return 1;
         }
+    }
+
+    private static int RunLiveBluetoothDiagnostic()
+    {
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
+        var props = new[]
+        {
+            "System.Devices.Aep.IsConnected",
+            "System.Devices.Aep.IsPaired",
+            "System.Devices.Aep.DeviceAddress"
+        };
+
+        var selector = Windows.Devices.Bluetooth.BluetoothDevice.GetDeviceSelectorFromPairingState(true);
+        Console.WriteLine($"=== 1. Selector ===\n{selector}\n");
+
+        Console.WriteLine("=== 1a. FindAllAsync(selector, props) [DeviceInterface] ===");
+        var devsDefault = Windows.Devices.Enumeration.DeviceInformation.FindAllAsync(selector, props).AsTask().GetAwaiter().GetResult();
+        Console.WriteLine($"Count = {devsDefault.Count}");
+        foreach (var d in devsDefault)
+        {
+            var bt = Windows.Devices.Bluetooth.BluetoothDevice.FromIdAsync(d.Id).AsTask().GetAwaiter().GetResult();
+            var connProp = d.Properties.TryGetValue("System.Devices.Aep.IsConnected", out var c) ? c : "(missing)";
+            var pairProp = d.Properties.TryGetValue("System.Devices.Aep.IsPaired", out var p) ? p : "(missing)";
+            var addrProp = d.Properties.TryGetValue("System.Devices.Aep.DeviceAddress", out var a) ? a : "(missing)";
+            Console.WriteLine($"  Name='{d.Name}' Id='{d.Id}' Aep.Conn={connProp} Aep.Pair={pairProp} Aep.Addr={addrProp} | BtDev.Status={bt?.ConnectionStatus} Addr={bt?.BluetoothAddress:X12}");
+            bt?.Dispose();
+        }
+
+        Console.WriteLine("\n=== 1b. FindAllAsync(selector, props, AssociationEndpoint) [CURRENT btWatcher!] ===");
+        var devsAep = Windows.Devices.Enumeration.DeviceInformation.FindAllAsync(selector, props, Windows.Devices.Enumeration.DeviceInformationKind.AssociationEndpoint).AsTask().GetAwaiter().GetResult();
+        Console.WriteLine($"Count = {devsAep.Count}");
+        foreach (var d in devsAep)
+        {
+            var connProp = d.Properties.TryGetValue("System.Devices.Aep.IsConnected", out var c) ? c : "(missing)";
+            var pairProp = d.Properties.TryGetValue("System.Devices.Aep.IsPaired", out var p) ? p : "(missing)";
+            var addrProp = d.Properties.TryGetValue("System.Devices.Aep.DeviceAddress", out var a) ? a : "(missing)";
+            Console.WriteLine($"  Name='{d.Name}' Id='{d.Id}' Aep.Conn={connProp} Aep.Pair={pairProp} Aep.Addr={addrProp}");
+        }
+
+        Console.WriteLine("\n=== 2. Apple VID PnP Query (CURRENT CODE) ===");
+        const string appleVidAqs = "System.Devices.DeviceInstanceId:~~\"VID&0001004C\" OR System.Devices.DeviceInstanceId:~~\"VID&0002004C\"";
+        var pnpDevices = Windows.Devices.Enumeration.DeviceInformation.FindAllAsync(appleVidAqs, Array.Empty<string>(), Windows.Devices.Enumeration.DeviceInformationKind.Device).AsTask().GetAwaiter().GetResult();
+        Console.WriteLine($"Count = {pnpDevices.Count}");
+        foreach (var p in pnpDevices)
+        {
+            Console.WriteLine($"  PnpName='{p.Name}' PnpId='{p.Id}'");
+        }
+
+        Console.WriteLine("\n=== 3. Live AirPodsService internal state after 4s ===");
+        using (var svc = new AirPodsService())
+        {
+            svc.LidOpenedOrConnected += s => Console.WriteLine($"  [EVENT LidOpenedOrConnected] {s}");
+            svc.StatusChanged += s => Console.WriteLine($"  [EVENT StatusChanged] {s}");
+            svc.Disconnected += () => Console.WriteLine($"  [EVENT Disconnected]");
+            svc.Start();
+            Thread.Sleep(4000);
+
+            var t = typeof(AirPodsService);
+            string DumpField(string name)
+            {
+                var f = t.GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+                var val = f?.GetValue(svc);
+                if (val is System.Collections.IDictionary dict)
+                    return "{" + string.Join(", ", dict.Keys.Cast<object>().Select(k => $"{k}={dict[k]}")) + "}";
+                if (val is System.Collections.IEnumerable en && val is not string)
+                    return "[" + string.Join(", ", en.Cast<object>()) + "]";
+                return val?.ToString() ?? "(null)";
+            }
+
+            Console.WriteLine($"  IsRunning: {svc.IsRunning}");
+            Console.WriteLine($"  IsConnected: {svc.IsConnected}");
+            Console.WriteLine($"  IsOsBluetoothConnected: {svc.IsOsBluetoothConnected}");
+            Console.WriteLine($"  CurrentStatus: {svc.CurrentStatus}");
+            Console.WriteLine($"  _hasPairedAirPods: {DumpField("_hasPairedAirPods")}");
+            Console.WriteLine($"  _cachedFriendlyName: {DumpField("_cachedFriendlyName")}");
+            Console.WriteLine($"  _btEnumerationCompleted: {DumpField("_btEnumerationCompleted")}");
+            Console.WriteLine($"  _btDevices: {DumpField("_btDevices")}");
+            Console.WriteLine($"  _connectedBtMacs: {DumpField("_connectedBtMacs")}");
+            Console.WriteLine($"  _knownAppleAudioMacs: {DumpField("_knownAppleAudioMacs")}");
+            Console.WriteLine($"  _pairedNamesByModel: {DumpField("_pairedNamesByModel")}");
+            Console.WriteLine($"  _pairedModelsByMac: {DumpField("_pairedModelsByMac")}");
+            Console.WriteLine($"  _activeBluetoothAddress: {DumpField("_activeBluetoothAddress")}");
+        }
+
+        Console.WriteLine("\n=== 4. GSMTC Media Sessions ===");
+        var mgr = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager.RequestAsync().AsTask().GetAwaiter().GetResult();
+        foreach (var s in mgr.GetSessions())
+        {
+            var pb = s.GetPlaybackInfo();
+            var ctrl = pb?.Controls;
+            Console.WriteLine($"  App={s.SourceAppUserModelId} Status={pb?.PlaybackStatus} CanPause={ctrl?.IsPauseEnabled} CanPlay={ctrl?.IsPlayEnabled} CanToggle={ctrl?.IsPlayPauseToggleEnabled}");
+        }
+
+        return 0;
     }
 }

@@ -30,7 +30,10 @@ public sealed class AirPodsService : IDisposable
 
     private const short MinRssiDbm = -74;
     private const short OutOfRangeRssiDbm = -86;
-    private const short PairingModeMinRssiDbm = -64;
+    private const short HandoffMaxRssiDropDbm = 8;
+    private const short PreemptMinRssiGainDbm = 8;
+    private const short PreemptStrongMinRssiDbm = -62;
+    private const short CompetingRivalRssiMarginDbm = 8;
 
     private static readonly string[] BtDeviceProperties =
     [
@@ -73,15 +76,36 @@ public sealed class AirPodsService : IDisposable
     private static readonly TimeSpan PostSystemPopupBleGrace = TimeSpan.FromSeconds(3);
     private static readonly TimeSpan LidRepeatSuppressionWindow = TimeSpan.FromSeconds(60);
 
-    // 活跃蓝牙会话地址锁定与配对设备跟踪
+    // 活跃蓝牙会话地址锁定、主副耳无缝接力与交错对手冲突跟踪
     private ulong? _activeBluetoothAddress;
     private DateTime _lastActiveAddressUtc = DateTime.MinValue;
+    private short _activeLastRssi = short.MinValue;
+    private bool? _activeLastFlipped;
+    private int? _activeLastRawLeftPct;
+    private int? _activeLastRawRightPct;
+    private bool _activeLastLeftInEar;
+    private bool _activeLastRightInEar;
+
+    private ulong? _handoffCandidateAddress;
+    private DateTime _handoffFirstSeenUtc = DateTime.MinValue;
+    private DateTime _handoffLastSeenUtc = DateTime.MinValue;
+    private short _handoffLastRssi = short.MinValue;
+    private int _handoffFrameCount;
+    private bool _handoffFirstLeftInEar;
+    private bool _handoffFirstRightInEar;
+    private bool _handoffFirstLeftForceOut;
+    private bool _handoffFirstRightForceOut;
+
     private static readonly TimeSpan AddressLockTimeout = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ConnectedAddressLockTimeout = TimeSpan.FromSeconds(45);
+    private static readonly TimeSpan RpaRotationSilenceTimeout = TimeSpan.FromSeconds(4);
+    private static readonly TimeSpan PrimaryHandoffMinSilence = TimeSpan.FromSeconds(1.2);
+    private static readonly TimeSpan PrimaryHandoffMinSpan = TimeSpan.FromSeconds(0.4);
     private static readonly TimeSpan SameModelConflictWindow = TimeSpan.FromSeconds(25);
-    private readonly Dictionary<ulong, DateTime> _recentModelBleAddresses = new();
-    private string? _recentModelBleModel;
+    private readonly Dictionary<ulong, (DateTime LastSeenUtc, short LastRssi)> _confirmedRivalAddresses = new();
+    private string? _confirmedRivalModel;
     private bool _hasPairedAirPods;
+    private bool _pairedPnpResolved;
     private DateTime _lastPairedQueryUtc = DateTime.MinValue;
     private int _pairedQueryInFlight;
     private static readonly TimeSpan PairedRequeryInterval = TimeSpan.FromSeconds(10);
@@ -212,6 +236,7 @@ public sealed class AirPodsService : IDisposable
                 {
                     _startupUtc = DateTime.UtcNow;
                     _btEnumerationCompleted = false;
+                    _pairedPnpResolved = false;
                     _btDevices.Clear();
                     _connectedBtMacs.Clear();
                 }
@@ -329,10 +354,7 @@ public sealed class AirPodsService : IDisposable
     {
         _isConnected = false;
         _currentStatus = null;
-        _activeBluetoothAddress = null;
-        _lastActiveAddressUtc = DateTime.MinValue;
-        _recentModelBleAddresses.Clear();
-        _recentModelBleModel = null;
+        ResetAddressTrackingLocked();
         _lastSeenUtc = DateTime.MinValue;
         _lastLidCounter = -1;
         _btEnumerationCompleted = false;
@@ -346,6 +368,34 @@ public sealed class AirPodsService : IDisposable
         ResetDebounceState();
     }
 
+    private void ResetAddressTrackingLocked()
+    {
+        _activeBluetoothAddress = null;
+        _lastActiveAddressUtc = DateTime.MinValue;
+        _activeLastRssi = short.MinValue;
+        _activeLastFlipped = null;
+        _activeLastRawLeftPct = null;
+        _activeLastRawRightPct = null;
+        _activeLastLeftInEar = false;
+        _activeLastRightInEar = false;
+        ClearHandoffCandidateLocked();
+        _confirmedRivalAddresses.Clear();
+        _confirmedRivalModel = null;
+    }
+
+    private void ClearHandoffCandidateLocked()
+    {
+        _handoffCandidateAddress = null;
+        _handoffFirstSeenUtc = DateTime.MinValue;
+        _handoffLastSeenUtc = DateTime.MinValue;
+        _handoffLastRssi = short.MinValue;
+        _handoffFrameCount = 0;
+        _handoffFirstLeftInEar = false;
+        _handoffFirstRightInEar = false;
+        _handoffFirstLeftForceOut = false;
+        _handoffFirstRightForceOut = false;
+    }
+
     /// <summary>
     /// 模拟注入广播数据包（用于自动化测试与演示），绕过物理蓝牙硬件。
     /// </summary>
@@ -356,6 +406,7 @@ public sealed class AirPodsService : IDisposable
 
     /// <summary>
     /// 处理单条 BLE 厂商广播（供 WinRT 回调与自动化测试验证地址锁定与包过滤逻辑）。
+    /// 真实 BLE 广播严格要求本机 Windows 经典蓝牙已连接已配对 AirPods/Beats，屏蔽一切未连接/未配对设备的串台广播。
     /// </summary>
     internal bool ProcessAdvertisement(
         ulong bluetoothAddress,
@@ -367,13 +418,7 @@ public sealed class AirPodsService : IDisposable
         if (payload is null || payload.Length < 9) return false;
         if (rssi < MinRssiDbm) return false;
 
-        bool isNearPairingMode =
-            companyId == AppleBleParser.AppleCompanyId &&
-            payload[0] == AppleBleParser.ProximityPairingType &&
-            payload[2] == 0x00 &&
-            rssi >= PairingModeMinRssiDbm;
-
-        bool hasPaired = overrideHasPaired ?? (HasPairedAirPodsOrRefresh() || isNearPairingMode);
+        bool hasPaired = overrideHasPaired ?? HasPairedAirPodsOrRefresh();
         if (!hasPaired) return false;
 
         return ProcessPayload(companyId, payload, rssi, bluetoothAddress);
@@ -388,7 +433,8 @@ public sealed class AirPodsService : IDisposable
         bool isPaired,
         bool isConnected,
         bool isEnumerationComplete = true,
-        string? resolvedModelName = null)
+        string? resolvedModelName = null,
+        bool pnpResolved = true)
     {
         bool invokeConnect = false;
         bool invokeStatusOnly = false;
@@ -404,6 +450,10 @@ public sealed class AirPodsService : IDisposable
             {
                 _pairedModelsByMac ??= new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 _pairedModelsByMac[macHex] = resolvedModelName;
+            }
+            if (pnpResolved || !string.IsNullOrWhiteSpace(resolvedModelName))
+            {
+                _pairedPnpResolved = true;
             }
             _btEnumerationCompleted = isEnumerationComplete;
             ApplySystemBtSnapshotLocked(
@@ -471,10 +521,7 @@ public sealed class AirPodsService : IDisposable
             {
                 _isConnected = false;
                 _currentStatus = null;
-                _activeBluetoothAddress = null;
-                _lastActiveAddressUtc = DateTime.MinValue;
-                _recentModelBleAddresses.Clear();
-                _recentModelBleModel = null;
+                ResetAddressTrackingLocked();
                 _lastLidCounter = -1;
                 ResetDebounceState();
                 onDisconnected = Disconnected;
@@ -490,7 +537,9 @@ public sealed class AirPodsService : IDisposable
         // 门限二次过滤（与 -74 dBm 保持一致）
         if (args.RawSignalStrengthInDBm < MinRssiDbm) return;
 
-        bool pairedCached = HasPairedAirPodsOrRefresh();
+        // 严格仅在本机 Windows 经典蓝牙确实连接着已配对 AirPods / Beats 时才处理 BLE 广播，
+        // 未连电脑时直接丢弃一切环境开盖/配对广播，杜绝邻座串台并省去无意义的缓冲分配
+        if (!IsOsBluetoothConnected) return;
 
         foreach (var mfg in args.Advertisement.ManufacturerData)
         {
@@ -506,12 +555,7 @@ public sealed class AirPodsService : IDisposable
                 reader.ReadBytes(data);
             }
 
-            bool isNearPairingMode =
-                data[0] == AppleBleParser.ProximityPairingType &&
-                data[2] == 0x00 &&
-                args.RawSignalStrengthInDBm >= PairingModeMinRssiDbm;
-
-            if (!pairedCached && !isNearPairingMode) continue;
+            if (data[0] != AppleBleParser.ProximityPairingType) continue;
 
             ProcessAdvertisement(args.BluetoothAddress, mfg.CompanyId, data, args.RawSignalStrengthInDBm, overrideHasPaired: true);
         }
@@ -533,13 +577,7 @@ public sealed class AirPodsService : IDisposable
         if (payload is null || payload.Length < 9) return false;
         if (rssi < MinRssiDbm) return false;
 
-        bool isNearPairingMode =
-            companyId == AppleBleParser.AppleCompanyId &&
-            payload[0] == AppleBleParser.ProximityPairingType &&
-            payload[2] == 0x00 &&
-            rssi >= PairingModeMinRssiDbm;
-
-        bool hasPaired = overrideHasPaired ?? (HasPairedAirPodsOrRefresh() || isNearPairingMode);
+        bool hasPaired = overrideHasPaired ?? HasPairedAirPodsOrRefresh();
         if (!hasPaired) return false;
 
         return ProcessPayloadAt(companyId, payload, rssi, bluetoothAddress, nowUtc);
@@ -549,6 +587,9 @@ public sealed class AirPodsService : IDisposable
     {
         if (!AppleBleParser.TryParse(companyId, payload, null, out var parsedStatus))
             return false;
+
+        bool rawFlipped = (payload[5] & 0x20) == 0;
+        bool rawBothInCase = (payload[5] & 0x04) != 0;
 
         bool isConnectTransition = false;
         bool isStateDiff = false;
@@ -562,64 +603,197 @@ public sealed class AirPodsService : IDisposable
 
             bool hasOsBtConnection = _connectedBtMacs.Count > 0;
 
-            // 防串台第 1 层：已连系统经典蓝牙且 Windows PnP 已解析出精确型号时，
-            // 严格丢弃所有异型号 BLE 广播（如连接 AirPods 3 时彻底屏蔽旁人的 AirPods 4 / Pro）
-            if (hasOsBtConnection && HasConnectedModelMismatchLocked(parsedStatus.ModelName))
+            // 防串台第 1 层（真实 BLE 广播强制走 Windows 已配对 + 已连接硬闸门）：
+            // 1) 本机经典蓝牙未连接 AirPods/Beats 时，彻底丢弃一切外部 BLE 广播（无论开盖与否、是否同型号）；
+            // 2) PnP 首次解析完成前 Fail-Closed，防止启动瞬间被邻座异型号抢锁；
+            // 3) 若 PnP 已解析出本机已连耳机型号，严格拒绝一切异型号广播（如连 AirPods 3 时屏蔽前桌 AirPods 4 ANC）。
+            if (bluetoothAddress.HasValue)
+            {
+                if (!hasOsBtConnection || !IsConnectedModelReadyAndMatchedLocked(parsedStatus.ModelName))
+                {
+                    return false;
+                }
+            }
+            else if (hasOsBtConnection && HasConnectedModelMismatchLocked(parsedStatus.ModelName))
             {
                 return false;
             }
 
-            // 若尚未连接本机系统蓝牙且未开盖（例如戴在耳朵里连着手机），不凭环境闭合广播误弹窗/误连接，
-            // 且必须在地址锁与同型号 25 秒冲突表写入之前直接丢弃，防止被拒闭盖包抢占锁或污染冲突表
+            // 模拟注入路径（bluetoothAddress == null）保持原有闭盖保护
             if (!_isConnected && !hasOsBtConnection && !parsedStatus.IsLidOpen)
             {
                 return false;
             }
 
-            // 防串台第 2 层：记录同型号近场活跃 BLE 地址（25 秒滑窗），
-            // 一旦发现 >= 2 个不同地址同时广播同一型号，标记 HasNearbyBleConflict 立即撤防入耳自动暂停
+            // 防串台第 2 层 + 主副耳切换/RPA 轮换无缝接力：
+            // 仅在观测到「主地址与异地址交错并发广播 (A → B → A)」时确认真实物理对手，
+            // 而当摘下主耳导致左右耳接力或 15 分钟 RPA 轮换（旧地址静默、新地址电量连续且信号相当）时无缝晋升，
+            // 既杜绝 45 秒假锁死与自误判冲突，又能在近场真冲突时安全撤防入耳暂停。
             bool hasNearbyConflict = false;
+            bool replayHandoffFirstFrame = false;
+            bool handoffFirstLeftInEar = false;
+            bool handoffFirstRightInEar = false;
+            bool handoffFirstLeftForceOut = false;
+            bool handoffFirstRightForceOut = false;
+            bool preemptedWeakLock = false;
+
             if (bluetoothAddress.HasValue)
             {
+                var addr = bluetoothAddress.Value;
                 var lockTimeout = hasOsBtConnection ? ConnectedAddressLockTimeout : AddressLockTimeout;
-                bool isLockedToOther = _activeBluetoothAddress.HasValue
-                    && (now - _lastActiveAddressUtc) < lockTimeout
-                    && bluetoothAddress.Value != _activeBluetoothAddress.Value;
 
-                // 仅对与当前活跃/已连型号一致的帧统计同型号多设备冲突
-                string? trackedModel = _recentModelBleModel ?? _currentStatus?.ModelName;
-                if (trackedModel is null
-                    || string.Equals(trackedModel, "AirPods", StringComparison.OrdinalIgnoreCase)
-                    || string.Equals(trackedModel, parsedStatus.ModelName, StringComparison.Ordinal))
-                {
-                    hasNearbyConflict = TrackSameModelAddressLocked(parsedStatus.ModelName, bluetoothAddress.Value, now);
-                }
+                EnsureRivalModelLocked(parsedStatus.ModelName);
+                PruneExpiredRivalsLocked(now);
 
-                if (isLockedToOther)
+                bool isSameActive = _activeBluetoothAddress.HasValue && addr == _activeBluetoothAddress.Value;
+                bool isLockStillValid = _activeBluetoothAddress.HasValue && (now - _lastActiveAddressUtc) < lockTimeout;
+
+                if (isSameActive)
                 {
-                    if (hasNearbyConflict && _currentStatus is { HasNearbyBleConflict: false } cur)
+                    // 原主地址在候选新地址之后再次发包（A → B → A 交错）→ 实锤存在第二副物理同型号耳机
+                    if (_handoffCandidateAddress is { } rivalCand)
                     {
-                        var flagged = cur with { HasNearbyBleConflict = true };
-                        _currentStatus = flagged;
-                        conflictNotifyStatus = flagged;
+                        _confirmedRivalAddresses[rivalCand] = (_handoffLastSeenUtc, _handoffLastRssi);
+                        ClearHandoffCandidateLocked();
                     }
-                    filteredByLock = true;
+
+                    _lastActiveAddressUtc = now;
+                    _activeLastRssi = _activeLastRssi == short.MinValue
+                        ? rssi
+                        : (short)((_activeLastRssi + rssi) / 2);
+                    hasNearbyConflict = HasCompetingRivalLocked();
+                }
+                else if (isLockStillValid)
+                {
+                    // 若当前被远场弱信号（<= -66 dBm）抢先锁住，而本机近场强信号（+8 dB 且 >= -62 dBm）到达，立刻抢占回本机主耳
+                    bool canPreemptWeakLock =
+                        _activeLastRssi <= -66 &&
+                        rssi >= _activeLastRssi + PreemptMinRssiGainDbm &&
+                        rssi >= PreemptStrongMinRssiDbm;
+
+                    if (canPreemptWeakLock)
+                    {
+                        _confirmedRivalAddresses[_activeBluetoothAddress!.Value] = (_lastActiveAddressUtc, _activeLastRssi);
+                        _confirmedRivalAddresses.Remove(addr);
+                        ClearHandoffCandidateLocked();
+                        _activeBluetoothAddress = addr;
+                        _lastActiveAddressUtc = now;
+                        _activeLastRssi = rssi;
+                        preemptedWeakLock = true;
+                        hasNearbyConflict = HasCompetingRivalLocked();
+                    }
+                    else if (_confirmedRivalAddresses.ContainsKey(addr))
+                    {
+                        _confirmedRivalAddresses[addr] = (now, rssi);
+                        hasNearbyConflict = HasCompetingRivalLocked();
+                        if (hasNearbyConflict && _currentStatus is { HasNearbyBleConflict: false } cur)
+                        {
+                            var flagged = cur with { HasNearbyBleConflict = true };
+                            _currentStatus = flagged;
+                            conflictNotifyStatus = flagged;
+                        }
+                        filteredByLock = true;
+                    }
+                    else
+                    {
+                        bool batteryCompatible =
+                            AreBudBatteriesCompatible(_activeLastRawLeftPct, parsedStatus.LeftPct) &&
+                            AreBudBatteriesCompatible(_activeLastRawRightPct, parsedStatus.RightPct);
+                        bool rssiCompatible = _activeLastRssi == short.MinValue || rssi >= _activeLastRssi - HandoffMaxRssiDropDbm;
+
+                        if (!batteryCompatible)
+                        {
+                            // 电量跳变明显不连续，直接归入已确认物理对手，绝不触发主副耳接力
+                            _confirmedRivalAddresses[addr] = (now, rssi);
+                            hasNearbyConflict = HasCompetingRivalLocked();
+                            if (hasNearbyConflict && _currentStatus is { HasNearbyBleConflict: false } cur)
+                            {
+                                var flagged = cur with { HasNearbyBleConflict = true };
+                                _currentStatus = flagged;
+                                conflictNotifyStatus = flagged;
+                            }
+                            filteredByLock = true;
+                        }
+                        else
+                        {
+                            if (_handoffCandidateAddress != addr)
+                            {
+                                _handoffCandidateAddress = addr;
+                                _handoffFirstSeenUtc = now;
+                                _handoffLastSeenUtc = now;
+                                _handoffLastRssi = rssi;
+                                _handoffFrameCount = 1;
+                                _handoffFirstLeftInEar = parsedStatus.LeftInEar;
+                                _handoffFirstRightInEar = parsedStatus.RightInEar;
+                                _handoffFirstLeftForceOut = parsedStatus.LeftCharging || rawBothInCase || !parsedStatus.LeftPct.HasValue;
+                                _handoffFirstRightForceOut = parsedStatus.RightCharging || rawBothInCase || !parsedStatus.RightPct.HasValue;
+                            }
+                            else
+                            {
+                                _handoffLastSeenUtc = now;
+                                _handoffLastRssi = rssi;
+                                _handoffFrameCount++;
+                            }
+
+                            bool flipOrEarChanged =
+                                (_activeLastFlipped.HasValue && _activeLastFlipped.Value != rawFlipped) ||
+                                parsedStatus.LeftInEar != _activeLastLeftInEar ||
+                                parsedStatus.RightInEar != _activeLastRightInEar;
+
+                            TimeSpan activeSilence = now - _lastActiveAddressUtc;
+                            TimeSpan candidateSpan = now - _handoffFirstSeenUtc;
+
+                            bool fastPrimaryHandoff =
+                                rssiCompatible &&
+                                flipOrEarChanged &&
+                                _handoffFrameCount >= 2 &&
+                                activeSilence >= PrimaryHandoffMinSilence &&
+                                candidateSpan >= PrimaryHandoffMinSpan;
+
+                            bool rpaRotationHandoff =
+                                rssiCompatible &&
+                                activeSilence >= RpaRotationSilenceTimeout;
+
+                            if (fastPrimaryHandoff || rpaRotationHandoff)
+                            {
+                                if (_handoffFrameCount >= 2)
+                                {
+                                    replayHandoffFirstFrame = true;
+                                    handoffFirstLeftInEar = _handoffFirstLeftInEar;
+                                    handoffFirstRightInEar = _handoffFirstRightInEar;
+                                    handoffFirstLeftForceOut = _handoffFirstLeftForceOut;
+                                    handoffFirstRightForceOut = _handoffFirstRightForceOut;
+                                }
+
+                                ClearHandoffCandidateLocked();
+                                _activeBluetoothAddress = addr;
+                                _lastActiveAddressUtc = now;
+                                _activeLastRssi = rssi;
+                                hasNearbyConflict = HasCompetingRivalLocked();
+                                Diag.Log($"[AirPods] 主耳切换/RPA 轮换无缝接力至 {addr:X12} (silence={activeSilence.TotalSeconds:0.0}s, rssi={rssi}dBm)");
+                            }
+                            else
+                            {
+                                filteredByLock = true;
+                            }
+                        }
+                    }
                 }
                 else
                 {
-                    // 仅在解析出合法且通过型号校验的 0x07 AirPods 帧后再锁定蓝牙地址
-                    _activeBluetoothAddress = bluetoothAddress.Value;
+                    // 首次锁定或旧锁已过期：直接接管为当前主地址
+                    ClearHandoffCandidateLocked();
+                    _confirmedRivalAddresses.Remove(addr);
+                    _activeBluetoothAddress = addr;
                     _lastActiveAddressUtc = now;
+                    _activeLastRssi = rssi;
+                    hasNearbyConflict = HasCompetingRivalLocked();
                 }
             }
 
             if (!filteredByLock)
             {
-                string? friendlyName = null;
-                if (_pairedNamesByModel == null || !_pairedNamesByModel.TryGetValue(parsedStatus.ModelName, out friendlyName))
-                {
-                    friendlyName = _cachedFriendlyName;
-                }
+                string? friendlyName = ResolveFriendlyNameLocked(parsedStatus.ModelName, hasOsBtConnection);
 
                 var status = string.IsNullOrWhiteSpace(friendlyName)
                     ? parsedStatus
@@ -629,16 +803,16 @@ public sealed class AirPodsService : IDisposable
                 bool prevWasPlaceholder = prev is { LeftPct: null, RightPct: null, CasePct: null };
                 bool modelChanged = prev != null && !prevWasPlaceholder && status.ModelName != prev.ModelName;
 
-                // 若硬件型号改变，重置防抖平滑状态与开盖计数器
-                if (modelChanged)
+                // 若硬件型号改变或刚从弱信号对手抢占回本机主耳，重置防抖平滑状态与开盖计数器
+                if (modelChanged || preemptedWeakLock)
                 {
                     ResetDebounceState();
                     _lastLidCounter = -1;
-                    if (bluetoothAddress.HasValue)
+                    if (modelChanged && bluetoothAddress.HasValue)
                     {
-                        _recentModelBleAddresses.Clear();
-                        _recentModelBleModel = status.ModelName;
-                        _recentModelBleAddresses[bluetoothAddress.Value] = now;
+                        ClearHandoffCandidateLocked();
+                        _confirmedRivalAddresses.Clear();
+                        _confirmedRivalModel = status.ModelName;
                         hasNearbyConflict = false;
                     }
                 }
@@ -659,21 +833,48 @@ public sealed class AirPodsService : IDisposable
                     ref _stableCasePct, ref _nullCountCase,
                     ref _prevCaseCharging, ref _candidateCasePct);
 
+                // 主耳切换无缝接力时，先补喂被缓冲的第 1 帧再喂当前帧，使 2 帧防抖立即确认摘耳/重戴
+                if (replayHandoffFirstFrame)
+                {
+                    _ = SmoothInEarChannel(
+                        handoffFirstLeftInEar,
+                        forceOutOfEar: handoffFirstLeftForceOut,
+                        ref _stableLeftInEar,
+                        ref _candidateLeftInEar,
+                        ref _inEarConfirmLeft);
+
+                    _ = SmoothInEarChannel(
+                        handoffFirstRightInEar,
+                        forceOutOfEar: handoffFirstRightForceOut,
+                        ref _stableRightInEar,
+                        ref _candidateRightInEar,
+                        ref _inEarConfirmRight);
+                }
+
                 // 入耳传感器 2 帧防抖：需放在 StatusChanged 比较前执行，
                 // 否则连续第 2 帧确认包会因 Equals(prev) 被上游拦截而永远无法生效
                 bool smoothedLeftInEar = SmoothInEarChannel(
                     status.LeftInEar,
-                    forceOutOfEar: status.LeftCharging || !smoothedLeft.HasValue,
+                    forceOutOfEar: status.LeftCharging || rawBothInCase || !smoothedLeft.HasValue,
                     ref _stableLeftInEar,
                     ref _candidateLeftInEar,
                     ref _inEarConfirmLeft);
 
                 bool smoothedRightInEar = SmoothInEarChannel(
                     status.RightInEar,
-                    forceOutOfEar: status.RightCharging || !smoothedRight.HasValue,
+                    forceOutOfEar: status.RightCharging || rawBothInCase || !smoothedRight.HasValue,
                     ref _stableRightInEar,
                     ref _candidateRightInEar,
                     ref _inEarConfirmRight);
+
+                if (bluetoothAddress.HasValue)
+                {
+                    _activeLastFlipped = rawFlipped;
+                    _activeLastRawLeftPct = parsedStatus.LeftPct;
+                    _activeLastRawRightPct = parsedStatus.RightPct;
+                    _activeLastLeftInEar = parsedStatus.LeftInEar;
+                    _activeLastRightInEar = parsedStatus.RightInEar;
+                }
 
                 smoothedStatus = status with
                 {
@@ -782,6 +983,70 @@ public sealed class AirPodsService : IDisposable
         return true;
     }
 
+    private bool IsConnectedModelReadyAndMatchedLocked(string candidateModelName)
+    {
+        if (_connectedBtMacs.Count == 0)
+            return false;
+
+        bool anyKnownConnectedModel = false;
+        if (_pairedModelsByMac is { Count: > 0 })
+        {
+            foreach (var mac in _connectedBtMacs)
+            {
+                if (_pairedModelsByMac.TryGetValue(mac, out var connectedModel) && !string.IsNullOrWhiteSpace(connectedModel))
+                {
+                    anyKnownConnectedModel = true;
+                    if (string.Equals(connectedModel, candidateModelName, StringComparison.Ordinal))
+                        return true;
+                }
+            }
+        }
+
+        if (anyKnownConnectedModel)
+            return false;
+
+        // PnP 首次解析完成前 Fail-Closed，杜绝启动竞态期间放行邻座异型号广播
+        return _pairedPnpResolved;
+    }
+
+    private string? ResolveFriendlyNameLocked(string modelName, bool hasOsBtConnection)
+    {
+        if (hasOsBtConnection)
+        {
+            string? unresolvedConnectedName = null;
+            foreach (var track in _btDevices.Values)
+            {
+                if (!track.IsAirPodsCandidate || !track.IsConnected || string.IsNullOrWhiteSpace(track.Name))
+                    continue;
+
+                if (!string.IsNullOrEmpty(track.MacHex)
+                    && _pairedModelsByMac is not null
+                    && _pairedModelsByMac.TryGetValue(track.MacHex, out var trackModel)
+                    && !string.IsNullOrWhiteSpace(trackModel))
+                {
+                    if (string.Equals(trackModel, modelName, StringComparison.Ordinal))
+                        return track.Name;
+                }
+                else
+                {
+                    unresolvedConnectedName ??= track.Name;
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(unresolvedConnectedName))
+                return unresolvedConnectedName;
+        }
+
+        if (_pairedNamesByModel is not null && _pairedNamesByModel.TryGetValue(modelName, out var pairedName))
+            return pairedName;
+
+        // 绝不将其他型号的 _cachedFriendlyName 强行套用到未配对型号上
+        if (_pairedNamesByModel is { Count: > 0 })
+            return null;
+
+        return hasOsBtConnection ? _cachedFriendlyName : null;
+    }
+
     private bool HasConnectedModelMismatchLocked(string candidateModelName)
     {
         if (_connectedBtMacs.Count == 0 || _pairedModelsByMac is null || _pairedModelsByMac.Count == 0)
@@ -801,34 +1066,57 @@ public sealed class AirPodsService : IDisposable
         return anyKnownConnectedModel;
     }
 
-    private bool TrackSameModelAddressLocked(string modelName, ulong bluetoothAddress, DateTime now)
+    private void EnsureRivalModelLocked(string modelName)
     {
-        if (!string.Equals(_recentModelBleModel, modelName, StringComparison.Ordinal))
+        if (!string.Equals(_confirmedRivalModel, modelName, StringComparison.Ordinal))
         {
-            _recentModelBleAddresses.Clear();
-            _recentModelBleModel = modelName;
+            _confirmedRivalAddresses.Clear();
+            _confirmedRivalModel = modelName;
         }
+    }
 
-        if (_recentModelBleAddresses.Count > 0)
+    private void PruneExpiredRivalsLocked(DateTime now)
+    {
+        if (_confirmedRivalAddresses.Count == 0) return;
+
+        List<ulong>? expired = null;
+        foreach (var kv in _confirmedRivalAddresses)
         {
-            List<ulong>? expired = null;
-            foreach (var kv in _recentModelBleAddresses)
+            if ((now - kv.Value.LastSeenUtc) > SameModelConflictWindow)
             {
-                if ((now - kv.Value) > SameModelConflictWindow)
-                {
-                    expired ??= [];
-                    expired.Add(kv.Key);
-                }
-            }
-            if (expired is not null)
-            {
-                foreach (var oldAddr in expired)
-                    _recentModelBleAddresses.Remove(oldAddr);
+                expired ??= [];
+                expired.Add(kv.Key);
             }
         }
 
-        _recentModelBleAddresses[bluetoothAddress] = now;
-        return _recentModelBleAddresses.Count >= 2;
+        if (expired is not null)
+        {
+            foreach (var oldAddr in expired)
+                _confirmedRivalAddresses.Remove(oldAddr);
+        }
+    }
+
+    private bool HasCompetingRivalLocked()
+    {
+        if (_confirmedRivalAddresses.Count == 0) return false;
+        if (_activeLastRssi == short.MinValue) return true;
+
+        short minCompetingRssi = (short)(_activeLastRssi - CompetingRivalRssiMarginDbm);
+        foreach (var kv in _confirmedRivalAddresses)
+        {
+            if (kv.Value.LastRssi >= minCompetingRssi)
+                return true;
+        }
+
+        return false;
+    }
+
+    private static bool AreBudBatteriesCompatible(int? activePct, int? candidatePct)
+    {
+        if (!activePct.HasValue || !candidatePct.HasValue)
+            return true;
+
+        return Math.Abs(activePct.Value - candidatePct.Value) <= 15;
     }
 
     private bool HasPairedAirPodsOrRefresh()
@@ -1171,10 +1459,7 @@ public sealed class AirPodsService : IDisposable
             {
                 _isConnected = false;
                 _currentStatus = null;
-                _activeBluetoothAddress = null;
-                _lastActiveAddressUtc = DateTime.MinValue;
-                _recentModelBleAddresses.Clear();
-                _recentModelBleModel = null;
+                ResetAddressTrackingLocked();
                 _lastLidCounter = -1;
                 _lastPoppedLidCounter = -1;
                 _lastPoppedModel = null;
@@ -1197,10 +1482,7 @@ public sealed class AirPodsService : IDisposable
         {
             _isConnected = false;
             _currentStatus = null;
-            _activeBluetoothAddress = null;
-            _lastActiveAddressUtc = DateTime.MinValue;
-            _recentModelBleAddresses.Clear();
-            _recentModelBleModel = null;
+            ResetAddressTrackingLocked();
             _lastLidCounter = -1;
             _lastPoppedLidCounter = -1;
             _lastPoppedModel = null;
@@ -1242,8 +1524,14 @@ public sealed class AirPodsService : IDisposable
                 out invokeDisconnect,
                 out connectStatus);
 
-            if (_btEnumerationCompleted && !_btDevices[args.Id].IsAirPodsCandidate)
+            if (_btEnumerationCompleted &&
+                _btDevices.TryGetValue(args.Id, out var addedTrack) &&
+                (!addedTrack.IsAirPodsCandidate ||
+                 (!string.IsNullOrEmpty(addedTrack.MacHex) &&
+                  (_pairedModelsByMac is null || !_pairedModelsByMac.ContainsKey(addedTrack.MacHex)))))
+            {
                 shouldForceRefresh = true;
+            }
         }
 
         if (shouldForceRefresh)
@@ -1306,7 +1594,9 @@ public sealed class AirPodsService : IDisposable
                 hasConnectedProp &&
                 isConnectedProp &&
                 _btDevices.TryGetValue(args.Id, out var track) &&
-                !track.IsAirPodsCandidate)
+                (!track.IsAirPodsCandidate ||
+                 (!string.IsNullOrEmpty(track.MacHex) &&
+                  (_pairedModelsByMac is null || !_pairedModelsByMac.ContainsKey(track.MacHex)))))
             {
                 shouldForceRefresh = true;
             }
@@ -1454,11 +1744,27 @@ public sealed class AirPodsService : IDisposable
             {
                 if (_disposed) return;
                 _hasPairedAirPods = hasPaired || appleMacs.Count > 0;
+                _pairedPnpResolved = true;
                 _cachedFriendlyName = firstFriendlyName;
                 _pairedNamesByModel = byModel.Count > 0 ? byModel : null;
                 _pairedModelsByMac = modelsByMac.Count > 0 ? modelsByMac : null;
                 foreach (var m in appleMacs)
                     _knownAppleAudioMacs.Add(m);
+
+                // 若当前仍是系统蓝牙占位快照（ModelName="AirPods"），立即补齐刚解析出的精确型号
+                if (_connectedBtMacs.Count > 0
+                    && _currentStatus is { LeftPct: null, RightPct: null, CasePct: null } placeholder
+                    && string.Equals(placeholder.ModelName, "AirPods", StringComparison.OrdinalIgnoreCase))
+                {
+                    foreach (var mac in _connectedBtMacs)
+                    {
+                        if (modelsByMac.TryGetValue(mac, out var resolvedModel) && !string.IsNullOrWhiteSpace(resolvedModel))
+                        {
+                            _currentStatus = placeholder with { ModelName = resolvedModel };
+                            break;
+                        }
+                    }
+                }
 
                 // 若 PnP 刚刚解析出本机已连耳机的精确型号，而启动竞态窗口内先锁到了旁人的异型号广播，立刻回滚纠偏
                 if (TryRollbackMismatchedStatusLocked(pairedByMac, modelsByMac, byModel, firstFriendlyName, out var correctedStatus))
@@ -1534,7 +1840,11 @@ public sealed class AirPodsService : IDisposable
         }
         catch
         {
-            // 无配对权限或系统未就绪时静默回退到芯片型号名称
+            // 无配对权限或系统未就绪时标记本轮解析结束，避免已连耳机永久阻塞
+            lock (_lock)
+            {
+                if (!_disposed) _pairedPnpResolved = true;
+            }
         }
     }
 
@@ -1594,10 +1904,7 @@ public sealed class AirPodsService : IDisposable
             ? resolvedName
             : (realModel ?? firstFriendlyName ?? "AirPods");
 
-        _activeBluetoothAddress = null;
-        _lastActiveAddressUtc = DateTime.MinValue;
-        _recentModelBleAddresses.Clear();
-        _recentModelBleModel = null;
+        ResetAddressTrackingLocked();
         ResetDebounceState();
 
         var corrected = new AirPodsStatus(
@@ -1623,6 +1930,7 @@ public sealed class AirPodsService : IDisposable
         {
             if (_disposed) return;
             _hasPairedAirPods = pairedByMac.Count > 0 || modelsByMac.Count > 0;
+            _pairedPnpResolved = true;
             _cachedFriendlyName = firstFriendlyName;
             _pairedNamesByModel = byModel.Count > 0
                 ? new Dictionary<string, string>(byModel, StringComparer.Ordinal)

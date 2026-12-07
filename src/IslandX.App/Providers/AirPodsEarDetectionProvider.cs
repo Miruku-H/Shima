@@ -18,8 +18,8 @@ internal enum EarDetectionAction
 ///
 /// 基于 Apple Continuity 0x07 BLE 广播的字节 5 入耳位（经 AirPodsService 2 帧防抖后），
 /// 仅在本机 Windows 经典蓝牙确实连接着该耳机时生效，防止耳机连在手机上摘下误停电脑音频：
-/// 1. 佩戴数下降（双耳 2→1 / 2→0 或单耳 1→0）且媒体正在播放 → 显式暂停并记录自动恢复目标；
-/// 2. 60 秒内重新戴回到暂停前的佩戴数，且期间未被用户手动恢复 → 显式恢复播放；
+/// 1. 佩戴数下降（双耳 2→1 / 2→0 或单耳 1→0）且媒体正在播放 → 显式暂停并挂单自动恢复；
+/// 2. 60 秒内重新戴回任意一只（0→1 / 1→2 / 0→2，贴近 iOS 原生手感），且期间未被用户手动恢复 → 显式恢复播放；
 /// 3. 动作生效后在灵动岛右侧 Split 小圆给出 2~2.5 秒轻量反馈，不抢占主位歌词/封面。
 /// </summary>
 public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
@@ -43,7 +43,8 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
     private int? _lastWornCount;
     private bool _pausedByAirPods;
     private DateTime _pausedAtUtc = DateTime.MinValue;
-    private int _resumeTargetWorn;
+    private long _actionGeneration;
+    private int _pendingPauseCount;
 
     private Task _actionChain = Task.CompletedTask;
 
@@ -175,17 +176,17 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
         }
 
         var now = _clock();
-        EarDetectionAction action;
-        DateTime actionAtUtc;
         lock (_gate)
         {
             if (_disposed || !_started) return;
-            action = ProcessStatusLocked(status, mediaIsPlaying, now, out actionAtUtc);
-        }
-
-        if (action != EarDetectionAction.None)
-        {
-            EnqueueMediaAction(action, actionAtUtc, status.DeviceName);
+            var action = ProcessStatusLocked(status, mediaIsPlaying, now, out var actionAtUtc);
+            if (action != EarDetectionAction.None)
+            {
+                var actionGeneration = ++_actionGeneration;
+                if (action == EarDetectionAction.Pause)
+                    _pendingPauseCount++;
+                EnqueueMediaActionLocked(action, actionGeneration, actionAtUtc, status.DeviceName);
+            }
         }
     }
 
@@ -240,24 +241,22 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
             return EarDetectionAction.None;
         }
 
-        // 若暂停后超过 2 秒保护窗媒体已重新在播，说明用户手动点了播放，撤销自动恢复挂单
-        if (_pausedByAirPods && mediaIsPlaying && (nowUtc - _pausedAtUtc) > ManualResumeGrace)
+        // 若暂停后超过 2 秒保护窗媒体已重新在播（且无在途暂停），说明用户手动点了播放，撤销自动恢复挂单
+        if (_pausedByAirPods && mediaIsPlaying && _pendingPauseCount == 0 && (nowUtc - _pausedAtUtc) > ManualResumeGrace)
         {
             _pausedByAirPods = false;
-            _resumeTargetWorn = 0;
         }
 
         int prev = _lastWornCount.Value;
         _lastWornCount = wornCount;
 
-        // 摘下耳机：双耳 2→1 / 2→0 或单耳 1→0
+        // 摘下任意一只耳机：双耳 2→1 / 2→0 或单耳 1→0
         if (wornCount < prev)
         {
             if (mediaIsPlaying)
             {
                 _pausedByAirPods = true;
                 _pausedAtUtc = nowUtc;
-                _resumeTargetWorn = prev;
                 actionAtUtc = nowUtc;
                 return EarDetectionAction.Pause;
             }
@@ -265,14 +264,15 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
             return EarDetectionAction.None;
         }
 
-        // 重新戴回耳机：仅当此前由本功能自动暂停、60 秒内且恢复到目标佩戴数
-        if (wornCount > prev && _pausedByAirPods && wornCount >= _resumeTargetWorn)
+        // 重新戴回任意一只耳机（iOS 原生体验：0→1 / 1→2 / 0→2）：
+        // 仅当此前由本功能自动暂停且在 60 秒窗口内；若前序暂停仍在队列/执行中（_pendingPauseCount > 0），
+        // 同步放行恢复动作以抵消快摘快戴竞态，绝不出现戴回后反而被旧暂停停住的情况。
+        if (wornCount > prev && _pausedByAirPods)
         {
             bool withinWindow = (nowUtc - _pausedAtUtc) <= AutoResumeWindow;
             _pausedByAirPods = false;
-            _resumeTargetWorn = 0;
 
-            if (withinWindow && !mediaIsPlaying)
+            if (withinWindow && (!mediaIsPlaying || _pendingPauseCount > 0))
             {
                 actionAtUtc = nowUtc;
                 return EarDetectionAction.Resume;
@@ -282,26 +282,48 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
         return EarDetectionAction.None;
     }
 
-    private void EnqueueMediaAction(EarDetectionAction action, DateTime actionAtUtc, string deviceName)
+    private void EnqueueMediaActionLocked(EarDetectionAction action, long actionGeneration, DateTime actionAtUtc, string deviceName)
     {
-        lock (_gate)
-        {
-            if (_disposed || !_started) return;
-            _actionChain = _actionChain.ContinueWith(
-                _ => ExecuteMediaActionAsync(action, actionAtUtc, deviceName),
-                CancellationToken.None,
-                TaskContinuationOptions.None,
-                TaskScheduler.Default).Unwrap();
-        }
+        _actionChain = _actionChain.ContinueWith(
+            _ => ExecuteMediaActionAsync(action, actionGeneration, actionAtUtc, deviceName),
+            CancellationToken.None,
+            TaskContinuationOptions.None,
+            TaskScheduler.Default).Unwrap();
     }
 
-    private async Task ExecuteMediaActionAsync(EarDetectionAction action, DateTime actionAtUtc, string deviceName)
+    private async Task ExecuteMediaActionAsync(EarDetectionAction action, long actionGeneration, DateTime actionAtUtc, string deviceName)
     {
+        bool pauseCountAccounted = false;
         try
         {
+            bool isStale;
+            lock (_gate)
+            {
+                isStale = _disposed || !_started || !_enabled || actionGeneration != _actionGeneration;
+                if (isStale && action == EarDetectionAction.Pause)
+                {
+                    if (_pendingPauseCount > 0) _pendingPauseCount--;
+                    pauseCountAccounted = true;
+                }
+            }
+            if (isStale) return;
+
             if (action == EarDetectionAction.Pause)
             {
-                bool paused = await _pauseAsync().ConfigureAwait(false);
+                bool paused;
+                try
+                {
+                    paused = await _pauseAsync().ConfigureAwait(false);
+                }
+                finally
+                {
+                    lock (_gate)
+                    {
+                        if (_pendingPauseCount > 0) _pendingPauseCount--;
+                        pauseCountAccounted = true;
+                    }
+                }
+
                 if (!paused)
                 {
                     lock (_gate)
@@ -309,11 +331,17 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
                         if (_pausedByAirPods && _pausedAtUtc == actionAtUtc)
                         {
                             _pausedByAirPods = false;
-                            _resumeTargetWorn = 0;
                         }
                     }
                     return;
                 }
+
+                bool supersededAfterPause;
+                lock (_gate)
+                {
+                    supersededAfterPause = actionGeneration != _actionGeneration;
+                }
+                if (supersededAfterPause) return;
 
                 Diag.Log($"[AirPodsEar] 检测到摘下耳机 ({deviceName})，已自动暂停媒体。");
                 EmitFeedback(paused: true);
@@ -329,6 +357,13 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
         }
         catch (Exception ex)
         {
+            if (action == EarDetectionAction.Pause && !pauseCountAccounted)
+            {
+                lock (_gate)
+                {
+                    if (_pendingPauseCount > 0) _pendingPauseCount--;
+                }
+            }
             Diag.Log($"[AirPodsEar] 执行媒体控制失败 ({action}): {ex.Message}");
         }
     }
@@ -370,7 +405,7 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
     private void SeedFromCurrentStatusLocked()
     {
         var current = _airPods.CurrentStatus;
-        if (current is { IsConnected: true, HasEarDetection: true, IsOsBluetoothConnected: true })
+        if (current is { IsConnected: true, HasEarDetection: true, IsOsBluetoothConnected: true, HasNearbyBleConflict: false })
         {
             _lastWornCount = current.InEarCount;
         }
@@ -381,6 +416,6 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
         _lastWornCount = null;
         _pausedByAirPods = false;
         _pausedAtUtc = DateTime.MinValue;
-        _resumeTargetWorn = 0;
+        _actionGeneration++;
     }
 }

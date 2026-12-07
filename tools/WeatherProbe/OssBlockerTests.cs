@@ -493,51 +493,65 @@ internal static class OssBlockerTests
         });
 
         // ---- 6. AirPodsService [NEW-AP-01 / WIN-002] & [NEW-AP-03] ----
-        RunCase("8. [NEW-AP-01/03] AirPodsService 被拒闭盖包不抢锁不污染冲突表，且 PnP 异型号纠偏恢复本机友好名", () =>
+        RunCase("8. [NEW-AP-01/03] AirPodsService 未连经典蓝牙严格拒绝外部广播、PnP 前 Fail-Closed 且后置纠偏恢复本机友好名", () =>
         {
             var now = new DateTime(2026, 12, 4, 8, 0, 0, DateTimeKind.Utc);
 
-            // (A) WIN-002 / NEW-AP-01: 未连接时旁人闭盖广播被拒，不得抢占 15s 地址锁也不得污染 25s 冲突表
+            // (A) 未连接本机经典蓝牙时，旁人闭盖与开盖广播一律严格拒绝，绝不抢锁也不污染冲突表
             using var svc1 = new AirPodsService();
             int lidPopups = 0;
             svc1.LidOpenedOrConnected += _ => lidPopups++;
 
             // 全部采用合成的 IEEE 本地管理测试地址（02:00:00:...）
             const ulong neighborClosedAddr = 0x0200000000A1UL;
-            const ulong ownOpenAddr = 0x0200000000B2UL;
+            const ulong neighborOpenAddr = 0x0200000000B2UL;
+            const ulong ownOpenAddr = 0x0200000000B3UL;
+            const string ownBtId1 = "Bluetooth#Bluetooth020000000000-020000000010";
 
             var closedPacket = MakeAirPodsPacket(0x2013, statusByte: 0x2A, earbudByte: 0x88, caseAndChargingByte: 0x0F);
             var openPacket = MakeAirPodsPacket(0x2013, statusByte: 0x20, earbudByte: 0x88, caseAndChargingByte: 0x08);
 
             var closedAccepted = svc1.ProcessAdvertisementAtForTest(
                 neighborClosedAddr, AppleBleParser.AppleCompanyId, closedPacket, -60, now, overrideHasPaired: true);
-            var openAccepted = svc1.ProcessAdvertisementAtForTest(
+            var disconnectedOpenAccepted = svc1.ProcessAdvertisementAtForTest(
+                neighborOpenAddr, AppleBleParser.AppleCompanyId, openPacket, -58, now.AddSeconds(1), overrideHasPaired: true);
+
+            // 连接本机经典蓝牙后，自己同型号开盖帧正常接收且无冲突污染
+            svc1.SimulateSystemBluetoothEventForTest(
+                ownBtId1, "User AirPods", isPaired: true, isConnected: true,
+                isEnumerationComplete: true, resolvedModelName: "AirPods (3rd Gen)");
+            var connectedOpenAccepted = svc1.ProcessAdvertisementAtForTest(
                 ownOpenAddr, AppleBleParser.AppleCompanyId, openPacket, -58, now.AddSeconds(2), overrideHasPaired: true);
 
             var closedGateOk = !closedAccepted
-                && openAccepted
+                && !disconnectedOpenAccepted
+                && connectedOpenAccepted
                 && svc1.IsConnected
                 && lidPopups == 1
                 && svc1.CurrentStatus is { ModelName: "AirPods (3rd Gen)", IsLidOpen: true, HasNearbyBleConflict: false };
 
-            // (B) NEW-AP-03: 启动竞态期间先锁到旁人异型号（AirPods 4 ANC）污染了 DeviceName，
-            //     PnP 解析出本机已连 AirPods (3rd Gen) 后纠偏必须恢复本机友好名而非保留旁人型号名
+            // (B) NEW-AP-03: 1) PnP 未完成时启动竞态 Fail-Closed 拦截异型号；
+            //     2) 若 PnP 已放行且尚未查到 PID 时被异型号占用，后续 PnP 补全后纠偏仍必须恢复本机友好名
             using var svc2 = new AirPodsService();
             const ulong neighborOtherAddr = 0x0200000000C3UL;
             const string ownMacHex = "020000000011";
             const string ownBtId = "Bluetooth#Bluetooth020000000000-020000000011";
 
             var neighborAirPods4Open = MakeAirPodsPacket(0x201B, statusByte: 0x20, earbudByte: 0x99, caseAndChargingByte: 0x09);
-            var pollutedAccepted = svc2.ProcessAdvertisementAtForTest(
-                neighborOtherAddr, AppleBleParser.AppleCompanyId, neighborAirPods4Open, -58, now, overrideHasPaired: true);
 
-            // 启动初始枚举尚未完成且 PnP 尚未解析出型号时，本机经典蓝牙已连接
+            // 启动初始枚举尚未完成且 PnP 尚未解析完成 (pnpResolved: false) -> Fail-Closed 拦截异型号
             svc2.SimulateSystemBluetoothEventForTest(
                 ownBtId, "User Studio AirPods", isPaired: true, isConnected: true,
-                isEnumerationComplete: false, resolvedModelName: null);
+                isEnumerationComplete: false, resolvedModelName: null, pnpResolved: false);
+            var blockedBeforePnp = !svc2.ProcessAdvertisementAtForTest(
+                neighborOtherAddr, AppleBleParser.AppleCompanyId, neighborAirPods4Open, -58, now, overrideHasPaired: true);
 
-            var pollutedBeforePnp = pollutedAccepted
-                && svc2.CurrentStatus is { DeviceName: "AirPods 4 (ANC)", ModelName: "AirPods 4 (ANC)", IsOsBluetoothConnected: true };
+            // 若 PnP 首次无 PID 后先收到了异型号帧，后续 PnP 刷出精确 PID 时仍需回滚纠偏并恢复本机友好名
+            svc2.SimulateSystemBluetoothEventForTest(
+                ownBtId, "User Studio AirPods", isPaired: true, isConnected: true,
+                isEnumerationComplete: false, resolvedModelName: null, pnpResolved: true);
+            var fallbackAccepted = svc2.ProcessAdvertisementAtForTest(
+                neighborOtherAddr, AppleBleParser.AppleCompanyId, neighborAirPods4Open, -58, now.AddSeconds(1), overrideHasPaired: true);
 
             AirPodsStatus? notifiedCorrected = null;
             svc2.StatusChanged += s => notifiedCorrected = s;
@@ -548,7 +562,8 @@ internal static class OssBlockerTests
                 byModel: new Dictionary<string, string>(StringComparer.Ordinal) { ["AirPods (3rd Gen)"] = "User Studio AirPods" },
                 firstFriendlyName: "User Studio AirPods");
 
-            var pnpCorrectionOk = pollutedBeforePnp
+            var pnpCorrectionOk = blockedBeforePnp
+                && fallbackAccepted
                 && svc2.CurrentStatus is
                 {
                     DeviceName: "User Studio AirPods",
@@ -561,7 +576,7 @@ internal static class OssBlockerTests
                 && notifiedCorrected is { DeviceName: "User Studio AirPods", ModelName: "AirPods (3rd Gen)" };
 
             return (closedGateOk && pnpCorrectionOk,
-                $"closedGate={closedGateOk}(closed={closedAccepted},open={openAccepted},conflict={svc1.CurrentStatus?.HasNearbyBleConflict}), pnp={pnpCorrectionOk}(name='{svc2.CurrentStatus?.DeviceName}',model='{svc2.CurrentStatus?.ModelName}')");
+                $"closedGate={closedGateOk}(closed={closedAccepted},discOpen={disconnectedOpenAccepted},connOpen={connectedOpenAccepted},conflict={svc1.CurrentStatus?.HasNearbyBleConflict}), pnp={pnpCorrectionOk}(blockedPre={blockedBeforePnp},fallback={fallbackAccepted},name='{svc2.CurrentStatus?.DeviceName}',model='{svc2.CurrentStatus?.ModelName}')");
         });
 
         Console.WriteLine($"  {passed} 项通过，{failed} 项失败");

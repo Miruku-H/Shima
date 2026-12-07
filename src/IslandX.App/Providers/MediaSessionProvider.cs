@@ -842,7 +842,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     }
 
-    /// <summary>仅在确实处于播放态时发送明确暂停指令，避免误将已暂停媒体反向播起。</summary>
+    /// <summary>仅在确实处于播放态时发送明确暂停指令（支持仅响应 Toggle 的播放器兜底），避免误将已暂停媒体反向播起。</summary>
     public async Task<bool> PauseAsync()
     {
         var session = GetSession();
@@ -855,7 +855,18 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 return false;
             }
 
-            return await session.TryPauseAsync().AsTask().ConfigureAwait(false);
+            if (await session.TryPauseAsync().AsTask().ConfigureAwait(false))
+                return true;
+
+            // 部分 Chromium / Electron / 音乐播放器仅响应 TogglePlayPause；再次确认为 Playing 才兜底，绝不反向播起
+            if (session.GetPlaybackInfo()?.PlaybackStatus ==
+                    GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing
+                && await session.TryTogglePlayPauseAsync().AsTask().ConfigureAwait(false))
+            {
+                return true;
+            }
+
+            return false;
         }
         catch
         {
@@ -863,7 +874,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     }
 
-    /// <summary>仅在确实处于暂停态时发送明确播放指令，避免误把正在播放的媒体反向暂停。</summary>
+    /// <summary>仅在确实处于暂停态时发送明确播放指令（支持仅响应 Toggle 的播放器兜底），避免误把正在播放的媒体反向暂停。</summary>
     public async Task<bool> PlayAsync()
     {
         var session = GetSession();
@@ -876,7 +887,18 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 return false;
             }
 
-            return await session.TryPlayAsync().AsTask().ConfigureAwait(false);
+            if (await session.TryPlayAsync().AsTask().ConfigureAwait(false))
+                return true;
+
+            // 部分 Chromium / Electron / 音乐播放器仅响应 TogglePlayPause；再次确认为 Paused 才兜底，绝不反向暂停
+            if (session.GetPlaybackInfo()?.PlaybackStatus ==
+                    GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused
+                && await session.TryTogglePlayPauseAsync().AsTask().ConfigureAwait(false))
+            {
+                return true;
+            }
+
+            return false;
         }
         catch
         {
