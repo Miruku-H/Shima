@@ -170,6 +170,77 @@ public static class PrivacyIndicatorTests
             && locHoldPlusOpen.IsActive && locHoldPlusOpen.HoldRemaining is null,
             $"multi={locMultiHold}, withOpen={locHoldPlusOpen}");
 
+        // ---- 5b. 定位短时瞬时探针过滤（< 250ms 已结束查询不触发 5s 保活；>= 250ms 或持续占用仍即时生效）----
+        {
+            PrivacyUsageEntry[] probeEntries = [new PrivacyUsageEntry(nowFt - (1005 * ms), nowFt - (1000 * ms))]; // 5ms 瞬时探针
+            PrivacyUsageEntry[] subThresholdEntries = [new PrivacyUsageEntry(nowFt - (1249 * ms), nowFt - (1000 * ms))]; // 249ms
+            PrivacyUsageEntry[] exactThresholdEntries = [new PrivacyUsageEntry(nowFt - (1250 * ms), nowFt - (1000 * ms))]; // 250ms
+            PrivacyUsageEntry[] openShortEntries = [new PrivacyUsageEntry(nowFt - (5 * ms), 0)]; // 持续占用中
+            PrivacyUsageEntry[] currentLocEntries = probeEntries;
+
+            using var locFilterSvc = new PrivacyIndicatorService(
+                capabilityReader: kind => kind == PrivacyIndicatorService.CapabilityKind.Location ? currentLocEntries : [],
+                audioMicReader: () => false,
+                nowFileTimeUtcProvider: () => nowFt,
+                tickCount64Provider: () => uptimeMs,
+                locationRecentHold: locHold,
+                fallbackPollIntervalMs: 5000,
+                enableRegistryWatch: false);
+
+            locFilterSvc.Start();
+            var probeIgnored = !locFilterSvc.CurrentStatus.LocationActive;
+
+            currentLocEntries = subThresholdEntries;
+            locFilterSvc.RefreshNowForTest();
+            var subThresholdIgnored = !locFilterSvc.CurrentStatus.LocationActive;
+
+            currentLocEntries = exactThresholdEntries;
+            locFilterSvc.RefreshNowForTest();
+            var exactThresholdActive = locFilterSvc.CurrentStatus.LocationActive;
+
+            currentLocEntries = openShortEntries;
+            locFilterSvc.RefreshNowForTest();
+            var openShortActive = locFilterSvc.CurrentStatus.LocationActive;
+
+            locFilterSvc.Stop();
+
+            Check("定位瞬时探针过滤：已结束且耗时 < 250ms 不触发 5s 保活，>= 250ms 与持续占用均正常触发",
+                probeIgnored && subThresholdIgnored && exactThresholdActive && openShortActive,
+                $"probeIgnored={probeIgnored}, sub249Ignored={subThresholdIgnored}, exact250Active={exactThresholdActive}, openActive={openShortActive}");
+
+            var minDur = PrivacyIndicatorService.LocationMinCompletedDurationForHold;
+            var missingStartRejected = !PrivacyIndicatorService.EvaluateCapabilityEntries(
+                [new PrivacyUsageEntry(0, nowFt - (1000 * ms))],
+                bootFloor, nowFt, locHold, minDur);
+            var mixedHold = PrivacyIndicatorService.EvaluateCapabilityEntriesDetailed(
+                [
+                    new PrivacyUsageEntry(nowFt - (505 * ms), nowFt - (500 * ms)), // 5ms 瞬时探针，0.5s 前结束，须忽略
+                    new PrivacyUsageEntry(nowFt - (3600 * ms), nowFt - (3000 * ms)), // 600ms 真实查询，3s 前结束，剩余 2s
+                ],
+                bootFloor, nowFt, locHold, minDur);
+            Check("定位瞬时探针边界：缺省 Start 拒判，且短探针不会拉长真实定位查询的剩余保活时长",
+                minDur == TimeSpan.FromMilliseconds(250)
+                && missingStartRejected
+                && mixedHold.IsActive
+                && mixedHold.HoldRemaining == TimeSpan.FromSeconds(2),
+                $"minDur={minDur.TotalMilliseconds}ms, missingStartRejected={missingStartRejected}, mixed={mixedHold}");
+
+            var scopes = PrivacyIndicatorService.GetMonitoredRegistryScopes();
+            var scopesOk = PrivacyIndicatorService.ShouldReadLocalMachine(PrivacyIndicatorService.CapabilityKind.Webcam)
+                && PrivacyIndicatorService.ShouldReadLocalMachine(PrivacyIndicatorService.CapabilityKind.Microphone)
+                && !PrivacyIndicatorService.ShouldReadLocalMachine(PrivacyIndicatorService.CapabilityKind.Location)
+                && scopes.Length == 5
+                && scopes.Contains((PrivacyIndicatorService.CapabilityKind.Webcam, "HKCU"))
+                && scopes.Contains((PrivacyIndicatorService.CapabilityKind.Webcam, "HKLM"))
+                && scopes.Contains((PrivacyIndicatorService.CapabilityKind.Microphone, "HKCU"))
+                && scopes.Contains((PrivacyIndicatorService.CapabilityKind.Microphone, "HKLM"))
+                && scopes.Contains((PrivacyIndicatorService.CapabilityKind.Location, "HKCU"))
+                && !scopes.Contains((PrivacyIndicatorService.CapabilityKind.Location, "HKLM"));
+            Check("注册表监听范围：摄像头与麦克风覆盖 HKCU+HKLM，定位仅看当前用户 HKCU（屏蔽 HKLM 系统服务）",
+                scopesOk,
+                $"count={scopes.Length}, scopes=[{string.Join(", ", scopes)}]");
+        }
+
         // ---- 6. 损坏/非法时间戳防御 ----
         var corruptOnly = PrivacyIndicatorService.EvaluateCapabilityEntries(
             [

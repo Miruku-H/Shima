@@ -28,10 +28,11 @@ internal readonly record struct PrivacyUsageEntry(long LastUsedTimeStart, long L
 internal readonly record struct CapabilityEvaluationResult(bool IsActive, TimeSpan? HoldRemaining);
 
 /// <summary>
-/// 零依赖 Windows 11 隐私指示器后台服务（摄像头绿点 / 麦克风橙点 / 定位蓝箭头）。
-/// 同时监听 HKCU 与 HKLM 下 SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore
-/// 的 webcam / microphone / location 键变化（RegNotifyChangeKeyValue 事件驱动，空闲 0% CPU），
-/// 并与 AudioDeviceService 的实时 CoreAudio 麦克风采集状态取并集。
+/// 零依赖 Windows 11 隐私指示器后台服务（摄像头绿点 / 麦克风橙点 / 定位蓝点）。
+/// 监听 SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore 的变化
+/// （RegNotifyChangeKeyValue 事件驱动，空闲 0% CPU）：webcam / microphone 同时覆盖 HKCU 与 HKLM，
+/// location 仅监听当前用户 HKCU 且过滤极短已结束瞬时探针，避免底层系统服务误亮蓝点；
+/// 麦克风同时与 AudioDeviceService 的实时 CoreAudio 采集状态取并集。
 /// </summary>
 public sealed class PrivacyIndicatorService : IDisposable
 {
@@ -49,6 +50,7 @@ public sealed class PrivacyIndicatorService : IDisposable
 
     internal static readonly TimeSpan BootClockSkewTolerance = TimeSpan.FromSeconds(5);
     internal static readonly TimeSpan LocationRecentHold = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan LocationMinCompletedDurationForHold = TimeSpan.FromMilliseconds(250);
     internal static readonly TimeSpan MediaSensorRecentHold = TimeSpan.FromMilliseconds(1500);
 
     private const string ConsentStoreBasePath =
@@ -75,6 +77,7 @@ public sealed class PrivacyIndicatorService : IDisposable
     private readonly Func<long> _nowFileTimeUtcProvider;
     private readonly Func<long> _tickCount64Provider;
     private readonly TimeSpan _locationRecentHold;
+    private readonly TimeSpan _locationMinCompletedDurationForHold;
     private readonly TimeSpan _mediaSensorRecentHold;
     private readonly int _fallbackPollIntervalMs;
     private readonly bool _enableRegistryWatch;
@@ -100,6 +103,7 @@ public sealed class PrivacyIndicatorService : IDisposable
         _nowFileTimeUtcProvider = static () => DateTime.UtcNow.ToFileTimeUtc();
         _tickCount64Provider = static () => Environment.TickCount64;
         _locationRecentHold = LocationRecentHold;
+        _locationMinCompletedDurationForHold = LocationMinCompletedDurationForHold;
         _mediaSensorRecentHold = MediaSensorRecentHold;
         _fallbackPollIntervalMs = DefaultFallbackPollIntervalMs;
         _enableRegistryWatch = true;
@@ -113,13 +117,15 @@ public sealed class PrivacyIndicatorService : IDisposable
         TimeSpan? locationRecentHold = null,
         TimeSpan? mediaSensorRecentHold = null,
         int fallbackPollIntervalMs = DefaultFallbackPollIntervalMs,
-        bool enableRegistryWatch = false)
+        bool enableRegistryWatch = false,
+        TimeSpan? locationMinCompletedDurationForHold = null)
     {
         _customCapabilityReader = capabilityReader ?? throw new ArgumentNullException(nameof(capabilityReader));
         _customAudioMicReader = audioMicReader;
         _nowFileTimeUtcProvider = nowFileTimeUtcProvider ?? (static () => DateTime.UtcNow.ToFileTimeUtc());
         _tickCount64Provider = tickCount64Provider ?? (static () => Environment.TickCount64);
         _locationRecentHold = locationRecentHold ?? LocationRecentHold;
+        _locationMinCompletedDurationForHold = locationMinCompletedDurationForHold ?? LocationMinCompletedDurationForHold;
         _mediaSensorRecentHold = mediaSensorRecentHold ?? MediaSensorRecentHold;
         _fallbackPollIntervalMs = Math.Max(50, fallbackPollIntervalMs);
         _enableRegistryWatch = enableRegistryWatch;
@@ -312,6 +318,23 @@ public sealed class PrivacyIndicatorService : IDisposable
         return bootFt - BootClockSkewTolerance.Ticks;
     }
 
+    internal static bool ShouldReadLocalMachine(CapabilityKind kind)
+        => kind != CapabilityKind.Location;
+
+    internal static (CapabilityKind Kind, string HiveName)[] GetMonitoredRegistryScopes()
+    {
+        var scopes = new List<(CapabilityKind, string)>(6);
+        for (int i = 0; i < CapabilitySubKeyPaths.Length; i++)
+        {
+            var kind = (CapabilityKind)i;
+            scopes.Add((kind, "HKCU"));
+            if (ShouldReadLocalMachine(kind))
+                scopes.Add((kind, "HKLM"));
+        }
+
+        return scopes.ToArray();
+    }
+
     /// <summary>
     /// 纯函数评估某一项隐私能力的使用条目列表是否处于活跃状态。
     /// </summary>
@@ -319,8 +342,10 @@ public sealed class PrivacyIndicatorService : IDisposable
         IEnumerable<PrivacyUsageEntry> entries,
         long bootFileTimeUtc,
         long nowFileTimeUtc,
-        TimeSpan recentHold)
-        => EvaluateCapabilityEntriesDetailed(entries, bootFileTimeUtc, nowFileTimeUtc, recentHold).IsActive;
+        TimeSpan recentHold,
+        TimeSpan minCompletedDurationForHold = default)
+        => EvaluateCapabilityEntriesDetailed(
+            entries, bootFileTimeUtc, nowFileTimeUtc, recentHold, minCompletedDurationForHold).IsActive;
 
     /// <summary>
     /// 纯函数评估某一项隐私能力是否活跃，并在仅靠 recentHold 窗口维持活跃时返回最大剩余保持时长。
@@ -329,13 +354,15 @@ public sealed class PrivacyIndicatorService : IDisposable
         IEnumerable<PrivacyUsageEntry>? entries,
         long bootFileTimeUtc,
         long nowFileTimeUtc,
-        TimeSpan recentHold)
+        TimeSpan recentHold,
+        TimeSpan minCompletedDurationForHold = default)
     {
         if (entries is null || nowFileTimeUtc <= 0 || nowFileTimeUtc > MaxValidFileTimeUtc)
             return default;
 
         long bootFloor = bootFileTimeUtc > 0 ? bootFileTimeUtc : 0;
         long holdTicks = recentHold > TimeSpan.Zero ? recentHold.Ticks : 0;
+        long minHoldDurationTicks = minCompletedDurationForHold > TimeSpan.Zero ? minCompletedDurationForHold.Ticks : 0;
         long maxAllowedStart = nowFileTimeUtc <= MaxValidFileTimeUtc - BootClockSkewTolerance.Ticks
             ? nowFileTimeUtc + BootClockSkewTolerance.Ticks
             : MaxValidFileTimeUtc;
@@ -356,9 +383,12 @@ public sealed class PrivacyIndicatorService : IDisposable
             if (start > 0 && start >= bootFloor && start <= maxAllowedStart && (stop == 0 || start > stop))
                 return new CapabilityEvaluationResult(IsActive: true, HoldRemaining: null);
 
-            // 分支 2：近期刚停止且落在 recentHold 保持窗口内（定位短查询 5 秒可见）
+            // 分支 2：近期刚停止且落在 recentHold 保持窗口内（定位短查询 5 秒可见；已结束瞬时探针按耗时门槛滤除）
             if (holdTicks > 0 && stop > 0 && stop >= bootFloor && nowFileTimeUtc >= stop)
             {
+                if (minHoldDurationTicks > 0 && (start <= 0 || stop < start || (stop - start) < minHoldDurationTicks))
+                    continue;
+
                 long elapsedTicks = nowFileTimeUtc - stop;
                 if (elapsedTicks <= holdTicks)
                 {
@@ -454,27 +484,19 @@ public sealed class PrivacyIndicatorService : IDisposable
             WaitHandle[] waitHandles;
             if (_enableRegistryWatch)
             {
-                slots =
-                [
-                    new RegistryWatchSlot(CapabilityKind.Webcam, Registry.CurrentUser, "HKCU", CapabilitySubKeyPaths[0]),
-                    new RegistryWatchSlot(CapabilityKind.Webcam, Registry.LocalMachine, "HKLM", CapabilitySubKeyPaths[0]),
-                    new RegistryWatchSlot(CapabilityKind.Microphone, Registry.CurrentUser, "HKCU", CapabilitySubKeyPaths[1]),
-                    new RegistryWatchSlot(CapabilityKind.Microphone, Registry.LocalMachine, "HKLM", CapabilitySubKeyPaths[1]),
-                    new RegistryWatchSlot(CapabilityKind.Location, Registry.CurrentUser, "HKCU", CapabilitySubKeyPaths[2]),
-                    new RegistryWatchSlot(CapabilityKind.Location, Registry.LocalMachine, "HKLM", CapabilitySubKeyPaths[2]),
-                ];
+                var scopes = GetMonitoredRegistryScopes();
+                slots = new RegistryWatchSlot[scopes.Length];
+                waitHandles = new WaitHandle[2 + scopes.Length];
+                waitHandles[0] = session.StopEvent;
+                waitHandles[1] = session.WakeEvent;
 
-                waitHandles =
-                [
-                    session.StopEvent,
-                    session.WakeEvent,
-                    slots[0].Event,
-                    slots[1].Event,
-                    slots[2].Event,
-                    slots[3].Event,
-                    slots[4].Event,
-                    slots[5].Event,
-                ];
+                for (int i = 0; i < scopes.Length; i++)
+                {
+                    var (kind, hiveName) = scopes[i];
+                    var rootHive = hiveName == "HKLM" ? Registry.LocalMachine : Registry.CurrentUser;
+                    slots[i] = new RegistryWatchSlot(kind, rootHive, hiveName, CapabilitySubKeyPaths[(int)kind]);
+                    waitHandles[2 + i] = slots[i].Event;
+                }
             }
             else
             {
@@ -570,7 +592,8 @@ public sealed class PrivacyIndicatorService : IDisposable
 
             var camEval = EvaluateCapabilityEntriesDetailed(camEntries, bootFloor, nowFt, _mediaSensorRecentHold);
             var micEval = EvaluateCapabilityEntriesDetailed(micEntries, bootFloor, nowFt, _mediaSensorRecentHold);
-            var locEval = EvaluateCapabilityEntriesDetailed(locEntries, bootFloor, nowFt, _locationRecentHold);
+            var locEval = EvaluateCapabilityEntriesDetailed(
+                locEntries, bootFloor, nowFt, _locationRecentHold, _locationMinCompletedDurationForHold);
             holdRemaining = MinNonNull(camEval.HoldRemaining, micEval.HoldRemaining, locEval.HoldRemaining);
 
             if (!IsActiveGeneration(generation))
@@ -652,7 +675,10 @@ public sealed class PrivacyIndicatorService : IDisposable
         }
 
         ReadEntriesFromHive(Registry.CurrentUser, "HKCU", kind, entries);
-        ReadEntriesFromHive(Registry.LocalMachine, "HKLM", kind, entries);
+        if (ShouldReadLocalMachine(kind))
+        {
+            ReadEntriesFromHive(Registry.LocalMachine, "HKLM", kind, entries);
+        }
         return entries;
     }
 
