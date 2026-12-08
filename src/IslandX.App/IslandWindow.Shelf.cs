@@ -435,10 +435,10 @@ public partial class IslandWindow
         var idle = IdleWindowHeight;
         var need = Math.Max(idle, canvasHeight + (idle - BodyCanvasHeight));
         if (_toolbarOpen) need = Math.Max(need, ToolbarWindowHeight);
-        if (_agyTasksPopoverOpen)
+        if (_agyTasksPopoverOpen || AgyTasksPopover.Visibility == Visibility.Visible)
         {
             var popH = Math.Max(48.0, AgyTasksPopover.DesiredSize.Height);
-            need = Math.Max(need, Math.Ceiling(AgyTasksPopoverShift.Y + popH + 12.0));
+            need = Math.Max(need, Math.Ceiling(_agyTasksPopoverTargetY + popH + 12.0));
         }
         foreach (var min in _minWindowHeights.Values)
             need = Math.Max(need, min);

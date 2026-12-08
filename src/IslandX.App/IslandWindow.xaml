@@ -185,7 +185,7 @@
                     </Ellipse>
                 </Grid>
 
-                <!-- Split 态右侧 AGY 运行中白色旋转指示器（24×24 高清渐变环，并发 ≥ 2 时圆心显示静止矢量数字）。 -->
+                <!-- Split 态右侧 AGY 运行中白色旋转指示器（24×24 高清渐变环，并发 ≥ 2 时圆心显示静止矢量数字；上下文 ≥80% 自动染预警/临界色）。 -->
                 <r:AgySplitSpinner x:Name="AgySplitSpinner"
                                    Width="24" Height="24"
                                    HorizontalAlignment="Left"
@@ -199,6 +199,25 @@
                         </TransformGroup>
                     </r:AgySplitSpinner.RenderTransform>
                 </r:AgySplitSpinner>
+
+                <!-- 运行球上下文高水位百分比读数（≥80% 预警 / ≥92% 临界时与旋转环同住右侧微胶囊，始终外置可见） -->
+                <TextBlock x:Name="AgySplitContextPctText"
+                           FontFamily="{StaticResource UiFont}"
+                           FontSize="11"
+                           FontWeight="SemiBold"
+                           Foreground="#FFFFD60A"
+                           HorizontalAlignment="Left"
+                           VerticalAlignment="Top"
+                           Opacity="0"
+                           IsHitTestVisible="False"
+                           Typography.NumeralAlignment="Tabular">
+                    <TextBlock.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="AgySplitContextPctScale"/>
+                            <TranslateTransform x:Name="AgySplitContextPctShift"/>
+                        </TransformGroup>
+                    </TextBlock.RenderTransform>
+                </TextBlock>
 
                 <!-- AGY 旋转小球透明交互热区（悬停或点击展开运行中任务 Phase/耗时浮层，仅小球可见时启用命中）。 -->
                 <Border x:Name="AgySplitSpinnerHitTarget"
@@ -1609,7 +1628,10 @@
               Visibility="Collapsed"
               IsHitTestVisible="False">
             <Grid.RenderTransform>
-                <TranslateTransform x:Name="AgyTasksPopoverShift"/>
+                <TransformGroup>
+                    <ScaleTransform x:Name="AgyTasksPopoverScale" ScaleX="0.86" ScaleY="0.86"/>
+                    <TranslateTransform x:Name="AgyTasksPopoverShift"/>
+                </TransformGroup>
             </Grid.RenderTransform>
             <Border x:Name="AgyTasksPopoverBorder"
                     Background="#FA000000"

@@ -273,6 +273,7 @@ public partial class IslandWindow
         bool wantMilestoneBanner,
         bool wantMediaBanner,
         bool wantAgyBanner,
+        bool wantAgySpinner,
         PrivacyStatus privacy)
     {
         if (wantTransient) return SplitDotSize;
@@ -292,6 +293,8 @@ public partial class IslandWindow
         if (wantMediaBanner) return Math.Max(SplitDotSize, _mediaBannerBubbleWidth);
 
         if (wantAgyBanner) return Math.Max(SplitDotSize, _agyBannerBubbleWidth);
+
+        if (wantAgySpinner && _agyContextAlertActive) return Math.Max(SplitDotSize, _agyContextAlertBubbleWidth);
 
         return SplitDotSize;
     }

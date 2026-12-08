@@ -661,6 +661,7 @@ public partial class IslandWindow : Window
             _airpodsRightMotion.BarWidth, _airpodsRightMotion.TextOpacity, _airpodsRightMotion.BoltOpacity, _airpodsRightMotion.IconOpacity,
             _airpodsCaseMotion.BarWidth, _airpodsCaseMotion.TextOpacity, _airpodsCaseMotion.BoltOpacity, _airpodsCaseMotion.IconOpacity,
             _agyQuotaOpacity,    // AGY 额度卡片的淡入淡出（IslandWindow.AgyQuota.cs）
+            _agyTasksPopoverProgress, // AGY 运行中任务浮层弹性弹出/收敛（IslandWindow.AgyQuota.cs）
             _agySwitchSwap,      // AGY 卡片内双号视图丝滑交叉淡化（IslandWindow.AgyQuota.cs）
             _agyBannerSwap,      // 右侧 AGY 模型名横幅连续替换交叉淡化（IslandWindow.AgyQuota.cs）
             _mediaBannerSwap,    // 右侧切歌歌名横幅连续切歌交叉淡化（IslandWindow.MediaBanner.cs）
@@ -4147,15 +4148,19 @@ public partial class IslandWindow : Window
         var wantMediaBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && _mediaBannerActive && !IsOnMediaView && state == IslandVisualState.Pill;
         var wantAgyBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && effectiveAgyRunning && _agyBannerActive && state == IslandVisualState.Pill;
         var wantAgySpinner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && effectiveAgyRunning && !wantAgyBanner && state == IslandVisualState.Pill;
+        if (wantAgySpinner)
+            SyncAgyContextSplitAlertState();
+        else
+            AgySplitSpinner.SetAlertTone(AgyContextTone.Unknown);
         var wantMediaPulse = _backgroundMusicOrbEnabled && !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && !wantAgyBanner && !wantAgySpinner && !IsOnMediaView && state == IslandVisualState.Pill && ResolveBackgroundMediaPlaying();
         var wantSplit = wantTransient || wantHintGlyph || wantPrivacy || wantMilestoneBanner || wantMediaBanner || wantAgyBanner || wantAgySpinner || wantMediaPulse;
         var targetBubbleW = wantSplit
-            ? ResolveSplitBubbleWidth(wantTransient || wantHintGlyph, wantPrivacy, wantMilestoneBanner, wantMediaBanner, wantAgyBanner, effectivePrivacy)
+            ? ResolveSplitBubbleWidth(wantTransient || wantHintGlyph, wantPrivacy, wantMilestoneBanner, wantMediaBanner, wantAgyBanner, wantAgySpinner, effectivePrivacy)
             : SplitDotSize;
 
         if (!wantAgySpinner && _agyTasksPopoverOpen)
         {
-            CloseAgyTasksPopover();
+            CloseAgyTasksPopover(animate: animate);
         }
 
         double targetWidth, targetHeight, targetRadius;
@@ -4317,6 +4322,21 @@ public partial class IslandWindow : Window
                 _agyBannerOpacity.Configure(520, 45.6);
                 _agySpinnerOpacity.Configure(wantAgySpinner ? 220 : 480, wantAgySpinner ? 29.7 : 44);
                 _mediaPulseOpacity.Configure(wantMediaPulse ? 220 : 480, wantMediaPulse ? 29.7 : 44);
+            }
+            else if (wantAgySpinner)
+            {
+                _splitWidth.Configure(280, 29);
+                _milestoneBannerOpacity.Configure(
+                    (_milestoneBannerDisplayed || _milestoneBannerOpacity.Current > 0.01) ? 520 : 320,
+                    (_milestoneBannerDisplayed || _milestoneBannerOpacity.Current > 0.01) ? 45.6 : 35.8);
+                _mediaBannerOpacity.Configure(
+                    (_mediaBannerDisplayed || _mediaBannerOpacity.Current > 0.01) ? 520 : 320,
+                    (_mediaBannerDisplayed || _mediaBannerOpacity.Current > 0.01) ? 45.6 : 35.8);
+                _agyBannerOpacity.Configure(
+                    (_agyBannerDisplayed || _agyBannerOpacity.Current > 0.01) ? 520 : 320,
+                    (_agyBannerDisplayed || _agyBannerOpacity.Current > 0.01) ? 45.6 : 35.8);
+                _agySpinnerOpacity.Configure(460, 43);
+                _mediaPulseOpacity.Configure(460, 43);
             }
             else
             {
@@ -4630,6 +4650,8 @@ public partial class IslandWindow : Window
             ResetAgyBannerState();
         }
 
+        var alertChanged = SyncAgyContextSplitAlertState();
+
         var state = ComputeState();
         var wantMilestone = !_hasTransient
             && !EffectivePrivacyStatus.AnyActive
@@ -4663,7 +4685,7 @@ public partial class IslandWindow : Window
         }
         else if (_agyTasksPopoverOpen)
         {
-            CloseAgyTasksPopover();
+            CloseAgyTasksPopover(animate: true);
         }
 
         var wantMediaPulse = _backgroundMusicOrbEnabled
@@ -4679,9 +4701,11 @@ public partial class IslandWindow : Window
 
         var bannerSynced = wantBanner == (_agyBannerDisplayed && _agyBannerOpacity.Target > 0.5 && _split.Target > 0.5);
         var spinnerSynced = wantSpinner == (_agySpinnerDisplayed && _agySpinnerOpacity.Target > 0.5 && _split.Target > 0.5);
+        var targetSpinnerWidth = wantSpinner && _agyContextAlertActive ? Math.Max(SplitDotSize, _agyContextAlertBubbleWidth) : SplitDotSize;
+        var spinnerWidthSynced = !wantSpinner || Math.Abs(_splitWidth.Target - targetSpinnerWidth) <= 0.5;
         var mediaPulseSynced = wantMediaPulse == (_mediaPulseDisplayed && _mediaPulseOpacity.Target > 0.5 && _split.Target > 0.5);
 
-        if (!bannerSynced || !spinnerSynced || !mediaPulseSynced)
+        if (!bannerSynced || !spinnerSynced || !spinnerWidthSynced || !mediaPulseSynced || alertChanged)
         {
             ApplyState(animate: true);
         }
@@ -4991,6 +5015,7 @@ public partial class IslandWindow : Window
             ApplySurfaceTheme(_lightSurface.Current);
 
         MaybeCollapseAgyQuotaContent();
+        MaybeCollapseAgyTasksPopover();
         MaybeCollapseShelfContent();
         MaybeCollapseRecentMediaContent();
         if (!IsRecentMediaCardVisible && _recentMediaOpacity.IsAtRest && _recentMediaOpacity.Current <= 0.004)
@@ -5011,6 +5036,7 @@ public partial class IslandWindow : Window
         UpdateHoverZoneScale(w, h);
 
         var compact = ApplyOverlayLayerOpacitiesAndTransforms(w, offsetY);
+        ApplyAgyTasksPopoverAnimationVisuals();
         StepActiveTransitionsAndSubAnimations();
         ApplyRightSplitVisuals(w, h, offsetX, offsetY, split, bubbleW, shapeChanged, frameDt);
         CleanupSettledSplitVisuals(split);
@@ -5480,11 +5506,13 @@ public partial class IslandWindow : Window
             var effScale = Math.Abs(split - 1.0) < 0.001 ? 1.0 : split;
             SetUniformScaleIfChanged(AgySplitScale, spinnerSize / 2, spinnerSize / 2, effScale);
 
-            var rawX = bubbleCenter.X - (spinnerSize / 2);
-            var rawY = bubbleCenter.Y - (spinnerSize / 2);
+            var bubbleLeft = bubbleCenter.X - (liveSplitW / 2.0);
+            var spinnerCenterX = bubbleLeft + (SplitDotSize / 2.0);
+            var rawX = spinnerCenterX - (spinnerSize / 2.0);
+            var rawY = bubbleCenter.Y - (spinnerSize / 2.0);
+            var ppd = effScale == 1.0 ? GetPixelsPerDip() : 1.0;
             if (effScale == 1.0)
             {
-                var ppd = GetPixelsPerDip();
                 rawX = Math.Round(rawX * ppd) / ppd;
                 rawY = Math.Round(rawY * ppd) / ppd;
             }
@@ -5492,7 +5520,41 @@ public partial class IslandWindow : Window
             SetTranslateIfChanged(AgySplitShift, rawX, rawY);
             SetOpacityIfChanged(AgySplitSpinner, agySpinnerOp);
 
-            SetTranslateIfChanged(AgySplitSpinnerHitShift, bubbleCenter.X - (SplitDotSize / 2.0), bubbleCenter.Y - (SplitDotSize / 2.0));
+            var pctTextWidthGate = _agyContextAlertActive && liveSplitW > SplitDotSize + 2.0
+                ? Math.Clamp((liveSplitW - SplitDotSize - 4.0) / Math.Max(14.0, (bubbleW - SplitDotSize) * 0.55), 0.0, 1.0)
+                : 0.0;
+            var pctOpacity = agySpinnerOp * pctTextWidthGate;
+            if (_agyContextAlertActive && !string.IsNullOrEmpty(AgySplitContextPctText.Text) && pctOpacity > 0.001)
+            {
+                if (AgySplitContextPctText.DesiredSize.Width <= 0.5 && AgySplitContextPctText.ActualWidth <= 0.5)
+                    AgySplitContextPctText.Measure(new Size(double.PositiveInfinity, SplitDotSize));
+
+                var pctW = AgySplitContextPctText.ActualWidth > 0.5
+                    ? AgySplitContextPctText.ActualWidth
+                    : Math.Max(16.0, AgySplitContextPctText.DesiredSize.Width);
+                var pctH = AgySplitContextPctText.ActualHeight > 0.5
+                    ? AgySplitContextPctText.ActualHeight
+                    : Math.Max(12.0, AgySplitContextPctText.DesiredSize.Height);
+                var pctX = rawX + spinnerSize + AgyContextAlertGapPx;
+                var pctY = bubbleCenter.Y - (pctH / 2.0);
+                if (effScale == 1.0)
+                {
+                    pctX = Math.Round(pctX * ppd) / ppd;
+                    pctY = Math.Round(pctY * ppd) / ppd;
+                }
+                SetUniformScaleIfChanged(AgySplitContextPctScale, pctW / 2.0, pctH / 2.0, effScale);
+                SetTranslateIfChanged(AgySplitContextPctShift, pctX, pctY);
+                SetOpacityIfChanged(AgySplitContextPctText, pctOpacity);
+            }
+            else if (AgySplitContextPctText.Opacity != 0)
+            {
+                AgySplitContextPctText.Opacity = 0;
+            }
+
+            var hitW = Math.Max(SplitDotSize, liveSplitW);
+            if (Math.Abs(AgySplitSpinnerHitTarget.Width - hitW) > 0.25)
+                AgySplitSpinnerHitTarget.Width = hitW;
+            SetTranslateIfChanged(AgySplitSpinnerHitShift, bubbleCenter.X - (hitW / 2.0), bubbleCenter.Y - (SplitDotSize / 2.0));
             SetSenseHitTargetActive(AgySplitSpinnerHitTarget, agySpinnerOp > 0.5 && split > 0.8);
             _lastAgySpinnerBubbleCenter = bubbleCenter;
             if (_agyTasksPopoverOpen)
@@ -5505,6 +5567,8 @@ public partial class IslandWindow : Window
         {
             if (AgySplitSpinner.Opacity != 0)
                 AgySplitSpinner.Opacity = 0;
+            if (AgySplitContextPctText.Opacity != 0)
+                AgySplitContextPctText.Opacity = 0;
             SetSenseHitTargetActive(AgySplitSpinnerHitTarget, false);
         }
 
@@ -5673,8 +5737,10 @@ public partial class IslandWindow : Window
                 _agySpinnerDisplayed = false;
                 AgySplitSpinner.SetSpinning(false);
                 AgySplitSpinner.SetRunningCount(0);
+                AgySplitSpinner.SetAlertTone(AgyContextTone.Unknown);
+                AgySplitContextPctText.Opacity = 0;
                 SetSenseHitTargetActive(AgySplitSpinnerHitTarget, false);
-                if (_agyTasksPopoverOpen) CloseAgyTasksPopover();
+                if (_agyTasksPopoverOpen) CloseAgyTasksPopover(animate: true);
             }
         }
 
@@ -6180,8 +6246,28 @@ public partial class IslandWindow : Window
         SplitGlyph.Foreground = LerpFrozenBrush(item.DarkAccent, item.LightAccent, Math.Clamp(_lightSurface.Current, 0.0, 1.0));
     }
 
+    private static bool IsAgyContextMilestoneKind(SideBannerKind kind) => kind is
+        SideBannerKind.AgyContextWarning
+        or SideBannerKind.AgyContextCritical
+        or SideBannerKind.AgyContextOverflow
+        or SideBannerKind.AgyContextCompacted;
+
+    private bool IsViewingMilestoneItem(SideBannerItem item)
+    {
+        if (IsAgyContextMilestoneKind(item.Kind))
+        {
+            // 上下文横幅仅在用户正查看任务浮层/预览卡或展开完整 AGY 卡片（此时 Split 隐藏）时免打扰；
+            // 主岛处于 AGY 收起胶囊时（只显示额度），仍允许弹出上下文告警横幅。
+            return _agyTasksPopoverOpen
+                || IsAgyContextPreviewWindowVisible
+                || IsAgyQuotaCardVisible;
+        }
+
+        return IsViewingProvider(item.OwnerProviderId);
+    }
+
     private bool IsViewingMilestoneOwner =>
-        _activeMilestoneBanner is not null && IsViewingProvider(_activeMilestoneBanner.OwnerProviderId);
+        _activeMilestoneBanner is not null && IsViewingMilestoneItem(_activeMilestoneBanner);
 
     private void OnClockTopOfHour(DateTime hour)
     {
@@ -6275,7 +6361,8 @@ public partial class IslandWindow : Window
                 UseDot: true,
                 DarkAccent: Color.FromArgb(0xFF, 0xFF, 0xD6, 0x0A),
                 LightAccent: Color.FromArgb(0xFF, 0xB2, 0x50, 0x00),
-                DwellMs: 3000));
+                DwellMs: 3000,
+                OnClick: () => OpenAgyTasksPopoverFromContextMilestone()));
             return;
         }
 
@@ -6289,7 +6376,8 @@ public partial class IslandWindow : Window
                 UseDot: true,
                 DarkAccent: Color.FromArgb(0xFF, 0xFF, 0x45, 0x3A),
                 LightAccent: Color.FromArgb(0xFF, 0xD7, 0x00, 0x15),
-                DwellMs: 3500));
+                DwellMs: 3500,
+                OnClick: () => OpenAgyTasksPopoverFromContextMilestone()));
             return;
         }
 
@@ -6303,7 +6391,8 @@ public partial class IslandWindow : Window
                 UseDot: true,
                 DarkAccent: Color.FromArgb(0xFF, 0xFF, 0x45, 0x3A),
                 LightAccent: Color.FromArgb(0xFF, 0xD7, 0x00, 0x15),
-                DwellMs: 3500));
+                DwellMs: 3500,
+                OnClick: () => OpenAgyTasksPopoverFromContextMilestone()));
             return;
         }
 
@@ -6318,7 +6407,8 @@ public partial class IslandWindow : Window
                 UseDot: true,
                 DarkAccent: Color.FromArgb(0xFF, 0x34, 0xC7, 0x59),
                 LightAccent: Color.FromArgb(0xFF, 0x24, 0x8A, 0x3D),
-                DwellMs: 3600));
+                DwellMs: 3600,
+                OnClick: () => OpenAgyTasksPopoverFromContextMilestone()));
         }
     }
 
@@ -6333,7 +6423,7 @@ public partial class IslandWindow : Window
         if (string.IsNullOrWhiteSpace(item.Text)) return false;
 
         // 当前视图免打扰：用户正在看/钉住该模块时静默抑制
-        if (IsViewingProvider(item.OwnerProviderId))
+        if (IsViewingMilestoneItem(item))
             return false;
 
         var stamped = item.EnqueuedAtMs > 0
@@ -6714,7 +6804,7 @@ public partial class IslandWindow : Window
         while (_milestoneBannerQueue.Count > 0)
         {
             var next = _milestoneBannerQueue.Dequeue();
-            if (IsViewingProvider(next.OwnerProviderId)
+            if (IsViewingMilestoneItem(next)
                 || IsMilestoneEnqueuedTimestampExpired(next.EnqueuedAtMs, nowMs))
             {
                 continue;
