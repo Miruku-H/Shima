@@ -27,7 +27,7 @@ Shima 常驻屏幕顶部中央，还原 iOS 原生灵动岛流体质感（iOS-st
 
 ## 亮点
 
-- **Antigravity (AGY) 额度监控** — 同步展示 5 小时与 7 天双池额度及见底预估，多账号以自定义短别名区分；纯本地只读解析，不联网、不读凭据、绝不展示邮箱
+- **Antigravity (AGY) 额度与上下文监控** — 同步展示 5 小时与 7 天双池额度及见底预估，支持多账号自定义短别名；内置零插件原生上下文窗口拆解（8 类 Token 占比、触顶 ETA 与高水位提醒）及任务清单进度，纯本地只读解析、不联网、不读凭据、绝不展示邮箱
 - **AirPods 原生 BLE 卡片** — 开盖弹窗、左右耳与充电盒三栏电量（16 款原创 AirPods / Beats 图标）、系统蓝牙防串台校验、摘下自动暂停与 60 秒内戴回自动续播
 - **流体形态** — G3 连续曲率圆角、200fps 宽高错峰弹簧形变、单数字滚动时钟、无缝跑马灯；空闲自动停渲，CPU 约 0%
 - **深 / 浅自适应** — 实时感知屏幕顶部背景明暗，浅底黑岛、深底白岛，不与标题栏融为一体
@@ -41,7 +41,7 @@ Shima 常驻屏幕顶部中央，还原 iOS 原生灵动岛流体质感（iOS-st
 | 维度 | 上游 `fttawa/IslandX` | 本项目 `Miruku-H/Shima` |
 |---|---|---|
 | 核心动效 | G3 圆角、错峰弹簧、基础 Provider | 完整继承，并做 200fps 呈现路径优化（空闲停渲 ~0% CPU） |
-| Antigravity (AGY) | — | 内置 5h / 7d 双池额度监控、见底预估与多账号别名（本地只读） |
+| Antigravity (AGY) | — | 内置 5h / 7d 双池额度监控、多账号别名，以及零插件原生上下文窗口与任务清单进度（本地只读） |
 | AirPods | 基础支持 | 原生 BLE 三栏电量、OS 蓝牙连接防串台、入耳检测 60 秒自动续播 |
 | 外观与多屏 | 固定主题 | 实时深浅背景黑白自适应、多显示器定位策略、90% / 100% / 115% 缩放 |
 | 效率与隐私 | 基础卡片 | DPAPI 加密剪贴板历史、文件中转站、联网功能默认关闭、中英双语设置中心 |
@@ -75,8 +75,18 @@ Shima 常驻屏幕顶部中央，还原 iOS 原生灵动岛流体质感（iOS-st
       <sub>AGY 双池额度</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/shima/settings-general-zh.png" width="420" alt="设置中心" /><br/>
-      <sub>设置中心 · 中 / 英实时切换</sub>
+      <img src="docs/images/shima/agy-context-dark.png" width="420" alt="AGY 上下文窗口与任务清单进度（深色岛）" /><br/>
+      <sub>AGY 上下文窗口与任务进度 · 深色岛</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/agy-context-light.png" width="420" alt="AGY 上下文窗口与任务清单进度（浅色岛）" /><br/>
+      <sub>AGY 上下文窗口与任务进度 · 浅色岛</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/settings-general-zh.png" width="420" alt="暖米黄设置中心（中文）" /><br/>
+      <sub>暖米黄设置中心 · 中 / 英实时切换</sub>
     </td>
   </tr>
 </table>

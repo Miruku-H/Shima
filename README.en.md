@@ -27,7 +27,7 @@ Shima brings an **iOS-style fluid Dynamic Island** to the top center of your Win
 
 ## Highlights
 
-- **Antigravity (AGY) quota monitor** — dual 5-hour and 7-day quota pools with run-out estimates and custom short account aliases; parsed strictly read-only on-device, never uploads data or displays emails
+- **Antigravity (AGY) quota & context monitor** — dual 5-hour and 7-day quota pools with run-out estimates and custom short account aliases, plus zero-plugin native context window breakdown (8 token categories, ETA & alerts) and task checklist progress; parsed strictly read-only on-device, never uploads data or displays emails
 - **Native AirPods BLE cards** — open-case popup, left/right/case three-part battery across 16 original AirPods / Beats icons, OS Bluetooth anti-crosstalk verification, and in-ear auto-pause / 60s auto-resume
 - **Fluid form** — G3 continuous-curvature corners (squircle), 200fps staggered spring morphing, rolling-digit clock, seamless marquee; detaches rendering at rest (~0% CPU)
 - **Light / dark adaptive** — senses the brightness behind the top of the screen in real time: black island on light backgrounds, white island on dark ones
@@ -41,7 +41,7 @@ Shima brings an **iOS-style fluid Dynamic Island** to the top center of your Win
 | Area | Upstream `fttawa/IslandX` | `Miruku-H/Shima` |
 |---|---|---|
 | Core motion | G3 corners, staggered springs, base providers | Preserved & tuned up to ~200fps morphing (~0% idle CPU) |
-| Antigravity (AGY) | — | Built-in 5h / 7d dual-pool quota tracker, run-out ETA & multi-account aliases (read-only local) |
+| Antigravity (AGY) | — | Built-in 5h / 7d dual-pool quota tracker, account aliases, plus zero-plugin native context window &amp; task checklist progress (read-only local) |
 | AirPods | Basic support | Native BLE 3-part battery, OS Bluetooth anti-crosstalk gate, in-ear auto-pause & 60s auto-resume |
 | Appearance & Displays | Static theme | Real-time light/dark adaptation, multi-monitor placement, 90% / 100% / 115% scale |
 | Productivity & Privacy | Core cards | DPAPI-encrypted clipboard history, file shelf, opt-in online features, bilingual Settings UI |
@@ -75,7 +75,17 @@ Shima brings an **iOS-style fluid Dynamic Island** to the top center of your Win
       <sub>AGY dual-pool quota</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/shima/settings-general-zh.png" width="420" alt="Settings center" /><br/>
+      <img src="docs/images/shima/agy-context-dark.png" width="420" alt="AGY context window and task checklist, dark island" /><br/>
+      <sub>AGY context window &amp; tasks · dark island</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/agy-context-light.png" width="420" alt="AGY context window and task checklist, light island" /><br/>
+      <sub>AGY context window &amp; tasks · light island</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/settings-general-en.png" width="420" alt="Warm-cream Settings center" /><br/>
       <sub>Settings · live Chinese / English switch</sub>
     </td>
   </tr>
