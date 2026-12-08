@@ -2280,11 +2280,16 @@ public partial class SettingsWindow : Window
         }
         else if (snapshot.Status == UpdateStatus.Error)
         {
-            var msg = string.Equals(snapshot.ErrorCode, "preview_only", StringComparison.Ordinal)
+            var isPreviewOnly = string.Equals(snapshot.ErrorCode, "preview_only", StringComparison.Ordinal);
+            var isSignatureError = string.Equals(snapshot.ErrorCode, "signature_invalid", StringComparison.Ordinal)
+                || string.Equals(snapshot.ErrorCode, "signature_missing", StringComparison.Ordinal);
+            var msg = isPreviewOnly
                 ? Loc.Settings.AboutUpdatePreviewNote
-                : Loc.Settings.AboutUpdateError(snapshot.ErrorDetail ?? snapshot.ErrorCode);
+                : isSignatureError
+                    ? Loc.Settings.AboutUpdateSignatureFailed
+                    : Loc.Settings.AboutUpdateError(snapshot.ErrorDetail ?? snapshot.ErrorCode);
             UpdateFeedbackText.Text = msg;
-            UpdateFeedbackText.Foreground = string.Equals(snapshot.ErrorCode, "preview_only", StringComparison.Ordinal)
+            UpdateFeedbackText.Foreground = isPreviewOnly
                 ? UpdateBlueNoteBrush
                 : BadBrush;
             UpdateFeedbackText.Visibility = Visibility.Visible;

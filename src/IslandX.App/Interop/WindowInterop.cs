@@ -42,7 +42,7 @@ internal static class WindowInterop
     /// 前台是否为全屏应用（独占全屏游戏、无边框全屏游戏、浏览器 F11 / 视频全屏、投影模式），此时岛体应当隐藏、
     /// 且不再周期性重申置顶。默认按 <see cref="FullscreenBehavior.AutoHide"/> 判定。
     /// </summary>
-    /// <param name="islandHwnd">岛体窗口句柄；给出时几何判定只认与岛体同一显示器上的全屏窗口（多屏时副屏全屏不影响主屏岛体）。</param>
+    /// <param name="islandHwnd">岛体窗口句柄；给出时除系统级投影模式外只认与岛体同一显示器上的全屏窗口（多屏时副屏全屏不影响主屏岛体）。</param>
     internal static bool ShouldYieldToFullscreen(IntPtr islandHwnd = default)
         => ShouldYieldToFullscreen(islandHwnd, FullscreenBehavior.AutoHide);
 
@@ -65,21 +65,30 @@ internal static class WindowInterop
 
         if (behavior == FullscreenBehavior.AutoHide)
         {
-            if (qunsOk
-                && state is NativeMethods.UserNotificationState.Busy
-                    or NativeMethods.UserNotificationState.RunningD3dFullScreen
-                    or NativeMethods.UserNotificationState.PresentationMode)
+            if (qunsOk)
             {
-                return true;
+                if (state == NativeMethods.UserNotificationState.PresentationMode)
+                    return true;
+
+                if ((state is NativeMethods.UserNotificationState.Busy
+                        or NativeMethods.UserNotificationState.RunningD3dFullScreen)
+                    && IsForegroundOnSameMonitor(islandHwnd))
+                {
+                    return true;
+                }
             }
 
             // QUNS 对无边框全屏（多数现代游戏、浏览器 F11 / 网页视频全屏）并不总能报出 BUSY，补一道几何判定。
             return IsForegroundCoveringMonitor(islandHwnd, out _, out _);
         }
 
-        // GamesOnly：独占 D3D 全屏快路径（零进程查询开销）
-        if (qunsOk && state == NativeMethods.UserNotificationState.RunningD3dFullScreen)
+        // GamesOnly：独占 D3D 全屏快路径（零进程查询开销，仅当前台位于岛体同一显示器时才触发）
+        if (qunsOk
+            && state == NativeMethods.UserNotificationState.RunningD3dFullScreen
+            && IsForegroundOnSameMonitor(islandHwnd))
+        {
             return true;
+        }
 
         // 非独占全屏：仅当前台无标题栏窗口覆盖与岛体同一显示器的完整物理边界时才查询进程名
         if (!IsForegroundCoveringMonitor(islandHwnd, out var fgHwnd, out var fgClassName))
@@ -117,22 +126,26 @@ internal static class WindowInterop
 
         if (behavior == FullscreenBehavior.AutoHide)
         {
-            if (quns is NativeMethods.UserNotificationState.Busy
-                or NativeMethods.UserNotificationState.RunningD3dFullScreen
-                or NativeMethods.UserNotificationState.PresentationMode)
-            {
+            // PresentationMode 属于系统级投影状态，全局避让；
+            // Busy / RunningD3dFullScreen 仅在同屏时避让，避免副屏全屏误隐藏主屏岛体。
+            if (quns == NativeMethods.UserNotificationState.PresentationMode)
                 return true;
+
+            if (quns is NativeMethods.UserNotificationState.Busy
+                or NativeMethods.UserNotificationState.RunningD3dFullScreen)
+            {
+                return isCoveringSameMonitor;
             }
 
             return isCoveringSameMonitor;
         }
 
-        // GamesOnly
-        if (quns == NativeMethods.UserNotificationState.RunningD3dFullScreen)
-            return true;
-
+        // GamesOnly：先校验是否位于同一显示器，确保跨屏独占 D3D 也不会隐藏主屏岛体
         if (!isCoveringSameMonitor)
             return false;
+
+        if (quns == NativeMethods.UserNotificationState.RunningD3dFullScreen)
+            return true;
 
         // 受反作弊保护的无标题栏全屏进程无法 OpenProcess 时，按游戏避让
         if (fgProcessAccessDenied)
@@ -385,6 +398,38 @@ internal static class WindowInterop
         "ForegroundStaging",
         "LockScreenControllerProxyWindow",
     ];
+
+    /// <summary>
+    /// 判断当前前台窗口是否与岛体位于同一显示器上（用于约束 QUNS Busy / D3D 全屏仅在同屏时生效）。
+    /// 未提供 <paramref name="islandHwnd"/> 时回退为 <c>true</c>；前台为空句柄、桌面/外壳窗口或位于不同显示器时返回 <c>false</c>。
+    /// </summary>
+    private static bool IsForegroundOnSameMonitor(IntPtr islandHwnd)
+    {
+        if (islandHwnd == IntPtr.Zero)
+            return true;
+
+        try
+        {
+            var fg = NativeMethods.GetForegroundWindow();
+            if (fg == IntPtr.Zero
+                || fg == NativeMethods.GetShellWindow()
+                || fg == NativeMethods.GetDesktopWindow())
+            {
+                return false;
+            }
+
+            var fgMonitor = NativeMethods.MonitorFromWindow(fg, NativeMethods.MONITOR_DEFAULTTONEAREST);
+            if (fgMonitor == IntPtr.Zero)
+                return false;
+
+            var islandMonitor = NativeMethods.MonitorFromWindow(islandHwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
+            return islandMonitor != IntPtr.Zero && fgMonitor == islandMonitor;
+        }
+        catch
+        {
+            return false;
+        }
+    }
 
     /// <summary>
     /// 前台窗口（非外壳 / 桌面 / 本进程窗口）是否覆盖其所在显示器的完整物理边界且没有标题栏。

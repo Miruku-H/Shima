@@ -151,7 +151,7 @@ public readonly record struct SemVer(int Major, int Minor, int Patch, string? Pr
 
 /// <summary>
 /// 零依赖自动更新服务：
-/// 1. 优先匿名读取 <see cref="PrimaryManifestUrl"/>，失败回落 GitHub Releases API；
+/// 1. 优先匿名读取 <see cref="PrimaryManifestUrl"/> 并验证配对 Ed25519 签名（<c>.sig</c>），失败按静态镜像链顺序回落；绝不降级到未签名清单或未签名 API；
 /// 2. 严格限制 HTTPS 信任域名白名单与 64 位 SHA-256 校验（优先 .br Brotli 传输，自动回落原始 .exe）；
 /// 3. 零脚本自替换：由已校验的新 exe 自身以 <c>--apply-update</c> 完成等待旧进程退出、备份轮转（最多 3 份）、
 ///    原子替换、二次哈希核对（失败自动回滚）并重拉新版本，再用 <c>--cleanup-update</c> 清理暂存文件。
@@ -163,6 +163,10 @@ public sealed partial class UpdateService : IDisposable
     public const string FallbackRawManifestUrl = "https://raw.githubusercontent.com/Miruku-H/Shima/main/site/update.json";
     public const string FallbackGithubReleaseUrl = "https://api.github.com/repos/Miruku-H/Shima/releases/latest";
     public const string ReleasesPageUrl = "https://github.com/Miruku-H/Shima/releases";
+    internal const string PinnedManifestPublicKeyBase64 = "gVTPSxs0rZ3O7O6Sgm/Yhbt8OfxGWWbg9O/Y7Qh0kdg=";
+    internal const int ManifestSignatureLength = 64;
+    private static readonly byte[] PinnedManifestPublicKeyBytes = Convert.FromBase64String(PinnedManifestPublicKeyBase64);
+    internal static ReadOnlyMemory<byte>? ManifestPublicKeyOverrideForTest { get; set; }
     public const string PreviewUpdateEnvVar = "ISLANDX_PREVIEW_UPDATE";
     public const string PreviewWelcomeVersionEnvVar = "ISLANDX_PREVIEW_WELCOME_VER";
     public const string UpdateTempFolderName = "ShimaUpdate";
@@ -346,10 +350,10 @@ public sealed partial class UpdateService : IDisposable
                 ErrorDetail = null,
             });
 
-            var (info, fetchError) = await FetchLatestUpdateInfoAsync(ct).ConfigureAwait(false);
+            var (info, fetchErrorCode, fetchError) = await FetchLatestUpdateInfoAsync(ct).ConfigureAwait(false);
             if (info is null)
             {
-                Diag.Log($"[update] 检查失败: {fetchError}");
+                Diag.Log($"[update] 检查失败: {fetchErrorCode ?? "unknown"} ({fetchError})");
                 if (!force)
                 {
                     // 启动静默检查失败不打扰用户
@@ -359,7 +363,7 @@ public sealed partial class UpdateService : IDisposable
                 return PublishSnapshot(prev with
                 {
                     Status = UpdateStatus.Error,
-                    ErrorCode = "network",
+                    ErrorCode = fetchErrorCode ?? "network",
                     ErrorDetail = fetchError ?? "Failed to reach update server.",
                 });
             }
@@ -1952,9 +1956,9 @@ public sealed partial class UpdateService : IDisposable
 
     // ===== 内部网络与 IO 辅助 =====
 
-    private async Task<(UpdateInfo? Info, string? Error)> FetchLatestUpdateInfoAsync(CancellationToken ct)
+    private async Task<(UpdateInfo? Info, string? ErrorCode, string? ErrorDetail)> FetchLatestUpdateInfoAsync(CancellationToken ct)
     {
-        // 依次尝试 3 个免 GitHub API 限流的静态清单源，最后回落 GitHub Releases API
+        // 依次尝试 3 个免 GitHub API 限流的静态清单源（均强制校验配对 .sig 的 Ed25519 签名，绝不降级到未签名源）
         string[] manifestUrls =
         [
             PrimaryManifestUrl,
@@ -1962,20 +1966,28 @@ public sealed partial class UpdateService : IDisposable
             FallbackRawManifestUrl,
         ];
 
-        string? primaryErr = null;
+        string? bestErrCode = null;
+        string? bestErrDetail = null;
+
+        void RecordError(string code, string detail)
+        {
+            if (GetManifestFetchErrorPriority(code) > GetManifestFetchErrorPriority(bestErrCode))
+            {
+                bestErrCode = code;
+                bestErrDetail = detail;
+            }
+        }
+
         foreach (var manifestUrl in manifestUrls)
         {
+            byte[]? manifestBytes;
             try
             {
-                var manifestJson = await FetchSmallTextAsync(manifestUrl, acceptHeader: "application/json, text/plain, */*", ct)
-                    .ConfigureAwait(false);
-                if (!string.IsNullOrWhiteSpace(manifestJson))
-                {
-                    var parsed = ParseManifestJson(manifestJson);
-                    if (parsed is not null)
-                        return (parsed, null);
-                    primaryErr ??= "invalid_manifest";
-                }
+                manifestBytes = await FetchSmallBytesAsync(
+                    manifestUrl,
+                    acceptHeader: "application/json, text/plain, */*",
+                    maxBytes: MaxManifestBytes,
+                    ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -1983,64 +1995,97 @@ public sealed partial class UpdateService : IDisposable
             }
             catch (Exception ex)
             {
-                primaryErr ??= ex.GetType().Name;
+                Diag.Log($"[update] 拉取更新清单失败 ({manifestUrl}): {ex.GetType().Name}");
+                RecordError("network", ex.GetType().Name);
+                continue;
             }
-        }
 
-        // 最终回落到 GitHub Releases API
-        try
-        {
-            var ghJson = await FetchSmallTextAsync(FallbackGithubReleaseUrl, acceptHeader: "application/vnd.github+json", ct)
-                .ConfigureAwait(false);
-            if (string.IsNullOrWhiteSpace(ghJson))
-                return (null, primaryErr ?? "empty_response");
-
-            var parsed = ParseGithubReleaseJson(ghJson, out var sumsUrl);
-            if (parsed is null)
-                return (null, primaryErr ?? "invalid_github_release");
-
-            if ((!IsValidSha256Hex(parsed.ExeSha256) || !IsValidSha256Hex(parsed.BrSha256))
-                && IsTrustedDownloadUrl(sumsUrl))
+            if (manifestBytes is null || manifestBytes.Length == 0)
             {
-                try
-                {
-                    var sumsText = await FetchSmallTextAsync(sumsUrl!, acceptHeader: "text/plain", ct).ConfigureAwait(false);
-                    var (exeSha, brSha) = ParseSha256Sums(sumsText);
-                    var mergedExe = parsed.ExeSha256 ?? exeSha;
-                    var mergedBr = parsed.BrSha256 ?? brSha;
-                    parsed = parsed with
-                    {
-                        ExeSha256 = mergedExe,
-                        BrSha256 = mergedBr,
-                        Urls = OrderDownloadUrls(parsed.Urls, hasValidBrSha: IsValidSha256Hex(mergedBr)),
-                    };
-                }
-                catch
-                {
-                    // SHA256SUMS 拉取失败时保持原样；缺失哈希会在安装阶段被严格拦截
-                }
+                RecordError("network", "Empty manifest response.");
+                continue;
             }
 
-            return (parsed, null);
+            var sigUrl = manifestUrl + ".sig";
+            byte[]? sigBytes;
+            try
+            {
+                sigBytes = await FetchSmallBytesAsync(
+                    sigUrl,
+                    acceptHeader: "application/octet-stream, */*",
+                    maxBytes: ManifestSignatureLength,
+                    ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (InvalidDataException ex)
+            {
+                Diag.Log($"[update] 更新清单签名长度异常 ({sigUrl}): {ex.Message}");
+                RecordError("signature_invalid", "Manifest signature length is invalid.");
+                continue;
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[update] 更新清单签名缺失或拉取失败 ({sigUrl}): {ex.GetType().Name}");
+                RecordError("signature_missing", $"Manifest signature missing or unreachable ({ex.GetType().Name}).");
+                continue;
+            }
+
+            if (sigBytes is null)
+            {
+                Diag.Log($"[update] 更新清单签名缺失 ({sigUrl})");
+                RecordError("signature_missing", "Manifest signature missing.");
+                continue;
+            }
+
+            if (sigBytes.Length != ManifestSignatureLength)
+            {
+                Diag.Log($"[update] 更新清单签名长度无效 ({sigUrl}): {sigBytes.Length} bytes");
+                RecordError("signature_invalid", $"Manifest signature length invalid ({sigBytes.Length} bytes).");
+                continue;
+            }
+
+            var pubKey = ManifestPublicKeyOverrideForTest is { } overrideKey
+                ? overrideKey.Span
+                : PinnedManifestPublicKeyBytes.AsSpan();
+            if (!Ed25519Verifier.Verify(pubKey, manifestBytes, sigBytes))
+            {
+                Diag.Log($"[update] 更新清单 Ed25519 签名校验失败 ({manifestUrl})");
+                RecordError("signature_invalid", "Manifest Ed25519 signature verification failed.");
+                continue;
+            }
+
+            var manifestJson = Encoding.UTF8.GetString(manifestBytes);
+            var parsed = ParseManifestJson(manifestJson);
+            if (parsed is not null)
+                return (parsed, null, null);
+
+            Diag.Log($"[update] 已验签清单 JSON 解析失败 ({manifestUrl})");
+            RecordError("invalid_manifest", "Signed manifest JSON is invalid.");
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            return (null, primaryErr is not null ? $"{primaryErr}; fallback={ex.GetType().Name}" : ex.GetType().Name);
-        }
+
+        return (null, bestErrCode ?? "network", bestErrDetail ?? "Failed to verify update manifest.");
     }
 
-    private async Task<string?> FetchSmallTextAsync(string url, string acceptHeader, CancellationToken ct)
+    private static int GetManifestFetchErrorPriority(string? errorCode) => errorCode switch
+    {
+        "signature_invalid" => 4,
+        "signature_missing" => 3,
+        "invalid_manifest" => 2,
+        "network" => 1,
+        _ => 0,
+    };
+
+    private async Task<byte[]?> FetchSmallBytesAsync(string url, string acceptHeader, long maxBytes, CancellationToken ct)
     {
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return null;
 
         if (_customHandler is not null)
         {
             var client = _customHttp ??= CreateCustomClient(ManifestTimeout);
-            return await SendAndReadTextAsync(client, uri, acceptHeader, ct).ConfigureAwait(false);
+            return await SendAndReadBytesAsync(client, uri, acceptHeader, maxBytes, ct).ConfigureAwait(false);
         }
 
         var useProxyFirst = _preferProxy && FastHttp.HasSystemProxyFor(uri);
@@ -2048,7 +2093,7 @@ public sealed partial class UpdateService : IDisposable
 
         try
         {
-            return await SendAndReadTextAsync(firstClient, uri, acceptHeader, ct).ConfigureAwait(false);
+            return await SendAndReadBytesAsync(firstClient, uri, acceptHeader, maxBytes, ct).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -2060,24 +2105,25 @@ public sealed partial class UpdateService : IDisposable
             {
                 // 代理通道失败则切回直连
                 var direct = GetDirectManifestHttp();
-                var text = await SendAndReadTextAsync(direct, uri, acceptHeader, ct).ConfigureAwait(false);
+                var bytes = await SendAndReadBytesAsync(direct, uri, acceptHeader, maxBytes, ct).ConfigureAwait(false);
                 _preferProxy = false;
-                return text;
+                return bytes;
             }
 
             if (!FastHttp.HasSystemProxyFor(uri)) throw;
 
             var proxy = GetProxyManifestHttp();
-            var proxyText = await SendAndReadTextAsync(proxy, uri, acceptHeader, ct).ConfigureAwait(false);
+            var proxyBytes = await SendAndReadBytesAsync(proxy, uri, acceptHeader, maxBytes, ct).ConfigureAwait(false);
             _preferProxy = true;
-            return proxyText;
+            return proxyBytes;
         }
     }
 
-    private static async Task<string?> SendAndReadTextAsync(
+    private static async Task<byte[]> SendAndReadBytesAsync(
         HttpClient client,
         Uri uri,
         string acceptHeader,
+        long maxBytes,
         CancellationToken ct)
     {
         using var req = new HttpRequestMessage(HttpMethod.Get, uri);
@@ -2086,10 +2132,10 @@ public sealed partial class UpdateService : IDisposable
 
         using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
-            throw new HttpRequestException($"HTTP {(int)resp.StatusCode}");
+            throw new HttpRequestException($"HTTP {(int)resp.StatusCode}", null, resp.StatusCode);
 
-        if (resp.Content.Headers.ContentLength is > MaxManifestBytes)
-            throw new InvalidDataException("Manifest response too large.");
+        if (resp.Content.Headers.ContentLength is { } contentLen && contentLen > maxBytes)
+            throw new InvalidDataException("Response too large.");
 
         await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
         using var ms = new MemoryStream();
@@ -2097,12 +2143,12 @@ public sealed partial class UpdateService : IDisposable
         int read;
         while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
         {
-            if (ms.Length + read > MaxManifestBytes)
-                throw new InvalidDataException("Manifest response exceeded limit.");
+            if (ms.Length + read > maxBytes)
+                throw new InvalidDataException("Response exceeded limit.");
             ms.Write(buffer, 0, read);
         }
 
-        return Encoding.UTF8.GetString(ms.GetBuffer(), 0, (int)ms.Length);
+        return ms.ToArray();
     }
 
     private async Task<(bool Ok, string? Sha256, string? ErrorCode, string? ErrorDetail)> DownloadFileToDiskAsync(

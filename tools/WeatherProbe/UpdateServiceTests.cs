@@ -1,9 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Numerics;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
@@ -249,8 +251,8 @@ internal static class UpdateServiceTests
             }
         });
 
-        // 5. 端到端离线检查 + 回落 + 下载校验 + 重定向防逃逸 + 节流与跳过 + 预览只读
-        RunCase("UpdateService 端到端离线流：主清单失败回落 GitHub+SHA256SUMS、流式下载校验、拦截恶意重定向与 6h 节流", () =>
+        // 5. 端到端离线检查 + 签名静态清单回落 + 下载校验 + 重定向防逃逸 + 节流与跳过 + 预览只读
+        RunCase("UpdateService 端到端离线流：主清单失败回落已签名静态镜像、流式下载校验、拦截恶意重定向与 6h 节流", () =>
         {
             var dir = CreateTempDir("shima-upd-e2e");
             try
@@ -266,21 +268,8 @@ internal static class UpdateServiceTests
                 var newBrBytes = CompressBrotli(newPayload);
                 var newBrSha = ComputeSha256Hex(newBrBytes);
 
-                var ghJson = $$"""
-                {
-                  "tag_name": "v1.1.0",
-                  "draft": false,
-                  "prerelease": false,
-                  "html_url": "https://github.com/Miruku-H/Shima/releases/tag/v1.1.0",
-                  "body": "Update 1.1.0",
-                  "assets": [
-                    { "name": "Shima.exe.br", "size": {{newBrBytes.Length}}, "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe.br" },
-                    { "name": "Shima.exe", "size": {{newPayload.Length}}, "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe" },
-                    { "name": "SHA256SUMS.txt", "size": 160, "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/SHA256SUMS.txt" }
-                  ]
-                }
-                """;
-                var sumsTxt = $"{newExeSha}  Shima.exe\n{newBrSha}  Shima.exe.br\n";
+                var (testPubKey, signWithTestKey) = CreateDeterministicEd25519TestSigner();
+                UpdateService.ManifestPublicKeyOverrideForTest = testPubKey;
 
                 var lastVerCfg = new AppConfig { AutoCheckUpdates = true, LastLaunchedVersion = "1.0.2" };
                 var testPath = Path.Combine(dir, "cfg-fallback.json");
@@ -289,7 +278,7 @@ internal static class UpdateServiceTests
                 if (reloadedCfg.LastLaunchedVersion != "1.0.2")
                     return (false, $"LastLaunchedVersion roundtrip failed: {reloadedCfg.LastLaunchedVersion}");
 
-                // 测试主源返回 HTML（SPA 回退）且 api.github.com 403 限流时，免限流静态清单回落链路正常命中
+                // 测试主源返回 HTML（SPA 回退）且 GitHub Release 镜像 404 时，已签名的 raw 静态清单回落链路正常命中（且不请求未签名 GitHub API）
                 var fallbackManifestJson = $$"""
                 {
                   "version": "1.1.1",
@@ -303,17 +292,22 @@ internal static class UpdateServiceTests
                   "urls": ["https://github.com/Miruku-H/Shima/releases/download/v1.1.1/Shima.exe"]
                 }
                 """;
+                var fallbackManifestBytes = Encoding.UTF8.GetBytes(fallbackManifestJson);
+                var fallbackManifestSig = signWithTestKey(fallbackManifestBytes);
+
                 using var fallbackHandler = new StubHttpHandler(req =>
                 {
                     var u = req.RequestUri!.AbsoluteUri;
-                    if (u == UpdateService.PrimaryManifestUrl)
+                    if (u == UpdateService.PrimaryManifestUrl || u == UpdateService.PrimaryManifestUrl + ".sig")
                         return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<!doctype html><html>SPA fallback</html>", Encoding.UTF8, "text/html") };
-                    if (u == UpdateService.FallbackReleaseManifestUrl)
+                    if (u == UpdateService.FallbackReleaseManifestUrl || u == UpdateService.FallbackReleaseManifestUrl + ".sig")
                         return new HttpResponseMessage(HttpStatusCode.NotFound);
                     if (u == UpdateService.FallbackRawManifestUrl)
-                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(fallbackManifestJson, Encoding.UTF8, "text/plain") };
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fallbackManifestBytes) };
+                    if (u == UpdateService.FallbackRawManifestUrl + ".sig")
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fallbackManifestSig) };
                     if (u == UpdateService.FallbackGithubReleaseUrl)
-                        return new HttpResponseMessage(HttpStatusCode.Forbidden);
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
                     return new HttpResponseMessage(HttpStatusCode.NotFound);
                 });
                 var fbCfgPath = Path.Combine(dir, "cfg-raw-fallback.json");
@@ -330,22 +324,46 @@ internal static class UpdateServiceTests
                 var fbSnap = fallbackSvc.CheckForUpdatesAsync(force: true).GetAwaiter().GetResult();
                 fbCfg.Flush();
                 if (fbSnap.Status != UpdateStatus.Available || fbSnap.AvailableUpdate?.Version != "1.1.1")
-                    return (false, $"expected raw fallback v1.1.1, got status={fbSnap.Status} ver={fbSnap.AvailableUpdate?.Version} err={fbSnap.ErrorDetail}");
+                    return (false, $"expected signed raw fallback v1.1.1, got status={fbSnap.Status} ver={fbSnap.AvailableUpdate?.Version} err={fbSnap.ErrorCode}:{fbSnap.ErrorDetail}");
+                if (fallbackHandler.RequestedUris.Exists(u => u.AbsoluteUri == UpdateService.FallbackGithubReleaseUrl))
+                    return (false, "unsigned GitHub Releases API fallback must not be queried");
                 if (!File.Exists(fbCfgPath) || AppConfig.LoadFromFile(fbCfgPath).LastUpdateCheckUtc is null)
                     return (false, "fallbackSvc did not persist LastUpdateCheckUtc to isolated config");
+
+                var releaseManifestJson = $$"""
+                {
+                  "version": "1.1.0",
+                  "tag": "v1.1.0",
+                  "publishedAt": "2026-12-06T06:00:00Z",
+                  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v1.1.0",
+                  "notesZh": "Update 1.1.0",
+                  "notesEn": "Update 1.1.0",
+                  "exeSha256": "{{newExeSha}}",
+                  "exeSize": {{newPayload.Length}},
+                  "brSha256": "{{newBrSha}}",
+                  "brSize": {{newBrBytes.Length}},
+                  "urls": [
+                    "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe.br",
+                    "https://github.com/Miruku-H/Shima/releases/download/v1.1.0/Shima.exe"
+                  ]
+                }
+                """;
+                var releaseManifestBytes = Encoding.UTF8.GetBytes(releaseManifestJson);
+                var releaseManifestSig = signWithTestKey(releaseManifestBytes);
 
                 var mode = "normal";
                 using var handler = new StubHttpHandler(req =>
                 {
                     var u = req.RequestUri!.AbsoluteUri;
                     if (u == UpdateService.PrimaryManifestUrl
-                        || u == UpdateService.FallbackReleaseManifestUrl
-                        || u == UpdateService.FallbackRawManifestUrl)
+                        || u == UpdateService.PrimaryManifestUrl + ".sig"
+                        || u == UpdateService.FallbackRawManifestUrl
+                        || u == UpdateService.FallbackRawManifestUrl + ".sig")
                         return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
-                    if (u == UpdateService.FallbackGithubReleaseUrl)
-                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ghJson, Encoding.UTF8, "application/json") };
-                    if (u.EndsWith("SHA256SUMS.txt", StringComparison.Ordinal))
-                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(sumsTxt, Encoding.UTF8, "text/plain") };
+                    if (u == UpdateService.FallbackReleaseManifestUrl)
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(releaseManifestBytes) };
+                    if (u == UpdateService.FallbackReleaseManifestUrl + ".sig")
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(releaseManifestSig) };
                     if (u.EndsWith("Shima.exe.br", StringComparison.Ordinal))
                     {
                         if (mode == "bad-redirect")
@@ -401,12 +419,12 @@ internal static class UpdateServiceTests
 
                 try
                 {
-                    // 1) 主清单 503 -> 回落 GitHub API + SHA256SUMS
+                    // 1) 主清单 503 -> 回落已签名的 Release 静态清单
                     var snap = svc.CheckForUpdatesAsync(force: false).GetAwaiter().GetResult();
                     if (snap.Status != UpdateStatus.Available || !snap.HasUpdate || snap.AvailableUpdate?.Version != "1.1.0")
-                        return (false, $"fallback check failed: status={snap.Status} ver={snap.AvailableUpdate?.Version}");
+                        return (false, $"fallback check failed: status={snap.Status} ver={snap.AvailableUpdate?.Version} err={snap.ErrorCode}");
                     if (snap.AvailableUpdate.ExeSha256 != newExeSha || snap.AvailableUpdate.BrSha256 != newBrSha)
-                        return (false, "SHA256SUMS hashes not merged");
+                        return (false, "manifest hashes mismatch");
 
                     // 2) 6 小时节流（force:false 不应发新请求）
                     var reqCountBefore = handler.RequestedUris.Count;
@@ -471,6 +489,7 @@ internal static class UpdateServiceTests
             }
             finally
             {
+                UpdateService.ManifestPublicKeyOverrideForTest = null;
                 TryDeleteDir(dir);
             }
         });
@@ -842,11 +861,16 @@ internal static class UpdateServiceTests
               "urls": ["https://github.com/Miruku-H/Shima/releases/download/v9.9.9/Shima.exe"]
             }
             """;
-            using var guardHandler = new StubHttpHandler(_ =>
-                new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    Content = new StringContent(fakeManifest, Encoding.UTF8, "application/json"),
-                });
+            var (guardPubKey, guardSign) = CreateDeterministicEd25519TestSigner();
+            var fakeManifestBytes = Encoding.UTF8.GetBytes(fakeManifest);
+            var fakeManifestSig = guardSign(fakeManifestBytes);
+            using var guardHandler = new StubHttpHandler(req =>
+            {
+                var u = req.RequestUri!.AbsoluteUri;
+                if (u.EndsWith(".sig", StringComparison.Ordinal))
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fakeManifestSig) };
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(fakeManifestBytes) };
+            });
             using var guardSvc = new UpdateService(
                 new AppConfig(),
                 () => { },
@@ -857,8 +881,13 @@ internal static class UpdateServiceTests
                 stagingRootOverride: null,
                 launchHelperOverride: null);
             var blockedUpdateCheck = false;
-            try { _ = guardSvc.CheckForUpdatesAsync(force: true).GetAwaiter().GetResult(); }
+            try
+            {
+                UpdateService.ManifestPublicKeyOverrideForTest = guardPubKey;
+                _ = guardSvc.CheckForUpdatesAsync(force: true).GetAwaiter().GetResult();
+            }
             catch (InvalidOperationException) { blockedUpdateCheck = true; }
+            finally { UpdateService.ManifestPublicKeyOverrideForTest = null; }
             if (!blockedUpdateCheck) return (false, "UpdateService.CheckForUpdatesAsync 未拦截对真实 config.json 的 RequestSave");
 
             // (b) IsReadOnly = true 安全静默跳过，不抛错、不写盘
@@ -1432,8 +1461,480 @@ internal static class UpdateServiceTests
             }
         });
 
+        // 18. T16-a: Ed25519Verifier RFC 8032 官方向量 TV1/TV2/TV3 与非规范/篡改/越界拦截
+        RunCase("Ed25519Verifier (T16): RFC 8032 TV1/TV2/TV3 验签通过，篡改/S>=L/y>=p/x=0&&sign=1/错误长度均拒绝", () =>
+        {
+            // RFC 8032 §7.1 TEST 1 (empty message)
+            var tv1Pk = Convert.FromHexString("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+            var tv1Msg = Array.Empty<byte>();
+            var tv1Sig = Convert.FromHexString("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b");
+            if (!Ed25519Verifier.Verify(tv1Pk, tv1Msg, tv1Sig))
+                return (false, "RFC 8032 TV1 failed");
+
+            // RFC 8032 §7.1 TEST 2 (1-byte message 0x72)
+            var tv2Pk = Convert.FromHexString("3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c");
+            var tv2Msg = Convert.FromHexString("72");
+            var tv2Sig = Convert.FromHexString("92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00");
+            if (!Ed25519Verifier.Verify(tv2Pk, tv2Msg, tv2Sig))
+                return (false, "RFC 8032 TV2 failed");
+
+            // RFC 8032 §7.1 TEST 3 (2-byte message 0xaf82)
+            var tv3Pk = Convert.FromHexString("fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025");
+            var tv3Msg = Convert.FromHexString("af82");
+            var tv3Sig = Convert.FromHexString("6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a");
+            if (!Ed25519Verifier.Verify(tv3Pk, tv3Msg, tv3Sig))
+                return (false, "RFC 8032 TV3 failed");
+
+            // 验证本地测试签名辅助函数与 RFC 8032 TV1 完全一致
+            var (detPk, detSign) = CreateDeterministicEd25519TestSigner();
+            if (!detPk.AsSpan().SequenceEqual(tv1Pk) || !detSign(tv1Msg).AsSpan().SequenceEqual(tv1Sig))
+                return (false, "deterministic RFC 8032 test signer diverged from TV1");
+
+            // 1-bit 篡改（消息、签名 R、签名 S、公钥）
+            var badMsg = (byte[])tv3Msg.Clone();
+            badMsg[0] ^= 0x01;
+            if (Ed25519Verifier.Verify(tv3Pk, badMsg, tv3Sig))
+                return (false, "accepted 1-bit tampered message");
+
+            var badSigR = (byte[])tv1Sig.Clone();
+            badSigR[0] ^= 0x01;
+            if (Ed25519Verifier.Verify(tv1Pk, tv1Msg, badSigR))
+                return (false, "accepted tampered R");
+
+            var badSigS = (byte[])tv1Sig.Clone();
+            badSigS[63] ^= 0x01;
+            if (Ed25519Verifier.Verify(tv1Pk, tv1Msg, badSigS))
+                return (false, "accepted tampered S");
+
+            var badPk = (byte[])tv2Pk.Clone();
+            badPk[5] ^= 0x80;
+            if (Ed25519Verifier.Verify(badPk, tv2Msg, tv2Sig))
+                return (false, "accepted tampered public key");
+
+            // 非规范标量 S + L >= L（防可塑性）与 S == L
+            var groupOrderL = (BigInteger.One << 252) + BigInteger.Parse("27742317777372353535851937790883648493", CultureInfo.InvariantCulture);
+            var tv1S = new BigInteger(tv1Sig.AsSpan(32, 32), isUnsigned: true, isBigEndian: false);
+            var malleableSig = (byte[])tv1Sig.Clone();
+            WriteLittleEndian32(tv1S + groupOrderL, malleableSig.AsSpan(32, 32));
+            if (Ed25519Verifier.Verify(tv1Pk, tv1Msg, malleableSig))
+                return (false, "accepted malleable signature with S + L >= L");
+
+            var exactLSig = (byte[])tv1Sig.Clone();
+            WriteLittleEndian32(groupOrderL, exactLSig.AsSpan(32, 32));
+            if (Ed25519Verifier.Verify(tv1Pk, tv1Msg, exactLSig))
+                return (false, "accepted S == L");
+
+            // 非规范 y == p（p = 2^255 - 19 = 0x7fff...ffed）与 x == 0 && signBit == 1（y=1, sign=1）
+            var nonCanonicalY = new byte[32];
+            Array.Fill(nonCanonicalY, (byte)0xFF);
+            nonCanonicalY[0] = 0xED;
+            nonCanonicalY[31] = 0x7F;
+            if (Ed25519Verifier.Verify(nonCanonicalY, tv1Msg, tv1Sig))
+                return (false, "accepted non-canonical y >= p in public key");
+
+            var badZeroSignPk = new byte[32];
+            badZeroSignPk[0] = 0x01;
+            badZeroSignPk[31] = 0x80;
+            if (Ed25519Verifier.Verify(badZeroSignPk, tv1Msg, tv1Sig))
+                return (false, "accepted x == 0 with signBit == 1");
+
+            // 错误长度
+            if (Ed25519Verifier.Verify(tv1Pk[..31], tv1Msg, tv1Sig)
+                || Ed25519Verifier.Verify(new byte[33], tv1Msg, tv1Sig)
+                || Ed25519Verifier.Verify(tv1Pk, tv1Msg, tv1Sig[..63])
+                || Ed25519Verifier.Verify(tv1Pk, tv1Msg, new byte[65]))
+            {
+                return (false, "accepted invalid key or signature length");
+            }
+
+            return (true, "ok");
+        });
+
+        // 19. T16-b: 钉扎公钥指纹核对 + 真实 site/update.json & site/update.json.sig 验签
+        RunCase("UpdateService (T16): PinnedManifestPublicKeyBase64 指纹一致且真实现场清单 site/update.json(.sig) 验签通过", () =>
+        {
+            if (UpdateService.ManifestPublicKeyOverrideForTest is not null)
+                return (false, "ManifestPublicKeyOverrideForTest leaked non-null state");
+
+            var expectedBase64 = "gVTPSxs0rZ3O7O6Sgm/Yhbt8OfxGWWbg9O/Y7Qh0kdg=";
+            var expectedHex = "8154cf4b1b34ad9dceecee92826fd885bb7c39fc465966e0f4efd8ed087491d8";
+            var expectedSpkiSha256 = "7446eb68be9c4c048e0604e244bdfbe23c5e622b92e4518195f1192eac2c8bc5";
+
+            if (!string.Equals(UpdateService.PinnedManifestPublicKeyBase64, expectedBase64, StringComparison.Ordinal))
+                return (false, $"pinned Base64 mismatch: {UpdateService.PinnedManifestPublicKeyBase64}");
+
+            var rawPub = Convert.FromBase64String(UpdateService.PinnedManifestPublicKeyBase64);
+            if (rawPub.Length != 32)
+                return (false, $"pinned key length={rawPub.Length}");
+
+            var actualHex = Convert.ToHexString(rawPub).ToLowerInvariant();
+            if (actualHex != expectedHex)
+                return (false, $"pinned Hex mismatch: {actualHex}");
+
+            byte[] spkiPrefix = Convert.FromHexString("302a300506032b6570032100");
+            byte[] spkiDer = [.. spkiPrefix, .. rawPub];
+            var actualSpkiFp = Convert.ToHexString(SHA256.HashData(spkiDer)).ToLowerInvariant();
+            if (actualSpkiFp != expectedSpkiSha256)
+                return (false, $"pinned SPKI SHA-256 mismatch: {actualSpkiFp}");
+
+            var repoRoot = TryFindRepoRootWithSignedSite();
+            if (repoRoot is not null)
+            {
+                var manifestBytes = File.ReadAllBytes(Path.Combine(repoRoot, "site", "update.json"));
+                var sigBytes = File.ReadAllBytes(Path.Combine(repoRoot, "site", "update.json.sig"));
+                if (sigBytes.Length != 64)
+                    return (false, $"site/update.json.sig length={sigBytes.Length}");
+                if (!Ed25519Verifier.Verify(rawPub, manifestBytes, sigBytes))
+                    return (false, "real site/update.json failed Ed25519 verification with pinned key");
+
+                var tampered = (byte[])manifestBytes.Clone();
+                tampered[0] ^= 0x01;
+                if (Ed25519Verifier.Verify(rawPub, tampered, sigBytes))
+                    return (false, "tampered site/update.json unexpectedly verified");
+
+                if (UpdateService.ParseManifestJson(Encoding.UTF8.GetString(manifestBytes)) is null)
+                    return (false, "real site/update.json failed ParseManifestJson");
+            }
+
+            return (true, "ok");
+        });
+
+        // 20. T16-c: UpdateService 严格验签流（成功 / 1字节篡改->signature_invalid / 缺.sig不降级->signature_missing / 畸形.sig->signature_invalid）
+        RunCase("UpdateService (T16): 强验签流成功、篡改1字节报 signature_invalid、缺失 .sig 拒降级 GitHub API 并报 signature_missing", () =>
+        {
+            var dir = CreateTempDir("shima-upd-t16-sig");
+            var prevLang = Loc.Current;
+            AppConfig? cfg = null;
+            try
+            {
+                var (testPubKey, signWithTestKey) = CreateDeterministicEd25519TestSigner();
+                UpdateService.ManifestPublicKeyOverrideForTest = testPubKey;
+
+                var fakePayload = BuildSyntheticPePayload(seed: 77, size: 16 * 1024);
+                var fakeSha = ComputeSha256Hex(fakePayload);
+                var validManifestJson = $$"""
+                {
+                  "version": "2.0.0",
+                  "tag": "v2.0.0",
+                  "publishedAt": "2026-12-08T01:00:00Z",
+                  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v2.0.0",
+                  "notesZh": "签名更新",
+                  "notesEn": "Signed update",
+                  "exeSha256": "{{fakeSha}}",
+                  "exeSize": {{fakePayload.Length}},
+                  "urls": ["https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima.exe"]
+                }
+                """;
+                var validBytes = Encoding.UTF8.GetBytes(validManifestJson);
+                var validSig = signWithTestKey(validBytes);
+                var ghTrapJson = """
+                {
+                  "tag_name": "v9.9.9",
+                  "draft": false,
+                  "prerelease": false,
+                  "html_url": "https://github.com/Miruku-H/Shima/releases/tag/v9.9.9",
+                  "body": "unsigned trap",
+                  "assets": []
+                }
+                """;
+
+                var scenario = "valid";
+                using var handler = new StubHttpHandler(req =>
+                {
+                    var u = req.RequestUri!.AbsoluteUri;
+                    if (u == UpdateService.FallbackGithubReleaseUrl)
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(ghTrapJson, Encoding.UTF8, "application/json") };
+
+                    if (u == UpdateService.PrimaryManifestUrl)
+                    {
+                        if (scenario == "tamper-json")
+                        {
+                            var tampered = (byte[])validBytes.Clone();
+                            tampered[validBytes.Length / 2] ^= 0x01;
+                            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(tampered) };
+                        }
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(validBytes) };
+                    }
+
+                    if (u == UpdateService.PrimaryManifestUrl + ".sig")
+                    {
+                        return scenario switch
+                        {
+                            "missing-sig" => new HttpResponseMessage(HttpStatusCode.NotFound),
+                            "short-sig" => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(validSig[..63]) },
+                            _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(validSig) },
+                        };
+                    }
+
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                });
+
+                var cfgPath = Path.Combine(dir, "cfg-t16.json");
+                cfg = new AppConfig { PersistencePathOverride = cfgPath };
+                using var svc = new UpdateService(
+                    cfg,
+                    () => { },
+                    currentVersionOverride: "1.2.4",
+                    clockUtc: () => DateTimeOffset.UtcNow,
+                    customHandler: handler,
+                    targetExeOverride: null,
+                    stagingRootOverride: null,
+                    launchHelperOverride: null);
+
+                // (a) 有效签名通过
+                var okSnap = svc.CheckForUpdatesAsync(force: true).GetAwaiter().GetResult();
+                if (okSnap.Status != UpdateStatus.Available || okSnap.ErrorCode is not null || okSnap.AvailableUpdate?.Version != "2.0.0")
+                    return (false, $"expected valid signed update v2.0.0, got {okSnap.Status}/{okSnap.ErrorCode}");
+
+                // (b) 1 字节篡改 -> signature_invalid
+                scenario = "tamper-json";
+                var tamperSnap = svc.CheckForUpdatesAsync(force: true).GetAwaiter().GetResult();
+                if (tamperSnap.Status != UpdateStatus.Error || tamperSnap.ErrorCode != "signature_invalid")
+                    return (false, $"expected signature_invalid on tampered manifest, got {tamperSnap.Status}/{tamperSnap.ErrorCode}");
+
+                // (c) 缺失 .sig（即使 GitHub Releases API 返回 HTTP 200）-> 拒绝降级并返回 signature_missing
+                scenario = "missing-sig";
+                handler.RequestedUris.Clear();
+                var missSnap = svc.CheckForUpdatesAsync(force: true).GetAwaiter().GetResult();
+                if (missSnap.Status != UpdateStatus.Error || missSnap.ErrorCode != "signature_missing")
+                    return (false, $"expected signature_missing on missing .sig, got {missSnap.Status}/{missSnap.ErrorCode}");
+                if (handler.RequestedUris.Exists(u => u.AbsoluteUri == UpdateService.FallbackGithubReleaseUrl))
+                    return (false, "downgraded to unsigned FallbackGithubReleaseUrl when .sig was missing");
+
+                // (d) 畸形长度 .sig (63 bytes) -> signature_invalid
+                scenario = "short-sig";
+                var shortSnap = svc.CheckForUpdatesAsync(force: true).GetAwaiter().GetResult();
+                if (shortSnap.Status != UpdateStatus.Error || shortSnap.ErrorCode != "signature_invalid")
+                    return (false, $"expected signature_invalid on 63-byte .sig, got {shortSnap.Status}/{shortSnap.ErrorCode}");
+
+                // (e) 双语签名失败提示文案校验
+                Loc.SetLanguage(UiLanguage.En, notify: false);
+                var enSigMsg = Loc.Settings.AboutUpdateSignatureFailed;
+                Loc.SetLanguage(UiLanguage.Zh, notify: false);
+                var zhSigMsg = Loc.Settings.AboutUpdateSignatureFailed;
+                if (string.IsNullOrWhiteSpace(enSigMsg) || string.IsNullOrWhiteSpace(zhSigMsg) || enSigMsg == zhSigMsg)
+                    return (false, $"AboutUpdateSignatureFailed localization invalid: en={enSigMsg}, zh={zhSigMsg}");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                try { cfg?.Flush(); } catch { }
+                Loc.SetLanguage(prevLang, notify: false);
+                UpdateService.ManifestPublicKeyOverrideForTest = null;
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 21. T16-d: 直链 .exe SHA-256 不匹配立即删除暂存文件并返回 hash_mismatch
+        RunCase("UpdateService (T16): 直链 .exe 下载 SHA-256 不匹配时立即清理暂存文件并返回 hash_mismatch", () =>
+        {
+            var dir = CreateTempDir("shima-upd-t16-exehash");
+            AppConfig? cfg = null;
+            try
+            {
+                var appDir = Path.Combine(dir, "app");
+                var stageDir = Path.Combine(dir, "stage");
+                Directory.CreateDirectory(appDir);
+                var targetExe = Path.Combine(appDir, "Shima.exe");
+                File.WriteAllBytes(targetExe, BuildSyntheticPePayload(seed: 3, size: 4096));
+
+                var expectedExe = BuildSyntheticPePayload(seed: 88, size: 32 * 1024);
+                var expectedSha = ComputeSha256Hex(expectedExe);
+                var tamperedExe = (byte[])expectedExe.Clone();
+                tamperedExe[128] ^= 0xFF;
+
+                var (testPubKey, signWithTestKey) = CreateDeterministicEd25519TestSigner();
+                UpdateService.ManifestPublicKeyOverrideForTest = testPubKey;
+
+                var manifestJson = $$"""
+                {
+                  "version": "2.0.1",
+                  "tag": "v2.0.1",
+                  "publishedAt": "2026-12-08T01:05:00Z",
+                  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v2.0.1",
+                  "notesZh": "v2.0.1",
+                  "notesEn": "v2.0.1",
+                  "exeSha256": "{{expectedSha}}",
+                  "exeSize": {{expectedExe.Length}},
+                  "urls": ["https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima.exe"]
+                }
+                """;
+                var manifestBytes = Encoding.UTF8.GetBytes(manifestJson);
+                var manifestSig = signWithTestKey(manifestBytes);
+
+                using var handler = new StubHttpHandler(req =>
+                {
+                    var u = req.RequestUri!.AbsoluteUri;
+                    if (u == UpdateService.PrimaryManifestUrl)
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifestBytes) };
+                    if (u == UpdateService.PrimaryManifestUrl + ".sig")
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(manifestSig) };
+                    if (u.EndsWith("Shima.exe", StringComparison.Ordinal))
+                        return new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(tamperedExe) };
+                    return new HttpResponseMessage(HttpStatusCode.NotFound);
+                });
+
+                cfg = new AppConfig { PersistencePathOverride = Path.Combine(dir, "cfg.json") };
+                using var svc = new UpdateService(
+                    cfg,
+                    () => { },
+                    currentVersionOverride: "1.2.4",
+                    clockUtc: () => DateTimeOffset.UtcNow,
+                    customHandler: handler,
+                    targetExeOverride: targetExe,
+                    stagingRootOverride: stageDir,
+                    launchHelperOverride: (_, _) => false);
+
+                var dlSnap = svc.DownloadAndApplyUpdateAsync().GetAwaiter().GetResult();
+                if (dlSnap.Status != UpdateStatus.Error || dlSnap.ErrorCode != "hash_mismatch")
+                    return (false, $"expected hash_mismatch on tampered exe download, got {dlSnap.Status}/{dlSnap.ErrorCode}");
+                if (Directory.Exists(stageDir) && Directory.GetFiles(stageDir).Length != 0)
+                    return (false, "temp staged file was not deleted after exe hash_mismatch");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                try { cfg?.Flush(); } catch { }
+                UpdateService.ManifestPublicKeyOverrideForTest = null;
+                TryDeleteDir(dir);
+            }
+        });
+
         Console.WriteLine($"UpdateServiceTests 汇总：{passed} 通过，{failed} 失败");
         return failed == 0;
+    }
+
+    private static string? TryFindRepoRootWithSignedSite()
+    {
+        foreach (var start in new[] { AppContext.BaseDirectory, Directory.GetCurrentDirectory() })
+        {
+            var dir = new DirectoryInfo(start);
+            while (dir is not null)
+            {
+                if (File.Exists(Path.Combine(dir.FullName, "site", "update.json"))
+                    && File.Exists(Path.Combine(dir.FullName, "site", "update.json.sig")))
+                {
+                    return dir.FullName;
+                }
+                dir = dir.Parent;
+            }
+        }
+        return null;
+    }
+
+    private static (byte[] PublicKey32, Func<byte[], byte[]> Sign) CreateDeterministicEd25519TestSigner()
+    {
+        // RFC 8032 §7.1 TEST 1 deterministic seed (strictly for offline unit tests)
+        var seed = Convert.FromHexString("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        var p = (BigInteger.One << 255) - 19;
+        var l = (BigInteger.One << 252) + BigInteger.Parse("27742317777372353535851937790883648493", CultureInfo.InvariantCulture);
+        BigInteger Mod(BigInteger v) { var r = v % p; return r.Sign < 0 ? r + p : r; }
+        var d = Mod(-121665 * BigInteger.ModPow(121666, p - 2, p));
+        var twoD = Mod(2 * d);
+        var bx = BigInteger.Parse("15112221349535400772501151409588531511454012693041857206046113283949847762202", CultureInfo.InvariantCulture);
+        var by = Mod(4 * BigInteger.ModPow(5, p - 2, p));
+        var basePt = (X: bx, Y: by, Z: BigInteger.One, T: Mod(bx * by));
+
+        (BigInteger X, BigInteger Y, BigInteger Z, BigInteger T) Add(
+            (BigInteger X, BigInteger Y, BigInteger Z, BigInteger T) p1,
+            (BigInteger X, BigInteger Y, BigInteger Z, BigInteger T) p2)
+        {
+            var a = Mod((p1.Y - p1.X) * (p2.Y - p2.X));
+            var b = Mod((p1.Y + p1.X) * (p2.Y + p2.X));
+            var c = Mod(Mod(p1.T * twoD) * p2.T);
+            var dd = Mod((p1.Z << 1) * p2.Z);
+            var e = Mod(b - a);
+            var f = Mod(dd - c);
+            var g = Mod(dd + c);
+            var h = Mod(b + a);
+            return (Mod(e * f), Mod(g * h), Mod(f * g), Mod(e * h));
+        }
+
+        (BigInteger X, BigInteger Y, BigInteger Z, BigInteger T) Dbl(
+            (BigInteger X, BigInteger Y, BigInteger Z, BigInteger T) p1)
+        {
+            var a = Mod(p1.X * p1.X);
+            var b = Mod(p1.Y * p1.Y);
+            var c = Mod((p1.Z * p1.Z) << 1);
+            var h = Mod(a + b);
+            var xy = Mod(p1.X + p1.Y);
+            var e = Mod(h - (xy * xy));
+            var g = Mod(a - b);
+            var f = Mod(c + g);
+            return (Mod(e * f), Mod(g * h), Mod(f * g), Mod(e * h));
+        }
+
+        (BigInteger X, BigInteger Y, BigInteger Z, BigInteger T) Mul(BigInteger k)
+        {
+            var res = (X: BigInteger.Zero, Y: BigInteger.One, Z: BigInteger.One, T: BigInteger.Zero);
+            var cur = basePt;
+            while (k > 0)
+            {
+                if (!k.IsEven) res = Add(res, cur);
+                k >>= 1;
+                if (k > 0) cur = Dbl(cur);
+            }
+            return res;
+        }
+
+        byte[] EncodePoint((BigInteger X, BigInteger Y, BigInteger Z, BigInteger T) pt)
+        {
+            var zInv = BigInteger.ModPow(Mod(pt.Z), p - 2, p);
+            var x = Mod(pt.X * zInv);
+            var y = Mod(pt.Y * zInv);
+            var outBytes = new byte[32];
+            WriteLittleEndian32(y, outBytes);
+            if (!x.IsEven) outBytes[31] |= 0x80;
+            return outBytes;
+        }
+
+        var hSeed = SHA512.HashData(seed);
+        hSeed[0] &= 248;
+        hSeed[31] &= 127;
+        hSeed[31] |= 64;
+        var aScalar = new BigInteger(hSeed.AsSpan(0, 32), isUnsigned: true, isBigEndian: false);
+        var prefix = hSeed.AsSpan(32, 32).ToArray();
+        var pub32 = EncodePoint(Mul(aScalar));
+
+        byte[] Sign(byte[] message)
+        {
+            byte[] rHash;
+            using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA512))
+            {
+                sha.AppendData(prefix);
+                sha.AppendData(message);
+                rHash = sha.GetHashAndReset();
+            }
+
+            var r = new BigInteger(rHash, isUnsigned: true, isBigEndian: false) % l;
+            var rEnc = EncodePoint(Mul(r));
+
+            byte[] kHash;
+            using (var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA512))
+            {
+                sha.AppendData(rEnc);
+                sha.AppendData(pub32);
+                sha.AppendData(message);
+                kHash = sha.GetHashAndReset();
+            }
+
+            var k = new BigInteger(kHash, isUnsigned: true, isBigEndian: false) % l;
+            var s = (r + (k * aScalar)) % l;
+            var sig64 = new byte[64];
+            rEnc.CopyTo(sig64, 0);
+            WriteLittleEndian32(s, sig64.AsSpan(32, 32));
+            return sig64;
+        }
+
+        return (pub32, Sign);
+    }
+
+    private static void WriteLittleEndian32(BigInteger value, Span<byte> dest)
+    {
+        dest.Clear();
+        value.TryWriteBytes(dest, out _, isUnsigned: true, isBigEndian: false);
     }
 
     private static byte[] BuildSyntheticPePayload(int seed, int size)

@@ -166,6 +166,9 @@ jobs:
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'notes.md'), $releaseBody + "`n", $utf8NoBom)
           [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'notes.md'), $utf8NoBom)
 
+      # 安全说明：Ed25519 私钥绝不存入 GitHub Secrets 或在 CI 中自动签名。
+      # CI 产出的 dist/update.json 需在发布后由维护者离线使用 `tools/sign-update.mjs` 签名生成
+      # `update.json.sig`（64 字节裸二进制签名），并与同步后的 `update.json` 一并上传至 GitHub Release 附件及官网 `site/`。
       - name: Generate update.json
         shell: pwsh
         run: |
@@ -243,6 +246,8 @@ jobs:
           }
           Write-Host "Verified dist/update.json: version=$($parsed.version) tag=$($parsed.tag) exeSize=$($parsed.exeSize) exeSha256=$($parsed.exeSha256)"
 
+      # 注：此处仅上传未签名 dist/update.json；发布后请离线运行 `node tools/sign-update.mjs --sign ...`
+      # 生成 `update.json.sig`，并与最终版 `update.json` 一并上传至 GitHub Release 附件（客户端强校验 `.sig`）。
       - name: Create or update GitHub release
         shell: pwsh
         env:

@@ -276,8 +276,8 @@ public static class Wave3FeaturesTests
             return (true, "ok");
         });
 
-        // 3. WindowInterop.EvaluateFullscreenYield 全屏避让三模式决策矩阵
-        RunCase("WindowInterop: EvaluateFullscreenYield (AutoHide / AlwaysShow / GamesOnly 对游戏、浏览器、IDE、播放器、截屏覆层)", () =>
+        // 3. WindowInterop.EvaluateFullscreenYield 全屏避让三模式（含多屏契约）决策矩阵
+        RunCase("WindowInterop: EvaluateFullscreenYield (AutoHide / AlwaysShow / GamesOnly 多屏避让、游戏、浏览器、IDE、播放器、截屏覆层)", () =>
         {
             const NativeMethods.UserNotificationState Normal = NativeMethods.UserNotificationState.AcceptsNotifications;
             const NativeMethods.UserNotificationState Busy = NativeMethods.UserNotificationState.Busy;
@@ -289,31 +289,44 @@ public static class Wave3FeaturesTests
                 && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AlwaysShow, Busy, false, true, "chrome", "Chrome_WidgetWin_1")
                 && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AlwaysShow, Pres, false, true, "powerpnt", "PPTFrameClass");
 
-            // AutoHide：所有全屏均避让，但截屏覆层始终豁免
-            var autoHideOk = WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, D3d, false, false, null, null)
-                && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, Busy, false, false, null, null)
-                && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, Pres, false, false, null, null)
-                && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, Normal, false, true, "chrome", "Chrome_WidgetWin_1")
+            // AutoHide：同屏全屏/Busy/D3D 与系统级 PresentationMode 避让；
+            // 副屏（isCoveringSameMonitor: false）Busy/D3D/无边框全屏保持可见；截屏覆层始终豁免
+            var autoHideOk = !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, D3d, false, false, null, null)
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, Busy, false, false, null, null)
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, D3d, false, false, "eldenring", "UnrealWindow")
                 && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, Normal, false, false, "chrome", "Chrome_WidgetWin_1")
-                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, D3d, isScreenshotOverlay: true, true, "ScreenClippingHost", null);
+                && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, D3d, false, true, null, null)
+                && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, Busy, false, true, null, null)
+                && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, Normal, false, true, "chrome", "Chrome_WidgetWin_1")
+                && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, Pres, false, false, null, null)
+                && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, Pres, false, true, "powerpnt", "PPTFrameClass")
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, D3d, isScreenshotOverlay: true, true, "ScreenClippingHost", null)
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.AutoHide, Pres, isScreenshotOverlay: true, true, "ScreenClippingHost", null);
 
-            // GamesOnly：独占 D3D / 已知游戏引擎类 / 反作弊 AccessDenied / 未知无边框全屏 -> 避让；
-            // 浏览器 F11 / IDE / 终端 / 播放器 / 截屏覆层 / 未覆盖本屏 -> 保持显示
-            var gamesYield = WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, D3d, false, false, null, null)
+            // GamesOnly：同屏独占 D3D / 同屏已知游戏引擎类 / 同屏反作弊 AccessDenied / 同屏未知无边框全屏 -> 避让；
+            // 副屏全屏（含跨屏 D3D / Busy / 游戏）/ 同屏浏览器 F11 / IDE / 终端 / 播放器 / 截屏覆层 -> 保持显示
+            var gamesYield = WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, D3d, false, true, null, null)
+                && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Busy, false, true, "GenshinImpact", "UnityWndClass")
                 && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, "GenshinImpact", "UnityWndClass")
                 && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, "Palworld", "UnrealWindow")
                 && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, null, "CustomWnd", fgProcessAccessDenied: true)
                 && WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, "SomeIndieGame", "CustomGLWindow");
 
             var gamesKeepVisible = !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, D3d, isScreenshotOverlay: true, true, "ScreenClippingHost", null)
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, D3d, false, false, null, null)
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, D3d, false, false, "eldenring", "UnrealWindow")
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, D3d, false, false, null, "CustomWnd", fgProcessAccessDenied: true)
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Busy, false, false, "chrome", "Chrome_WidgetWin_1")
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Busy, false, false, "GenshinImpact", "UnityWndClass")
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, false, "Palworld", "UnrealWindow")
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Busy, false, true, "chrome", "Chrome_WidgetWin_1")
                 && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, "chrome.exe", "Chrome_WidgetWin_1")
                 && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, @"C:\Program Files\Microsoft\Edge\Application\msedge.exe", "Chrome_WidgetWin_1")
                 && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, "Code", "Chrome_WidgetWin_1")
                 && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, "devenv", "HwndWrapper")
                 && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, "PotPlayerMini64.exe", "PotPlayer64")
                 && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, "vlc", "Qt5QWindowIcon")
-                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, "WindowsTerminal", "CASCADIA_HOSTING_WINDOW_CLASS")
-                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Busy, false, false, "chrome", "Chrome_WidgetWin_1");
+                && !WindowInterop.EvaluateFullscreenYield(FullscreenBehavior.GamesOnly, Normal, false, true, "WindowsTerminal", "CASCADIA_HOSTING_WINDOW_CLASS");
 
             if (!alwaysOk || !autoHideOk || !gamesYield || !gamesKeepVisible)
                 return (false, $"always={alwaysOk} autoHide={autoHideOk} gamesYield={gamesYield} gamesKeep={gamesKeepVisible}");

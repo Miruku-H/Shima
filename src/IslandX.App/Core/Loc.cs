@@ -594,6 +594,9 @@ public static class Loc
         public static string AboutUpdateError(string? detail) => string.IsNullOrWhiteSpace(detail)
             ? Pick("Update check failed. Try again later.", "更新检查失败，请稍后重试。")
             : Pick($"Update failed: {detail}", $"更新失败：{detail}");
+        public static string AboutUpdateSignatureFailed => Pick(
+            "Update signature check failed — aborted to protect against tampering.",
+            "更新清单签名校验失败，已中止更新以防篡改。");
         public static string AboutUpdatePreviewNote => Pick(
             "Preview mode — replays the update animation without replacing files.",
             "预览模式 — 仅用于体验更新动画，不会覆盖程序文件。");
