@@ -206,6 +206,7 @@ internal static class ShimaWelcomeTests
 
         RunCase("SpringValue 减少动画模式：零过冲快速收敛，关闭后恢复正常过冲", () =>
         {
+            var prevReducedMotion = MotionPreferences.ReducedMotionOverrideForTest;
             try
             {
                 // 1) 正常模式（强制关闭减少动画）：欠阻尼弹簧保留真实过冲
@@ -275,12 +276,13 @@ internal static class ShimaWelcomeTests
             }
             finally
             {
-                MotionPreferences.ReducedMotionOverrideForTest = null;
+                MotionPreferences.ReducedMotionOverrideForTest = prevReducedMotion;
             }
         });
 
         RunCase("减少动画模式：ShimaWelcomeView 与 IslandWindow 立即呈现可见终态并摘除渲染回调", () =>
         {
+            var prevReducedMotion = MotionPreferences.ReducedMotionOverrideForTest;
             try
             {
                 MotionPreferences.ReducedMotionOverrideForTest = true;
@@ -371,7 +373,7 @@ internal static class ShimaWelcomeTests
             finally
             {
                 ShimaWelcomeView.ReducedMotionHoldSecondsOverrideForTest = null;
-                MotionPreferences.ReducedMotionOverrideForTest = null;
+                MotionPreferences.ReducedMotionOverrideForTest = prevReducedMotion;
             }
         });
 

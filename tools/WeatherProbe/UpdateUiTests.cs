@@ -460,6 +460,7 @@ internal static class UpdateUiTests
         RunCase("减少动画模式：EN「Update Available」/ ZH「发现更新」与版本欢迎立即呈现终态并摘除渲染回调", () =>
         {
             var prevLang = Loc.Current;
+            var prevReducedMotion = MotionPreferences.ReducedMotionOverrideForTest;
             try
             {
                 MotionPreferences.ReducedMotionOverrideForTest = true;
@@ -568,7 +569,7 @@ internal static class UpdateUiTests
             finally
             {
                 ShimaUpdateView.ReducedMotionHoldSecondsOverrideForTest = null;
-                MotionPreferences.ReducedMotionOverrideForTest = null;
+                MotionPreferences.ReducedMotionOverrideForTest = prevReducedMotion;
                 Loc.SetLanguage(prevLang, notify: false);
             }
         });

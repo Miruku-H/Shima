@@ -25,6 +25,10 @@ Console.OutputEncoding = System.Text.Encoding.UTF8;
 
 // 全局防写护栏：任何自检或探针都不得覆盖用户真实的 %APPDATA%\IslandX\config.json
 AppConfig.BlockDefaultPathWritesForTests = true;
+// 无头 Windows Server / GitHub Actions windows-latest 默认关闭 ClientAreaAnimation，
+// 会导致 MotionPreferences.IsReducedMotion 为 true；在测试宿主启动时固定正常动效基线，
+// 确保所有动画中点回归确定性运行（减少动画专项测试会在 try/finally 内显式覆写并恢复）。
+MotionPreferences.ReducedMotionOverrideForTest = false;
 
 // 判据自检先跑。它不需要网络也不需要定位，却能覆盖最容易出错的那一环 ——
 // "该提醒时没提醒"在界面上的表现是**什么都没发生**，事后根本无从归因。
