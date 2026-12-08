@@ -14,6 +14,9 @@ namespace IslandX.Core;
 public static class AgyQuotaParser
 {
     private const long MaxSafeUnixMs = 250_000_000_000_000L;
+
+    /// <summary>本地配额/时间线 JSON 读取上限（4 MB），防止异常超大文件导致内存飙升。</summary>
+    internal const int MaxJsonFileBytes = 4 * 1024 * 1024;
     private sealed record RawSampleEntry(
         string AccountHash,
         string BucketId,
@@ -879,12 +882,26 @@ public static class AgyQuotaParser
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             return null;
 
+        try
+        {
+            var info = new FileInfo(path);
+            if (info.Exists && IsOversizedJson(path, info.Length))
+                return null;
+        }
+        catch
+        {
+            // 元数据探测失败时不提前放弃，交由下方流读取重试并再次校对长度
+        }
+
         Exception? lastEx = null;
         for (var attempt = 0; attempt < 3; attempt++)
         {
             try
             {
                 using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                if (stream.CanSeek && IsOversizedJson(path, stream.Length))
+                    return null;
+
                 using var reader = new StreamReader(stream, Encoding.UTF8);
                 return reader.ReadToEnd();
             }
@@ -901,5 +918,15 @@ public static class AgyQuotaParser
         }
 
         return null;
+    }
+
+    private static bool IsOversizedJson(string path, long byteLength)
+    {
+        if (byteLength <= MaxJsonFileBytes)
+            return false;
+
+        // 仅记录文件名以遵守不落盘完整本地路径的隐私约束
+        Diag.Log($"[agy-quota] skipping oversized json {Path.GetFileName(path)} ({byteLength} bytes > {MaxJsonFileBytes})");
+        return true;
     }
 }

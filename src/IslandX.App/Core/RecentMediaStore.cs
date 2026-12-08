@@ -45,6 +45,7 @@ public sealed record RecentMediaItem
 /// - MRU 排序，按规范化后的 Title + Artist 去重，重播自动顶置并刷新时间戳；
 /// - 上限 10 条（可配置），超限自动淘汰最旧条目并清理孤立封面缓存文件；
 /// - 原子落盘（临时文件 + 覆盖替换），UTF-8 编码，损坏 JSON 自动备份并静默回落空列表；
+/// - 敏感文本字段（曲名 / 艺人 / 专辑 / 来源应用 / 曲目 ID）经 DPAPI（CurrentUser）加密落盘，读取时自动迁移旧版明文并安全丢弃不可解密条目；
 /// - 支持自定义目录构造，便于离线确定性单元测试。
 /// </summary>
 public sealed class RecentMediaStore
@@ -76,6 +77,42 @@ public sealed class RecentMediaStore
     private readonly Lock _gate = new();
     private readonly List<RecentMediaItem> _items = [];
 
+    // 每次 Clear / Stop 递增，用于配合后台串行队列拦截已经过期的写回任务（F03）
+    private long _writeEpoch;
+    private static readonly AsyncLocal<(RecentMediaStore Store, long ExpectedEpoch)?> ActiveWriteScope = new();
+
+    internal long CurrentWriteEpoch => Volatile.Read(ref _writeEpoch);
+
+    internal long AdvanceWriteEpoch() => Interlocked.Increment(ref _writeEpoch);
+
+    internal IDisposable EnterWriteEpochScope(long expectedEpoch)
+    {
+        var prior = ActiveWriteScope.Value;
+        ActiveWriteScope.Value = (this, expectedEpoch);
+        return new WriteEpochScope(prior);
+    }
+
+    private bool IsScopedWriteStaleLocked()
+    {
+        if (ActiveWriteScope.Value is { } scope && ReferenceEquals(scope.Store, this))
+        {
+            return scope.ExpectedEpoch != Volatile.Read(ref _writeEpoch);
+        }
+        return false;
+    }
+
+    private sealed class WriteEpochScope((RecentMediaStore Store, long ExpectedEpoch)? prior) : IDisposable
+    {
+        private bool _disposed;
+
+        public void Dispose()
+        {
+            if (_disposed) return;
+            _disposed = true;
+            ActiveWriteScope.Value = prior;
+        }
+    }
+
     public string DataDir => _dataDir;
     public string DataPath => _dataPath;
     public string ArtworkDir => _artworkDir;
@@ -101,9 +138,13 @@ public sealed class RecentMediaStore
     {
         lock (_gate)
         {
+            if (!TryCheckNotReparseDirectory(_dataDir, mustExist: true, out _))
+                return 0;
+
             long total = 0;
             total += SafeFileLength(_dataPath);
-            total += SafeDirectoryLength(_artworkDir);
+            if (IsSafeArtworkDirectoryChain(allowMissingArtworkDir: false, out _))
+                total += SafeDirectoryLength(_artworkDir);
             return total;
         }
     }
@@ -131,7 +172,8 @@ public sealed class RecentMediaStore
 
     /// <summary>
     /// 从磁盘加载历史记录；遇到损坏 JSON 时备份为 <c>.corrupt</c> 并安全回落空列表，
-    /// 同时校验封面文件存在性并清理孤立封面文件。
+    /// 临时 I/O 或文件锁冲突时保留现有内存状态且不删除有效封面，
+    /// 同时校验封面文件存在性并安全清理孤立封面文件。
     /// </summary>
     public void Load()
     {
@@ -140,44 +182,68 @@ public sealed class RecentMediaStore
         lock (_gate)
         {
             var prevCount = _items.Count;
-            _items.Clear();
+
+            if (!TryCheckNotReparseDirectory(_dataDir, mustExist: false, out var dirReason))
+            {
+                Diag.Log($"[recent-media] 数据目录安全校验未通过，跳过加载 ({dirReason})");
+                return;
+            }
+
+            if (IsReparseOrUnexpectedEntry(_dataPath))
+            {
+                Diag.Log($"[recent-media] 历史文件为重解析点或非普通文件，跳过加载: {_dataPath}");
+                return;
+            }
 
             try
             {
                 if (!File.Exists(_dataPath))
                 {
+                    _items.Clear();
                     PruneOrphanArtworkLocked();
                     changed = prevCount > 0;
                 }
                 else
                 {
+                    // 先读入并解析到临时集合，确认完整成功后再替换内存列表，防止临时 I/O 失败清空已有记录或误删封面
                     var json = File.ReadAllText(_dataPath, Encoding.UTF8);
                     var persisted = JsonSerializer.Deserialize<PersistedPayload>(json, JsonOptions);
                     if (persisted?.Items is not { Count: > 0 })
                     {
+                        _items.Clear();
                         PruneOrphanArtworkLocked();
                         changed = prevCount > 0;
                     }
                     else
                     {
+                        var loadedItems = new List<RecentMediaItem>(Math.Min(persisted.Items.Count, _maxItems));
                         var seen = new HashSet<string>(StringComparer.Ordinal);
                         var dirty = false;
 
                         foreach (var raw in persisted.Items)
                         {
-                            if (raw is null || string.IsNullOrWhiteSpace(raw.Title))
+                            if (raw is null)
                             {
                                 dirty = true;
                                 continue;
                             }
 
-                            var title = raw.Title.Trim();
-                            var artist = (raw.Artist ?? "").Trim();
-                            var album = (raw.Album ?? "").Trim();
-                            var appId = (raw.SourceAppId ?? "").Trim();
-                            var appName = string.IsNullOrWhiteSpace(raw.SourceAppDisplayName)
+                            // 密文解不开（如换用户 / 换机器 / 密文损坏）时安全丢弃整条，防止把 dpapi:v1:... 密文串泄漏到界面
+                            if (!TryDecryptTextField(raw.Title, out var title, ref dirty)
+                                || string.IsNullOrWhiteSpace(title)
+                                || !TryDecryptTextField(raw.Artist, out var artist, ref dirty)
+                                || !TryDecryptTextField(raw.Album, out var album, ref dirty)
+                                || !TryDecryptTextField(raw.SourceAppId, out var appId, ref dirty)
+                                || !TryDecryptTextField(raw.SourceAppDisplayName, out var rawAppName, ref dirty)
+                                || !TryDecryptTextField(raw.SourceTrackId, out var rawTrackId, ref dirty))
+                            {
+                                dirty = true;
+                                continue;
+                            }
+
+                            var appName = string.IsNullOrWhiteSpace(rawAppName)
                                 ? ResolveSourceAppDisplayName(appId)
-                                : raw.SourceAppDisplayName.Trim();
+                                : rawAppName;
                             var playedAt = raw.PlayedAtUtc == default
                                 ? DateTimeOffset.UtcNow
                                 : raw.PlayedAtUtc.ToUniversalTime();
@@ -197,10 +263,10 @@ public sealed class RecentMediaStore
                                 dirty = true;
                             }
 
-                            var sourceTrackId = NormalizeSourceTrackId(raw.SourceTrackId);
+                            var sourceTrackId = NormalizeSourceTrackId(rawTrackId);
                             var (lastPosSec, durSec) = NormalizeProgressSeconds(raw.LastPositionSeconds, raw.DurationSeconds);
 
-                            _items.Add(new RecentMediaItem
+                            loadedItems.Add(new RecentMediaItem
                             {
                                 Title = title,
                                 Artist = artist,
@@ -215,25 +281,40 @@ public sealed class RecentMediaStore
                                 DurationSeconds = durSec,
                             });
 
-                            if (_items.Count >= _maxItems)
+                            if (loadedItems.Count >= _maxItems)
                             {
                                 if (persisted.Items.Count > _maxItems) dirty = true;
                                 break;
                             }
                         }
 
+                        _items.Clear();
+                        _items.AddRange(loadedItems);
                         PruneOrphanArtworkLocked();
                         if (dirty) SaveLocked();
                         changed = _items.Count > 0 || prevCount > 0;
                     }
                 }
             }
-            catch
+            catch (JsonException ex)
             {
+                Diag.Log($"[recent-media] 历史 JSON 损坏，备份为 .corrupt 并重置: {ex.Message}");
                 BackupCorruptFileLocked();
                 _items.Clear();
                 PruneOrphanArtworkLocked();
                 changed = prevCount > 0;
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                // 临时读取失败（文件被外部进程独占锁或短暂权限受限）绝不能当作数据损坏，
+                // 保留内存既有列表、不生成 .corrupt 备份，也绝不拿空引用集误删有效封面。
+                Diag.Log($"[recent-media] 临时读取失败，保留既有状态且跳过封面清理 ({ex.GetType().Name}): {ex.Message}");
+                changed = false;
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[recent-media] 加载异常，保留既有状态 ({ex.GetType().Name}): {ex.Message}");
+                changed = false;
             }
         }
 
@@ -274,6 +355,12 @@ public sealed class RecentMediaStore
 
         lock (_gate)
         {
+            if (IsScopedWriteStaleLocked())
+            {
+                Diag.Log("[recent-media] 跳过过期代际的 RecordTrack 写回");
+                return null;
+            }
+
             var key = BuildTrackKey(normTitle, normArtist);
             var existingIdx = FindIndexByKeyLocked(key);
 
@@ -302,9 +389,11 @@ public sealed class RecentMediaStore
             }
 
             var finalArtPath = savedArtPath;
-            if (finalArtPath is null && existing?.ArtworkPath is { } prevArt && File.Exists(prevArt))
+            if (finalArtPath is null
+                && existing?.ArtworkPath is { } prevArt
+                && IsSafeArtworkFilePath(prevArt, requireExisting: true, out var safePrevArt))
             {
-                finalArtPath = prevArt;
+                finalArtPath = safePrevArt;
             }
 
             var finalAlbum = !string.IsNullOrEmpty(normAlbum) ? normAlbum : (existing?.Album ?? "");
@@ -378,6 +467,12 @@ public sealed class RecentMediaStore
 
         lock (_gate)
         {
+            if (IsScopedWriteStaleLocked())
+            {
+                Diag.Log("[recent-media] 跳过过期代际的 UpdateArtwork 写回");
+                return false;
+            }
+
             var idx = FindIndexByKeyLocked(BuildTrackKey(normTitle, normArtist));
 
             // 兼容记录时艺人尚空、追查封面时艺人已就绪的情形
@@ -448,6 +543,12 @@ public sealed class RecentMediaStore
         var updated = false;
         lock (_gate)
         {
+            if (IsScopedWriteStaleLocked())
+            {
+                Diag.Log("[recent-media] 跳过过期代际的 UpdatePlaybackProgress 写回");
+                return false;
+            }
+
             var idx = FindIndexByKeyLocked(BuildTrackKey(normTitle, normArtist));
             if (idx < 0 && _items.Count > 0
                 && string.Equals(NormalizeKeyPart(_items[0].Title), NormalizeKeyPart(normTitle), StringComparison.Ordinal))
@@ -661,20 +762,46 @@ public sealed class RecentMediaStore
         return removed;
     }
 
-    /// <summary>清空全部历史记录并清理所有缓存封面。</summary>
-    public void Clear()
+    /// <summary>清空全部历史记录并清理所有缓存封面；仅当索引持久化与安全封面清理均确认成功时返回 true。</summary>
+    public bool TryClear()
     {
-        var hadItems = false;
+        var raiseChanged = false;
+        var allCleaned = true;
+
         lock (_gate)
         {
-            hadItems = _items.Count > 0;
+            // 推进写入纪元，阻止任何已开始但尚未写盘的旧代际后台写入在清空后写回
+            Interlocked.Increment(ref _writeEpoch);
+
+            var hadItems = _items.Count > 0;
+            var diskExists = File.Exists(_dataPath);
+
+            if (hadItems || diskExists)
+            {
+                if (!TrySaveItemsLocked([]))
+                {
+                    // 磁盘索引未能写空时不擦除内存条目，保证 UI 统计与磁盘状态诚实一致以便重试
+                    Diag.Log("[recent-media] 清空历史落盘失败，保留状态以便重试");
+                    return false;
+                }
+            }
+
             _items.Clear();
-            SaveLocked();
-            PruneOrphanArtworkLocked();
+            raiseChanged = hadItems;
+
+            if (!PruneOrphanArtworkLocked())
+            {
+                Diag.Log("[recent-media] 历史索引已清空，但封面目录受重解析点保护或部分文件无法删除");
+                allCleaned = false;
+            }
         }
 
-        if (hadItems) RaiseChanged();
+        if (raiseChanged) RaiseChanged();
+        return allCleaned;
     }
+
+    /// <summary>清空全部历史记录并清理所有缓存封面。</summary>
+    public void Clear() => _ = TryClear();
 
     // ================= 静态纯函数工具（UI & 测试共用） =================
 
@@ -874,6 +1001,8 @@ public sealed class RecentMediaStore
         try
         {
             if (!File.Exists(artworkPath)) return null;
+            if ((File.GetAttributes(artworkPath) & FileAttributes.ReparsePoint) != 0)
+                return null;
 
             var bytes = File.ReadAllBytes(artworkPath);
             if (bytes.Length == 0) return null;
@@ -914,18 +1043,22 @@ public sealed class RecentMediaStore
             if (!string.IsNullOrWhiteSpace(artworkFile))
             {
                 var trimmed = artworkFile.Trim();
-                // 防止路径穿越：仅接受单层文件名
-                if (string.Equals(Path.GetFileName(trimmed), trimmed, StringComparison.Ordinal))
+                // 防止路径穿越：仅接受单层文件名，且严格验证目录链不含重解析点
+                if (trimmed is not ("." or "..")
+                    && string.Equals(Path.GetFileName(trimmed), trimmed, StringComparison.Ordinal))
                 {
                     var candidate = Path.Combine(_artworkDir, trimmed);
-                    if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+                    if (IsSafeArtworkFilePath(candidate, requireExisting: true, out var safeCandidate))
+                        return safeCandidate;
                 }
             }
 
             if (!string.IsNullOrWhiteSpace(legacyFullPath))
             {
                 var trimmed = legacyFullPath.Trim();
-                if (File.Exists(trimmed)) return Path.GetFullPath(trimmed);
+                // 历史绝对路径也必须严格落在可控封面缓存目录内且整条链无重解析点
+                if (IsSafeArtworkFilePath(trimmed, requireExisting: true, out var safeLegacy))
+                    return safeLegacy;
             }
         }
         catch { }
@@ -940,6 +1073,12 @@ public sealed class RecentMediaStore
 
         try
         {
+            if (!IsSafeArtworkDirectoryChain(allowMissingArtworkDir: true, out var preReason))
+            {
+                Diag.Log($"[recent-media] 封面目录链路不安全，拒绝写入 ({preReason}): {_artworkDir}");
+                return null;
+            }
+
             var prepared = PrepareThumbnailBytes(artworkBytes);
             if (prepared is null) return null;
 
@@ -947,7 +1086,18 @@ public sealed class RecentMediaStore
             var hash = Convert.ToHexStringLower(SHA256.HashData(bytesToWrite));
 
             Directory.CreateDirectory(_artworkDir);
-            var targetPath = Path.GetFullPath(Path.Combine(_artworkDir, hash + ext));
+            if (!IsSafeArtworkDirectoryChain(allowMissingArtworkDir: false, out var postReason))
+            {
+                Diag.Log($"[recent-media] 封面目录创建后检测到重解析点，拒绝写入 ({postReason}): {_artworkDir}");
+                return null;
+            }
+
+            var targetCandidate = Path.Combine(_artworkDir, hash + ext);
+            if (!IsSafeArtworkFilePath(targetCandidate, requireExisting: false, out var targetPath))
+            {
+                Diag.Log($"[recent-media] 目标封面路径安全校验失败，拒绝写入: {targetCandidate}");
+                return null;
+            }
 
             if (File.Exists(targetPath))
             {
@@ -955,10 +1105,22 @@ public sealed class RecentMediaStore
                 if (info.Length > 0) return targetPath;
             }
 
-            var tmpPath = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            var tmpCandidate = $"{targetPath}.{Environment.ProcessId}.{Guid.NewGuid():N}.tmp";
+            if (!IsSafeArtworkFilePath(tmpCandidate, requireExisting: false, out var tmpPath))
+            {
+                Diag.Log($"[recent-media] 临时封面路径安全校验失败，拒绝写入: {tmpCandidate}");
+                return null;
+            }
+
             try
             {
                 WriteDurable(tmpPath, bytesToWrite);
+                if (!IsSafeArtworkFilePath(targetPath, requireExisting: false, out _))
+                {
+                    Diag.Log($"[recent-media] 移动前封面目标校验失败，拒绝覆盖: {targetPath}");
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                    return null;
+                }
                 File.Move(tmpPath, targetPath, overwrite: true);
             }
             catch
@@ -969,8 +1131,9 @@ public sealed class RecentMediaStore
 
             return targetPath;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.Log($"[recent-media] 封面落盘失败 ({ex.GetType().Name}): {ex.Message}");
             return null;
         }
     }
@@ -1075,63 +1238,303 @@ public sealed class RecentMediaStore
         return null;
     }
 
-    private void PruneOrphanArtworkLocked()
+    private bool PruneOrphanArtworkLocked()
     {
         try
         {
-            if (!Directory.Exists(_artworkDir)) return;
+            // 先校验 _dataDir 到 _artworkDir 整条链（含悬空联接点），一旦发现重解析点立刻拒绝进入枚举或删除
+            if (!IsSafeArtworkDirectoryChain(allowMissingArtworkDir: true, out var chainReason))
+            {
+                Diag.Log($"[recent-media] 封面目录或父数据目录存在重解析点/异常，拒绝清理 ({chainReason}): {_artworkDir}");
+                return false;
+            }
+
+            if (!Directory.Exists(_artworkDir)) return true;
+
+            if (!IsSafeArtworkDirectoryChain(allowMissingArtworkDir: false, out var activeReason))
+            {
+                Diag.Log($"[recent-media] 封面目录安全校验失败，拒绝清理 ({activeReason}): {_artworkDir}");
+                return false;
+            }
 
             var referenced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in _items)
             {
                 if (!string.IsNullOrWhiteSpace(item.ArtworkPath))
                 {
-                    try { referenced.Add(Path.GetFullPath(item.ArtworkPath)); } catch { }
+                    try { referenced.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.ArtworkPath))); } catch { }
                 }
             }
 
-            foreach (var file in Directory.EnumerateFiles(_artworkDir))
+            var allClean = true;
+            var enumOpts = new EnumerationOptions
+            {
+                RecurseSubdirectories = false,
+                AttributesToSkip = 0,
+                IgnoreInaccessible = true,
+            };
+
+            foreach (var file in new DirectoryInfo(_artworkDir).EnumerateFiles("*", enumOpts))
             {
                 try
                 {
-                    var full = Path.GetFullPath(file);
-                    if (!referenced.Contains(full))
+                    if ((file.Attributes & FileAttributes.ReparsePoint) != 0)
                     {
-                        File.Delete(full);
+                        Diag.Log($"[recent-media] 跳过重解析点封面文件: {file.FullName}");
+                        allClean = false;
+                        continue;
                     }
+
+                    var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(file.FullName));
+                    if (referenced.Contains(full)) continue;
+
+                    // 删除前再次核验规范归属与整条父链无重解析点，防范枚举后至删除前的竞态替换
+                    if (!IsSafeArtworkFilePath(full, requireExisting: true, out var verifiedPath))
+                    {
+                        Diag.Log($"[recent-media] 删除前归属/重解析点二次校验失败，跳过: {full}");
+                        allClean = false;
+                        continue;
+                    }
+
+                    File.Delete(verifiedPath);
                 }
-                catch
+                catch (Exception ex)
                 {
-                    // 单个文件正被占用时不阻塞其余清理
+                    // 单个文件正被占用时不阻塞其余清理，但如实向上反映未完全清理
+                    Diag.Log($"[recent-media] 清理孤立封面失败 ({ex.GetType().Name}): {file.FullName} - {ex.Message}");
+                    allClean = false;
                 }
             }
+
+            return allClean;
         }
-        catch { }
+        catch (Exception ex)
+        {
+            Diag.Log($"[recent-media] 清理封面目录异常 ({ex.GetType().Name}): {ex.Message}");
+            return false;
+        }
     }
 
-    private void SaveLocked()
+    private bool IsSafeArtworkDirectoryChain(bool allowMissingArtworkDir, out string reason)
+    {
+        reason = "";
+        try
+        {
+            var fullDataDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_dataDir));
+            var fullArtDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_artworkDir));
+
+            if (!IsSubPathOf(fullArtDir, fullDataDir))
+            {
+                reason = $"封面目录不在数据目录之内: {fullArtDir}";
+                return false;
+            }
+
+            // 自 _artworkDir 向上逐级检查至 _dataDir（含）—— 不越过 _dataDir，避免误伤系统或测试 TEMP 上层合法目录
+            var current = fullArtDir;
+            while (true)
+            {
+                var isDataRoot = string.Equals(current, fullDataDir, StringComparison.OrdinalIgnoreCase);
+                var mustExist = !allowMissingArtworkDir;
+                if (!TryCheckNotReparseDirectory(current, mustExist, out reason))
+                    return false;
+
+                if (isDataRoot)
+                    return true;
+
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || parent.Length >= current.Length)
+                {
+                    reason = $"无法解析父目录链: {current}";
+                    return false;
+                }
+                current = Path.TrimEndingDirectorySeparator(parent);
+            }
+        }
+        catch (Exception ex)
+        {
+            reason = $"目录链校验异常 ({ex.GetType().Name}): {ex.Message}";
+            return false;
+        }
+    }
+
+    private bool IsSafeArtworkFilePath(string? candidatePath, bool requireExisting, out string fullPath)
+    {
+        fullPath = "";
+        if (string.IsNullOrWhiteSpace(candidatePath)) return false;
+
+        try
+        {
+            fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidatePath));
+            var fullArtDir = Path.TrimEndingDirectorySeparator(Path.GetFullPath(_artworkDir));
+
+            if (!IsSubPathOf(fullPath, fullArtDir))
+                return false;
+
+            if (!IsSafeArtworkDirectoryChain(allowMissingArtworkDir: !requireExisting, out _))
+                return false;
+
+            // 若未来出现子目录层级，逐级向上检查到 _artworkDir 为止，均不允许重解析点
+            var dir = Path.GetDirectoryName(fullPath);
+            while (!string.IsNullOrEmpty(dir))
+            {
+                var trimmedDir = Path.TrimEndingDirectorySeparator(dir);
+                if (string.Equals(trimmedDir, fullArtDir, StringComparison.OrdinalIgnoreCase))
+                    break;
+
+                if (!TryCheckNotReparseDirectory(trimmedDir, mustExist: requireExisting, out _))
+                    return false;
+
+                var parent = Path.GetDirectoryName(trimmedDir);
+                if (string.IsNullOrEmpty(parent) || parent.Length >= trimmedDir.Length)
+                    return false;
+                dir = parent;
+            }
+
+            if (Directory.Exists(fullPath))
+                return false;
+
+            if (File.Exists(fullPath))
+            {
+                var attrs = File.GetAttributes(fullPath);
+                return (attrs & FileAttributes.ReparsePoint) == 0;
+            }
+
+            if (requireExisting)
+                return false;
+
+            // 目标文件尚未创建时也需拦截悬空文件符号链接
+            return !IsReparseOrUnexpectedEntry(fullPath);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool TryCheckNotReparseDirectory(string dirPath, bool mustExist, out string reason)
+    {
+        reason = "";
+        try
+        {
+            if (File.Exists(dirPath))
+            {
+                reason = $"路径为文件而非目录: {dirPath}";
+                return false;
+            }
+
+            var dirInfo = new DirectoryInfo(dirPath);
+            if (!dirInfo.Exists)
+            {
+                // 悬空联接点/目录符号链接的 Exists 可能为 false，仍可通过 GetAttributes 检出 ReparsePoint
+                if (IsReparseOrUnexpectedEntry(dirPath))
+                {
+                    reason = $"检测到悬空重解析点: {dirPath}";
+                    return false;
+                }
+
+                if (mustExist)
+                {
+                    reason = $"目录不存在: {dirPath}";
+                    return false;
+                }
+
+                return true;
+            }
+
+            if ((dirInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                reason = $"检测到重解析点目录: {dirPath}";
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            reason = $"目录安全校验失败 ({ex.GetType().Name}): {ex.Message}";
+            return false;
+        }
+    }
+
+    private static bool IsReparseOrUnexpectedEntry(string path)
     {
         try
         {
+            if (Directory.Exists(path)) return true;
+            var attrs = File.GetAttributes(path);
+            return (attrs & FileAttributes.ReparsePoint) != 0;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static bool IsSubPathOf(string path, string parentDir)
+    {
+        try
+        {
+            var fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+            var fullParent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(parentDir));
+            var parentPrefix = fullParent.EndsWith(Path.DirectorySeparatorChar)
+                ? fullParent
+                : fullParent + Path.DirectorySeparatorChar;
+            return fullPath.StartsWith(parentPrefix, StringComparison.OrdinalIgnoreCase)
+                && fullPath.Length > parentPrefix.Length;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void SaveLocked() => _ = TrySaveItemsLocked(_items);
+
+    private bool TrySaveItemsLocked(IReadOnlyList<RecentMediaItem> itemsToSave)
+    {
+        try
+        {
+            if (!TryCheckNotReparseDirectory(_dataDir, mustExist: false, out var preDirReason))
+            {
+                Diag.Log($"[recent-media] 数据目录不安全，拒绝写盘 ({preDirReason}): {_dataDir}");
+                return false;
+            }
+
             Directory.CreateDirectory(_dataDir);
+
+            if (!TryCheckNotReparseDirectory(_dataDir, mustExist: true, out var postDirReason))
+            {
+                Diag.Log($"[recent-media] 数据目录创建后校验失败，拒绝写盘 ({postDirReason}): {_dataDir}");
+                return false;
+            }
+
+            if (IsReparseOrUnexpectedEntry(_dataPath))
+            {
+                Diag.Log($"[recent-media] 历史目标路径为重解析点或目录，拒绝写盘: {_dataPath}");
+                return false;
+            }
+
+            // 曲名 / 艺人 / 专辑 / 来源应用与曲目 ID 可能暴露用户隐私：落盘前统一走 DPAPI（CurrentUser）加密，
+            // 单条加密失败时跳过而不写明文（与 ShelfStore 保持同一安全边界）；封面文件名与数值/时间字段维持原样。
+            var encryptedItems = new List<PersistedItem>(itemsToSave.Count);
+            foreach (var item in itemsToSave)
+            {
+                if (TryBuildEncryptedPersistedItem(item) is { } encrypted)
+                    encryptedItems.Add(encrypted);
+            }
 
             var payload = new PersistedPayload
             {
                 Version = CurrentSchemaVersion,
-                Items = _items.Select(item => new PersistedItem
-                {
-                    Title = item.Title,
-                    Artist = string.IsNullOrEmpty(item.Artist) ? null : item.Artist,
-                    Album = string.IsNullOrEmpty(item.Album) ? null : item.Album,
-                    SourceAppId = string.IsNullOrEmpty(item.SourceAppId) ? null : item.SourceAppId,
-                    SourceAppDisplayName = string.IsNullOrEmpty(item.SourceAppDisplayName) ? null : item.SourceAppDisplayName,
-                    PlayedAtUtc = item.PlayedAtUtc.ToUniversalTime(),
-                    ArtworkFile = ExtractArtworkFileName(item.ArtworkPath),
-                    AccentColorHex = item.AccentColorHex,
-                    SourceTrackId = item.SourceTrackId,
-                    LastPositionSeconds = item.LastPositionSeconds,
-                    DurationSeconds = item.DurationSeconds,
-                }).ToList(),
+                Items = encryptedItems,
             };
 
             var json = JsonSerializer.Serialize(payload, JsonOptions);
@@ -1147,11 +1550,68 @@ public sealed class RecentMediaStore
                 try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
                 throw;
             }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            // 记录诊断日志并诚实向上报告失败；普通后台写盘调用者忽略返回值而不打断播放
+            Diag.Log($"[recent-media] 写盘失败 ({ex.GetType().Name}): {ex.Message}");
+            return false;
+        }
+    }
+
+    private PersistedItem? TryBuildEncryptedPersistedItem(RecentMediaItem item)
+    {
+        if (string.IsNullOrWhiteSpace(item.Title))
+            return null;
+
+        try
+        {
+            return new PersistedItem
+            {
+                Title = SecureText.Protect(item.Title),
+                Artist = ProtectOptionalText(item.Artist),
+                Album = ProtectOptionalText(item.Album),
+                SourceAppId = ProtectOptionalText(item.SourceAppId),
+                SourceAppDisplayName = ProtectOptionalText(item.SourceAppDisplayName),
+                PlayedAtUtc = item.PlayedAtUtc.ToUniversalTime(),
+                ArtworkFile = ExtractArtworkFileName(item.ArtworkPath),
+                AccentColorHex = item.AccentColorHex,
+                SourceTrackId = ProtectOptionalText(item.SourceTrackId),
+                LastPositionSeconds = item.LastPositionSeconds,
+                DurationSeconds = item.DurationSeconds,
+            };
         }
         catch
         {
-            // 写盘失败不影响播放和岛体运行
+            // DPAPI 加密失败时宁可跳过该条，也不允许降级回落为明文落盘
+            return null;
         }
+    }
+
+    private static string? ProtectOptionalText(string? value)
+        => string.IsNullOrEmpty(value) ? null : SecureText.Protect(value);
+
+    private static bool TryDecryptTextField(string? rawValue, out string plainValue, ref bool dirty)
+    {
+        plainValue = "";
+        if (string.IsNullOrWhiteSpace(rawValue))
+            return true;
+
+        if (SecureText.IsProtected(rawValue))
+        {
+            if (!SecureText.TryUnprotect(rawValue, out var unprotected))
+                return false;
+
+            plainValue = unprotected.Trim();
+            return true;
+        }
+
+        // 旧版明文条目：兼容读入并标脏，随后由 Load() 立即以密文重写升级
+        plainValue = rawValue.Trim();
+        dirty = true;
+        return true;
     }
 
     /// <summary>

@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
@@ -123,6 +124,7 @@ public partial class SettingsWindow : Window
     private readonly DispatcherTimer _configTransferFeedbackTimer;
     private ClearDataTarget? _pendingClearTarget;
     private ClearDataTarget? _lastClearedFeedbackTarget;
+    private bool _lastClearFailed;
     private readonly List<ToolbarRowRefs> _toolbarRows = [];
     private string _toolbarOrderSignature = string.Empty;
     private readonly Action<HotkeyKind> _hotkeyFiredHandler;
@@ -182,6 +184,7 @@ public partial class SettingsWindow : Window
         {
             _dataClearFeedbackTimer.Stop();
             _lastClearedFeedbackTarget = null;
+            _lastClearFailed = false;
             DataClearFeedbackText.Visibility = Visibility.Collapsed;
         };
 
@@ -219,7 +222,12 @@ public partial class SettingsWindow : Window
 
     internal bool IsFullScreen => _isFullScreen;
 
+    internal bool IsClosedForTest => _isClosed;
+
     internal Button FullScreenButtonForTest => FullScreenButton;
+
+    internal IReadOnlyList<RadioButton> GetSegmentButtonsForTest(Grid segRoot)
+        => segRoot.Children.OfType<StackPanel>().LastOrDefault()?.Children.OfType<RadioButton>().ToList() ?? [];
 
     internal void SetFullScreenForTest(bool enable, Rect? targetBounds = null) => SetFullScreen(enable, targetBounds);
 
@@ -507,9 +515,14 @@ public partial class SettingsWindow : Window
     private void UpdateFullScreenButtonState()
     {
         FullScreenButton.Content = _isFullScreen ? "\uE73F" : "\uE740";
-        FullScreenButton.ToolTip = _isFullScreen
+        var tip = _isFullScreen
             ? Loc.Settings.ExitFullScreenTooltip
             : Loc.Settings.FullScreenTooltip;
+        FullScreenButton.ToolTip = tip;
+        AutomationProperties.SetName(FullScreenButton, tip);
+        AutomationProperties.SetHelpText(
+            FullScreenButton,
+            Loc.Pick("Toggle fullscreen mode (F11)", "切换全屏显示 (F11)"));
     }
 
     /// <summary>
@@ -1167,11 +1180,23 @@ public partial class SettingsWindow : Window
         ModuleAgyQuotaHintText.Text = Loc.Settings.ModuleAgyQuotaHint;
         AgyAliasesTitleText.Text = Loc.Settings.AgyAccountsTitle(_agyVisibleRealCount);
         AgyAliasesHintText.Text = Loc.Settings.AgyAliasesHint;
-        foreach (var (_, index, prefixLabel, _, placeholder, removeBtn, activeBadge) in _agyAliasInputs)
+        foreach (var (_, index, prefixLabel, box, placeholder, removeBtn, activeBadge) in _agyAliasInputs)
         {
-            prefixLabel.Text = Loc.Island.AgyAccountShort(index);
+            var acctLabel = Loc.Island.AgyAccountShort(index);
+            prefixLabel.Text = acctLabel;
             placeholder.Text = Loc.Settings.AgyAliasesPlaceholder;
-            if (removeBtn is not null) removeBtn.ToolTip = Loc.Settings.AgyAccountRemoveTooltip;
+            AutomationProperties.SetName(
+                box,
+                Loc.Pick($"Short alias for {acctLabel}", $"{acctLabel} 短别名"));
+            AutomationProperties.SetHelpText(box, Loc.Settings.AgyAliasesHint);
+            if (removeBtn is not null)
+            {
+                removeBtn.ToolTip = Loc.Settings.AgyAccountRemoveTooltip;
+                AutomationProperties.SetName(
+                    removeBtn,
+                    Loc.Pick($"Remove {acctLabel}", $"移除 {acctLabel}"));
+                AutomationProperties.SetHelpText(removeBtn, Loc.Settings.AgyAccountRemoveTooltip);
+            }
             if (activeBadge is not null) activeBadge.Text = Loc.Settings.AgyAccountActiveBadge;
         }
         AgyRestoreHiddenButton.Content = Loc.Settings.AgyRestoreHiddenButton;
@@ -1193,9 +1218,12 @@ public partial class SettingsWindow : Window
         FilesCustomUnitButton.ToolTip = Loc.Settings.RetentionUnitToggleTooltip;
         SyncCustomRetentionControls(forceText: false);
         SystemEventsSection.Text = Loc.Settings.SectionSystemEvents;
-        foreach (var (id, fallback, _, labelText) in _providerBoxes)
+        foreach (var (id, fallback, box, labelText) in _providerBoxes)
         {
-            labelText.Text = Loc.ProviderLabel(id, fallback);
+            var localizedLabel = Loc.ProviderLabel(id, fallback);
+            labelText.Text = localizedLabel;
+            AutomationProperties.SetName(box, localizedLabel);
+            AutomationProperties.SetHelpText(box, Loc.Settings.EventsHint);
         }
         SectionToolbarLayoutText.Text = Loc.Settings.SectionToolbarLayout;
         ToolbarResetOrderButton.Content = Loc.Settings.ToolbarResetOrderButton;
@@ -1261,6 +1289,7 @@ public partial class SettingsWindow : Window
         AboutAuthorCopyrightText.Text = Loc.Settings.AboutAuthorCopyright;
         AboutUpstreamCreditText.Text = Loc.Settings.AboutUpstreamCredit;
         AboutWinIslandCreditText.Text = Loc.Settings.AboutWinIslandCredit;
+        AboutContributorsCreditText.Text = Loc.Settings.AboutContributorsCredit;
         AboutPrivacyPromiseText.Text = Loc.Settings.AboutPrivacyPromise;
         SectionDataPrivacyText.Text = Loc.Settings.SectionDataPrivacy;
         DataPrivacyHintText.Text = Loc.Settings.DataPrivacyHint;
@@ -1273,9 +1302,12 @@ public partial class SettingsWindow : Window
         ImportConfigButton.Content = Loc.Settings.ImportConfigButton;
         UpdateClearButtonsVisuals();
         SyncLocalDataUsage();
-        if (DataClearFeedbackText.Visibility == Visibility.Visible && _lastClearedFeedbackTarget is { } lastCleared)
+        if (DataClearFeedbackText.Visibility == Visibility.Visible)
         {
-            DataClearFeedbackText.Text = ClearDoneText(lastCleared);
+            if (_lastClearFailed)
+                DataClearFeedbackText.Text = Loc.Settings.ClearDataFailed;
+            else if (_lastClearedFeedbackTarget is { } lastCleared)
+                DataClearFeedbackText.Text = ClearDoneText(lastCleared);
         }
         AboutUpstreamButtonText.Text = Loc.Settings.AboutLinkUpstream;
         AboutMyRepoButtonText.Text = Loc.Settings.AboutLinkMyRepo;
@@ -1285,7 +1317,154 @@ public partial class SettingsWindow : Window
         PageEyebrowText.Text = GetPageEyebrow(_activeTab);
         SyncLivePreviewIsland(animate: false);
         UpdateDependentStates();
+        SyncAccessibilityMetadata();
         RefreshSegmentLabelsAndPosition(animateSegments);
+    }
+
+    /// <summary>同步全部静态可交互控件与分段条组的 UIA 名称及提示（随中英切换实时更新）。</summary>
+    private void SyncAccessibilityMetadata()
+    {
+        AutomationProperties.SetName(this, Loc.Settings.WindowTitle);
+
+        for (var i = 0; i < _navButtons.Length; i++)
+        {
+            var (metaTitle, metaSub) = Loc.Settings.PageMeta(i);
+            AutomationProperties.SetName(_navButtons[i], _navButtons[i].Content as string ?? metaTitle);
+            AutomationProperties.SetHelpText(_navButtons[i], metaSub);
+        }
+
+        AutomationProperties.SetName(ResetAllButton, Loc.Settings.ResetAllButton);
+        AutomationProperties.SetHelpText(
+            ResetAllButton,
+            Loc.Pick("Restore all settings across every page to defaults", "将全部页面的设置恢复为默认值"));
+        AutomationProperties.SetName(ResetAllConfirmButton, Loc.Settings.ResetAllConfirm);
+        AutomationProperties.SetName(ResetAllCancelButton, Loc.Settings.ResetAllCancel);
+        AutomationProperties.SetName(ResetPageButton, Loc.Settings.ResetPageButton);
+        AutomationProperties.SetHelpText(
+            ResetPageButton,
+            Loc.Pick("Restore settings on the current page to defaults", "将当前页面的设置恢复为默认值"));
+        AutomationProperties.SetName(CloseButton, Loc.Settings.CloseTooltipWithKey);
+        AutomationProperties.SetHelpText(
+            CloseButton,
+            Loc.Pick("Close settings window (Esc)", "关闭设置窗口 (Esc)"));
+
+        // Page 1: 通用与外观
+        AutomationProperties.SetName(
+            LivePreviewStage,
+            Loc.Pick("Interactive island preview", "灵动岛实时互动预览"));
+        AutomationProperties.SetHelpText(
+            LivePreviewStage,
+            Loc.Pick("Click or press Enter to trigger the preview island bounce", "点击或按回车触发预览岛呼吸动画"));
+        _langSeg?.SetAccessibility(Loc.Settings.LanguageLabel, Loc.Settings.LanguageHint);
+        _themeSeg?.SetAccessibility(Loc.Settings.SurfaceThemeLabel, Loc.Settings.SurfaceThemeHint);
+        AutomationProperties.SetName(DotModeBox, Loc.Settings.DotModeLabel);
+        AutomationProperties.SetHelpText(DotModeBox, Loc.Settings.DotModeCardHint);
+        AutomationProperties.SetName(ResetPositionButton, Loc.Settings.ResetPositionButton);
+        AutomationProperties.SetHelpText(ResetPositionButton, Loc.Settings.ResetPositionHint);
+        _monitorTargetSeg?.SetAccessibility(Loc.Settings.MonitorTargetLabel, Loc.Settings.MonitorTargetHint);
+        AutomationProperties.SetName(MonitorSelectCombo, Loc.Settings.MonitorSelectLabel);
+        AutomationProperties.SetHelpText(MonitorSelectCombo, Loc.Settings.MonitorSelectHint);
+        _islandScaleSeg?.SetAccessibility(Loc.Settings.IslandScaleLabel, Loc.Settings.IslandScaleHint);
+        _fullscreenSeg?.SetAccessibility(Loc.Settings.FullscreenBehaviorLabel, Loc.Settings.FullscreenBehaviorHint);
+        AutomationProperties.SetName(AutoStartBox, Loc.Settings.AutoStartLabel);
+        AutomationProperties.SetHelpText(AutoStartBox, Loc.Settings.AutoStartCardHint);
+        AutomationProperties.SetName(StartMenuBox, Loc.Settings.StartMenuLabel);
+        AutomationProperties.SetHelpText(StartMenuBox, Loc.Settings.StartMenuCardHint);
+
+        // Page 2: 功能模块
+        AutomationProperties.SetName(MediaEnabledBox, Loc.Settings.ModuleMediaLabel);
+        AutomationProperties.SetHelpText(MediaEnabledBox, Loc.Settings.ModuleMediaHint);
+        AutomationProperties.SetName(AgyQuotaBox, Loc.Settings.ModuleAgyQuotaLabel);
+        AutomationProperties.SetHelpText(AgyQuotaBox, Loc.Settings.ModuleAgyQuotaHint);
+        AutomationProperties.SetName(AgyRestoreHiddenButton, Loc.Settings.AgyRestoreHiddenButton);
+        AutomationProperties.SetHelpText(
+            AgyRestoreHiddenButton,
+            Loc.Pick("Restore all removed AGY accounts", "恢复全部已移除的 AGY 账号"));
+        AutomationProperties.SetName(AgySyncToolButton, Loc.Settings.AgySyncToolButton);
+        AutomationProperties.SetHelpText(
+            AgySyncToolButton,
+            Loc.Pick("Open standalone AGY quota sync tool", "打开独立额度同步组件页面"));
+        AutomationProperties.SetName(WeatherModuleBox, Loc.Settings.ModuleWeatherLabel);
+        AutomationProperties.SetHelpText(WeatherModuleBox, $"{Loc.Settings.BadgeLocationNetwork} · {Loc.Settings.ModuleWeatherHint}");
+        AutomationProperties.SetName(AirPodsModuleBox, Loc.Settings.ModuleAirPodsLabel);
+        AutomationProperties.SetHelpText(AirPodsModuleBox, Loc.Settings.ModuleAirPodsHint);
+        AutomationProperties.SetName(ShelfModuleBox, Loc.Settings.ModuleShelfLabel);
+        AutomationProperties.SetHelpText(ShelfModuleBox, Loc.Settings.ModuleShelfHint);
+        _clipRetSeg?.SetAccessibility(Loc.Settings.ClipboardRetentionLabel, Loc.Settings.CustomRetentionHint);
+        AutomationProperties.SetName(
+            ClipCustomRetentionBox,
+            Loc.Pick("Custom clipboard retention duration", "剪贴板自定义留存时长"));
+        AutomationProperties.SetHelpText(ClipCustomRetentionBox, Loc.Settings.CustomRetentionHint);
+        _filesRetSeg?.SetAccessibility(Loc.Settings.FilesRetentionLabel, Loc.Settings.CustomRetentionHint);
+        AutomationProperties.SetName(
+            FilesCustomRetentionBox,
+            Loc.Pick("Custom file shelf retention duration", "文件板自定义留存时长"));
+        AutomationProperties.SetHelpText(FilesCustomRetentionBox, Loc.Settings.CustomRetentionHint);
+        AutomationProperties.SetName(ToolbarResetOrderButton, Loc.Settings.ToolbarResetOrderButton);
+        AutomationProperties.SetHelpText(ToolbarResetOrderButton, Loc.Settings.ToolbarLayoutHint);
+
+        // Page 3: 音乐与歌词
+        AutomationProperties.SetName(EnableMediaQuickButton, Loc.Settings.EnableNowButton);
+        AutomationProperties.SetHelpText(EnableMediaQuickButton, Loc.Settings.MediaDisabledBannerText);
+        AutomationProperties.SetName(PulseBox, Loc.Settings.PulseLabel);
+        AutomationProperties.SetHelpText(PulseBox, Loc.Settings.PulseCardHint);
+        AutomationProperties.SetName(EarDetectionBox, Loc.Settings.EarDetectionShortLabel);
+        AutomationProperties.SetHelpText(EarDetectionBox, EarDetectionHint.Text);
+        AutomationProperties.SetName(IgnoreBrowserMediaBox, Loc.Settings.IgnoreBrowserMediaLabel);
+        AutomationProperties.SetHelpText(IgnoreBrowserMediaBox, Loc.Settings.IgnoreBrowserMediaHint);
+        AutomationProperties.SetName(BackgroundMusicOrbBox, Loc.Settings.BackgroundMusicOrbLabel);
+        AutomationProperties.SetHelpText(BackgroundMusicOrbBox, Loc.Settings.BackgroundMusicOrbHint);
+        AutomationProperties.SetName(LyricsBox, Loc.Settings.LyricsLabel);
+        AutomationProperties.SetHelpText(LyricsBox, $"{Loc.Settings.BadgeNetwork} · {Loc.Settings.LyricsCardHint}");
+        _lyricSeg?.SetAccessibility(Loc.Settings.LyricTranslationShortLabel, Loc.Settings.LyricTranslationCardHint);
+        AutomationProperties.SetName(LyricOffsetSlider, Loc.Settings.LyricOffsetShortLabel);
+        AutomationProperties.SetHelpText(LyricOffsetSlider, Loc.Settings.LyricOffsetCardHint);
+        AutomationProperties.SetName(
+            LyricOffsetBox,
+            Loc.Pick($"{Loc.Settings.LyricOffsetShortLabel} (ms)", $"{Loc.Settings.LyricOffsetShortLabel}（毫秒）"));
+        AutomationProperties.SetHelpText(LyricOffsetBox, Loc.Settings.LyricOffsetCardHint);
+
+        // Page 4: 天气与位置
+        AutomationProperties.SetName(WeatherBox, Loc.Settings.WeatherLabel);
+        AutomationProperties.SetHelpText(WeatherBox, $"{Loc.Settings.BadgeLocationNetwork} · {Loc.Settings.WeatherCardHint}");
+        AutomationProperties.SetName(LatBox, Loc.Settings.LatitudeLabel);
+        AutomationProperties.SetHelpText(LatBox, Loc.Settings.ManualLocationHint);
+        AutomationProperties.SetName(LonBox, Loc.Settings.LongitudeLabel);
+        AutomationProperties.SetHelpText(LonBox, Loc.Settings.ManualLocationHint);
+        AutomationProperties.SetName(DetectButton, Loc.Settings.DetectCurrentButton);
+        AutomationProperties.SetHelpText(DetectButton, Loc.Settings.ManualLocationHint);
+        AutomationProperties.SetName(RegionBox, Loc.Settings.RegionLabel);
+        AutomationProperties.SetHelpText(RegionBox, Loc.Settings.RegionCardHint);
+
+        // Page 5: 全局热键
+        AutomationProperties.SetName(ExpandHotkeyBox, Loc.Settings.HotkeyExpandLabel);
+        AutomationProperties.SetHelpText(ExpandHotkeyBox, Loc.Settings.HotkeysCardHint);
+        AutomationProperties.SetName(DotHotkeyBox, Loc.Settings.HotkeyDotLabel);
+        AutomationProperties.SetHelpText(DotHotkeyBox, Loc.Settings.HotkeysCardHint);
+
+        // Page 6: 关于与数据
+        AutomationProperties.SetName(UpdatePreviewButton, Loc.Settings.AboutPreviewAnimButton);
+        AutomationProperties.SetHelpText(UpdatePreviewButton, Loc.Settings.AboutUpdatePreviewNote);
+        AutomationProperties.SetName(UpdateNowButton, Loc.Settings.AboutUpdateNowButton);
+        AutomationProperties.SetName(UpdateReleasePageButton, Loc.Settings.AboutOpenReleaseButton);
+        AutomationProperties.SetName(UpdateCancelButton, Loc.Settings.AboutCancelDownloadButton);
+        AutomationProperties.SetName(UpdateSkipButton, Loc.Settings.AboutSkipVersionButton);
+        AutomationProperties.SetName(AutoCheckUpdatesBox, Loc.Settings.AboutAutoCheckLabel);
+        AutomationProperties.SetHelpText(AutoCheckUpdatesBox, Loc.Settings.AboutAutoCheckHint);
+        AutomationProperties.SetName(OpenConfigFolderButton, Loc.Settings.OpenFolderButton);
+        AutomationProperties.SetHelpText(OpenConfigFolderButton, Loc.Settings.OpenFolderTooltip);
+        AutomationProperties.SetName(ExportConfigButton, Loc.Settings.ExportConfigButton);
+        AutomationProperties.SetHelpText(ExportConfigButton, Loc.Settings.ConfigTransferHint);
+        AutomationProperties.SetName(ImportConfigButton, Loc.Settings.ImportConfigButton);
+        AutomationProperties.SetHelpText(ImportConfigButton, Loc.Settings.ConfigTransferHint);
+        AutomationProperties.SetName(AboutUpstreamButton, Loc.Settings.AboutLinkUpstream);
+        AutomationProperties.SetHelpText(AboutUpstreamButton, AboutUpstreamButton.Tag as string);
+        AutomationProperties.SetName(AboutMyRepoButton, Loc.Settings.AboutLinkMyRepo);
+        AutomationProperties.SetHelpText(AboutMyRepoButton, AboutMyRepoButton.Tag as string);
+        AutomationProperties.SetName(AboutWebsiteButton, Loc.Settings.AboutLinkWebsite);
+        AutomationProperties.SetHelpText(AboutWebsiteButton, AboutWebsiteButton.Tag as string);
+        AutomationProperties.SetName(AboutLicenseButton, Loc.Settings.AboutLinkLicense);
+        AutomationProperties.SetHelpText(AboutLicenseButton, AboutLicenseButton.Tag as string);
     }
 
     private void UpdateDependentStates()
@@ -1301,6 +1480,7 @@ public partial class SettingsWindow : Window
         EarDetectionHint.Text = !airPodsOn
             ? Loc.Settings.EarDetectionNeedAirPodsHint
             : Loc.Settings.EarDetectionCardHint;
+        AutomationProperties.SetHelpText(EarDetectionBox, EarDetectionHint.Text);
 
         var shelfOn = _bridge.Config.ShelfEnabled;
         ShelfRetentionPanel.Visibility = shelfOn ? Visibility.Visible : Visibility.Collapsed;
@@ -1369,9 +1549,10 @@ public partial class SettingsWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 8, 0),
             });
+            var localizedLabel = Loc.ProviderLabel(provider.Id, provider.Label);
             var labelText = new TextBlock
             {
-                Text = Loc.ProviderLabel(provider.Id, provider.Label),
+                Text = localizedLabel,
                 FontFamily = uiFont,
                 FontSize = 13,
                 Foreground = labelBrush,
@@ -1384,6 +1565,8 @@ public partial class SettingsWindow : Window
                 Content = labelPanel,
                 IsChecked = _bridge.IsProviderEnabled(provider.Id),
             };
+            AutomationProperties.SetName(box, localizedLabel);
+            AutomationProperties.SetHelpText(box, Loc.Settings.EventsHint);
 
             var set = provider.Set;
             box.Checked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: true); set(true); SyncToolbarLayout(); } };
@@ -1487,6 +1670,10 @@ public partial class SettingsWindow : Window
                         Tag = capturedKey,
                         ToolTip = Loc.Settings.AgyAccountRestoreSingleTooltip,
                     };
+                    AutomationProperties.SetName(
+                        chip,
+                        Loc.Pick($"Restore {display}", $"恢复 {display}"));
+                    AutomationProperties.SetHelpText(chip, Loc.Settings.AgyAccountRestoreSingleTooltip);
                     if (chipStyle is not null)
                         chip.Style = chipStyle;
                     chip.Click += (_, _) =>
@@ -1661,9 +1848,10 @@ public partial class SettingsWindow : Window
                     });
                 }
 
+                var acctLabel = Loc.Island.AgyAccountShort(index);
                 var prefixLabel = new TextBlock
                 {
-                    Text = Loc.Island.AgyAccountShort(index),
+                    Text = acctLabel,
                     FontFamily = uiFont,
                     FontSize = 11.5,
                     FontWeight = item.IsActive ? FontWeights.SemiBold : FontWeights.Normal,
@@ -1712,6 +1900,10 @@ public partial class SettingsWindow : Window
                 };
                 if (compactStyle is not null)
                     box.Style = compactStyle;
+                AutomationProperties.SetName(
+                    box,
+                    Loc.Pick($"Short alias for {acctLabel}", $"{acctLabel} 短别名"));
+                AutomationProperties.SetHelpText(box, Loc.Settings.AgyAliasesHint);
 
                 var placeholder = new TextBlock
                 {
@@ -1769,6 +1961,10 @@ public partial class SettingsWindow : Window
                     };
                     if (removeStyle is not null)
                         removeBtn.Style = removeStyle;
+                    AutomationProperties.SetName(
+                        removeBtn,
+                        Loc.Pick($"Remove {acctLabel}", $"移除 {acctLabel}"));
+                    AutomationProperties.SetHelpText(removeBtn, Loc.Settings.AgyAccountRemoveTooltip);
                     removeBtn.Click += (_, _) =>
                     {
                         if (_loading) return;
@@ -1933,9 +2129,11 @@ public partial class SettingsWindow : Window
             ? string.Empty
             : (!string.IsNullOrWhiteSpace(info.Tag) ? info.Tag : $"v{info.Version}");
 
-        UpdateCheckButton.Content = snapshot.Status == UpdateStatus.Checking
+        var checkLabel = snapshot.Status == UpdateStatus.Checking
             ? Loc.Settings.AboutCheckingButton
             : Loc.Settings.AboutCheckNowButton;
+        UpdateCheckButton.Content = checkLabel;
+        AutomationProperties.SetName(UpdateCheckButton, checkLabel);
         UpdateCheckButton.IsEnabled = !snapshot.IsBusy;
         UpdatePreviewButton.IsEnabled = true;
 
@@ -2220,7 +2418,7 @@ public partial class SettingsWindow : Window
             _bridge.SetDotMode(enabled);
             SyncLivePreviewIsland(animate: true);
         });
-        LivePreviewStage.MouseLeftButtonUp += (_, _) => PlayLivePreviewPulse();
+        LivePreviewStage.Click += (_, _) => PlayLivePreviewPulse();
         ResetPositionButton.Click += (_, _) =>
         {
             _bridge.ResetPosition();
@@ -2409,20 +2607,32 @@ public partial class SettingsWindow : Window
         PageHeader.MouseLeftButtonDown += OnTitleBarDrag;
         SizeChanged += (_, _) => UpdateShape();
 
-        // F11 切换全屏；Esc 在全屏时先退出全屏，否则关闭窗口。
+        // F11 切换全屏；Esc 先收起下拉列表 / 退出全屏，否则关闭窗口。
         PreviewKeyDown += (_, e) =>
         {
-            // 正在录热键时由录入路径接管
-            if (ExpandHotkeyBox.IsKeyboardFocusWithin || DotHotkeyBox.IsKeyboardFocusWithin) return;
+            var key = e.Key == Key.System ? e.SystemKey : e.Key;
+            var hasMainMod = (Keyboard.Modifiers & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) != ModifierKeys.None;
 
-            if (e.Key == Key.F11)
+            // 正在录热键时由录入路径接管；无主修饰键的 F11 / Esc 仍允许全屏与退出，避免焦点被锁死
+            if ((ExpandHotkeyBox.IsKeyboardFocusWithin || DotHotkeyBox.IsKeyboardFocusWithin)
+                && (hasMainMod || key is not (Key.F11 or Key.Escape)))
+                return;
+
+            if (key == Key.F11 && !hasMainMod)
             {
                 ToggleFullScreen();
                 e.Handled = true;
                 return;
             }
 
-            if (e.Key != Key.Escape) return;
+            if (key != Key.Escape || hasMainMod) return;
+
+            if (MonitorSelectCombo.IsDropDownOpen)
+            {
+                MonitorSelectCombo.IsDropDownOpen = false;
+                e.Handled = true;
+                return;
+            }
 
             if (_isFullScreen)
             {
@@ -2477,8 +2687,50 @@ public partial class SettingsWindow : Window
 
     private void ShowResetAllConfirm(bool show)
     {
+        var moveFocus = show
+            ? ResetAllButton.IsKeyboardFocusWithin
+            : ResetAllConfirmRow.IsKeyboardFocusWithin;
         ResetAllButton.Visibility = show ? Visibility.Collapsed : Visibility.Visible;
         ResetAllConfirmRow.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!IsLoaded) return;
+        if (show && moveFocus) ResetAllCancelButton.Focus();
+        else if (!show && moveFocus) ResetAllButton.Focus();
+    }
+
+    private void OnSwitchPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not CheckBox box || !box.IsEnabled || e.IsRepeat) return;
+        if (e.Key != Key.Space) return;
+
+        box.IsChecked = !(box.IsChecked == true);
+        e.Handled = true;
+    }
+
+    private void OnSwitchKeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not CheckBox box || !box.IsEnabled || e.IsRepeat) return;
+        if (e.Key != Key.Enter) return;
+
+        box.IsChecked = !(box.IsChecked == true);
+        e.Handled = true;
+    }
+
+    private void OnNavPillPreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not RadioButton rb || !rb.IsEnabled || e.IsRepeat) return;
+        if (e.Key != Key.Space) return;
+
+        rb.IsChecked = true;
+        e.Handled = true;
+    }
+
+    private void OnNavPillKeyDown(object sender, KeyEventArgs e)
+    {
+        if (sender is not RadioButton rb || !rb.IsEnabled || e.IsRepeat) return;
+        if (e.Key != Key.Enter) return;
+
+        rb.IsChecked = true;
+        e.Handled = true;
     }
 
     private void HandleResetAllConfirmed()
@@ -2799,6 +3051,7 @@ public partial class SettingsWindow : Window
     private void BuildSegmentStrips()
     {
         var uiFont = ResolveUiFont();
+        var cellStyle = TryFindResource("SegmentCellStyle") as Style;
 
         _langSeg ??= new SlidingSegmentStrip<UiLanguage>(
             LangSegRoot,
@@ -2806,7 +3059,8 @@ public partial class SettingsWindow : Window
             Loc.LanguageOptionLabel,
             picked => { if (!_loading) _bridge.ApplyLanguage(picked); },
             uiFont,
-            new Thickness(13, 6.5, 13, 6.5));
+            new Thickness(13, 6.5, 13, 6.5),
+            cellStyle: cellStyle);
 
         _themeSeg ??= new SlidingSegmentStrip<SurfaceThemeMode>(
             ThemeSegRoot,
@@ -2814,7 +3068,8 @@ public partial class SettingsWindow : Window
             SurfaceThemeOptionLabel,
             picked => { if (!_loading) _bridge.ApplySurfaceTheme(picked); },
             uiFont,
-            CompactSegPadding);
+            CompactSegPadding,
+            cellStyle: cellStyle);
 
         _monitorTargetSeg ??= new SlidingSegmentStrip<MonitorTargetMode>(
             MonitorTargetSegRoot,
@@ -2836,7 +3091,8 @@ public partial class SettingsWindow : Window
             },
             uiFont,
             DisplaySegPadding,
-            DisplaySegFontSize);
+            DisplaySegFontSize,
+            cellStyle: cellStyle);
 
         _islandScaleSeg ??= new SlidingSegmentStrip<IslandScalePreset>(
             IslandScaleSegRoot,
@@ -2850,7 +3106,8 @@ public partial class SettingsWindow : Window
             },
             uiFont,
             DisplaySegPadding,
-            DisplaySegFontSize);
+            DisplaySegFontSize,
+            cellStyle: cellStyle);
 
         _fullscreenSeg ??= new SlidingSegmentStrip<FullscreenBehavior>(
             FullscreenBehaviorSegRoot,
@@ -2859,7 +3116,8 @@ public partial class SettingsWindow : Window
             picked => { if (!_loading) _bridge.ApplyFullscreenBehavior(picked); },
             uiFont,
             DisplaySegPadding,
-            DisplaySegFontSize);
+            DisplaySegFontSize,
+            cellStyle: cellStyle);
 
         _clipRetSeg ??= new SlidingSegmentStrip<ClipboardRetentionMode>(
             ClipRetentionSegRoot,
@@ -2874,7 +3132,8 @@ public partial class SettingsWindow : Window
             uiFont,
             RetentionSegPadding,
             CompactRetentionFontSize,
-            6.5);
+            6.5,
+            cellStyle);
 
         _filesRetSeg ??= new SlidingSegmentStrip<FilesRetentionMode>(
             FilesRetentionSegRoot,
@@ -2889,7 +3148,8 @@ public partial class SettingsWindow : Window
             uiFont,
             RetentionSegPadding,
             CompactRetentionFontSize,
-            6.5);
+            6.5,
+            cellStyle);
 
         _lyricSeg ??= new SlidingSegmentStrip<LyricTranslationMode>(
             SegRoot,
@@ -2897,7 +3157,8 @@ public partial class SettingsWindow : Window
             Loc.LyricTranslationLabel,
             picked => { if (!_loading) _bridge.SetLyricTranslation(picked); },
             uiFont,
-            DefaultSegPadding);
+            DefaultSegPadding,
+            cellStyle: cellStyle);
     }
 
     /// <summary>
@@ -3011,7 +3272,7 @@ public partial class SettingsWindow : Window
                 _clipCustomUnitIsHours = clipMin >= 60 && (clipMin % 60 == 0);
                 ClipCustomRetentionBox.Text = (_clipCustomUnitIsHours ? clipMin / 60 : clipMin).ToString(CultureInfo.InvariantCulture);
             }
-            ClipCustomUnitButton.Content = _clipCustomUnitIsHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+            UpdateRetentionUnitButton(ClipCustomUnitButton, isClipboard: true, _clipCustomUnitIsHours);
 
             var filesMin = AppConfig.ClampCustomRetentionMinutes(cfg.FilesCustomRetentionMinutes);
             if (forceText || !FilesCustomRetentionBox.IsKeyboardFocusWithin)
@@ -3019,12 +3280,24 @@ public partial class SettingsWindow : Window
                 _filesCustomUnitIsHours = filesMin >= 60 && (filesMin % 60 == 0);
                 FilesCustomRetentionBox.Text = (_filesCustomUnitIsHours ? filesMin / 60 : filesMin).ToString(CultureInfo.InvariantCulture);
             }
-            FilesCustomUnitButton.Content = _filesCustomUnitIsHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+            UpdateRetentionUnitButton(FilesCustomUnitButton, isClipboard: false, _filesCustomUnitIsHours);
         }
         finally
         {
             _syncingRetention = false;
         }
+    }
+
+    private static void UpdateRetentionUnitButton(Button button, bool isClipboard, bool isHours)
+    {
+        var unitText = isHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+        button.Content = unitText;
+        AutomationProperties.SetName(
+            button,
+            isClipboard
+                ? Loc.Pick($"Clipboard retention unit: {unitText}", $"剪贴板留存单位：{unitText}")
+                : Loc.Pick($"File shelf retention unit: {unitText}", $"文件板留存单位：{unitText}"));
+        AutomationProperties.SetHelpText(button, Loc.Settings.RetentionUnitToggleTooltip);
     }
 
     private void ToggleCustomRetentionUnit(bool isClipboard)
@@ -3034,13 +3307,13 @@ public partial class SettingsWindow : Window
         if (isClipboard)
         {
             _clipCustomUnitIsHours = !_clipCustomUnitIsHours;
-            ClipCustomUnitButton.Content = _clipCustomUnitIsHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+            UpdateRetentionUnitButton(ClipCustomUnitButton, isClipboard: true, _clipCustomUnitIsHours);
             CommitCustomRetention(isClipboard: true);
         }
         else
         {
             _filesCustomUnitIsHours = !_filesCustomUnitIsHours;
-            FilesCustomUnitButton.Content = _filesCustomUnitIsHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+            UpdateRetentionUnitButton(FilesCustomUnitButton, isClipboard: false, _filesCustomUnitIsHours);
             CommitCustomRetention(isClipboard: false);
         }
     }
@@ -3068,7 +3341,7 @@ public partial class SettingsWindow : Window
             try
             {
                 box.Text = (displayIsHours ? clampedMinutes / 60 : clampedMinutes).ToString(CultureInfo.InvariantCulture);
-                unitBtn.Content = displayIsHours ? Loc.Settings.RetentionUnitHours : Loc.Settings.RetentionUnitMinutes;
+                UpdateRetentionUnitButton(unitBtn, isClipboard, displayIsHours);
             }
             finally
             {
@@ -3084,8 +3357,41 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private sealed class SegmentRadioButton : RadioButton
+    {
+        public Action? ActivateAction { get; set; }
+        public Action<int>? NavigateStepAction { get; set; }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            if (e.Key is Key.Space or Key.Enter)
+            {
+                if (!e.IsRepeat)
+                    ActivateAction?.Invoke();
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key is Key.Left or Key.Up)
+            {
+                NavigateStepAction?.Invoke(-1);
+                e.Handled = true;
+                return;
+            }
+
+            if (e.Key is Key.Right or Key.Down)
+            {
+                NavigateStepAction?.Invoke(+1);
+                e.Handled = true;
+                return;
+            }
+
+            base.OnKeyDown(e);
+        }
+    }
+
     /// <summary>
-    /// 可复用横向滑动分段选择器：底层半透明文案 + 滑动白色实心胶囊 + 顶层透明点击热区，
+    /// 可复用横向滑动分段选择器：底层半透明文案 + 滑动白色实心胶囊 + 顶层透明 RadioButton 按钮组，
     /// 保持 Grid.Children 中唯一 Border 子节点为指示器，兼容所有离线几何与截图测试。
     /// </summary>
     private sealed class SlidingSegmentStrip<T> where T : struct, Enum
@@ -3093,12 +3399,15 @@ public partial class SettingsWindow : Window
         private readonly Grid _root;
         private readonly T[] _options;
         private readonly Func<T, string> _getLabel;
+        private readonly Action<T> _onSelected;
         private readonly TextBlock[] _lightLabels;
         private readonly TextBlock[] _hitLabels;
+        private readonly SegmentRadioButton[] _cells;
         private readonly Border _indicator;
         private readonly TextBlock _indicatorLabel;
         private readonly TranslateTransform _shift;
         private readonly StackPanel _hitRow;
+        private string _groupLabel = string.Empty;
 
         public T Current { get; private set; }
 
@@ -3110,11 +3419,13 @@ public partial class SettingsWindow : Window
             FontFamily uiFont,
             Thickness padding,
             double fontSize = SegFontSize,
-            double cornerRadius = 7.5)
+            double cornerRadius = 7.5,
+            Style? cellStyle = null)
         {
             _root = root;
             _options = options;
             _getLabel = getLabel;
+            _onSelected = onSelected;
             Current = options[0];
 
             root.Children.Clear();
@@ -3156,9 +3467,15 @@ public partial class SettingsWindow : Window
                 Child = _indicatorLabel,
             };
 
-            _hitRow = new StackPanel { Orientation = Orientation.Horizontal };
+            _hitRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+            };
+            KeyboardNavigation.SetDirectionalNavigation(_hitRow, KeyboardNavigationMode.Contained);
             _hitLabels = new TextBlock[options.Length];
+            _cells = new SegmentRadioButton[options.Length];
 
+            var groupName = $"ShimaSeg_{Guid.NewGuid():N}_{root.Name}";
             var lightBrush = Frozen(0xFF, 0x68, 0x66, 0x60);
             for (var i = 0; i < options.Length; i++)
             {
@@ -3183,22 +3500,25 @@ public partial class SettingsWindow : Window
                 };
                 _hitLabels[i] = hitTb;
 
-                var picked = options[i];
-                var cell = new Border
+                var capturedIndex = i;
+                var cell = new SegmentRadioButton
                 {
-                    Background = Brushes.Transparent,
+                    GroupName = groupName,
                     Padding = padding,
                     Cursor = Cursors.Hand,
-                    Child = hitTb,
+                    Focusable = true,
+                    IsChecked = i == 0,
+                    Content = hitTb,
                 };
+                if (cellStyle is not null)
+                    cell.Style = cellStyle;
+                AutomationProperties.SetName(cell, label);
 
-                cell.MouseLeftButtonDown += (_, _) =>
-                {
-                    if (EqualityComparer<T>.Default.Equals(Current, picked)) return;
-                    Select(picked, animate: true, cell.Dispatcher, () => false);
-                    onSelected(picked);
-                };
+                cell.Click += (_, _) => ActivateIndex(capturedIndex);
+                cell.ActivateAction = () => ActivateIndex(capturedIndex);
+                cell.NavigateStepAction = delta => NavigateFrom(capturedIndex, delta);
 
+                _cells[i] = cell;
                 _hitRow.Children.Add(cell);
             }
 
@@ -3207,9 +3527,47 @@ public partial class SettingsWindow : Window
             root.Children.Add(_hitRow);
         }
 
+        private void ActivateIndex(int index)
+        {
+            if (index < 0 || index >= _options.Length) return;
+            var picked = _options[index];
+            if (_cells[index].IsChecked != true)
+                _cells[index].IsChecked = true;
+            if (EqualityComparer<T>.Default.Equals(Current, picked)) return;
+
+            Select(picked, animate: _root.IsLoaded, _root.Dispatcher, () => false);
+            _onSelected(picked);
+        }
+
+        private void NavigateFrom(int currentIndex, int delta)
+        {
+            if (_options.Length == 0) return;
+            var nextIndex = (currentIndex + delta + _options.Length) % _options.Length;
+            _cells[nextIndex].Focus();
+            ActivateIndex(nextIndex);
+        }
+
+        public void SetAccessibility(string groupLabel, string? helpText)
+        {
+            _groupLabel = groupLabel;
+            AutomationProperties.SetName(_root, groupLabel);
+            if (!string.IsNullOrWhiteSpace(helpText))
+                AutomationProperties.SetHelpText(_root, helpText);
+
+            for (var i = 0; i < _options.Length; i++)
+            {
+                var label = _getLabel(_options[i]);
+                AutomationProperties.SetName(_cells[i], label);
+                AutomationProperties.SetHelpText(_cells[i], string.IsNullOrWhiteSpace(groupLabel) ? null : $"{groupLabel}: {label}");
+            }
+        }
+
         public void SyncCurrentSilently(T value)
         {
             Current = value;
+            var index = Array.IndexOf(_options, value);
+            if (index >= 0 && index < _cells.Length && _cells[index].IsChecked != true)
+                _cells[index].IsChecked = true;
         }
 
         public void Select(T value, bool animate, Dispatcher dispatcher, Func<bool> isClosed)
@@ -3218,11 +3576,19 @@ public partial class SettingsWindow : Window
             var index = Array.IndexOf(_options, value);
             if (index < 0) return;
 
+            if (_cells[index].IsChecked != true)
+                _cells[index].IsChecked = true;
             _indicatorLabel.Text = _getLabel(_options[index]);
 
             if (animate && _hitRow.Children[index] is FrameworkElement cell && cell.ActualWidth >= 1)
             {
                 Apply(index, animate: true);
+                return;
+            }
+
+            if (!_root.IsLoaded && _hitRow.Children[index] is FrameworkElement measured && measured.ActualWidth >= 1)
+            {
+                Apply(index, animate: false);
                 return;
             }
 
@@ -3238,6 +3604,8 @@ public partial class SettingsWindow : Window
         {
             var index = Array.IndexOf(_options, Current);
             if (index < 0) return;
+            if (_cells[index].IsChecked != true)
+                _cells[index].IsChecked = true;
             _indicatorLabel.Text = _getLabel(_options[index]);
             Apply(index, animate);
         }
@@ -3254,6 +3622,8 @@ public partial class SettingsWindow : Window
                 var label = _getLabel(_options[i]);
                 _lightLabels[i].Text = label;
                 _hitLabels[i].Text = label;
+                AutomationProperties.SetName(_cells[i], label);
+                AutomationProperties.SetHelpText(_cells[i], string.IsNullOrWhiteSpace(_groupLabel) ? null : $"{_groupLabel}: {label}");
             }
 
             _indicatorLabel.Text = _getLabel(Current);
@@ -3524,14 +3894,21 @@ public partial class SettingsWindow : Window
     /// </summary>
     private void CaptureHotkey(HotkeyKind kind, KeyEventArgs e)
     {
-        e.Handled = true;   // 别让空格/回车之类跑去触发按钮
-
         var key = e.Key switch
         {
             Key.System => e.SystemKey,
             Key.ImeProcessed => e.ImeProcessedKey,
             _ => e.Key,
         };
+
+        var mods = Keyboard.Modifiers;
+        var hasMainMod = (mods & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) != ModifierKeys.None;
+
+        // 无主修饰键的 Tab / F11 / Esc 必须放行给焦点切换与全屏/退出路径，绝不制造键盘焦点陷阱
+        if (!hasMainMod && key is Key.Tab or Key.F11 or Key.Escape)
+            return;
+
+        e.Handled = true;   // 别让空格/回车之类跑去触发按钮
 
         // 修饰键本身不构成组合，继续等
         if (key is Key.LeftCtrl or Key.RightCtrl or Key.LeftAlt or Key.RightAlt
@@ -3540,11 +3917,9 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        var mods = Keyboard.Modifiers;
-
         // 无修饰键、或只有 Shift 的组合一律拒绝：单个字母做全局热键会把这个键在整个系统里吞掉，
         // Shift+字母则会吞掉全局的大写输入（与 Hotkey.TryParse 的规则一致）
-        if ((mods & (ModifierKeys.Control | ModifierKeys.Alt | ModifierKeys.Windows)) == ModifierKeys.None)
+        if (!hasMainMod)
         {
             Status(StatusOf(kind), Loc.Settings.HotkeyNeedModifier, ok: false);
             return;
@@ -3959,7 +4334,8 @@ public partial class SettingsWindow : Window
                 {
                     var item = items[i];
                     var row = _toolbarRows[i];
-                    row.LabelText.Text = ResolveToolbarLabel(item);
+                    var itemLabel = ResolveToolbarLabel(item);
+                    row.LabelText.Text = itemLabel;
                     row.ModuleOffBadge.Visibility = item.IsModuleEnabled ? Visibility.Collapsed : Visibility.Visible;
                     row.ModuleOffBadgeText.Text = Loc.Settings.ToolbarModuleOffBadge;
                     row.MoveUpButton.ToolTip = Loc.Settings.ToolbarMoveUpTooltip;
@@ -3967,6 +4343,7 @@ public partial class SettingsWindow : Window
                     row.MoveUpButton.IsEnabled = i > 0;
                     row.MoveDownButton.IsEnabled = i < items.Count - 1;
                     row.VisibleToggle.ToolTip = Loc.Settings.ToolbarToggleVisibleTooltip;
+                    SyncToolbarRowAccessibility(row.MoveUpButton, row.MoveDownButton, row.VisibleToggle, itemLabel);
                     if (row.VisibleToggle.IsChecked != item.IsVisibleInToolbar)
                         row.VisibleToggle.IsChecked = item.IsVisibleInToolbar;
                     row.ContentHost.Opacity = item.IsVisibleInToolbar ? 1.0 : 0.56;
@@ -4041,9 +4418,10 @@ public partial class SettingsWindow : Window
                 };
                 contentHost.Children.Add(iconBadge);
 
+                var itemLabel = ResolveToolbarLabel(item);
                 var labelText = new TextBlock
                 {
-                    Text = ResolveToolbarLabel(item),
+                    Text = itemLabel,
                     FontFamily = uiFont,
                     FontSize = 12.5,
                     FontWeight = FontWeights.Medium,
@@ -4136,6 +4514,7 @@ public partial class SettingsWindow : Window
                 };
                 Grid.SetColumn(visibleToggle, 2);
                 grid.Children.Add(visibleToggle);
+                SyncToolbarRowAccessibility(moveUpBtn, moveDownBtn, visibleToggle, itemLabel);
 
                 var rowBorder = new Border
                 {
@@ -4165,6 +4544,22 @@ public partial class SettingsWindow : Window
         {
             _syncingToolbar = false;
         }
+    }
+
+    private static void SyncToolbarRowAccessibility(
+        Button moveUpBtn,
+        Button moveDownBtn,
+        CheckBox visibleToggle,
+        string itemLabel)
+    {
+        AutomationProperties.SetName(moveUpBtn, $"{Loc.Settings.ToolbarMoveUpTooltip} {itemLabel}");
+        AutomationProperties.SetHelpText(moveUpBtn, Loc.Settings.ToolbarMoveUpTooltip);
+        AutomationProperties.SetName(moveDownBtn, $"{Loc.Settings.ToolbarMoveDownTooltip} {itemLabel}");
+        AutomationProperties.SetHelpText(moveDownBtn, Loc.Settings.ToolbarMoveDownTooltip);
+        AutomationProperties.SetName(
+            visibleToggle,
+            Loc.Pick($"Show {itemLabel} in toolbar", $"在工具栏显示{itemLabel}"));
+        AutomationProperties.SetHelpText(visibleToggle, Loc.Settings.ToolbarToggleVisibleTooltip);
     }
 
     private void MoveToolbarItem(string providerId, int delta)
@@ -4230,22 +4625,28 @@ public partial class SettingsWindow : Window
         _clearConfirmResetTimer.Stop();
         UpdateClearButtonsVisuals();
 
-        switch (target)
+        // 只有底层磁盘清空返回 true 时才显示绿色成功回执；失败时亮红提示并保持按钮可立即重试
+        var cleared = target switch
         {
-            case ClearDataTarget.Clipboard:
-                _bridge.ApplyClearClipboardHistory();
-                break;
-            case ClearDataTarget.Files:
-                _bridge.ApplyClearFileShelf();
-                break;
-            case ClearDataTarget.RecentMedia:
-                _bridge.ApplyClearRecentMediaHistory();
-                break;
-        }
+            ClearDataTarget.Clipboard => _bridge.ApplyTryClearClipboardHistory(),
+            ClearDataTarget.Files => _bridge.ApplyTryClearFileShelf(),
+            _ => _bridge.ApplyTryClearRecentMediaHistory(),
+        };
 
         SyncLocalDataUsage();
-        _lastClearedFeedbackTarget = target;
-        Status(DataClearFeedbackText, ClearDoneText(target), ok: true);
+        if (cleared)
+        {
+            _lastClearFailed = false;
+            _lastClearedFeedbackTarget = target;
+            Status(DataClearFeedbackText, ClearDoneText(target), ok: true);
+        }
+        else
+        {
+            _lastClearFailed = true;
+            _lastClearedFeedbackTarget = null;
+            Status(DataClearFeedbackText, Loc.Settings.ClearDataFailed, ok: false);
+        }
+
         _dataClearFeedbackTimer.Stop();
         _dataClearFeedbackTimer.Start();
     }
@@ -4272,6 +4673,16 @@ public partial class SettingsWindow : Window
     {
         var armed = _pendingClearTarget == target;
         button.Content = armed ? Loc.Settings.ClearConfirmButton : defaultText;
+        var a11yName = armed
+            ? target switch
+            {
+                ClearDataTarget.Clipboard => Loc.Pick("Confirm clear clipboard history", "确认清空剪贴板历史"),
+                ClearDataTarget.Files => Loc.Pick("Confirm clear file shelf", "确认清空文件中转站"),
+                _ => Loc.Pick("Confirm clear recent media history", "确认清空最近播放记录"),
+            }
+            : defaultText;
+        AutomationProperties.SetName(button, a11yName);
+        AutomationProperties.SetHelpText(button, Loc.Settings.DataPrivacyHint);
         var style = armed ? dangerStyle : normalStyle;
         if (style is not null)
             button.Style = style;
@@ -4339,6 +4750,7 @@ public partial class SettingsWindow : Window
             Status(ConfigTransferFeedbackText, Loc.Settings.ExportConfigFailed(result.ErrorMessage), ok: false);
         }
 
+        _configTransferFeedbackTimer.Interval = TimeSpan.FromSeconds(4.5);
         _configTransferFeedbackTimer.Stop();
         _configTransferFeedbackTimer.Start();
         return result;
@@ -4347,6 +4759,7 @@ public partial class SettingsWindow : Window
     private ConfigTransferResult ImportConfigFromPath(string path)
     {
         var result = _bridge.ApplyImportConfig(path);
+        var hasWarning = result.Success && !string.IsNullOrWhiteSpace(result.WarningMessage);
         if (result.Success)
         {
             if (Loc.Current != _bridge.Config.Language)
@@ -4357,19 +4770,31 @@ public partial class SettingsWindow : Window
             SnapSwitchesInTab(_activeTab);
             SyncLocalDataUsage();
 
-            Status(ConfigTransferFeedbackText, Loc.Settings.ImportConfigDone, ok: true);
+            if (hasWarning)
+            {
+                // 导入配置已应用但存在非致命告警（如热键注册冲突）时，以琥珀色明确展示警告内容
+                ConfigTransferFeedbackText.Text = result.WarningMessage!;
+                ConfigTransferFeedbackText.Foreground = WarnBrush;
+                ConfigTransferFeedbackText.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                Status(ConfigTransferFeedbackText, Loc.Settings.ImportConfigDone, ok: true);
+            }
         }
         else
         {
             Status(ConfigTransferFeedbackText, Loc.Settings.ImportConfigFailed(result.ErrorMessage), ok: false);
         }
 
+        _configTransferFeedbackTimer.Interval = TimeSpan.FromSeconds(hasWarning ? 7.0 : 4.5);
         _configTransferFeedbackTimer.Stop();
         _configTransferFeedbackTimer.Start();
         return result;
     }
 
     private static readonly Brush OkBrush = Frozen(0xFF, 0x17, 0x6B, 0x37);
+    private static readonly Brush WarnBrush = Frozen(0xFF, 0x9E, 0x5A, 0x08);
     private static readonly Brush BadBrush = Frozen(0xFF, 0xB8, 0x3B, 0x2C);
 
     private static void Status(TextBlock target, string text, bool ok)

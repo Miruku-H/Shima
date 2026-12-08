@@ -114,15 +114,16 @@ jobs:
       - name: Extract release notes
         shell: pwsh
         run: |
+          $utf8NoBom = [Text.UTF8Encoding]::new($false)
           $tag = $env:RELEASE_TAG
-          $lines = Get-Content -LiteralPath 'docs/CHANGELOG.md' -Encoding utf8
+          $lines = [IO.File]::ReadAllLines('docs/CHANGELOG.md', $utf8NoBom)
           $start = -1
-          for ($i = 0; $i -lt $lines.Count; $i++) {
+          for ($i = 0; $i -lt $lines.Length; $i++) {
             if ($lines[$i] -match ('^##\s+' + [regex]::Escape($tag) + '(\s|$)')) { $start = $i; break }
           }
           if ($start -lt 0) { throw "docs/CHANGELOG.md 里找不到 $tag 的章节" }
-          $end = $lines.Count
-          for ($j = $start + 1; $j -lt $lines.Count; $j++) {
+          $end = $lines.Length
+          for ($j = $start + 1; $j -lt $lines.Length; $j++) {
             if ($lines[$j] -match '^##\s') { $end = $j; break }
           }
           # 注意：PowerShell 的 a..b 在 b < a 时会倒序取值（空章节时 ($start+1)..$start 会把标题行带进来），
@@ -134,11 +135,113 @@ jobs:
           if ([string]::IsNullOrWhiteSpace($body)) {
             $body = "Shima $tag 发布。详细变更见仓库 docs/CHANGELOG.md。"
           }
+
+          # 支持在 CHANGELOG 章节内嵌 <!-- notesEn: ... --> 可选英文摘要；否则回落匹配同 tag 的 site/update.json 或标准英文说明
+          $notesEn = ''
+          $enMatch = [regex]::Match($body, '<!--\s*notesEn\s*:?\s*([\s\S]*?)\s*-->')
+          if ($enMatch.Success) {
+            $notesEn = $enMatch.Groups[1].Value.Trim()
+            $body = ([regex]::Replace($body, '<!--\s*notesEn\s*:?\s*[\s\S]*?-->', '')).Trim()
+          } elseif (Test-Path -LiteralPath 'site/update.json' -PathType Leaf) {
+            try {
+              $siteManifest = [IO.File]::ReadAllText((Join-Path $PWD 'site/update.json'), $utf8NoBom) | ConvertFrom-Json
+              if ($siteManifest.tag -ceq $tag -and -not [string]::IsNullOrWhiteSpace($siteManifest.notesEn)) {
+                $notesEn = $siteManifest.notesEn.Trim()
+              }
+            } catch { }
+          }
+          if ([string]::IsNullOrWhiteSpace($body)) {
+            $body = "Shima $tag 发布。详细变更见仓库 docs/CHANGELOG.md。"
+          }
+          if ([string]::IsNullOrWhiteSpace($notesEn)) {
+            $notesEn = "Shima $tag release. See docs/CHANGELOG.md and GitHub Release notes for details."
+          }
+
           $body = $body -replace 'IslandX\.exe', 'Shima.exe'
-          $body += "`n`n---`n校验：下载后对照附件 ``SHA256SUMS.txt``（PowerShell：``Get-FileHash Shima.exe``）。" +
-                   "`n来源证明：``gh attestation verify Shima.exe --repo $env:GITHUB_REPOSITORY``"
-          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'notes.md'), $body + "`n")
-          Get-Content (Join-Path $env:RUNNER_TEMP 'notes.md')
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'notes-zh.txt'), $body, $utf8NoBom)
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'notes-en.txt'), $notesEn, $utf8NoBom)
+
+          $releaseBody = $body + "`n`n---`n校验：下载后对照附件 ``SHA256SUMS.txt``（PowerShell：``Get-FileHash Shima.exe``）。" +
+                         "`n来源证明：``gh attestation verify Shima.exe --repo $env:GITHUB_REPOSITORY``"
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'notes.md'), $releaseBody + "`n", $utf8NoBom)
+          [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'notes.md'), $utf8NoBom)
+
+      - name: Generate update.json
+        shell: pwsh
+        run: |
+          $utf8NoBom = [Text.UTF8Encoding]::new($false)
+          $tag = $env:RELEASE_TAG
+          $version = $tag.TrimStart('v')
+          $exeItem = Get-Item -LiteralPath 'dist/Shima.exe'
+          $exeSha256 = (Get-FileHash -LiteralPath $exeItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $exeSize = [int64]$exeItem.Length
+          $notesZh = [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'notes-zh.txt'), $utf8NoBom).Trim()
+          $notesEn = [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'notes-en.txt'), $utf8NoBom).Trim()
+
+          $manifest = [ordered]@{
+            version     = $version
+            tag         = $tag
+            publishedAt = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
+            releaseUrl  = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$tag"
+            notesZh     = $notesZh
+            notesEn     = $notesEn
+            exeSha256   = $exeSha256
+            exeSize     = $exeSize
+            brSha256    = $null
+            brSize      = 0
+            urls        = @("https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Shima.exe")
+          }
+
+          $json = $manifest | ConvertTo-Json -Depth 5
+          [IO.File]::WriteAllText((Join-Path $PWD 'dist/update.json'), $json + "`n", $utf8NoBom)
+          Write-Host "Generated dist/update.json (version=$version tag=$tag exeSize=$exeSize exeSha256=$exeSha256)"
+
+      - name: Verify update.json
+        shell: pwsh
+        run: |
+          $utf8NoBom = [Text.UTF8Encoding]::new($false)
+          $tag = $env:RELEASE_TAG
+          $expectedVersion = $tag.TrimStart('v')
+
+          $exeItem = Get-Item -LiteralPath 'dist/Shima.exe'
+          $actualHash = (Get-FileHash -LiteralPath $exeItem.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $actualSize = [int64]$exeItem.Length
+
+          $sumsLines = [IO.File]::ReadAllLines((Join-Path $PWD 'dist/SHA256SUMS.txt'), $utf8NoBom)
+          $sumsLine = $sumsLines | Where-Object { $_ -match '^([0-9a-f]{64})\s+\*?Shima\.exe$' } | Select-Object -First 1
+          if (-not $sumsLine -or $sumsLine -notmatch '^([0-9a-f]{64})\s+\*?Shima\.exe$') {
+            throw "dist/SHA256SUMS.txt 缺少有效的 Shima.exe 校验行"
+          }
+          $expectedSha256 = $Matches[1].ToLowerInvariant()
+          if ($expectedSha256 -cne $actualHash) {
+            throw "dist/SHA256SUMS.txt ($expectedSha256) 与 dist/Shima.exe 实际哈希 ($actualHash) 不一致"
+          }
+
+          $parsed = [IO.File]::ReadAllText((Join-Path $PWD 'dist/update.json'), $utf8NoBom) | ConvertFrom-Json
+          if ($parsed.version -cne $expectedVersion) {
+            throw "dist/update.json version 不一致：期望 $expectedVersion，实际 $($parsed.version)"
+          }
+          if ($parsed.tag -cne $tag) {
+            throw "dist/update.json tag 不一致：期望 $tag，实际 $($parsed.tag)"
+          }
+          if ($parsed.exeSha256 -cne $expectedSha256) {
+            throw "dist/update.json exeSha256 不一致：期望 $expectedSha256，实际 $($parsed.exeSha256)"
+          }
+          if ([int64]$parsed.exeSize -ne $actualSize) {
+            throw "dist/update.json exeSize 不一致：期望 $actualSize，实际 $($parsed.exeSize)"
+          }
+          $expectedReleaseUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/tag/$tag"
+          if ($parsed.releaseUrl -cne $expectedReleaseUrl) {
+            throw "dist/update.json releaseUrl 不一致：期望 $expectedReleaseUrl，实际 $($parsed.releaseUrl)"
+          }
+          $expectedExeUrl = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$tag/Shima.exe"
+          if (-not ($parsed.urls -is [System.Array]) -or $parsed.urls.Count -lt 1 -or $parsed.urls[0] -cne $expectedExeUrl) {
+            throw "dist/update.json urls 异常：$($parsed.urls | ConvertTo-Json -Compress)"
+          }
+          if ([string]::IsNullOrWhiteSpace($parsed.notesZh) -or [string]::IsNullOrWhiteSpace($parsed.notesEn)) {
+            throw "dist/update.json notesZh 或 notesEn 为空"
+          }
+          Write-Host "Verified dist/update.json: version=$($parsed.version) tag=$($parsed.tag) exeSize=$($parsed.exeSize) exeSha256=$($parsed.exeSha256)"
 
       - name: Create or update GitHub release
         shell: pwsh
@@ -147,7 +250,7 @@ jobs:
         run: |
           $tag = $env:RELEASE_TAG
           $notes = Join-Path $env:RUNNER_TEMP 'notes.md'
-          $assets = @('dist/Shima.exe', 'dist/SHA256SUMS.txt')
+          $assets = @('dist/Shima.exe', 'dist/SHA256SUMS.txt', 'dist/update.json')
           gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
           if ($LASTEXITCODE -eq 0) {
             gh release edit $tag --repo $env:GITHUB_REPOSITORY --title "Shima $tag" --notes-file $notes

@@ -4,10 +4,12 @@ using System.IO;
 using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
+using IslandX.Contracts;
 using IslandX.Core;
 using IslandX.Providers;
 
@@ -503,8 +505,12 @@ internal static class UpdateServiceTests
 
                 var stagedExe = Path.Combine(stageDir, "Shima-1.1.0.exe");
                 File.WriteAllBytes(stagedExe, newBytes);
+                var markerPath = Path.Combine(dir, "state", "update-failure.json");
 
-                // (a) 模拟替换后校验失败 -> 必须回滚到 oldBytes
+                // (a) 模拟替换后校验失败 -> 必须回滚到 oldBytes、落盘故障标记并重拉旧版 exe
+                var rbRelaunchCount = 0;
+                var rbTargetWasOldAtLaunch = false;
+                var rbMarkerExistedAtLaunch = false;
                 var (rbOk, _, rbErr) = UpdateService.ApplyUpdateCore(
                     stagedExePath: stagedExe,
                     targetExePath: targetExe,
@@ -513,14 +519,23 @@ internal static class UpdateServiceTests
                     preserveAutoStart: false,
                     maxBackups: 3,
                     hashTargetOverrideForTest: _ => new string('f', 64),
-                    launchCallbackOverride: (_, _) => true);
+                    launchCallbackOverride: (exe, args) =>
+                    {
+                        rbRelaunchCount++;
+                        rbMarkerExistedAtLaunch = File.Exists(markerPath);
+                        rbTargetWasOldAtLaunch = File.Exists(exe) && File.ReadAllBytes(exe).AsSpan().SequenceEqual(oldBytes);
+                        return args.Length == 0;
+                    },
+                    failureMarkerPathOverride: markerPath);
 
                 if (rbOk || rbErr != "target_hash_mismatch_rolled_back")
                     return (false, $"expected rollback error, got ok={rbOk} err={rbErr}");
                 if (!File.ReadAllBytes(targetExe).AsSpan().SequenceEqual(oldBytes))
                     return (false, "target exe was not rolled back to original bytes");
+                if (rbRelaunchCount != 1 || !rbTargetWasOldAtLaunch || !rbMarkerExistedAtLaunch)
+                    return (false, $"expected 1 relaunch of rolled-back old exe after marker write: count={rbRelaunchCount}, wasOld={rbTargetWasOldAtLaunch}, marker={rbMarkerExistedAtLaunch}");
 
-                // (b) 正常替换 -> 目标成为 newBytes、备份轮转至最多 3 份、保留 --autostart / --cleanup-update / --just-updated
+                // (b) 正常替换 -> 目标成为 newBytes、备份轮转至最多 3 份、保留 --autostart / --cleanup-update / --just-updated，并清理故障标记
                 string[]? relaunchArgs = null;
                 var (applyOk, _, applyErr) = UpdateService.ApplyUpdateCore(
                     stagedExePath: stagedExe,
@@ -531,9 +546,12 @@ internal static class UpdateServiceTests
                     maxBackups: 3,
                     hashTargetOverrideForTest: null,
                     launchCallbackOverride: (_, a) => { relaunchArgs = a; return true; },
-                    fromVersion: "1.0.2");
+                    fromVersion: "1.0.2",
+                    failureMarkerPathOverride: markerPath);
 
                 if (!applyOk) return (false, $"ApplyUpdateCore failed: {applyErr}");
+                if (File.Exists(markerPath))
+                    return (false, "successful ApplyUpdateCore did not clear stale failure marker");
                 if (!File.ReadAllBytes(targetExe).AsSpan().SequenceEqual(newBytes))
                     return (false, "target exe does not match newBytes");
 
@@ -886,6 +904,532 @@ internal static class UpdateServiceTests
             }
 
             return (true, "ok");
+        });
+
+        // 12. T1: GetCurrentAppVersion / ResolveAppVersion 不硬编码旧版本，InformationalVersion 缺失时从程序集版本推导
+        RunCase("UpdateService (T1): InformationalVersion 缺失时从程序集版本推导兜底，并与当前程序集/csproj 一致", () =>
+        {
+            var asm = typeof(UpdateService).Assembly;
+            var asmVer = asm.GetName().Version;
+            if (asmVer is null)
+                return (false, "typeof(UpdateService).Assembly.GetName().Version 为 null");
+
+            var expectedFromAsm = $"{asmVer.Major}.{asmVer.Minor}.{Math.Max(0, asmVer.Build)}";
+            var infoAttrVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
+
+            if (UpdateService.ResolveAppVersion(null, asmVer) != expectedFromAsm)
+                return (false, $"missing InformationalVersion fallback mismatch: expected {expectedFromAsm}, got {UpdateService.ResolveAppVersion(null, asmVer)}");
+            if (UpdateService.ResolveAppVersion("   ", asmVer) != expectedFromAsm)
+                return (false, "whitespace InformationalVersion did not fall back to assembly version");
+            if (UpdateService.ResolveAppVersion("not-a-semver", asmVer) != expectedFromAsm)
+                return (false, "invalid InformationalVersion did not fall back to assembly version");
+            if (UpdateService.ResolveAppVersion("2.4.1-rc.2+deadbeef", new Version(9, 9, 9, 0)) != "2.4.1-rc.2")
+                return (false, "valid InformationalVersion should take precedence and strip build metadata");
+            if (UpdateService.ResolveAppVersion(null, null) != "0.0.0")
+                return (false, "null assemblyVersion fallback should return neutral 0.0.0");
+
+            var current = UpdateService.GetCurrentAppVersion();
+            var expectedCurrent = UpdateService.ResolveAppVersion(infoAttrVer, asmVer);
+            if (current != expectedCurrent)
+                return (false, $"GetCurrentAppVersion mismatch: got {current}, expected {expectedCurrent}");
+            if (!UpdateService.TryParseSemVer(current, out var parsedCur)
+                || parsedCur.Major != asmVer.Major
+                || parsedCur.Minor != asmVer.Minor
+                || parsedCur.Patch != Math.Max(0, asmVer.Build))
+            {
+                return (false, $"GetCurrentAppVersion ({current}) drifted from assembly version ({expectedFromAsm})");
+            }
+
+            return (true, "ok");
+        });
+
+        // 13. T3-a: relaunch_failed 时仍兜底重拉新版目标 exe，持久化故障原因供下一次启动读取并保持错误码
+        RunCase("ApplyUpdateCore (T3): relaunch_failed 时兜底重拉目标新版 exe、记录故障原因并保持错误码", () =>
+        {
+            var dir = CreateTempDir("shima-upd-t3-relaunch");
+            var prevLang = Loc.Current;
+            try
+            {
+                var appDir = Path.Combine(dir, "app");
+                var stageDir = Path.Combine(dir, "ShimaUpdate");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(stageDir);
+
+                var targetExe = Path.Combine(appDir, "Shima.exe");
+                var oldBytes = BuildSyntheticPePayload(seed: 101, size: 4096);
+                var newBytes = BuildSyntheticPePayload(seed: 102, size: 6144);
+                var newHash = ComputeSha256Hex(newBytes);
+                File.WriteAllBytes(targetExe, oldBytes);
+
+                var stagedExe = Path.Combine(stageDir, "Shima-2.0.0.exe");
+                File.WriteAllBytes(stagedExe, newBytes);
+
+                var markerPath = Path.Combine(dir, "state", "update-failure.json");
+                var invocations = new List<(string Exe, string[] Args, bool MarkerExisted, bool TargetIsNew)>();
+
+                // (a) 首次携带 --cleanup-update/--just-updated 拉起失败，第二次兜底重拉成功
+                var (ok, _, err) = UpdateService.ApplyUpdateCore(
+                    stagedExePath: stagedExe,
+                    targetExePath: targetExe,
+                    expectedSha256: newHash,
+                    oldPid: null,
+                    preserveAutoStart: true,
+                    maxBackups: 3,
+                    hashTargetOverrideForTest: null,
+                    launchCallbackOverride: (exe, args) =>
+                    {
+                        var markerReady = File.Exists(markerPath);
+                        var isNew = File.Exists(exe) && File.ReadAllBytes(exe).AsSpan().SequenceEqual(newBytes);
+                        invocations.Add((exe, args, markerReady, isNew));
+                        return invocations.Count >= 2;
+                    },
+                    fromVersion: "1.2.3",
+                    replaceTargetOverrideForTest: null,
+                    failureMarkerPathOverride: markerPath);
+
+                if (ok || err != "relaunch_failed")
+                    return (false, $"expected (false, relaunch_failed), got ok={ok} err={err}");
+                if (invocations.Count != 2)
+                    return (false, $"expected 2 launch attempts (primary + fallback), got {invocations.Count}");
+                if (!string.Equals(invocations[1].Exe, Path.GetFullPath(targetExe), StringComparison.OrdinalIgnoreCase)
+                    || !invocations[1].TargetIsNew
+                    || !invocations[1].MarkerExisted)
+                {
+                    return (false, $"fallback relaunch did not target updated exe after persisting marker: exe={invocations[1].Exe}, isNew={invocations[1].TargetIsNew}, marker={invocations[1].MarkerExisted}");
+                }
+                if (!Array.Exists(invocations[1].Args, a => a == "--autostart")
+                    || Array.Exists(invocations[1].Args, a => a == "--just-updated"))
+                {
+                    return (false, $"unexpected fallback args: {string.Join(' ', invocations[1].Args)}");
+                }
+
+                // 模拟下一次启动消费故障标记（一次性读取后删除）+ 双语文案 + 仲裁器与 UpdateService 状态同步
+                var notice = UpdateService.ConsumeUpdateFailureNotice(markerPath);
+                if (notice is null || notice.ErrorCode != "relaunch_failed")
+                    return (false, $"expected persisted relaunch_failed notice, got {notice}");
+                if (File.Exists(markerPath) || UpdateService.ConsumeUpdateFailureNotice(markerPath) is not null)
+                    return (false, "failure marker was not deleted after first consumption");
+
+                Loc.SetLanguage(UiLanguage.En, notify: false);
+                var enAct = UpdateService.BuildUpdateFailureActivity(notice);
+                Loc.SetLanguage(UiLanguage.Zh, notify: false);
+                var zhAct = UpdateService.BuildUpdateFailureActivity(notice);
+                if (string.IsNullOrWhiteSpace(enAct.Title) || string.IsNullOrWhiteSpace(zhAct.Title)
+                    || enAct.Title == zhAct.Title || !enAct.WantsMainSlot)
+                {
+                    return (false, $"localized failure activity invalid: en={enAct.Title}, zh={zhAct.Title}");
+                }
+
+                using var sched = new ActivityScheduler();
+                var noticeProvider = new UpdateFailureNoticeProvider(notice);
+                sched.Register(noticeProvider);
+                noticeProvider.Publish();
+                if (sched.Peek()?.Id != enAct.Id)
+                    return (false, $"scheduler did not surface failure notice: {sched.Peek()?.Id}");
+
+                using var roSvc = new UpdateService(new AppConfig { IsReadOnly = true }, () => { });
+                roSvc.ApplyStartupFailureNotice(notice);
+                if (roSvc.CurrentSnapshot.Status != UpdateStatus.Error
+                    || roSvc.CurrentSnapshot.ErrorCode != "relaunch_failed"
+                    || string.IsNullOrWhiteSpace(roSvc.CurrentSnapshot.ErrorDetail))
+                {
+                    return (false, $"ApplyStartupFailureNotice failed: {roSvc.CurrentSnapshot}");
+                }
+
+                // (b) 新版首次与兜底重拉均失败 -> 触发回滚旧版并再尝试拉起恢复后的旧 exe，仍返回 relaunch_failed
+                // 恢复 targetExe 为旧版字节，避免复用 (a) 已升级为 newBytes 的磁盘残留状态
+                File.WriteAllBytes(targetExe, oldBytes);
+                var allFailAttempts = new List<(string[] Args, bool IsNew, bool IsOld)>();
+                var (ok2, _, err2) = UpdateService.ApplyUpdateCore(
+                    stagedExePath: stagedExe,
+                    targetExePath: targetExe,
+                    expectedSha256: newHash,
+                    oldPid: null,
+                    preserveAutoStart: false,
+                    maxBackups: 3,
+                    hashTargetOverrideForTest: null,
+                    launchCallbackOverride: (exe, args) =>
+                    {
+                        var bytes = File.Exists(exe) ? File.ReadAllBytes(exe) : [];
+                        allFailAttempts.Add((
+                            args,
+                            bytes.AsSpan().SequenceEqual(newBytes),
+                            bytes.AsSpan().SequenceEqual(oldBytes)));
+                        return false;
+                    },
+                    fromVersion: null,
+                    replaceTargetOverrideForTest: null,
+                    failureMarkerPathOverride: markerPath);
+
+                if (ok2 || err2 != "relaunch_failed" || allFailAttempts.Count != 3)
+                    return (false, $"all-fail fallback rollback mismatch: ok={ok2}, err={err2}, count={allFailAttempts.Count}");
+                if (!allFailAttempts[1].IsNew || allFailAttempts[1].Args.Length != 0
+                    || !allFailAttempts[2].IsOld || allFailAttempts[2].Args.Length != 0)
+                {
+                    return (false, $"expected 2nd attempt on new exe and 3rd attempt on rolled-back old exe, got 2ndNew={allFailAttempts[1].IsNew}, 3rdOld={allFailAttempts[2].IsOld}");
+                }
+                if (!File.ReadAllBytes(targetExe).AsSpan().SequenceEqual(oldBytes))
+                    return (false, "target exe remained on non-launchable newBytes after double relaunch failure");
+                var noticeAllFail = UpdateService.ConsumeUpdateFailureNotice(markerPath);
+                if (noticeAllFail is null || noticeAllFail.ErrorCode != "relaunch_failed"
+                    || noticeAllFail.Detail?.Contains("rolled back", StringComparison.OrdinalIgnoreCase) != true)
+                {
+                    return (false, $"expected rolled-back detail in failure notice, got {noticeAllFail}");
+                }
+
+                return (true, "ok");
+            }
+            finally
+            {
+                Loc.SetLanguage(prevLang, notify: false);
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 14. T3-b: replace_failed_rolled_back 时回滚旧版、重拉旧 exe、记录故障原因并保持错误码
+        RunCase("ApplyUpdateCore (T3): replace_failed_rolled_back 时回滚旧版并重拉旧 exe，记录故障原因且 --just-updated 清理残留标记", () =>
+        {
+            var dir = CreateTempDir("shima-upd-t3-rollback");
+            try
+            {
+                var appDir = Path.Combine(dir, "app");
+                var stageDir = Path.Combine(dir, "ShimaUpdate");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(stageDir);
+
+                var targetExe = Path.Combine(appDir, "Shima.exe");
+                var oldBytes = BuildSyntheticPePayload(seed: 201, size: 4096);
+                var newBytes = BuildSyntheticPePayload(seed: 202, size: 8192);
+                var newHash = ComputeSha256Hex(newBytes);
+                File.WriteAllBytes(targetExe, oldBytes);
+
+                var stagedExe = Path.Combine(stageDir, "Shima-2.0.1.exe");
+                File.WriteAllBytes(stagedExe, newBytes);
+
+                var markerPath = Path.Combine(dir, "state", "update-failure.json");
+                var launchAttempts = 0;
+                string? relaunchedExe = null;
+                string[]? relaunchedArgs = null;
+                byte[]? bytesAtRelaunch = null;
+                var markerExistedAtRelaunch = false;
+
+                var (ok, backupPath, err) = UpdateService.ApplyUpdateCore(
+                    stagedExePath: stagedExe,
+                    targetExePath: targetExe,
+                    expectedSha256: newHash,
+                    oldPid: null,
+                    preserveAutoStart: true,
+                    maxBackups: 3,
+                    hashTargetOverrideForTest: null,
+                    launchCallbackOverride: (exe, args) =>
+                    {
+                        launchAttempts++;
+                        relaunchedExe = exe;
+                        relaunchedArgs = args;
+                        markerExistedAtRelaunch = File.Exists(markerPath);
+                        bytesAtRelaunch = File.Exists(exe) ? File.ReadAllBytes(exe) : null;
+                        return true;
+                    },
+                    fromVersion: "1.2.3",
+                    replaceTargetOverrideForTest: (_, target) =>
+                    {
+                        // 先破坏目标再抛错，验证回滚一定在重拉之前完成
+                        File.WriteAllBytes(target, [0x4D, 0x5A, 0x00, 0x00]);
+                        throw new IOException("injected replace failure");
+                    },
+                    failureMarkerPathOverride: markerPath);
+
+                if (ok || err != "replace_failed_rolled_back:IOException")
+                    return (false, $"expected replace_failed_rolled_back:IOException, got ok={ok} err={err}");
+                if (backupPath is null || !File.Exists(backupPath))
+                    return (false, "backup file missing after rollback");
+                if (launchAttempts != 1 || !string.Equals(relaunchedExe, Path.GetFullPath(targetExe), StringComparison.OrdinalIgnoreCase))
+                    return (false, $"expected 1 rollback relaunch of {targetExe}, got count={launchAttempts}, exe={relaunchedExe}");
+                if (bytesAtRelaunch is null || !bytesAtRelaunch.AsSpan().SequenceEqual(oldBytes))
+                    return (false, "target exe was not rolled back to oldBytes before relaunch");
+                if (!markerExistedAtRelaunch)
+                    return (false, "failure marker was not written before rollback relaunch");
+                if (relaunchedArgs is null || !Array.Exists(relaunchedArgs, a => a == "--autostart") || Array.Exists(relaunchedArgs, a => a == "--just-updated"))
+                    return (false, $"unexpected rollback relaunch args: {string.Join(' ', relaunchedArgs ?? [])}");
+
+                var notice = UpdateService.ConsumeUpdateFailureNotice(markerPath);
+                if (notice is null || notice.ErrorCode != "replace_failed_rolled_back:IOException" || notice.Detail?.Contains("IOException", StringComparison.Ordinal) != true)
+                    return (false, $"persisted rollback failure notice wrong: {notice}");
+
+                // 验证 ClearUpdateFailureNotice（供 --just-updated 启动清理）与损坏标记容错消费
+                UpdateService.RecordUpdateFailure("relaunch_failed", "stale", markerPath);
+                UpdateService.ClearUpdateFailureNotice(markerPath);
+                if (File.Exists(markerPath))
+                    return (false, "ClearUpdateFailureNotice did not remove marker");
+
+                Directory.CreateDirectory(Path.GetDirectoryName(markerPath)!);
+                File.WriteAllText(markerPath, "{ broken json");
+                if (UpdateService.ConsumeUpdateFailureNotice(markerPath) is not null || File.Exists(markerPath))
+                    return (false, "corrupted failure marker should return null and be deleted");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 15. T4: 过期更新暂存清扫（>7 天删文件、保留 <7 天与边界文件、保留当前进程文件、目录不动、暂存外文件绝不删）
+        RunCase("SweepStaleStagingFiles (T4): 清扫 >7 天过期暂存文件，保留近期/当前进程文件，不删目录且绝不越界", () =>
+        {
+            var dir = CreateTempDir("shima-upd-t4-sweep");
+            try
+            {
+                var stageDir = Path.Combine(dir, "ShimaUpdate");
+                var siblingDir = Path.Combine(dir, "ShimaUpdateOther");
+                var nestedDir = Path.Combine(stageDir, "nested-dir");
+                Directory.CreateDirectory(stageDir);
+                Directory.CreateDirectory(siblingDir);
+                Directory.CreateDirectory(nestedDir);
+
+                var nowUtc = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
+
+                var oldExe = Path.Combine(stageDir, "Shima-1.0.0.exe");
+                var oldBr = Path.Combine(stageDir, "Shima-1.0.1.exe.br");
+                var ownOldExe = Path.Combine(stageDir, "Shima-current-proc.exe");
+                var exactBoundary = Path.Combine(stageDir, "Shima-exact-7d.exe");
+                var recentFile = Path.Combine(stageDir, "Shima-recent.exe");
+                var nestedOldFile = Path.Combine(nestedDir, "inside-old.exe");
+                var outsideParent = Path.Combine(dir, "outside-old.exe");
+                var outsideSibling = Path.Combine(siblingDir, "sibling-old.exe");
+
+                File.WriteAllText(oldExe, "old1");
+                File.WriteAllText(oldBr, "old2");
+                File.WriteAllText(ownOldExe, "self");
+                File.WriteAllText(exactBoundary, "boundary");
+                File.WriteAllText(recentFile, "recent");
+                File.WriteAllText(nestedOldFile, "nested");
+                File.WriteAllText(outsideParent, "outside1");
+                File.WriteAllText(outsideSibling, "outside2");
+
+                File.SetLastWriteTimeUtc(oldExe, nowUtc.AddDays(-8));
+                File.SetLastWriteTimeUtc(oldBr, nowUtc.AddDays(-7).AddSeconds(-1));
+                File.SetLastWriteTimeUtc(ownOldExe, nowUtc.AddDays(-15));
+                File.SetLastWriteTimeUtc(exactBoundary, nowUtc.AddDays(-7));
+                File.SetLastWriteTimeUtc(recentFile, nowUtc.AddDays(-2));
+                File.SetLastWriteTimeUtc(nestedOldFile, nowUtc.AddDays(-20));
+                File.SetLastWriteTimeUtc(outsideParent, nowUtc.AddDays(-20));
+                File.SetLastWriteTimeUtc(outsideSibling, nowUtc.AddDays(-20));
+                Directory.SetLastWriteTimeUtc(nestedDir, nowUtc.AddDays(-20));
+
+                if (UpdateService.IsPathInsideUpdateTempDir(stageDir, stageDir)
+                    || UpdateService.IsPathInsideUpdateTempDir(nestedDir, stageDir)
+                    || UpdateService.IsPathInsideUpdateTempDir(outsideParent, stageDir)
+                    || UpdateService.IsPathInsideUpdateTempDir(outsideSibling, stageDir)
+                    || UpdateService.IsPathInsideUpdateTempDir(Path.Combine(stageDir, "..", "outside-old.exe"), stageDir))
+                {
+                    return (false, "IsPathInsideUpdateTempDir failed directory/traversal/sibling prefix safety check");
+                }
+
+                var deleted = UpdateService.SweepStaleStagingFiles(
+                    stagingRootOverride: stageDir,
+                    maxAgeOverride: TimeSpan.FromDays(7),
+                    utcNowOverride: nowUtc,
+                    currentProcessPathOverride: ownOldExe);
+
+                if (deleted != 2)
+                    return (false, $"expected 2 stale files deleted, got {deleted}");
+                if (File.Exists(oldExe) || File.Exists(oldBr))
+                    return (false, "stale files >7d were not deleted");
+                if (!File.Exists(ownOldExe))
+                    return (false, "current process file inside staging dir must not be deleted");
+                if (!File.Exists(exactBoundary) || !File.Exists(recentFile))
+                    return (false, "recent or exact-7d boundary files were unexpectedly deleted");
+                if (!Directory.Exists(nestedDir) || !File.Exists(nestedOldFile))
+                    return (false, "directory or file inside subdirectory was touched");
+                if (!File.Exists(outsideParent) || !File.Exists(outsideSibling))
+                    return (false, "file outside staging directory was deleted");
+
+                var missingDeleted = UpdateService.SweepStaleStagingFiles(
+                    stagingRootOverride: Path.Combine(dir, "does-not-exist"),
+                    utcNowOverride: nowUtc);
+                if (missingDeleted != 0)
+                    return (false, $"missing staging dir should delete 0, got {missingDeleted}");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 16. F05-a: 新版首次与兜底重拉均失败时回滚至旧版并拉起旧 exe（且未提前删除历史备份）
+        RunCase("ApplyUpdateCore (F05): 新版双次拉起失败后自动回滚旧版并拉起旧 exe（保持 relaunch_failed 与备份不早删）", () =>
+        {
+            var dir = CreateTempDir("shima-upd-f05-double-relaunch");
+            try
+            {
+                var appDir = Path.Combine(dir, "app");
+                var stageDir = Path.Combine(dir, "ShimaUpdate");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(stageDir);
+
+                var targetExe = Path.Combine(appDir, "Shima.exe");
+                var oldBytes = BuildSyntheticPePayload(seed: 301, size: 4096);
+                var newBytes = BuildSyntheticPePayload(seed: 302, size: 6144);
+                var newHash = ComputeSha256Hex(newBytes);
+                File.WriteAllBytes(targetExe, oldBytes);
+
+                // 预置旧备份以验证 maxBackups=1 时失败路径不会在重拉前过早删掉既有备份
+                var priorBackup = Path.Combine(appDir, "Shima.exe.backup-20261201-080000");
+                File.WriteAllBytes(priorBackup, oldBytes);
+
+                var stagedExe = Path.Combine(stageDir, "Shima-2.1.0.exe");
+                File.WriteAllBytes(stagedExe, newBytes);
+                var markerPath = Path.Combine(dir, "state", "update-failure.json");
+
+                var attempts = new List<(string Exe, string[] Args, bool IsNew, bool IsOld, string? MarkerDetail)>();
+                var (ok, backupPath, err) = UpdateService.ApplyUpdateCore(
+                    stagedExePath: stagedExe,
+                    targetExePath: targetExe,
+                    expectedSha256: newHash,
+                    oldPid: null,
+                    preserveAutoStart: true,
+                    maxBackups: 1,
+                    hashTargetOverrideForTest: null,
+                    launchCallbackOverride: (exe, args) =>
+                    {
+                        var bytes = File.Exists(exe) ? File.ReadAllBytes(exe) : [];
+                        string? detail = null;
+                        if (File.Exists(markerPath))
+                            detail = File.ReadAllText(markerPath, Encoding.UTF8);
+
+                        attempts.Add((
+                            exe,
+                            args,
+                            bytes.AsSpan().SequenceEqual(newBytes),
+                            bytes.AsSpan().SequenceEqual(oldBytes),
+                            detail));
+
+                        // 前两次（新版首次 + 新版兜底）均失败，第 3 次（回滚后旧版重拉）成功
+                        return attempts.Count == 3;
+                    },
+                    fromVersion: "1.2.3",
+                    replaceTargetOverrideForTest: null,
+                    failureMarkerPathOverride: markerPath);
+
+                if (ok || err != "relaunch_failed")
+                    return (false, $"expected (false, relaunch_failed), got ok={ok} err={err}");
+                if (backupPath is null || !File.Exists(backupPath) || !File.Exists(priorBackup))
+                    return (false, "backups should not be pruned when relaunch fails and rolls back");
+                if (attempts.Count != 3)
+                    return (false, $"expected 3 launch attempts (primary new, fallback new, rollback old), got {attempts.Count}");
+
+                if (!attempts[0].IsNew || !Array.Exists(attempts[0].Args, a => a == "--just-updated"))
+                    return (false, "1st attempt must target new exe with --just-updated");
+                if (!attempts[1].IsNew || attempts[1].Args.Length != 1 || attempts[1].Args[0] != "--autostart")
+                    return (false, $"2nd attempt should target new exe with --autostart only: {string.Join(' ', attempts[1].Args)}");
+                if (!attempts[2].IsOld || attempts[2].Args.Length != 1 || attempts[2].Args[0] != "--autostart")
+                    return (false, $"3rd attempt must target rolled-back old exe with --autostart: isOld={attempts[2].IsOld}");
+                if (attempts[2].MarkerDetail?.Contains("rolled back", StringComparison.OrdinalIgnoreCase) != true)
+                    return (false, $"failure marker was not updated with rollback detail before 3rd launch: {attempts[2].MarkerDetail}");
+                if (!File.ReadAllBytes(targetExe).AsSpan().SequenceEqual(oldBytes))
+                    return (false, "target exe on disk was not restored to oldBytes");
+
+                var notice = UpdateService.ConsumeUpdateFailureNotice(markerPath);
+                if (notice is null || notice.ErrorCode != "relaunch_failed"
+                    || notice.Detail?.Contains("rolled back", StringComparison.OrdinalIgnoreCase) != true)
+                {
+                    return (false, $"consumed failure notice mismatch: {notice}");
+                }
+
+                return (true, "ok");
+            }
+            finally
+            {
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 17. F05-b: target_hash_mismatch_rolled_back 回滚后重拉旧 exe、记录故障通知并正确映射到回滚 UI 提示
+        RunCase("ApplyUpdateCore (F05): target_hash_mismatch_rolled_back 回滚旧版后重拉旧 exe 并记录故障提示", () =>
+        {
+            var dir = CreateTempDir("shima-upd-f05-hash-relaunch");
+            var prevLang = Loc.Current;
+            try
+            {
+                var appDir = Path.Combine(dir, "app");
+                var stageDir = Path.Combine(dir, "ShimaUpdate");
+                Directory.CreateDirectory(appDir);
+                Directory.CreateDirectory(stageDir);
+
+                var targetExe = Path.Combine(appDir, "Shima.exe");
+                var oldBytes = BuildSyntheticPePayload(seed: 401, size: 4096);
+                var newBytes = BuildSyntheticPePayload(seed: 402, size: 6144);
+                var newHash = ComputeSha256Hex(newBytes);
+                File.WriteAllBytes(targetExe, oldBytes);
+
+                var stagedExe = Path.Combine(stageDir, "Shima-2.2.0.exe");
+                File.WriteAllBytes(stagedExe, newBytes);
+                var markerPath = Path.Combine(dir, "state", "update-failure.json");
+
+                var launches = new List<(string Exe, string[] Args, bool IsOld, bool MarkerReady)>();
+                var (ok, backupPath, err) = UpdateService.ApplyUpdateCore(
+                    stagedExePath: stagedExe,
+                    targetExePath: targetExe,
+                    expectedSha256: newHash,
+                    oldPid: null,
+                    preserveAutoStart: true,
+                    maxBackups: 3,
+                    hashTargetOverrideForTest: _ => new string('e', 64),
+                    launchCallbackOverride: (exe, args) =>
+                    {
+                        var isOld = File.Exists(exe) && File.ReadAllBytes(exe).AsSpan().SequenceEqual(oldBytes);
+                        launches.Add((exe, args, isOld, File.Exists(markerPath)));
+                        return true;
+                    },
+                    fromVersion: "1.2.3",
+                    replaceTargetOverrideForTest: null,
+                    failureMarkerPathOverride: markerPath);
+
+                if (ok || err != "target_hash_mismatch_rolled_back" || backupPath is null)
+                    return (false, $"expected (false, target_hash_mismatch_rolled_back), got ok={ok} err={err}");
+                if (launches.Count != 1 || !launches[0].IsOld || !launches[0].MarkerReady)
+                    return (false, $"expected 1 relaunch of old exe with marker ready: count={launches.Count}");
+                if (launches[0].Args.Length != 1 || launches[0].Args[0] != "--autostart")
+                    return (false, $"unexpected rollback relaunch args: {string.Join(' ', launches[0].Args)}");
+                if (!File.ReadAllBytes(targetExe).AsSpan().SequenceEqual(oldBytes))
+                    return (false, "target exe was not rolled back to oldBytes");
+
+                var notice = UpdateService.ConsumeUpdateFailureNotice(markerPath);
+                if (notice is null || notice.ErrorCode != "target_hash_mismatch_rolled_back"
+                    || notice.Detail?.Contains("rolled back", StringComparison.OrdinalIgnoreCase) != true)
+                {
+                    return (false, $"unexpected failure notice: {notice}");
+                }
+
+                Loc.SetLanguage(UiLanguage.En, notify: false);
+                var expectedEnTitle = Loc.App.UpdateRolledBackTitle;
+                var enAct = UpdateService.BuildUpdateFailureActivity(notice);
+                Loc.SetLanguage(UiLanguage.Zh, notify: false);
+                var expectedZhTitle = Loc.App.UpdateRolledBackTitle;
+                var zhAct = UpdateService.BuildUpdateFailureActivity(notice);
+                if (enAct.Title != expectedEnTitle || zhAct.Title != expectedZhTitle || enAct.Title == zhAct.Title)
+                    return (false, $"expected UpdateRolledBackTitle for hash-mismatch rollback: en={enAct.Title}, zh={zhAct.Title}");
+
+                using var roSvc = new UpdateService(new AppConfig { IsReadOnly = true }, () => { });
+                roSvc.ApplyStartupFailureNotice(notice);
+                if (roSvc.CurrentSnapshot.Status != UpdateStatus.Error
+                    || roSvc.CurrentSnapshot.ErrorCode != "target_hash_mismatch_rolled_back"
+                    || string.IsNullOrWhiteSpace(roSvc.CurrentSnapshot.ErrorDetail))
+                {
+                    return (false, $"ApplyStartupFailureNotice mismatch: {roSvc.CurrentSnapshot}");
+                }
+
+                return (true, "ok");
+            }
+            finally
+            {
+                Loc.SetLanguage(prevLang, notify: false);
+                TryDeleteDir(dir);
+            }
         });
 
         Console.WriteLine($"UpdateServiceTests 汇总：{passed} 通过，{failed} 失败");

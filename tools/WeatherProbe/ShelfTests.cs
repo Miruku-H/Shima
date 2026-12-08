@@ -721,6 +721,264 @@ public static class ShelfTests
             }
         });
 
+        // 21. 剪贴板图片内存 PNG 无损压缩 + 独立缩略图 + 按需回放与拖拽导出
+        RunCase("剪贴板图片内存 PNG 无损压缩与按需解码", () =>
+        {
+            var testDir21 = CreateTempDir("21");
+            try
+            {
+                using var store21 = new ShelfStore(testDir21);
+                var raw512 = CreateSolidBitmap(512, 512, 32, 128, 224, 255, PixelFormats.Pbgra32, 96);
+                var expectedFp = ShelfStore.ComputeImageFingerprint(raw512);
+
+                var added = store21.TryAddImage(raw512, out var returnedThumb);
+                var entry = store21.Clipboard.Single();
+                var pngSize = entry.ImagePngBytes?.Length ?? 0;
+                var rawBytes = 512 * 512 * 4;
+                var titleOk = entry.Title == "512 × 512";
+                var thumbOk = entry.Thumbnail is not null
+                    && ReferenceEquals(entry.Thumbnail, returnedThumb)
+                    && entry.Thumbnail.IsFrozen
+                    && entry.Thumbnail.PixelWidth <= 96
+                    && entry.Thumbnail.PixelHeight <= 96;
+                var decoded = entry.Image;
+                var decodedFp = ShelfStore.ComputeImageFingerprint(decoded);
+                var dragPath = store21.PrepareImageForDrag(entry);
+                var dragOk = !string.IsNullOrEmpty(dragPath)
+                    && File.Exists(dragPath)
+                    && new FileInfo(dragPath).Length == pngSize;
+
+                Check("剪贴板图片内存 PNG 无损压缩与按需解码",
+                    added
+                    && entry.HasImage
+                    && pngSize > 0
+                    && pngSize < rawBytes / 8
+                    && titleOk
+                    && thumbOk
+                    && decoded is not null
+                    && string.Equals(decodedFp, expectedFp, StringComparison.Ordinal)
+                    && dragOk,
+                    $"Added={added}, PngSize={pngSize}, Raw={rawBytes}, Title={entry.Title}, Thumb={(entry.Thumbnail is null ? "null" : $"{entry.Thumbnail.PixelWidth}x{entry.Thumbnail.PixelHeight}")}, FpMatch={decodedFp == expectedFp}, DragOk={dragOk}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir21);
+            }
+        });
+
+        // 22. F02：shelf.json 被锁时 TryClear* 诚实返回 false，解锁重试后彻底清空且不被防抖写盘覆盖
+        RunCase("TryClear* 遇文件锁诚实失败且解锁重试后彻底清空（F02）", () =>
+        {
+            var testDir22 = CreateTempDir("22");
+            var userDir22 = CreateTempDir("22_user");
+            try
+            {
+                var userFile = Path.Combine(userDir22, "user-keep.txt");
+                File.WriteAllText(userFile, "do not delete user file");
+
+                using var store22 = new ShelfStore(testDir22);
+                store22.AddText("ISOLATED_SYNTHETIC_HISTORY");
+                store22.AddFiles([userFile]);
+                store22.Flush();
+
+                var diskBefore = File.ReadAllBytes(store22.DataPath);
+                bool clipLockedOk;
+                bool filesLockedOk;
+                bool allLockedOk;
+                bool diskUnchangedWhileLocked;
+                int clipWhileLocked;
+                int filesWhileLocked;
+
+                using (var locked = new FileStream(store22.DataPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    clipLockedOk = store22.TryClearClipboard();
+                    filesLockedOk = store22.TryClearFiles();
+                    allLockedOk = store22.TryClearAll();
+                    diskUnchangedWhileLocked = diskBefore.SequenceEqual(File.ReadAllBytes(store22.DataPath));
+                    clipWhileLocked = store22.ClipboardCount;
+                    filesWhileLocked = store22.FilesCount;
+                }
+
+                var clipRetryOk = store22.TryClearClipboard();
+                var clipAfterClipClear = store22.ClipboardCount;
+                var filesAfterClipClear = store22.FilesCount;
+                var filesRetryOk = store22.TryClearFiles();
+
+                using var reopened22 = new ShelfStore(testDir22);
+                reopened22.Load();
+
+                // 验证防抖待写任务在 TryClearAll() 后不会在 300ms 到期时回写旧历史
+                store22.AddText("queued_before_clear");
+                store22.AddFiles([userFile]);
+                var clearAllOk = store22.TryClearAll();
+                System.Threading.Thread.Sleep(450);
+
+                using var reopenedAfterDebounce = new ShelfStore(testDir22);
+                reopenedAfterDebounce.Load();
+
+                var ok = !clipLockedOk
+                    && !filesLockedOk
+                    && !allLockedOk
+                    && diskUnchangedWhileLocked
+                    && clipWhileLocked == 1
+                    && filesWhileLocked == 1
+                    && clipRetryOk
+                    && clipAfterClipClear == 0
+                    && filesAfterClipClear == 1
+                    && filesRetryOk
+                    && store22.ClipboardCount == 0
+                    && store22.FilesCount == 0
+                    && reopened22.ClipboardCount == 0
+                    && reopened22.FilesCount == 0
+                    && clearAllOk
+                    && reopenedAfterDebounce.ClipboardCount == 0
+                    && reopenedAfterDebounce.FilesCount == 0
+                    && File.Exists(userFile);
+
+                Check("TryClear* 遇文件锁诚实失败且解锁重试后彻底清空（F02）", ok,
+                    $"Locked=({clipLockedOk},{filesLockedOk},{allLockedOk}), DiskUnchanged={diskUnchangedWhileLocked}, Retry=({clipRetryOk},{filesRetryOk}), Reopened=({reopened22.ClipboardCount},{reopened22.FilesCount}), DebounceReopened=({reopenedAfterDebounce.ClipboardCount},{reopenedAfterDebounce.FilesCount}), UserFileIntact={File.Exists(userFile)}");
+            }
+            finally
+            {
+                CleanupTempDir(testDir22);
+                CleanupTempDir(userDir22);
+            }
+        });
+
+        // 23. F11：Load() 强制执行容量上限、重复 Load() 幂等且临时读锁不清空实时集合
+        RunCase("Load() 强制容量上限与幂等性及临时读锁保护（F11）", () =>
+        {
+            var testDir23 = CreateTempDir("23");
+            try
+            {
+                var nowUtc = DateTime.UtcNow;
+                using var store23 = new ShelfStore(testDir23);
+                var payload = new
+                {
+                    Clipboard = Enumerable.Range(0, 45).Select(i => new
+                    {
+                        Text = $"clip-{i}",
+                        At = nowUtc,
+                        IsTemporary = false,
+                        Order = i,
+                    }).ToArray(),
+                    ClipboardFiles = Array.Empty<object>(),
+                    Files = Enumerable.Range(0, 150).Select(i => new
+                    {
+                        Text = Path.Combine(testDir23, $"missing-{i}.dat"),
+                        At = nowUtc,
+                        IsTemporary = false,
+                        Order = i,
+                    }).ToArray(),
+                };
+                File.WriteAllText(store23.DataPath, JsonSerializer.Serialize(payload));
+
+                store23.Load();
+                var filesAfterFirst = store23.FilesCount;
+                var clipAfterFirst = store23.ClipboardCount;
+                var firstFile = store23.Files.FirstOrDefault()?.Text;
+                var lastFile = store23.Files.LastOrDefault()?.Text;
+                var firstClip = store23.Clipboard.FirstOrDefault()?.Text;
+                var lastClip = store23.Clipboard.LastOrDefault()?.Text;
+
+                // 第二次 Load() 必须幂等，不重复追加条目
+                store23.Load();
+                var filesAfterSecond = store23.FilesCount;
+                var clipAfterSecond = store23.ClipboardCount;
+
+                // 临时独占读锁不得清空已有内存或生成 .corrupt 备份
+                using (var locked = new FileStream(store23.DataPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    store23.Load();
+                }
+                var filesAfterLockedLoad = store23.FilesCount;
+                var clipAfterLockedLoad = store23.ClipboardCount;
+                var corruptExists = File.Exists(store23.DataPath + ".corrupt");
+
+                using var reopened23 = new ShelfStore(testDir23);
+                reopened23.Load();
+
+                var ok = filesAfterFirst == ShelfStore.MaxFiles
+                    && clipAfterFirst == ShelfStore.MaxClipboardText
+                    && filesAfterSecond == ShelfStore.MaxFiles
+                    && clipAfterSecond == ShelfStore.MaxClipboardText
+                    && filesAfterLockedLoad == ShelfStore.MaxFiles
+                    && clipAfterLockedLoad == ShelfStore.MaxClipboardText
+                    && !corruptExists
+                    && reopened23.FilesCount == ShelfStore.MaxFiles
+                    && reopened23.ClipboardCount == ShelfStore.MaxClipboardText
+                    && string.Equals(firstFile, Path.Combine(testDir23, "missing-0.dat"), StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(lastFile, Path.Combine(testDir23, "missing-99.dat"), StringComparison.OrdinalIgnoreCase)
+                    && firstClip == "clip-0"
+                    && lastClip == "clip-29";
+
+                Check("Load() 强制容量上限与幂等性及临时读锁保护（F11）", ok,
+                    $"First=({clipAfterFirst},{filesAfterFirst}), Second=({clipAfterSecond},{filesAfterSecond}), Locked=({clipAfterLockedLoad},{filesAfterLockedLoad}), Corrupt={corruptExists}, Reopened=({reopened23.ClipboardCount},{reopened23.FilesCount})");
+            }
+            finally
+            {
+                CleanupTempDir(testDir23);
+            }
+        });
+
+        // 24. F12：GetStorageSizeBytes() 跳过 Temp\child-link 子目录联接点，不统计外部哨兵字节
+        RunCase("GetStorageSizeBytes() 跳过子目录联接点（F12）", () =>
+        {
+            var testDir24 = CreateTempDir("24");
+            var externalDir24 = CreateTempDir("24_outside");
+            var linkPath = "";
+            var sentinelPath = Path.Combine(externalDir24, "sentinel.bin");
+            try
+            {
+                File.WriteAllBytes(sentinelPath, new byte[12345]);
+
+                using var store24 = new ShelfStore(testDir24);
+                Directory.CreateDirectory(store24.TempDir);
+
+                linkPath = Path.Combine(store24.TempDir, "child-link");
+                using (var cmd = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                    "cmd.exe",
+                    $"/c mklink /J \"{linkPath}\" \"{externalDir24}\"")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true,
+                }))
+                {
+                    if (cmd is null) throw new InvalidOperationException("无法启动 cmd.exe 创建测试联接点");
+                    cmd.WaitForExit();
+                    if (cmd.ExitCode != 0)
+                        throw new InvalidOperationException("创建联接点失败: " + cmd.StandardError.ReadToEnd());
+                }
+
+                var bytesOnlyJunction = store24.GetStorageSizeBytes();
+
+                var localFile = Path.Combine(store24.TempDir, "local.bin");
+                File.WriteAllBytes(localFile, new byte[100]);
+                var bytesWithLocalFile = store24.GetStorageSizeBytes();
+
+                var ok = bytesOnlyJunction == 0
+                    && bytesWithLocalFile == 100
+                    && File.Exists(sentinelPath);
+
+                Check("GetStorageSizeBytes() 跳过子目录联接点（F12）", ok,
+                    $"BytesOnlyJunction={bytesOnlyJunction}, BytesWithLocalFile={bytesWithLocalFile}, SentinelExists={File.Exists(sentinelPath)}");
+            }
+            finally
+            {
+                // 先安全移除联接点本身，再清理测试临时目录，确保外部目录哨兵绝不受连带删除
+                try
+                {
+                    if (!string.IsNullOrEmpty(linkPath) && Directory.Exists(linkPath))
+                        Directory.Delete(linkPath, recursive: false);
+                }
+                catch { }
+                CleanupTempDir(testDir24);
+                CleanupTempDir(externalDir24);
+            }
+        });
+
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
     }

@@ -594,6 +594,7 @@ internal static class AgyContextProgressTests
                 {
                     card.Update(t, light);
                     card.Measure(new Size(AgyContextPreviewCard.CardWidthDip, 600));
+                    card.Arrange(new Rect(0, 0, AgyContextPreviewCard.CardWidthDip, card.DesiredSize.Height));
                     var list = new List<string>();
                     CollectVisibleTexts(card, list);
                     return string.Join(" | ", list);
@@ -631,6 +632,7 @@ internal static class AgyContextProgressTests
 
                 Loc.SetLanguage(UiLanguage.En, notify: false);
                 var enNormal = CardTexts(normalTask, light: true);
+                var barClipOk = TryFindRoundedClip(card, expectedRadius: 3.0, out var segClipDesc);
                 var enEmpty = CardTexts(emptyTask, light: false);
 
                 var cardsOk = zhNormal.Contains("上下文", StringComparison.Ordinal)
@@ -648,12 +650,13 @@ internal static class AgyContextProgressTests
                     && enNormal.Contains("Context", StringComparison.Ordinal)
                     && enNormal.Contains("Chat Messages", StringComparison.Ordinal)
                     && enNormal.Contains("Free", StringComparison.Ordinal)
-                    && enEmpty.Contains("No context usage recorded yet", StringComparison.Ordinal);
+                    && enEmpty.Contains("No context usage recorded yet", StringComparison.Ordinal)
+                    && barClipOk;
 
                 results.Add((
-                    "AgyContextPreviewCard STA 渲染：正常/降级80%+ETA/临界92%/溢出100%+/压缩释放/空会话与深浅双主题 En/Zh 全覆盖",
+                    "AgyContextPreviewCard STA 渲染：正常/降级80%+ETA/临界92%/溢出100%+/压缩释放/空会话与深浅双主题 En/Zh 全覆盖（含分段条圆角 Clip）",
                     cardsOk,
-                    $"zhNormal={zhNormal}; zhOver={zhOver}; enNormal={enNormal}"));
+                    $"zhNormal={zhNormal}; zhOver={zhOver}; enNormal={enNormal}; barClip={barClipOk}({segClipDesc})"));
 
                 // 2. IslandWindow task popover in-place refresh, 0-CPU close, and context milestone banners
                 var win = new IslandWindow();
@@ -708,6 +711,10 @@ internal static class AgyContextProgressTests
                     win.ShowActivated = false;
                     win.Show();
                     win.SetAgyTasksPopoverOpenForTest(true, tasksV3);
+                    win.UpdateLayout();
+                    var rowClipDesc = "no_rows";
+                    var taskRowFillClipOk = win.AgyTasksPopoverRows.Children.Count > 0
+                        && TryFindRoundedClip(win.AgyTasksPopoverRows.Children[0], expectedRadius: 6.0, out rowClipDesc);
                     var realPreviewShown = win.OpenAgyContextPreviewWindowForTest(0)
                         && win.IsAgyContextPreviewWindowVisible
                         && win.IsAgyContextPreviewOpen;
@@ -757,24 +764,19 @@ internal static class AgyContextProgressTests
                     win.TriggerAgyMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.ContextCompacted, "", "", 18, "G4 Neon", SavedTokens: 420_000));
                     var compactQueued = win.MilestoneBannerQueueCount >= 1;
 
-                    // Switch to AGY view -> context milestone must be suppressed (do-not-disturb)
-                    win.SetActivityForTest(new IslandActivity
-                    {
-                        Id = "agy-quota:peek",
-                        ProviderId = AgyQuotaProvider.ProviderKey,
-                        Priority = ActivityPriority.Normal,
-                        Glyph = "\uE9D9",
-                        Title = "G4 Neon",
-                        Subtitle = "G 5h 58%",
-                    }, agyRunningOverride: false);
+                    // Switch to expanded AGY quota card -> context milestone must be suppressed (do-not-disturb)
+                    win.RenderAgyQuotaSnapshotForTest(AgyQuotaProvider.CreateDemoSnapshot(baseNow), baseNow);
                     var queueBeforeAgy = win.MilestoneBannerQueueCount;
                     win.TriggerAgyMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.ContextCritical92, "", "", 92, "G4 Neon"));
-                    var suppressedOnAgyOk = win.MilestoneBannerQueueCount == queueBeforeAgy;
+                    var suppressedOnAgyOk = win.IsAgyQuotaCardVisible && win.MilestoneBannerQueueCount == queueBeforeAgy;
+                    win.ToggleExpanded();
+                    for (var frame = 0; frame < 240 && win.IsRenderHooked; frame++)
+                        win.StepRenderFrameForTest(0.016);
 
                     results.Add((
-                        "IslandWindow 任务浮层原地刷新、同池切换模型更新文本、全屏让位/隐藏/关闭清理独立预览窗与右侧里程碑横幅（AGY 页免打扰）",
-                        inPlaceOk && previewOpenOk && samePoolSwitchOk && realPreviewShown && yieldedCleanOk && restoredCleanOk && hiddenCleanOk && reopenedPreviewOk && closedCleanOk && warnBannerShown && compactQueued && suppressedOnAgyOk,
-                        $"inPlace={inPlaceOk}(rebuilds={win.AgyTaskRowRebuildCount}/{rebuildAfterOpen}), samePool={samePoolSwitchOk}({modelBefore}->{modelAfter}), fs={realPreviewShown}/{yieldedCleanOk}/{restoredCleanOk}, hide={hiddenCleanOk}, reopenClose={reopenedPreviewOk}/{closedCleanOk}, warn={warnBannerShown}, q={compactQueued}, dnd={suppressedOnAgyOk}"));
+                        "IslandWindow 任务浮层原地刷新、同池切换模型更新文本、任务填充圆角 Clip、全屏让位/隐藏/关闭清理独立预览窗与右侧里程碑横幅（AGY 页免打扰）",
+                        inPlaceOk && previewOpenOk && samePoolSwitchOk && taskRowFillClipOk && realPreviewShown && yieldedCleanOk && restoredCleanOk && hiddenCleanOk && reopenedPreviewOk && closedCleanOk && warnBannerShown && compactQueued && suppressedOnAgyOk,
+                        $"inPlace={inPlaceOk}(rebuilds={win.AgyTaskRowRebuildCount}/{rebuildAfterOpen}), samePool={samePoolSwitchOk}({modelBefore}->{modelAfter}), rowClip={taskRowFillClipOk}({rowClipDesc}), fs={realPreviewShown}/{yieldedCleanOk}/{restoredCleanOk}, hide={hiddenCleanOk}, reopenClose={reopenedPreviewOk}/{closedCleanOk}, warn={warnBannerShown}, q={compactQueued}, dnd={suppressedOnAgyOk}"));
 
                     // Re-open real preview window before Close() and verify Close() disposes it cleanly
                     win.SetAgyTasksPopoverOpenForTest(true, tasksV3);
@@ -841,6 +843,31 @@ internal static class AgyContextProgressTests
         var count = VisualTreeHelper.GetChildrenCount(root);
         for (var i = 0; i < count; i++)
             CollectVisibleTexts(VisualTreeHelper.GetChild(root, i), sink);
+    }
+
+    private static bool TryFindRoundedClip(DependencyObject root, double expectedRadius, out string detail)
+    {
+        if (root is UIElement ue
+            && ue.Clip is RectangleGeometry rg
+            && rg.IsFrozen
+            && Math.Abs(rg.RadiusX - expectedRadius) < 0.01
+            && Math.Abs(rg.RadiusY - expectedRadius) < 0.01
+            && rg.Rect.Width > 0.0
+            && rg.Rect.Height > 0.0)
+        {
+            detail = $"w={rg.Rect.Width:0.#},h={rg.Rect.Height:0.#},r={rg.RadiusX:0.#}";
+            return true;
+        }
+
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            if (TryFindRoundedClip(VisualTreeHelper.GetChild(root, i), expectedRadius, out detail))
+                return true;
+        }
+
+        detail = $"not_found_r={expectedRadius:0.#}";
+        return false;
     }
 
     // ===== Protobuf test builders =====

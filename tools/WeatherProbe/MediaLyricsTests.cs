@@ -1,6 +1,8 @@
 using System.Diagnostics;
+using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Reflection;
 using System.Text;
 using IslandX.Contracts;
 using IslandX.Core;
@@ -134,6 +136,16 @@ public static class MediaLyricsTests
         var (schedOk, schedDetail) = RunSchedulerConcurrencyTestAsync().GetAwaiter().GetResult();
         Check("ActivityScheduler.StartAllAsync 并行启动 Provider，慢组件与异常组件不阻塞兄弟组件",
             schedOk, schedDetail);
+
+        // ---- 7. MediaSessionProvider 发布定时器重入保护与直调合并补跑 ----
+        var (gateOk, gateDetail) = RunPublishGateTestsAsync().GetAwaiter().GetResult();
+        Check("MediaSessionProvider 发布闸门跳过并发重入、释放后可再次进入，且直调更新合并补跑不丢失",
+            gateOk, gateDetail);
+
+        // ---- 8. F03: MediaSessionProvider 后台写队列代际屏障与清空隔离 ----
+        var (genOk, genDetail) = RunRecentWriteGenerationBarrierTestAsync().GetAwaiter().GetResult();
+        Check("F03: MediaSessionProvider 清空与停止推进写队列代际屏障，阻塞旧任务释放后绝不复活旧历史",
+            genOk, genDetail);
 
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
@@ -326,6 +338,328 @@ public static class MediaLyricsTests
         await startAllTask.WaitAsync(TimeSpan.FromSeconds(2));
 
         return (fastRanWhileSlowBlocked, $"fastStartedAtMs={fastStartedAtMs}");
+    }
+
+    private static async Task<(bool Ok, string Detail)> RunPublishGateTestsAsync()
+    {
+        // 1) 纯逻辑并发与重入测试：验证非合并 tick 跳过并发/同步重入，释放后可再次进入
+        var state = new GateTestState();
+        using var entered1 = new ManualResetEventSlim(false);
+        using var release1 = new ManualResetEventSlim(false);
+        var active = 0;
+        var maxConcurrency = 0;
+        var executions = 0;
+        var syncReentryEntered = true;
+
+        var firstTick = Task.Run(() => MediaSessionProvider.RunWithPublishGate(
+            ref state.Gate,
+            ref state.Pending,
+            coalesceIfBusy: false,
+            state,
+            static s => s.Aborted,
+            s =>
+            {
+                var cur = Interlocked.Increment(ref active);
+                if (cur > maxConcurrency) Interlocked.Exchange(ref maxConcurrency, cur);
+                var count = Interlocked.Increment(ref executions);
+                if (count == 1)
+                {
+                    // 同一线程内同步重入也必须立即被闸门拦截，不得递归叠加
+                    syncReentryEntered = MediaSessionProvider.RunWithPublishGate(
+                        ref s.Gate,
+                        ref s.Pending,
+                        coalesceIfBusy: false,
+                        s,
+                        static x => x.Aborted,
+                        _ => Interlocked.Increment(ref executions));
+                    entered1.Set();
+                    release1.Wait(TimeSpan.FromSeconds(5));
+                }
+                Interlocked.Decrement(ref active);
+            }));
+
+        if (!entered1.Wait(TimeSpan.FromSeconds(5)))
+            return (false, "首轮 RunWithPublishGate 未能进入执行体");
+
+        // 持闸期间：并发非合并 tick 立即返回 false 且不阻塞
+        var concurrentTickEntered = await Task.Run(() => MediaSessionProvider.RunWithPublishGate(
+            ref state.Gate,
+            ref state.Pending,
+            coalesceIfBusy: false,
+            state,
+            static s => s.Aborted,
+            _ => Interlocked.Increment(ref executions))).WaitAsync(TimeSpan.FromSeconds(2));
+
+        // 持闸期间：两个并发直调更新（如封面落地 / 会话切换）立即返回 false 并合并置 pending
+        var direct1Entered = await Task.Run(() => MediaSessionProvider.RunWithPublishGate(
+            ref state.Gate,
+            ref state.Pending,
+            coalesceIfBusy: true,
+            state,
+            static s => s.Aborted,
+            _ => Interlocked.Increment(ref executions))).WaitAsync(TimeSpan.FromSeconds(2));
+        var direct2Entered = await Task.Run(() => MediaSessionProvider.RunWithPublishGate(
+            ref state.Gate,
+            ref state.Pending,
+            coalesceIfBusy: true,
+            state,
+            static s => s.Aborted,
+            _ => Interlocked.Increment(ref executions))).WaitAsync(TimeSpan.FromSeconds(2));
+
+        var execWhileHeld = Volatile.Read(ref executions);
+        release1.Set();
+        var firstResult = await firstTick.WaitAsync(TimeSpan.FromSeconds(2));
+        var execAfterCoalesce = Volatile.Read(ref executions);
+
+        if (!firstResult || syncReentryEntered || concurrentTickEntered || direct1Entered || direct2Entered
+            || execWhileHeld != 1 || execAfterCoalesce != 2 || Volatile.Read(ref state.Gate) != 0
+            || Volatile.Read(ref state.Pending) != 0 || Volatile.Read(ref maxConcurrency) != 1)
+        {
+            return (false,
+                $"纯逻辑闸门异常: first={firstResult}, syncReentry={syncReentryEntered}, " +
+                $"concurrentTick={concurrentTickEntered}, d1={direct1Entered}, d2={direct2Entered}, " +
+                $"heldExec={execWhileHeld}, afterCoalesce={execAfterCoalesce}, " +
+                $"gate={state.Gate}, pending={state.Pending}, maxConc={maxConcurrency}");
+        }
+
+        // 释放后再次进入应成功
+        var afterReleaseEntered = MediaSessionProvider.RunWithPublishGate(
+            ref state.Gate,
+            ref state.Pending,
+            coalesceIfBusy: false,
+            state,
+            static s => s.Aborted,
+            _ => Interlocked.Increment(ref executions));
+        if (!afterReleaseEntered || Volatile.Read(ref executions) != 3)
+            return (false, $"释放后未能再次进入: entered={afterReleaseEntered}, executions={executions}");
+
+        // 异常安全与中止开关：抛异常后闸门仍必须释放，后续进入不受阻
+        try
+        {
+            MediaSessionProvider.RunWithPublishGate(
+                ref state.Gate,
+                ref state.Pending,
+                coalesceIfBusy: false,
+                state,
+                static s => s.Aborted,
+                static _ => throw new InvalidOperationException("simulated publish failure"));
+            return (false, "预期异常未抛出");
+        }
+        catch (InvalidOperationException)
+        {
+        }
+
+        if (Volatile.Read(ref state.Gate) != 0)
+            return (false, $"异常后未释放闸门: gate={state.Gate}");
+
+        var afterExEntered = MediaSessionProvider.RunWithPublishGate(
+            ref state.Gate,
+            ref state.Pending,
+            coalesceIfBusy: false,
+            state,
+            static s => s.Aborted,
+            _ => Interlocked.Increment(ref executions));
+        if (!afterExEntered || Volatile.Read(ref executions) != 4)
+            return (false, $"异常恢复后进入失败: entered={afterExEntered}, executions={executions}");
+
+        state.Aborted = true;
+        var abortedEntered = MediaSessionProvider.RunWithPublishGate(
+            ref state.Gate,
+            ref state.Pending,
+            coalesceIfBusy: true,
+            state,
+            static s => s.Aborted,
+            _ => Interlocked.Increment(ref executions));
+        if (abortedEntered || Volatile.Read(ref executions) != 4)
+            return (false, $"中止态误入闸门: abortedEntered={abortedEntered}, executions={executions}");
+
+        // 2) 真实 MediaSessionProvider 实例测试（使用临时目录隔离 RecentMediaStore，绝不触碰用户数据）
+        var tempDir = Path.Combine(Path.GetTempPath(), $"islandx-mediagate-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        var prevLyricState = MediaSessionProvider.DebugLyricState;
+        using var providerEntered = new ManualResetEventSlim(false);
+        using var providerRelease = new ManualResetEventSlim(false);
+        MediaSessionProvider? provider = null;
+        try
+        {
+            provider = new MediaSessionProvider(new RecentMediaStore(tempDir));
+            var providerCalls = 0;
+            var providerActive = 0;
+            var providerMaxConc = 0;
+
+            provider.ActivityChanged += _ =>
+            {
+                var cur = Interlocked.Increment(ref providerActive);
+                if (cur > providerMaxConc) Interlocked.Exchange(ref providerMaxConc, cur);
+                var n = Interlocked.Increment(ref providerCalls);
+                if (n == 1)
+                {
+                    providerEntered.Set();
+                    providerRelease.Wait(TimeSpan.FromSeconds(5));
+                }
+                Interlocked.Decrement(ref providerActive);
+            };
+
+            var slowTickTask = Task.Run(() => provider.OnPublishTimerTick());
+            if (!providerEntered.Wait(TimeSpan.FromSeconds(5)))
+                return (false, "MediaSessionProvider.OnPublishTimerTick 未触发 ActivityChanged");
+
+            // 定时器重入直接跳过，直调 PublishFromCache 合并挂起
+            await Task.Run(() => provider.OnPublishTimerTick()).WaitAsync(TimeSpan.FromSeconds(2));
+            await Task.Run(() => provider.PublishFromCache()).WaitAsync(TimeSpan.FromSeconds(2));
+            var callsWhileBlocked = Volatile.Read(ref providerCalls);
+
+            providerRelease.Set();
+            await slowTickTask.WaitAsync(TimeSpan.FromSeconds(2));
+            var callsAfterUnblock = Volatile.Read(ref providerCalls);
+
+            // 释放后下一次定时器 tick 正常执行
+            provider.OnPublishTimerTick();
+            var callsAfterFollowupTick = Volatile.Read(ref providerCalls);
+
+            var instanceOk = callsWhileBlocked == 1
+                && callsAfterUnblock == 2
+                && callsAfterFollowupTick == 3
+                && Volatile.Read(ref providerMaxConc) == 1;
+            return (instanceOk,
+                $"pure=ok, blocked={callsWhileBlocked}, unblocked={callsAfterUnblock}, followup={callsAfterFollowupTick}, maxConc={providerMaxConc}");
+        }
+        finally
+        {
+            providerRelease.Set();
+            provider?.Stop();
+            MediaSessionProvider.DebugLyricState = prevLyricState;
+            try
+            {
+                if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true);
+            }
+            catch { }
+        }
+    }
+
+    private static async Task<(bool Ok, string Detail)> RunRecentWriteGenerationBarrierTestAsync()
+    {
+        var tempDir1 = Path.Combine(Path.GetTempPath(), $"islandx-recent-gen1-{Guid.NewGuid():N}");
+        var tempDir2 = Path.Combine(Path.GetTempPath(), $"islandx-recent-gen2-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir1);
+        Directory.CreateDirectory(tempDir2);
+
+        MediaSessionProvider? provider1 = null;
+        MediaSessionProvider? provider2 = null;
+        using var entered1 = new ManualResetEventSlim(false);
+        using var release1 = new ManualResetEventSlim(false);
+        using var entered2 = new ManualResetEventSlim(false);
+        using var release2 = new ManualResetEventSlim(false);
+
+        try
+        {
+            var enqueue = typeof(MediaSessionProvider).GetMethod(
+                "EnqueueRecentStoreWrite",
+                BindingFlags.Instance | BindingFlags.NonPublic);
+            if (enqueue is null)
+                return (false, "未找到 EnqueueRecentStoreWrite 私有方法（或存在重载歧义）");
+
+            // 场景 1：先写入一条历史，再入队阻塞超过 500ms 的旧写任务与排队中的同代际任务，随后调用 TryClearRecentMedia()
+            var store1 = new RecentMediaStore(tempDir1);
+            store1.RecordTrack("INITIAL_BEFORE_CLEAR", "Initial Artist", null, "Spotify.exe");
+            provider1 = new MediaSessionProvider(store1);
+
+            enqueue.Invoke(provider1,
+            [
+                (Action)(() =>
+                {
+                    entered1.Set();
+                    if (!release1.Wait(TimeSpan.FromSeconds(10)))
+                        throw new TimeoutException("测试 release1 等待超时");
+                    store1.RecordTrack("STALE_INFLIGHT_TRACK", "Stale Artist", null, "Spotify.exe");
+                })
+            ]);
+            enqueue.Invoke(provider1,
+            [
+                (Action)(() => store1.RecordTrack("STALE_QUEUED_TRACK", "Stale Artist", null, "Spotify.exe"))
+            ]);
+
+            if (!entered1.Wait(TimeSpan.FromSeconds(5)))
+                return (false, "场景1阻塞写任务未及时进入执行");
+
+            var sw = Stopwatch.StartNew();
+            var cleared = provider1.TryClearRecentMedia();
+            sw.Stop();
+            var afterClearCount = store1.Count;
+
+            // 跨越旧 500ms 等待窗口后再放行旧任务并等待队列排空
+            await Task.Delay(550);
+            release1.Set();
+            await provider1.FlushRecentWritesForTestAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            var afterDrainCount = store1.Count;
+
+            var reloaded = new RecentMediaStore(tempDir1);
+            reloaded.Load();
+            var diskAfterDrainCount = reloaded.Count;
+
+            // 清空之后的新一代正常写入仍须正常落盘
+            enqueue.Invoke(provider1,
+            [
+                (Action)(() => store1.RecordTrack("FRESH_AFTER_CLEAR", "Fresh Artist", null, "Spotify.exe"))
+            ]);
+            await provider1.FlushRecentWritesForTestAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            var afterFreshItems = store1.GetItems();
+
+            // 场景 2：Stop() 在等待超时后同样封闭并推进代际/纪元，阻止停止后苏醒的旧任务写回
+            var store2 = new RecentMediaStore(tempDir2);
+            provider2 = new MediaSessionProvider(store2);
+            enqueue.Invoke(provider2,
+            [
+                (Action)(() =>
+                {
+                    entered2.Set();
+                    if (!release2.Wait(TimeSpan.FromSeconds(10)))
+                        throw new TimeoutException("测试 release2 等待超时");
+                    store2.RecordTrack("STALE_AFTER_STOP_TRACK", "Stale Artist", null, "Spotify.exe");
+                })
+            ]);
+
+            if (!entered2.Wait(TimeSpan.FromSeconds(5)))
+                return (false, "场景2阻塞写任务未及时进入执行");
+
+            provider2.Stop();
+            release2.Set();
+            await provider2.FlushRecentWritesForTestAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            var countAfterStopDrain = store2.Count;
+
+            var ok = cleared
+                && sw.ElapsedMilliseconds < 1500
+                && afterClearCount == 0
+                && afterDrainCount == 0
+                && diskAfterDrainCount == 0
+                && afterFreshItems.Count == 1
+                && afterFreshItems[0].Title == "FRESH_AFTER_CLEAR"
+                && countAfterStopDrain == 0;
+
+            return (ok,
+                $"cleared={cleared}, clearMs={sw.ElapsedMilliseconds}, afterClear={afterClearCount}, " +
+                $"afterDrain={afterDrainCount}, disk={diskAfterDrainCount}, fresh={afterFreshItems.Count}, afterStop={countAfterStopDrain}");
+        }
+        finally
+        {
+            release1.Set();
+            release2.Set();
+            provider1?.Stop();
+            provider2?.Stop();
+            try
+            {
+                if (Directory.Exists(tempDir1)) Directory.Delete(tempDir1, recursive: true);
+                if (Directory.Exists(tempDir2)) Directory.Delete(tempDir2, recursive: true);
+            }
+            catch { }
+        }
+    }
+
+    private sealed class GateTestState
+    {
+        public int Gate;
+        public int Pending;
+        public bool Aborted;
     }
 
     private sealed class MockHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

@@ -14,20 +14,33 @@ internal sealed class SingleInstanceGuard : IDisposable
 {
     public const string DefaultMutexName = @"Local\IslandX.SingleInstance.v1";
     public const string DefaultWakeEventName = @"Local\IslandX.Wakeup.v1";
+    public const string DefaultWakeAckEventName = @"Local\IslandX.WakeupAck.v1";
+    public const int DefaultWakeAckTimeoutMs = 400;
+
+    private enum WakeSignalOutcome
+    {
+        NoSignal,
+        Acknowledged,
+        TimedOut,
+        MutexAcquired,
+    }
 
     private readonly string _wakeEventName;
+    private readonly string _wakeAckEventName;
     private readonly Lock _gate = new();
     private Mutex? _mutex;
     private bool _ownsMutex;
     private EventWaitHandle? _wakeEvent;
+    private EventWaitHandle? _wakeAckEvent;
     private RegisteredWaitHandle? _waitRegistration;
     private bool _disposed;
 
     public bool IsPrimaryInstance => _ownsMutex;
 
-    private SingleInstanceGuard(string wakeEventName, Mutex? mutex, bool ownsMutex)
+    private SingleInstanceGuard(string wakeEventName, string wakeAckEventName, Mutex? mutex, bool ownsMutex)
     {
         _wakeEventName = wakeEventName;
+        _wakeAckEventName = wakeAckEventName;
         _mutex = mutex;
         _ownsMutex = ownsMutex;
     }
@@ -60,7 +73,9 @@ internal sealed class SingleInstanceGuard : IDisposable
     public static SingleInstanceGuard AcquireOrSignal(
         string mutexName = DefaultMutexName,
         string wakeEventName = DefaultWakeEventName,
-        int shutdownTakeoverMs = 1500)
+        int shutdownTakeoverMs = 1500,
+        string? wakeAckEventName = null,
+        int wakeAckTimeoutMs = DefaultWakeAckTimeoutMs)
     {
         string? currentDesktop = null;
         if (string.Equals(mutexName, DefaultMutexName, StringComparison.Ordinal))
@@ -69,10 +84,28 @@ internal sealed class SingleInstanceGuard : IDisposable
             mutexName = BuildScopedName(mutexName, currentDesktop);
         }
 
-        if (string.Equals(wakeEventName, DefaultWakeEventName, StringComparison.Ordinal))
+        var isDefaultWake = string.Equals(wakeEventName, DefaultWakeEventName, StringComparison.Ordinal);
+        if (isDefaultWake)
         {
             currentDesktop ??= DesktopSession.GetCurrentDesktopName();
             wakeEventName = BuildScopedName(wakeEventName, currentDesktop);
+        }
+
+        string resolvedWakeAckName;
+        if (string.IsNullOrWhiteSpace(wakeAckEventName))
+        {
+            resolvedWakeAckName = isDefaultWake
+                ? BuildScopedName(DefaultWakeAckEventName, currentDesktop ?? DesktopSession.GetCurrentDesktopName())
+                : $"{wakeEventName}.ack";
+        }
+        else if (string.Equals(wakeAckEventName, DefaultWakeAckEventName, StringComparison.Ordinal))
+        {
+            currentDesktop ??= DesktopSession.GetCurrentDesktopName();
+            resolvedWakeAckName = BuildScopedName(wakeAckEventName, currentDesktop);
+        }
+        else
+        {
+            resolvedWakeAckName = wakeAckEventName;
         }
 
         Mutex? mutex = null;
@@ -84,33 +117,43 @@ internal sealed class SingleInstanceGuard : IDisposable
             // 1. 快速路径：无其它实例时 0ms 拿到锁
             if (TryWaitMutex(mutex, 0))
             {
-                return new SingleInstanceGuard(wakeEventName, mutex, ownsMutex: true);
+                return new SingleInstanceGuard(wakeEventName, resolvedWakeAckName, mutex, ownsMutex: true);
             }
 
-            // 2. 已有实例正在运行：优先发唤醒信号，让已有岛体立刻显形并置顶
-            if (TrySignalWakeup(wakeEventName))
+            // 2. 已有实例正在运行：发送唤醒信号并等待主实例确认（ACK）；若主实例正在退出未 ACK 且互斥锁释放，则直接接管
+            var wakeOutcome = TrySignalWakeupAndAwaitAck(wakeEventName, resolvedWakeAckName, mutex, wakeAckTimeoutMs);
+            if (wakeOutcome == WakeSignalOutcome.Acknowledged)
             {
                 mutex.Dispose();
-                return new SingleInstanceGuard(wakeEventName, mutex: null, ownsMutex: false);
+                return new SingleInstanceGuard(wakeEventName, resolvedWakeAckName, mutex: null, ownsMutex: false);
+            }
+            if (wakeOutcome == WakeSignalOutcome.MutexAcquired)
+            {
+                return new SingleInstanceGuard(wakeEventName, resolvedWakeAckName, mutex, ownsMutex: true);
             }
 
-            // 3. 唤醒句柄不存在：旧实例可能正在退出收尾或处于极早期启动，短暂等待接管
+            // 3. 唤醒句柄不存在，或主实例未在超时内确认唤醒（可能正在退出收尾）：短暂等待接管互斥锁，避免双方同时退出
             if (shutdownTakeoverMs > 0 && TryWaitMutex(mutex, shutdownTakeoverMs))
             {
-                return new SingleInstanceGuard(wakeEventName, mutex, ownsMutex: true);
+                return new SingleInstanceGuard(wakeEventName, resolvedWakeAckName, mutex, ownsMutex: true);
             }
 
-            // 若等待期间旧实例刚完成早期启动并注册好唤醒句柄，再补发一次唤醒
-            TrySignalWakeup(wakeEventName);
+            // 若等待期间旧实例刚完成早期启动并注册好唤醒句柄，再补发一次唤醒并确认
+            var retryOutcome = TrySignalWakeupAndAwaitAck(wakeEventName, resolvedWakeAckName, mutex, wakeAckTimeoutMs);
+            if (retryOutcome == WakeSignalOutcome.MutexAcquired)
+            {
+                return new SingleInstanceGuard(wakeEventName, resolvedWakeAckName, mutex, ownsMutex: true);
+            }
+
             mutex.Dispose();
-            return new SingleInstanceGuard(wakeEventName, mutex: null, ownsMutex: false);
+            return new SingleInstanceGuard(wakeEventName, resolvedWakeAckName, mutex: null, ownsMutex: false);
         }
         catch (UnauthorizedAccessException)
         {
             // 同会话中已有更高权限实例持有同名互斥锁：尝试唤醒后优雅退出
             mutex?.Dispose();
             TrySignalWakeup(wakeEventName);
-            return new SingleInstanceGuard(wakeEventName, mutex: null, ownsMutex: false);
+            return new SingleInstanceGuard(wakeEventName, resolvedWakeAckName, mutex: null, ownsMutex: false);
         }
         catch
         {
@@ -128,6 +171,12 @@ internal sealed class SingleInstanceGuard : IDisposable
         {
             if (_disposed || !_ownsMutex || _wakeEvent is not null) return;
 
+            // 先创建 ACK 事件再开放唤醒句柄，确保次实例只要看得到唤醒句柄就一定有对应的 ACK 通道
+            _wakeAckEvent = new EventWaitHandle(
+                initialState: false,
+                mode: EventResetMode.AutoReset,
+                name: _wakeAckEventName);
+
             _wakeEvent = new EventWaitHandle(
                 initialState: false,
                 mode: EventResetMode.AutoReset,
@@ -137,7 +186,15 @@ internal sealed class SingleInstanceGuard : IDisposable
                 _wakeEvent,
                 (state, timedOut) =>
                 {
-                    if (timedOut || _disposed) return;
+                    if (timedOut) return;
+
+                    EventWaitHandle? ack;
+                    lock (_gate)
+                    {
+                        if (_disposed) return;
+                        ack = _wakeAckEvent;
+                    }
+
                     try
                     {
                         ((Action)state!).Invoke();
@@ -146,10 +203,88 @@ internal sealed class SingleInstanceGuard : IDisposable
                     {
                         Diag.Log($"[single-instance] 唤醒回调异常: {ex.Message}");
                     }
+
+                    // 回调已投递且实例尚未进入 Dispose 时才发回 ACK，防止退出过程中误让新实例提前退出
+                    lock (_gate)
+                    {
+                        if (_disposed || ack is null || !ReferenceEquals(ack, _wakeAckEvent))
+                            return;
+
+                        try
+                        {
+                            ack.Set();
+                        }
+                        catch (ObjectDisposedException)
+                        {
+                        }
+                    }
                 },
                 onWakeRequested,
                 Timeout.Infinite,
                 executeOnlyOnce: false);
+        }
+    }
+
+    private static WakeSignalOutcome TrySignalWakeupAndAwaitAck(
+        string wakeEventName,
+        string wakeAckEventName,
+        Mutex mutex,
+        int wakeAckTimeoutMs)
+    {
+        try
+        {
+            if (!EventWaitHandle.TryOpenExisting(wakeEventName, out var wakeHandle))
+                return WakeSignalOutcome.NoSignal;
+
+            using (wakeHandle)
+            {
+                EventWaitHandle? ackHandle;
+                try
+                {
+                    // 发唤醒前打开并清除残留 ACK 状态，保证只能观察到本次唤醒触发后的主实例确认
+                    ackHandle = new EventWaitHandle(
+                        initialState: false,
+                        mode: EventResetMode.AutoReset,
+                        name: wakeAckEventName);
+                    ackHandle.Reset();
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    // 高权限主实例创建的命名事件不可跨权限重置时，退回纯唤醒
+                    return wakeHandle.Set() ? WakeSignalOutcome.Acknowledged : WakeSignalOutcome.NoSignal;
+                }
+
+                using (ackHandle)
+                {
+                    if (!wakeHandle.Set())
+                        return WakeSignalOutcome.NoSignal;
+
+                    var timeoutMs = Math.Max(0, wakeAckTimeoutMs);
+                    try
+                    {
+                        // 同时等待 ACK 与互斥锁：主实例确认则退出；主实例未 ACK 就释放锁则立即接管
+                        var signaled = WaitHandle.WaitAny([ackHandle, mutex], timeoutMs);
+                        return signaled switch
+                        {
+                            0 => WakeSignalOutcome.Acknowledged,
+                            1 => WakeSignalOutcome.MutexAcquired,
+                            _ => WakeSignalOutcome.TimedOut,
+                        };
+                    }
+                    catch (AbandonedMutexException ex) when (ex.MutexIndex == 1)
+                    {
+                        return WakeSignalOutcome.MutexAcquired;
+                    }
+                }
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return TrySignalWakeup(wakeEventName) ? WakeSignalOutcome.Acknowledged : WakeSignalOutcome.NoSignal;
+        }
+        catch
+        {
+            return WakeSignalOutcome.NoSignal;
         }
     }
 
@@ -195,6 +330,7 @@ internal sealed class SingleInstanceGuard : IDisposable
         bool owns;
         RegisteredWaitHandle? reg;
         EventWaitHandle? wake;
+        EventWaitHandle? wakeAck;
 
         lock (_gate)
         {
@@ -205,6 +341,8 @@ internal sealed class SingleInstanceGuard : IDisposable
             _waitRegistration = null;
             wake = _wakeEvent;
             _wakeEvent = null;
+            wakeAck = _wakeAckEvent;
+            _wakeAckEvent = null;
 
             mutexToRelease = _mutex;
             _mutex = null;
@@ -220,6 +358,11 @@ internal sealed class SingleInstanceGuard : IDisposable
         if (wake is not null)
         {
             try { wake.Dispose(); } catch { }
+        }
+
+        if (wakeAck is not null)
+        {
+            try { wakeAck.Dispose(); } catch { }
         }
 
         if (mutexToRelease is not null)

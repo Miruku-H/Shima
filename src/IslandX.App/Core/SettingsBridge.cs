@@ -35,7 +35,10 @@ public sealed record LocalDataUsageSnapshot(
 /// <summary>配置导入/导出操作结果。</summary>
 public sealed record ConfigTransferResult(bool Success, string? ErrorMessage = null)
 {
+    public string? WarningMessage { get; init; }
     public static ConfigTransferResult Ok { get; } = new(true, null);
+    public static ConfigTransferResult OkWithWarning(string warning) =>
+        new(true, null) { WarningMessage = string.IsNullOrWhiteSpace(warning) ? null : warning };
     public static ConfigTransferResult Fail(string? error) => new(false, error);
 }
 
@@ -54,6 +57,22 @@ public sealed class SettingsBridge
 {
     /// <summary>唯一的真值来源。所有 setter 都写它，所有读都从它来。</summary>
     public required AppConfig Config { get; init; }
+
+    /// <summary>最近一次配置落盘失败时的错误信息（写盘成功后清空）。</summary>
+    public string? LastSaveError { get; private set; }
+
+    private bool TrySaveConfig(string operationName)
+    {
+        if (Config.TrySave(out var error))
+        {
+            LastSaveError = null;
+            return true;
+        }
+
+        LastSaveError = error;
+        Diag.Log($"[settings-bridge] {operationName} 保存配置失败: {error}");
+        return false;
+    }
 
     // ===== 岛体动作 =====
 
@@ -77,14 +96,14 @@ public sealed class SettingsBridge
     {
         if (SetClipboardRetention is { } custom) { custom(mode); return; }
         Config.ClipboardRetention = mode;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyClipboardRetention));
         NotifyChanged();
     }
     public void ApplyFilesRetention(FilesRetentionMode mode)
     {
         if (SetFilesRetention is { } custom) { custom(mode); return; }
         Config.FilesRetention = mode;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyFilesRetention));
         NotifyChanged();
     }
     public void ApplyClipboardCustomRetentionMinutes(int minutes)
@@ -93,7 +112,7 @@ public sealed class SettingsBridge
         if (SetClipboardCustomRetentionMinutes is { } custom) { custom(clamped); return; }
         Config.ClipboardCustomRetentionMinutes = clamped;
         Config.ClipboardRetention = ClipboardRetentionMode.Custom;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyClipboardCustomRetentionMinutes));
         NotifyChanged();
     }
     public void ApplyFilesCustomRetentionMinutes(int minutes)
@@ -102,7 +121,7 @@ public sealed class SettingsBridge
         if (SetFilesCustomRetentionMinutes is { } custom) { custom(clamped); return; }
         Config.FilesCustomRetentionMinutes = clamped;
         Config.FilesRetention = FilesRetentionMode.Custom;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyFilesCustomRetentionMinutes));
         NotifyChanged();
     }
     public Func<string, bool> IsProviderEnabled { get; init; } = _ => true;
@@ -135,7 +154,7 @@ public sealed class SettingsBridge
     {
         if (SetSurfaceTheme is { } custom) { custom(mode); return; }
         Config.SurfaceTheme = mode;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplySurfaceTheme));
         NotifyChanged();
     }
 
@@ -153,7 +172,7 @@ public sealed class SettingsBridge
     {
         if (SetMonitorTarget is { } custom) { custom(mode); return; }
         Config.MonitorTarget = mode;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyMonitorTarget));
         NotifyChanged();
     }
 
@@ -165,7 +184,7 @@ public sealed class SettingsBridge
         var normalized = string.IsNullOrWhiteSpace(deviceName) ? null : deviceName.Trim();
         if (SetTargetMonitorDeviceName is { } custom) { custom(normalized); return; }
         Config.TargetMonitorDeviceName = normalized;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyTargetMonitorDeviceName));
         NotifyChanged();
     }
 
@@ -179,7 +198,7 @@ public sealed class SettingsBridge
     {
         if (SetIslandScale is { } custom) { custom(preset); return; }
         Config.IslandScale = preset;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyIslandScale));
         NotifyChanged();
     }
 
@@ -190,7 +209,7 @@ public sealed class SettingsBridge
     {
         if (SetFullscreenBehavior is { } custom) { custom(behavior); return; }
         Config.FullscreenBehavior = behavior;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyFullscreenBehavior));
         NotifyChanged();
     }
 
@@ -203,7 +222,7 @@ public sealed class SettingsBridge
     {
         if (SetIgnoreBrowserMedia is { } custom) { custom(ignore); return; }
         Config.IgnoreBrowserMedia = ignore;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyIgnoreBrowserMedia));
         NotifyChanged();
     }
 
@@ -214,7 +233,7 @@ public sealed class SettingsBridge
     {
         if (SetBackgroundMusicOrbEnabled is { } custom) { custom(enabled); return; }
         Config.BackgroundMusicOrbEnabled = enabled;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyBackgroundMusicOrbEnabled));
         NotifyChanged();
     }
 
@@ -228,7 +247,7 @@ public sealed class SettingsBridge
     {
         if (SetToolbarOrder is { } custom) { custom(orderedIds); return; }
         Config.SetToolbarOrder(orderedIds);
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyToolbarOrder));
         NotifyChanged();
     }
 
@@ -238,7 +257,7 @@ public sealed class SettingsBridge
         if (SetToolbarItemVisible is { } custom) { custom(providerId, visible); return; }
         if (Config.SetToolbarItemVisible(providerId, visible))
         {
-            Config.Save();
+            _ = TrySaveConfig(nameof(ApplyToolbarItemVisible));
             NotifyChanged();
         }
     }
@@ -248,7 +267,7 @@ public sealed class SettingsBridge
     {
         if (ResetToolbarLayout is { } custom) { custom(); return; }
         Config.ResetToolbarPreferences();
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyResetToolbarLayout));
         NotifyChanged();
     }
 
@@ -258,13 +277,61 @@ public sealed class SettingsBridge
     public LocalDataUsageSnapshot LocalDataUsage => GetLocalDataUsage?.Invoke() ?? LocalDataUsageSnapshot.Empty;
 
     public Action? ClearClipboardHistory { get; set; }
-    public void ApplyClearClipboardHistory() => ClearClipboardHistory?.Invoke();
+    public Func<bool>? TryClearClipboardHistory { get; set; }
+    public void ApplyClearClipboardHistory()
+    {
+        if (ClearClipboardHistory is { } clear) clear();
+        else _ = TryClearClipboardHistory?.Invoke();
+    }
+    public bool ApplyTryClearClipboardHistory()
+    {
+        if (TryClearClipboardHistory is { } tryClear)
+            return tryClear();
+        if (ClearClipboardHistory is { } legacyClear)
+        {
+            legacyClear();
+            return true;
+        }
+        return false;
+    }
 
     public Action? ClearFileShelf { get; set; }
-    public void ApplyClearFileShelf() => ClearFileShelf?.Invoke();
+    public Func<bool>? TryClearFileShelf { get; set; }
+    public void ApplyClearFileShelf()
+    {
+        if (ClearFileShelf is { } clear) clear();
+        else _ = TryClearFileShelf?.Invoke();
+    }
+    public bool ApplyTryClearFileShelf()
+    {
+        if (TryClearFileShelf is { } tryClear)
+            return tryClear();
+        if (ClearFileShelf is { } legacyClear)
+        {
+            legacyClear();
+            return true;
+        }
+        return false;
+    }
 
     public Action? ClearRecentMediaHistory { get; set; }
-    public void ApplyClearRecentMediaHistory() => ClearRecentMediaHistory?.Invoke();
+    public Func<bool>? TryClearRecentMediaHistory { get; set; }
+    public void ApplyClearRecentMediaHistory()
+    {
+        if (ClearRecentMediaHistory is { } clear) clear();
+        else _ = TryClearRecentMediaHistory?.Invoke();
+    }
+    public bool ApplyTryClearRecentMediaHistory()
+    {
+        if (TryClearRecentMediaHistory is { } tryClear)
+            return tryClear();
+        if (ClearRecentMediaHistory is { } legacyClear)
+        {
+            legacyClear();
+            return true;
+        }
+        return false;
+    }
 
     public Func<string, ConfigTransferResult>? ExportConfig { get; set; }
     public ConfigTransferResult ApplyExportConfig(string destinationPath)
@@ -279,10 +346,17 @@ public sealed class SettingsBridge
     public ConfigTransferResult ApplyImportConfig(string sourcePath)
     {
         if (ImportConfig is { } custom) return custom(sourcePath);
+
+        var snapshot = Config.CaptureUserSettingsSnapshot();
         if (!Config.TryImportFromFile(sourcePath, out var error))
             return ConfigTransferResult.Fail(error);
 
-        Config.Save();
+        if (!TrySaveConfig(nameof(ApplyImportConfig)))
+        {
+            Config.RestoreUserSettingsSnapshot(snapshot);
+            return ConfigTransferResult.Fail(Loc.Settings.ConfigSaveFailed(LastSaveError));
+        }
+
         Loc.SetLanguage(Config.Language);
         NotifyChanged();
         return ConfigTransferResult.Ok;
@@ -338,7 +412,7 @@ public sealed class SettingsBridge
         if (HideAgyAccount is { } custom) { custom(accountKey); return; }
         if (Config.HideAgyAccount(accountKey))
         {
-            Config.Save();
+            _ = TrySaveConfig(nameof(ApplyHideAgyAccount));
             NotifyChanged();
         }
     }
@@ -347,7 +421,7 @@ public sealed class SettingsBridge
         if (UnhideAgyAccount is { } custom) { custom(accountKey); return; }
         if (Config.UnhideAgyAccount(accountKey))
         {
-            Config.Save();
+            _ = TrySaveConfig(nameof(ApplyUnhideAgyAccount));
             NotifyChanged();
         }
     }
@@ -356,7 +430,7 @@ public sealed class SettingsBridge
         if (RestoreHiddenAgyAccounts is { } custom) { custom(); return; }
         if (Config.RestoreAllHiddenAgyAccounts() > 0)
         {
-            Config.Save();
+            _ = TrySaveConfig(nameof(ApplyRestoreHiddenAgyAccounts));
             NotifyChanged();
         }
     }
@@ -375,7 +449,7 @@ public sealed class SettingsBridge
         }
 
         Config.AutoCheckUpdates = enabled;
-        Config.Save();
+        _ = TrySaveConfig(nameof(ApplyAutoCheckUpdates));
         NotifyChanged();
     }
 
@@ -426,7 +500,7 @@ public sealed class SettingsBridge
         if (Config.Language != language)
         {
             Config.Language = language;
-            Config.Save();
+            _ = TrySaveConfig(nameof(ApplyLanguage));
         }
         Loc.SetLanguage(language);
         NotifyChanged();

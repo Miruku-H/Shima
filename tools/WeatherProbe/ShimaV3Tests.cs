@@ -227,8 +227,9 @@ internal static class ShimaV3Tests
             }
         });
 
-        // 4. SwitchToMusicOnFreshPlayback unlocks locked views & clears Shelf / AgyQuota / AirPods / RecentMedia
-        RunCase("FreshPlayback: 全新开播自动解锁锁定视图并清除 Shelf / AgyQuota / AirPods 覆盖层切回音乐主胶囊", () =>
+        // 4. SwitchToMusicOnFreshPlayback respects manually locked views (showing right MediaBanner in Pill),
+        //    clears unlocked overlays, and ClickMediaPulseOrbForTest unlocks & switches to music
+        RunCase("FreshPlayback: 手动锁定时保锁并在胶囊态右侧弹歌名，未锁定时清覆盖层切回音乐，点击音乐小球显式解锁切回", () =>
         {
             var tmpDir = Path.Combine(Path.GetTempPath(), $"shima-v3-fp-{Guid.NewGuid():N}");
             Directory.CreateDirectory(tmpDir);
@@ -260,21 +261,49 @@ internal static class ShimaV3Tests
                 mediaProv.Emit(MakeMediaActivity("Candy Bounce", "Artist", 0.1));
                 FlushUi(DispatcherPriority.Background);
 
-                // 锁定到电池视图 + 打开中转站覆盖层
+                // (a) 手动锁定到电池视图（胶囊态）：全新开播尊重锁定不强切，同时在右侧弹出 2.8s 歌名气泡
                 win.SetPeekForTest(views[2]);
                 FlushUi(DispatcherPriority.Background);
+                StepFrames(win, 40);
+                var lockedPower = win.LockedViewIdForTest == "power" && scheduler.Peek()?.ProviderId == "power";
+
+                win.SwitchToMusicOnFreshPlayback();
+                FlushUi(DispatcherPriority.Background);
+                StepFrames(win, 40);
+
+                var lockRespectedInPill = win.LockedViewIdForTest == "power"
+                    && win.PeekingProviderIdForTest == "power"
+                    && scheduler.Peek()?.ProviderId == "power"
+                    && win.CurrentVisualState == IslandVisualState.Pill
+                    && win.IsMediaBannerActive
+                    && win.MediaBannerText == "Candy Bounce";
+
+                // 歌名横幅收起后右侧转为后台音乐律动小球；显式点击小球应解锁并切回音乐
+                win.ExpireMediaBannerForTest();
+                StepFrames(win, 75);
+                FlushUi(DispatcherPriority.Background);
+                var pulseOrbVisible = win.IsMediaPulseOrbDisplayed;
+
+                win.ClickMediaPulseOrbForTest();
+                FlushUi(DispatcherPriority.Background);
+                StepUntilSettled(win, 220);
+
+                var unlockedByOrb = win.LockedViewIdForTest is null
+                    && win.PeekingProviderIdForTest is null
+                    && scheduler.Peek()?.ProviderId == "media"
+                    && win.CurrentVisualState == IslandVisualState.Pill
+                    && win.CompactTitle.Text == "Candy Bounce";
+
+                // (b) 未手动锁定时打开中转站覆盖层：全新开播正常清覆盖层并切回音乐
                 win.OpenShelf(ShelfMode.Clipboard);
                 StepFrames(win, 40);
-                var lockedAndShelf = win.LockedViewIdForTest == "power" && win.IsShelfOpen;
+                var unlockedShelfOpen = win.LockedViewIdForTest is null && win.IsShelfOpen;
 
-                // 全新开播触发自动切换
                 win.SwitchToMusicOnFreshPlayback();
                 FlushUi(DispatcherPriority.Background);
                 StepUntilSettled(win, 220);
 
-                var switchedToMusic = win.LockedViewIdForTest is null
-                    && win.PeekingProviderIdForTest is null
-                    && !win.IsShelfOpen
+                var clearedUnlockedOverlay = !win.IsShelfOpen
                     && !win.IsAgyQuotaCardVisible
                     && !win.IsRecentMediaActive
                     && !win.IsAirPodsCardActive
@@ -282,17 +311,18 @@ internal static class ShimaV3Tests
                     && scheduler.Peek()?.ProviderId == "media"
                     && win.CompactTitle.Text == "Candy Bounce";
 
-                // 再次校验从 AGY 额度演示卡切回音乐
+                // (c) 手动锁定并展开 AGY 额度卡片时，全新开播同样尊重锁定不打断当前查看
                 win.RenderAgyQuotaSnapshotForTest(AgyQuotaProvider.CreateDemoSnapshot(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()));
                 StepFrames(win, 20);
-                var agyWasOpen = win.IsAgyQuotaCardVisible;
+                var agyLockedOpen = win.IsAgyQuotaCardVisible && win.LockedViewIdForTest == AgyQuotaProvider.ProviderKey;
                 win.SwitchToMusicOnFreshPlayback();
                 FlushUi(DispatcherPriority.Background);
-                StepUntilSettled(win, 220);
-                var clearedAgy = agyWasOpen && !win.IsAgyQuotaCardVisible && win.CurrentVisualState == IslandVisualState.Pill;
+                StepFrames(win, 40);
+                var agyLockRespected = win.IsAgyQuotaCardVisible && win.LockedViewIdForTest == AgyQuotaProvider.ProviderKey;
 
-                var ok = lockedAndShelf && switchedToMusic && clearedAgy;
-                return (ok, $"before={lockedAndShelf}, switched={switchedToMusic}(locked={win.LockedViewIdForTest},shelf={win.IsShelfOpen},state={win.CurrentVisualState},title='{win.CompactTitle.Text}'), agy={clearedAgy}");
+                var ok = lockedPower && lockRespectedInPill && pulseOrbVisible && unlockedByOrb
+                    && unlockedShelfOpen && clearedUnlockedOverlay && agyLockedOpen && agyLockRespected;
+                return (ok, $"lockedPower={lockedPower}, respectPill={lockRespectedInPill}, orb={pulseOrbVisible}, byOrb={unlockedByOrb}, shelfOpen={unlockedShelfOpen}, clearedOverlay={clearedUnlockedOverlay}, agyOpen={agyLockedOpen}, agyRespect={agyLockRespected}");
             }
             finally
             {

@@ -8,6 +8,9 @@ namespace IslandX.Core;
 /// </summary>
 public sealed class ActivityScheduler : IDisposable
 {
+    internal const long EqualWeightSwitchCooldownMs = 2_500L;
+
+    private readonly Func<long> _clockMs;
     private readonly List<IIslandProvider> _providers = [];
     private readonly Dictionary<IIslandProvider, Action<IslandActivity?>> _subscriptions = new(ReferenceEqualityComparer.Instance);
     private readonly Dictionary<string, IslandActivity> _current = [];
@@ -26,6 +29,10 @@ public sealed class ActivityScheduler : IDisposable
 
     private long _sequence;
 
+    /// <summary>当前非钉住主位在位者及其登台时刻（单调毫秒），用于同级切换防抖。</summary>
+    private string? _mainWinnerProviderId;
+    private long _mainWinnerSinceMs;
+
     private volatile ActivitySet _winner = ActivitySet.Empty;
     private volatile bool _stopped;
 
@@ -37,6 +44,13 @@ public sealed class ActivityScheduler : IDisposable
 
     /// <summary>当前占据岛体的活动发生变化。可能在后台线程触发，UI 侧需自行 marshal。</summary>
     public event Action<ActivitySet>? WinnerChanged;
+
+    public ActivityScheduler() : this(null) { }
+
+    internal ActivityScheduler(Func<long>? clockMs)
+    {
+        _clockMs = clockMs ?? (() => Environment.TickCount64);
+    }
 
     public void Register(IIslandProvider provider)
     {
@@ -87,6 +101,8 @@ public sealed class ActivityScheduler : IDisposable
             {
                 _current.Remove(providerId);
                 _updateOrder.Remove(providerId);
+                if (string.Equals(_mainWinnerProviderId, providerId, StringComparison.Ordinal))
+                    _mainWinnerProviderId = null;
                 if (_dismissTimers.Remove(providerId, out var stale))
                     stale.Dispose();
                 _dismissGeneration.Remove(providerId);
@@ -226,6 +242,8 @@ public sealed class ActivityScheduler : IDisposable
             {
                 _current.Remove(providerId);
                 _updateOrder.Remove(providerId);
+                if (string.Equals(_mainWinnerProviderId, providerId, StringComparison.Ordinal))
+                    _mainWinnerProviderId = null;
                 if (unpinIfMatched && _pinnedProvider == providerId)
                 {
                     _pinnedProvider = null;
@@ -234,17 +252,21 @@ public sealed class ActivityScheduler : IDisposable
             }
             else
             {
-                // 顺序号只在**实质变化**时刷新，不是每次推送都刷。
-                //
-                // 媒体开着歌词时每 110ms 推一次（进度、当前句），每次都刷的话它永远是
-                // "最新的那个"，于是任何同优先级的活动一发出就被它挤掉 ——
-                // 而那个活动才是刚发生的事。这个 bug 只在"有一路高频推送"时才显形，
-                // 加天气提醒之前根本碰不到。
-                var changed = !_current.TryGetValue(providerId, out var prev)
-                    || !IsSameVisual(prev, activity);
+                // 把"画面内容更新"与"争夺主位顺序"解耦：
+                // 主位活动仅在真正状态跃迁（新上线、新事件 Id、显式声明、或权重升级）时刷新序号；
+                // 歌词换行、倒计时走字、余量微调、封面晚到等常规刷新绝不刷新顺序号，防止同级互抢乒乓。
+                var existed = _current.TryGetValue(providerId, out var prev);
+                var wantsMain = activity.AutoDismissAfter is null || activity.WantsMainSlot;
+                var shouldRefreshOrder = wantsMain
+                    ? (!existed
+                        || !(prev!.AutoDismissAfter is null || prev.WantsMainSlot)
+                        || !string.Equals(prev.Id, activity.Id, StringComparison.Ordinal)
+                        || activity.ReassertMainSlot
+                        || IslandSlotWeights.ResolveMainWeight(activity) > IslandSlotWeights.ResolveMainWeight(prev))
+                    : (!existed || !IsSameVisual(prev, activity));
 
                 _current[providerId] = activity;
-                if (changed) _updateOrder[providerId] = ++_sequence;
+                if (shouldRefreshOrder) _updateOrder[providerId] = ++_sequence;
             }
 
             ScheduleDismiss(providerId, activity?.AutoDismissAfter);
@@ -310,8 +332,16 @@ public sealed class ActivityScheduler : IDisposable
             if (shown is not null) return new ActivitySet(shown, null);
         }
 
+        var nowMs = _clockMs();
+        var stickyEligible = _mainWinnerProviderId is not null
+            && nowMs >= _mainWinnerSinceMs
+            && (nowMs - _mainWinnerSinceMs) < EqualWeightSwitchCooldownMs;
+
         IslandActivity? resident = null, transient = null;
+        string? residentProviderId = null;
         long residentOrder = -1, transientOrder = -1;
+        int residentWeight = int.MinValue;
+        bool residentIsSticky = false;
 
         foreach (var (providerId, activity) in _current)
         {
@@ -325,9 +355,17 @@ public sealed class ActivityScheduler : IDisposable
             if (wantsMain)
             {
                 if (activity.Priority <= ActivityPriority.Low) continue;
-                if (Beats(activity, order, resident, residentOrder))
+
+                var weight = IslandSlotWeights.ResolveMainWeight(activity);
+                var isSticky = stickyEligible
+                    && string.Equals(providerId, _mainWinnerProviderId, StringComparison.Ordinal);
+
+                if (BeatsMain(weight, isSticky, order, resident, residentWeight, residentIsSticky, residentOrder))
                 {
                     resident = activity;
+                    residentProviderId = providerId;
+                    residentWeight = weight;
+                    residentIsSticky = isSticky;
                     residentOrder = order;
                 }
             }
@@ -338,10 +376,37 @@ public sealed class ActivityScheduler : IDisposable
             }
         }
 
-        // 一个常驻的都没有（只剩时钟）时，让时钟顶上主体位置
-        resident ??= FallbackResident();
+        if (resident is not null)
+        {
+            if (!string.Equals(_mainWinnerProviderId, residentProviderId, StringComparison.Ordinal))
+            {
+                _mainWinnerProviderId = residentProviderId;
+                _mainWinnerSinceMs = nowMs;
+            }
+        }
+        else
+        {
+            // 一个常驻的都没有（只剩时钟）时清空主位在位计时，让时钟顶上主体位置
+            _mainWinnerProviderId = null;
+            resident = FallbackResident();
+        }
 
         return new ActivitySet(resident, transient);
+    }
+
+    private static bool BeatsMain(
+        int candidateWeight,
+        bool candidateSticky,
+        long candidateOrder,
+        IslandActivity? best,
+        int bestWeight,
+        bool bestSticky,
+        long bestOrder)
+    {
+        if (best is null) return true;
+        if (candidateWeight != bestWeight) return candidateWeight > bestWeight;
+        if (candidateSticky != bestSticky) return candidateSticky;
+        return candidateOrder > bestOrder;
     }
 
     private static bool Beats(IslandActivity candidate, long order, IslandActivity? best, long bestOrder)

@@ -1,3 +1,10 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Threading;
+using IslandX;
+using IslandX.Contracts;
 using IslandX.Core;
 using IslandX.Interop;
 using IslandX.Providers;
@@ -286,6 +293,437 @@ public static class PowerSaverTests
                 $"hint={st.StatusHint}, battery={st.BatteryPercent}");
         }
 
+        // ---- 7. T6 启动对账：残留 EnabledByShima=true 且 DcThreshold=100、SavedThreshold=20 → 自动恢复 20 并清标 ----
+        {
+            var backend = new FakePowerSaverBackend
+            {
+                SupportsWnf = false,
+                HasBattery = true,
+                IsOnAc = false,
+                BatteryPercent = 80,
+                DcThreshold = 100,
+                LegacyFlag = true,
+                CanWriteDc = true,
+            };
+
+            using var svc = new PowerSaverService(backend, delayWait: _ => true);
+            var persistenceEvents = new List<PowerSaverPersistenceState>();
+            var manualEvents = new List<bool>();
+            svc.PersistenceStateChanged += p => persistenceEvents.Add(p);
+            svc.ManualRestorePendingChanged += m => manualEvents.Add(m);
+
+            svc.SeedPersistenceState(savedDcThreshold: 20, enabledByShima: true, appliedThreshold: 100);
+            var rec = svc.ReconcileStartupState();
+            var second = svc.ReconcileStartupState();
+
+            var ok = rec.Outcome == PowerSaverReconciliationOutcome.AutoRestored
+                && rec.ObservedDcThreshold == 100
+                && rec.RestoredThreshold == 20
+                && second.Outcome == PowerSaverReconciliationOutcome.NotNeeded
+                && backend.DcThreshold == 20
+                && backend.DcWriteCalls == 1
+                && !svc.EnabledByShima
+                && svc.AppliedDcThreshold is null
+                && !svc.ManualRestorePending
+                && !svc.IsActive
+                && persistenceEvents.Count == 1
+                && !persistenceEvents[0].EnabledByShima
+                && persistenceEvents[0].RestoreThreshold == 20
+                && persistenceEvents[0].AppliedThreshold is null
+                && manualEvents.Count == 0;
+
+            Check("T6 启动对账：残留开启且原阈值 20% 有效时自动恢复并清除标记",
+                ok,
+                $"outcome={rec.Outcome}, thresh={backend.DcThreshold}, writes={backend.DcWriteCalls}, enabled={svc.EnabledByShima}, pending={svc.ManualRestorePending}, persist={persistenceEvents.Count}");
+        }
+
+        // ---- 8. T6 启动对账：用户已在系统别处改过阈值（EnabledByShima=true, DcThreshold=35）→ 不触碰系统，仅清标 ----
+        {
+            var backend = new FakePowerSaverBackend
+            {
+                SupportsWnf = false,
+                HasBattery = true,
+                IsOnAc = false,
+                BatteryPercent = 75,
+                DcThreshold = 35,
+                LegacyFlag = false,
+                CanWriteDc = true,
+            };
+
+            using var svc = new PowerSaverService(backend, delayWait: _ => true);
+            var persistenceEvents = new List<PowerSaverPersistenceState>();
+            svc.PersistenceStateChanged += p => persistenceEvents.Add(p);
+
+            svc.SeedPersistenceState(savedDcThreshold: 20, enabledByShima: true, appliedThreshold: 100);
+            var rec = svc.ReconcileStartupState();
+
+            var ok = rec.Outcome == PowerSaverReconciliationOutcome.ClearedExternallyChanged
+                && rec.ObservedDcThreshold == 35
+                && backend.DcThreshold == 35
+                && backend.DcWriteCalls == 0
+                && !svc.EnabledByShima
+                && svc.AppliedDcThreshold is null
+                && !svc.ManualRestorePending
+                && svc.SavedDcThreshold == 35
+                && persistenceEvents.Count == 1
+                && !persistenceEvents[0].EnabledByShima
+                && persistenceEvents[0].RestoreThreshold == 35;
+
+            Check("T6 启动对账：用户别处改过阈值（35%）时不改写系统设置并清除残留标记",
+                ok,
+                $"outcome={rec.Outcome}, thresh={backend.DcThreshold}, writes={backend.DcWriteCalls}, enabled={svc.EnabledByShima}, saved={svc.SavedDcThreshold}");
+        }
+
+        // ---- 9. T6 启动对账：不确定状态（缺原阈值 / 阈值不可读 / 自动恢复写失败）→ 不擅自改系统，置挂起并支持一键恢复 ----
+        {
+            // 9a: EnabledByShima=true, DcThreshold=100, SavedThreshold=null
+            var bNullSaved = new FakePowerSaverBackend
+            {
+                SupportsWnf = false,
+                HasBattery = true,
+                IsOnAc = false,
+                BatteryPercent = 70,
+                DcThreshold = 100,
+                LegacyFlag = true,
+                CanWriteDc = true,
+            };
+            using var svcNull = new PowerSaverService(bNullSaved, delayWait: _ => true);
+            var manualEventsA = new List<bool>();
+            svcNull.ManualRestorePendingChanged += m => manualEventsA.Add(m);
+            svcNull.SeedPersistenceState(savedDcThreshold: null, enabledByShima: true, appliedThreshold: 100);
+
+            var recA = svcNull.ReconcileStartupState();
+            var pendingOkA = recA.Outcome == PowerSaverReconciliationOutcome.ManualRestoreRequired
+                && bNullSaved.DcThreshold == 100
+                && bNullSaved.DcWriteCalls == 0
+                && svcNull.EnabledByShima
+                && svcNull.ManualRestorePending
+                && svcNull.CurrentState.ManualRestorePending
+                && manualEventsA.SequenceEqual([true]);
+
+            var restoreOkA = svcNull.TryRestoreManualPowerSaver(out var errA)
+                && errA is null
+                && bNullSaved.DcThreshold == PowerSaverService.DefaultRestoreThreshold
+                && bNullSaved.DcWriteCalls == 1
+                && !svcNull.EnabledByShima
+                && !svcNull.ManualRestorePending
+                && !svcNull.CurrentState.ManualRestorePending
+                && svcNull.SavedDcThreshold == PowerSaverService.DefaultRestoreThreshold
+                && manualEventsA.SequenceEqual([true, false]);
+
+            // 9b: 无法读取硬件阈值（DcThreshold=null）→ 不自动改写；写权限恢复前一键恢复报失败且不清空挂起，恢复权限后写入成功
+            var bUnreadable = new FakePowerSaverBackend
+            {
+                SupportsWnf = false,
+                HasBattery = true,
+                IsOnAc = true,
+                BatteryPercent = 85,
+                DcThreshold = null,
+                CanWriteDc = false,
+            };
+            using var svcUnread = new PowerSaverService(bUnreadable, delayWait: _ => true);
+            svcUnread.SeedPersistenceState(savedDcThreshold: null, enabledByShima: true, appliedThreshold: 100);
+
+            var recB = svcUnread.ReconcileStartupState();
+            var pendingOkB = recB.Outcome == PowerSaverReconciliationOutcome.ManualRestoreRequired
+                && bUnreadable.DcWriteCalls == 0
+                && svcUnread.ManualRestorePending
+                && svcUnread.EnabledByShima;
+
+            var rejectFailWrite = !svcUnread.TryRestoreManualPowerSaver(out var writeFailReason)
+                && !string.IsNullOrWhiteSpace(writeFailReason)
+                && svcUnread.ManualRestorePending
+                && svcUnread.EnabledByShima;
+
+            bUnreadable.CanWriteDc = true;
+            var restoreOkB = svcUnread.TryRestoreManualPowerSaver(out var okReasonB)
+                && okReasonB is null
+                && bUnreadable.DcThreshold == PowerSaverService.DefaultRestoreThreshold
+                && !svcUnread.ManualRestorePending
+                && !svcUnread.EnabledByShima;
+
+            // 9c: 自动恢复写失败（SavedThreshold=25, DcThreshold=100, CanWriteDc=false）→ 挂起并在允许写后保留原阈值 25% 一键恢复
+            var bWriteFail = new FakePowerSaverBackend
+            {
+                SupportsWnf = false,
+                HasBattery = true,
+                IsOnAc = true,
+                BatteryPercent = 88,
+                DcThreshold = 100,
+                CanWriteDc = false,
+            };
+            using var svcFail = new PowerSaverService(bWriteFail, delayWait: _ => true);
+            svcFail.SeedPersistenceState(savedDcThreshold: 25, enabledByShima: true, appliedThreshold: 100);
+            var recC = svcFail.ReconcileStartupState();
+            bWriteFail.CanWriteDc = true;
+            var restore25Ok = recC.Outcome == PowerSaverReconciliationOutcome.ManualRestoreRequired
+                && svcFail.ManualRestorePending
+                && svcFail.TryRestoreManualPowerSaver(out var errC)
+                && errC is null
+                && bWriteFail.DcThreshold == 25
+                && !svcFail.ManualRestorePending
+                && !svcFail.EnabledByShima;
+
+            Check("T6 启动对账：不确定场景绝不擅自改动系统，挂起状态与一键恢复均闭环可靠",
+                pendingOkA && restoreOkA && pendingOkB && rejectFailWrite && restoreOkB && restore25Ok,
+                $"pendA={pendingOkA}, restA={restoreOkA}, pendB={pendingOkB}, rejectFail={rejectFailWrite}, restB={restoreOkB}, rest25={restore25Ok}");
+        }
+
+        // ---- 10. T6 运行时标记生命周期：DC 开启持久化、关闭或外部改写清除，WNF 不误置 ----
+        {
+            var dcBackend = new FakePowerSaverBackend
+            {
+                SupportsWnf = false,
+                HasBattery = true,
+                IsOnAc = false,
+                BatteryPercent = 70,
+                DcThreshold = 30,
+                CanWriteDc = true,
+            };
+            using var dcSvc = new PowerSaverService(dcBackend, delayWait: _ => true);
+            var dcPersist = new List<PowerSaverPersistenceState>();
+            dcSvc.PersistenceStateChanged += p => dcPersist.Add(p);
+            dcSvc.Start();
+
+            var enabledOk = dcSvc.TrySetEnergySaver(true, out _)
+                && dcSvc.EnabledByShima
+                && dcSvc.AppliedDcThreshold == 100
+                && dcSvc.SavedDcThreshold == 30
+                && dcPersist.Count == 1
+                && dcPersist[^1].EnabledByShima
+                && dcPersist[^1].RestoreThreshold == 30
+                && dcPersist[^1].AppliedThreshold == 100;
+
+            var disabledOk = dcSvc.TrySetEnergySaver(false, out _)
+                && !dcSvc.EnabledByShima
+                && dcSvc.AppliedDcThreshold is null
+                && dcBackend.DcThreshold == 30
+                && dcPersist.Count == 2
+                && !dcPersist[^1].EnabledByShima;
+
+            // 再次通过 DC 开启后，模拟用户在 Windows 设置里把阈值改成 40%
+            var reEnabled = dcSvc.TrySetEnergySaver(true, out _) && dcSvc.EnabledByShima;
+            dcBackend.DcThreshold = 40;
+            dcBackend.LegacyFlag = false;
+            dcBackend.FireChanged();
+
+            var extClearedOk = reEnabled
+                && !dcSvc.EnabledByShima
+                && dcSvc.AppliedDcThreshold is null
+                && dcSvc.SavedDcThreshold == 40
+                && dcBackend.DcThreshold == 40
+                && !dcPersist[^1].EnabledByShima
+                && dcPersist[^1].RestoreThreshold == 40;
+
+            var wnfBackend = new FakePowerSaverBackend
+            {
+                SupportsWnf = true,
+                HasBattery = true,
+                IsOnAc = false,
+                BatteryPercent = 70,
+                DcThreshold = 20,
+            };
+            using var wnfSvc = new PowerSaverService(wnfBackend, delayWait: _ => true);
+            wnfSvc.Start();
+            var wnfClean = wnfSvc.TrySetEnergySaver(true, out _)
+                && !wnfSvc.EnabledByShima
+                && wnfSvc.AppliedDcThreshold is null;
+
+            Check("T6 运行时标记：DC 开启落盘、关闭及外部变更自动清标，WNF 路径不误置",
+                enabledOk && disabledOk && extClearedOk && wnfClean,
+                $"en={enabledOk}, dis={disabledOk}, ext={extClearedOk}, wnf={wnfClean}");
+        }
+
+        // ---- 11. T6 AppConfig 隔离持久化往返、Normalize 校验与只读/导入导出护栏 ----
+        {
+            var tempDir = Path.Combine(Path.GetTempPath(), $"islandx-t6-cfg-{Guid.NewGuid():N}");
+            try
+            {
+                Directory.CreateDirectory(tempDir);
+                var cfgPath = Path.Combine(tempDir, "config.json");
+
+                var cfg = new AppConfig
+                {
+                    PersistencePathOverride = cfgPath,
+                    PowerSaverRestoreThreshold = 25,
+                    PowerSaverEnabledByShima = true,
+                    PowerSaverAppliedThreshold = 100,
+                };
+                cfg.Save();
+
+                var loaded = AppConfig.LoadFromFile(cfgPath);
+                var roundTripOk = loaded.PowerSaverEnabledByShima
+                    && loaded.PowerSaverAppliedThreshold == 100
+                    && loaded.PowerSaverRestoreThreshold == 25;
+
+                // Normalize：未开启时清除 AppliedThreshold；越界值清 null
+                var dirty = new AppConfig
+                {
+                    PowerSaverEnabledByShima = false,
+                    PowerSaverAppliedThreshold = 100,
+                    PowerSaverRestoreThreshold = 100,
+                };
+                dirty.Normalize();
+                var dirtyApplied = new AppConfig
+                {
+                    PowerSaverEnabledByShima = true,
+                    PowerSaverAppliedThreshold = 55,
+                };
+                dirtyApplied.Normalize();
+                var normalizeOk = dirty.PowerSaverAppliedThreshold is null
+                    && dirty.PowerSaverRestoreThreshold is null
+                    && dirtyApplied.PowerSaverAppliedThreshold is null;
+
+                // IsReadOnly 护栏：只读实例调用 Save 不覆盖磁盘文件
+                loaded.IsReadOnly = true;
+                loaded.PowerSaverEnabledByShima = false;
+                loaded.Save();
+                var afterReadOnly = AppConfig.LoadFromFile(cfgPath);
+                var readOnlyOk = afterReadOnly.PowerSaverEnabledByShima;
+
+                // 导入导出：Export 不含本机残留状态，Import 不覆盖目标机器的残留状态
+                var exportJson = cfg.ExportToJson();
+                var importTarget = new AppConfig
+                {
+                    PersistencePathOverride = Path.Combine(tempDir, "import-target.json"),
+                    IsReadOnly = true,
+                    PowerSaverEnabledByShima = true,
+                    PowerSaverAppliedThreshold = 100,
+                    PowerSaverRestoreThreshold = 35,
+                };
+                var importOk = importTarget.TryImportFromJson(exportJson, out var impErr)
+                    && impErr is null
+                    && importTarget.PowerSaverEnabledByShima
+                    && importTarget.PowerSaverAppliedThreshold == 100
+                    && importTarget.PowerSaverRestoreThreshold == 35;
+
+                Check("T6 AppConfig：隔离路径持久化往返、Normalize 边界与只读/导入护栏",
+                    roundTripOk && normalizeOk && readOnlyOk && importOk,
+                    $"rt={roundTripOk}, norm={normalizeOk}, ro={readOnlyOk}, imp={importOk}");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
+            }
+        }
+
+        // ---- 12. T6 PowerProvider + IslandWindow STA 集成：双语 UI 提示与一键恢复按钮闭环 ----
+        {
+            var prevLang = Loc.Current;
+            try
+            {
+                var (uiOk, uiDetail) = RunSta(() =>
+                {
+                    var rawStatus = new NativeMethods.SYSTEM_POWER_STATUS
+                    {
+                        ACLineStatus = 1, // 故意接通 AC：常规 CanToggle=false，验证一键恢复仍可用
+                        BatteryFlag = 8,
+                        BatteryLifePercent = 82,
+                        BatteryLifeTime = -1,
+                    };
+                    using var backend = new FakePowerSaverBackend
+                    {
+                        SupportsWnf = false,
+                        HasBattery = true,
+                        IsOnAc = true,
+                        BatteryPercent = 82,
+                        DcThreshold = 100,
+                        LegacyFlag = false,
+                        CanWriteDc = true,
+                    };
+                    using var saver = new PowerSaverService(backend, delayWait: _ => true);
+                    saver.SeedPersistenceState(savedDcThreshold: null, enabledByShima: true, appliedThreshold: 100);
+
+                    using var provider = new PowerProvider(
+                        airPods: null,
+                        powerStatusReader: () => (true, rawStatus),
+                        pollInterval: TimeSpan.FromHours(1),
+                        powerSaver: saver);
+                    using var sched = new ActivityScheduler();
+                    sched.Register(provider);
+
+                    Loc.SetLanguage(UiLanguage.En, notify: false);
+                    provider.StartAsync().GetAwaiter().GetResult();
+
+                    var rec = saver.ReconcileStartupState();
+                    var noticeEn = sched.Peek();
+                    var peekEn = provider.BuildPeek();
+                    var enNoticeOk = rec.Outcome == PowerSaverReconciliationOutcome.ManualRestoreRequired
+                        && provider.ManualRestorePending
+                        && noticeEn is not null
+                        && noticeEn.Id == PowerProvider.ManualRestoreActivityId
+                        && noticeEn.WantsMainSlot
+                        && noticeEn.Title == Loc.Island.PowerSaverManualRestoreTitle
+                        && noticeEn.Subtitle == Loc.Island.PowerSaverManualRestoreSubtitle(20)
+                        && peekEn is not null
+                        && peekEn.AccentColor is { } ac && ac.R == 0xF5 && ac.G == 0xB8 && ac.B == 0x2E
+                        && peekEn.Subtitle is { } psub && psub.Contains("20%", StringComparison.Ordinal);
+
+                    Loc.SetLanguage(UiLanguage.Zh);
+                    var noticeZh = sched.Peek();
+                    var zhNoticeOk = noticeZh is not null
+                        && noticeZh.Id == PowerProvider.ManualRestoreActivityId
+                        && noticeZh.Title == "节电模式可能仍未恢复"
+                        && noticeZh.Subtitle == "点击节电图标一键恢复至 20%";
+
+                    var win = new IslandWindow();
+                    try
+                    {
+                        win.BindScheduler(sched);
+                        win.BindPower(provider);
+                        win.BindPowerSaver(provider);
+                        win.SnapExpandedActivityForTest(noticeZh!);
+                        win.RefreshPowerSaverUiForTest();
+
+                        var zhTipOk = win.IsPowerSaverButtonVisible
+                            && win.PowerSaverButton.Cursor == Cursors.Hand
+                            && Equals(win.PowerSaverButton.ToolTip, Loc.Island.PowerSaverManualRestoreTooltip(20))
+                            && win.PowerSaverGlyph.Foreground is SolidColorBrush dg && dg.Color == Color.FromRgb(0xF5, 0xB8, 0x2E);
+
+                        win.SetLightSurfaceForTest(true, immediate: true);
+                        win.RefreshPowerSaverUiForTest();
+                        var lightAmberOk = win.PowerSaverGlyph.Foreground is SolidColorBrush lg && lg.Color == Color.FromRgb(0xB4, 0x53, 0x09);
+
+                        Loc.SetLanguage(UiLanguage.En);
+                        FlushUi(DispatcherPriority.Background);
+                        win.RefreshPowerSaverUiForTest();
+                        var enTipOk = Equals(win.PowerSaverButton.ToolTip, Loc.Island.PowerSaverManualRestoreTooltip(20));
+
+                        var clicked = win.ClickPowerSaverButtonForTest();
+                        var sw = System.Diagnostics.Stopwatch.StartNew();
+                        while ((win.IsPowerSaverTogglingForTest || provider.ManualRestorePending) && sw.ElapsedMilliseconds < 5000)
+                        {
+                            Thread.Sleep(15);
+                            FlushUi(DispatcherPriority.Background);
+                        }
+                        FlushUi(DispatcherPriority.Background);
+
+                        var restoredOk = clicked
+                            && !win.IsPowerSaverTogglingForTest
+                            && backend.DcThreshold == 20
+                            && !saver.EnabledByShima
+                            && !provider.ManualRestorePending
+                            && sched.CurrentOf("power") is null;
+
+                        return (enNoticeOk && zhNoticeOk && zhTipOk && lightAmberOk && enTipOk && restoredOk,
+                            $"enN={enNoticeOk}, zhN={zhNoticeOk}, zhTip={zhTipOk}, lightAmb={lightAmberOk}, enTip={enTipOk}, restored={restoredOk}(dc={backend.DcThreshold}, pending={provider.ManualRestorePending})");
+                    }
+                    finally
+                    {
+                        win.Close();
+                    }
+                });
+
+                Check("T6 UI 集成：双语模糊态提示、按钮琥珀提示与界面一键恢复闭环",
+                    uiOk,
+                    uiDetail);
+            }
+            finally
+            {
+                Loc.SetLanguage(prevLang, notify: false);
+            }
+        }
+
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
     }
@@ -377,5 +815,42 @@ public static class PowerSaverTests
         public void FireChanged() => _onChanged?.Invoke();
 
         public void Dispose() => _onChanged = null;
+    }
+
+    private static void FlushUi(DispatcherPriority priority)
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(priority, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static T RunSta<T>(Func<T> action)
+    {
+        T? result = default;
+        Exception? error = null;
+        var sta = new Thread(() =>
+        {
+            try
+            {
+                if (Application.Current is null)
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    app.Resources["IconFont"] = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+                    app.Resources["UiFont"] = new FontFamily("Microsoft YaHei UI, Segoe UI");
+                }
+                result = action();
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+        });
+        sta.SetApartmentState(ApartmentState.STA);
+        sta.Start();
+        if (!sta.Join(30_000))
+            throw new TimeoutException("STA test thread timed out (30s)");
+        if (error is not null)
+            throw error;
+        return result!;
     }
 }

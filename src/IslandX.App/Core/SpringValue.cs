@@ -15,6 +15,12 @@ public sealed class SpringValue
     private const double RestSpeed = 0.05;    // 速度收敛阈值（× RestScale）
     private const double MaxSubStep = 1.0 / 240.0;  // 固定子步长，保证大 dt 下积分稳定
 
+    // 减少动画模式下的高刚度过临界阻尼参数（ω = 750 rad/s, ζ = 1.01）：
+    // 保留 Update(dt) 步进语义的同时在约 32ms（60Hz 下 2 步）内无过冲收敛，且不覆盖实例原有的 Stiffness/Damping 配置。
+    private const double ReducedMotionOmega = 750.0;
+    private const double ReducedMotionDampingRatio = 1.01;
+    private const double ReducedMotionMaxSubStep = 1.0 / 3000.0;
+
     /// <summary>
     /// 反向打断时保留的速度比例，见 <see cref="SetTarget"/>。
     /// 1.0 即纯物理（旧行为），可用 ISLANDX_REVERSAL 覆盖做 A/B。
@@ -116,7 +122,15 @@ public sealed class SpringValue
         // 但那是把动量的真实感摆在响应之前 —— 交互动画里反了。
         // 衰减到三成：掉头快得多，又不是硬清零（清零会看出速度断层）。
         // 同向打断不动它，那时动量正好帮忙。
-        if (_velocity * travel < 0) _velocity *= ReversalRetain;
+        if (MotionPreferences.IsReducedMotion)
+        {
+            // 减少动画模式下清空残余动量，避免打断时携带旧速度越过新目标产生过冲
+            _velocity = 0;
+        }
+        else if (_velocity * travel < 0)
+        {
+            _velocity *= ReversalRetain;
+        }
 
         _target = target;
         IsAtRest = false;
@@ -146,6 +160,7 @@ public sealed class SpringValue
     /// </summary>
     public void Impulse(double velocity)
     {
+        if (MotionPreferences.IsReducedMotion) return;
         if (!double.IsFinite(velocity) || Math.Abs(velocity) < double.Epsilon) return;
 
         var displacement = _current - _target;
@@ -189,13 +204,23 @@ public sealed class SpringValue
         // dt 过大时（窗口被拖动、断点命中后恢复）夹住，避免弹簧炸开
         if (dt > 0.1) dt = 0.1;
 
+        var reducedMotion = MotionPreferences.IsReducedMotion;
+        var mass = reducedMotion ? (Mass > 0 && double.IsFinite(Mass) ? Mass : 1.0) : Mass;
+        var effectiveStiffness = reducedMotion
+            ? ReducedMotionOmega * ReducedMotionOmega * mass
+            : Stiffness;
+        var effectiveDamping = reducedMotion
+            ? 2.0 * ReducedMotionDampingRatio * ReducedMotionOmega * mass
+            : Damping;
+        var maxSubStep = reducedMotion ? ReducedMotionMaxSubStep : MaxSubStep;
+
         var remaining = dt;
         while (remaining > 0)
         {
-            var step = Math.Min(remaining, MaxSubStep);
+            var step = Math.Min(remaining, maxSubStep);
             var displacement = _current - _target;
-            var force = (-Stiffness * displacement) - (Damping * _velocity);
-            _velocity += force / Mass * step;
+            var force = (-effectiveStiffness * displacement) - (effectiveDamping * _velocity);
+            _velocity += force / mass * step;
             _current += _velocity * step;
             remaining -= step;
             _elapsed += step;

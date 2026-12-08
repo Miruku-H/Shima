@@ -67,6 +67,11 @@ if (args.Contains("--agyquota"))
     return WeatherProbe.AgyQuotaTests.Run() ? 0 : 2;
 }
 
+if (args.Contains("--priority"))
+{
+    return WeatherProbe.PriorityAndMilestonesTests.Run() ? 0 : 2;
+}
+
 if (args.Contains("--audiodevice"))
 {
     return WeatherProbe.AudioDeviceTests.Run() ? 0 : 2;
@@ -367,6 +372,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("ShelfTests", () => WeatherProbe.ShelfTests.Run()),
         ("SessionSelfTest", () => SessionSelfTest()),
         ("PauseDwellTests", () => WeatherProbe.PauseDwellTests.Run()),
+        ("PriorityAndMilestonesTests", () => WeatherProbe.PriorityAndMilestonesTests.Run()),
         ("AuditRegressionTests", () => WeatherProbe.AuditRegressionTests.Run()),
         ("MediaLyricsTests", () => WeatherProbe.MediaLyricsTests.Run()),
         ("AgyQuotaTests", () => WeatherProbe.AgyQuotaTests.Run()),

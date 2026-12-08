@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -66,6 +67,15 @@ public static class RecentMediaTests
 
                 var jsonExists = File.Exists(store.DataPath);
                 var jsonText = File.ReadAllText(store.DataPath, Encoding.UTF8);
+                var hasCipherPrefix = jsonText.Contains(SecureText.Prefix, StringComparison.Ordinal);
+                var noPlaintextLeak = !jsonText.Contains("晴天", StringComparison.Ordinal)
+                    && !jsonText.Contains("周杰伦", StringComparison.Ordinal)
+                    && !jsonText.Contains("叶惠美", StringComparison.Ordinal)
+                    && !jsonText.Contains("好きなので。", StringComparison.Ordinal)
+                    && !jsonText.Contains("SHISHAMO", StringComparison.Ordinal)
+                    && !jsonText.Contains("cloudmusic.exe", StringComparison.OrdinalIgnoreCase)
+                    && !jsonText.Contains("Spotify", StringComparison.OrdinalIgnoreCase)
+                    && !jsonText.Contains("NetEase Music", StringComparison.OrdinalIgnoreCase);
 
                 var reloaded = new RecentMediaStore(dir);
                 reloaded.Load();
@@ -73,22 +83,26 @@ public static class RecentMediaTests
 
                 var ok = jsonExists
                     && changedCount == 2
-                    && jsonText.Contains("晴天", StringComparison.Ordinal)
+                    && hasCipherPrefix
+                    && noPlaintextLeak
                     && items.Count == 2
                     && items[0].Title == "好きなので。"
                     && items[0].Artist == "SHISHAMO"
+                    && items[0].Album == "SHISHAMO 3"
                     && items[0].SourceAppDisplayName == "Spotify"
                     && items[0].AccentColorHex == "#4169E1"
                     && items[0].PlayedAtUtc == t2
                     && !string.IsNullOrEmpty(items[0].ArtworkPath) && File.Exists(items[0].ArtworkPath)
                     && items[1].Title == "晴天"
+                    && items[1].Artist == "周杰伦"
+                    && items[1].Album == "叶惠美"
                     && items[1].SourceAppDisplayName == "NetEase Music"
                     && items[1].AccentColorHex == "#DC143C"
                     && !string.IsNullOrEmpty(items[1].ArtworkPath) && File.Exists(items[1].ArtworkPath)
                     && RecentMediaStore.LoadArtwork(items[0].ArtworkPath) is not null;
 
-                Check("持久化 JSON 往返、UTF-8 中文保真、封面落盘与重启重载", ok,
-                    $"count={items.Count}, t0={items.FirstOrDefault()?.Title}, app0={items.FirstOrDefault()?.SourceAppDisplayName}, art0={items.FirstOrDefault()?.ArtworkPath}");
+                Check("持久化 JSON DPAPI 加密落盘、UTF-8 中文往返保真、封面落盘与重启重载", ok,
+                    $"count={items.Count}, cipher={hasCipherPrefix}, noLeak={noPlaintextLeak}, t0={items.FirstOrDefault()?.Title}, app0={items.FirstOrDefault()?.SourceAppDisplayName}, art0={items.FirstOrDefault()?.ArtworkPath}");
             }
             finally
             {
@@ -434,6 +448,366 @@ public static class RecentMediaTests
             }
         }
 
+        // 13. 旧版明文 JSON 自动迁移为 DPAPI 密文 + 全敏感字段加密往返
+        {
+            var dir = CreateTempDir("DpapiMigration");
+            try
+            {
+                var artDir = Path.Combine(dir, RecentMediaStore.ArtworkFolderName);
+                Directory.CreateDirectory(artDir);
+                var coverPath = Path.Combine(artDir, "legacy-cover.png");
+                File.WriteAllBytes(coverPath, pngRed);
+
+                var legacyJson = """
+                {
+                  "version": 1,
+                  "items": [
+                    {
+                      "title": "秘密の夜",
+                      "artist": "東京事変",
+                      "album": "大人",
+                      "sourceAppId": "cloudmusic.exe",
+                      "sourceAppDisplayName": "NetEase Music",
+                      "playedAtUtc": "2026-12-01T10:00:00+00:00",
+                      "artworkFile": "legacy-cover.png",
+                      "accentColorHex": "#AA2244",
+                      "sourceTrackId": "ncm:987654321",
+                      "lastPositionSeconds": 42.5,
+                      "durationSeconds": 210.0
+                    }
+                  ]
+                }
+                """;
+                var dataPath = Path.Combine(dir, RecentMediaStore.DataFileName);
+                File.WriteAllText(dataPath, legacyJson, new UTF8Encoding(false));
+
+                var store = new RecentMediaStore(dir);
+                store.Load();
+                var loadedItems = store.GetItems();
+                var upgradedJson = File.ReadAllText(dataPath, Encoding.UTF8);
+
+                using var doc = JsonDocument.Parse(upgradedJson);
+                var diskItem = doc.RootElement.GetProperty("items")[0];
+                var allTextEncryptedOnDisk =
+                    SecureText.IsProtected(diskItem.GetProperty("title").GetString())
+                    && SecureText.IsProtected(diskItem.GetProperty("artist").GetString())
+                    && SecureText.IsProtected(diskItem.GetProperty("album").GetString())
+                    && SecureText.IsProtected(diskItem.GetProperty("sourceAppId").GetString())
+                    && SecureText.IsProtected(diskItem.GetProperty("sourceAppDisplayName").GetString())
+                    && SecureText.IsProtected(diskItem.GetProperty("sourceTrackId").GetString())
+                    && diskItem.GetProperty("artworkFile").GetString() == "legacy-cover.png";
+
+                var noPlaintextOnDisk = !upgradedJson.Contains("秘密の夜", StringComparison.Ordinal)
+                    && !upgradedJson.Contains("東京事変", StringComparison.Ordinal)
+                    && !upgradedJson.Contains("大人", StringComparison.Ordinal)
+                    && !upgradedJson.Contains("cloudmusic.exe", StringComparison.OrdinalIgnoreCase)
+                    && !upgradedJson.Contains("NetEase Music", StringComparison.Ordinal)
+                    && !upgradedJson.Contains("ncm:987654321", StringComparison.Ordinal);
+
+                var reloaded = new RecentMediaStore(dir);
+                reloaded.Load();
+                var roundTripItems = reloaded.GetItems();
+
+                var ok = loadedItems.Count == 1
+                    && roundTripItems.Count == 1
+                    && allTextEncryptedOnDisk
+                    && noPlaintextOnDisk
+                    && roundTripItems[0].Title == "秘密の夜"
+                    && roundTripItems[0].Artist == "東京事変"
+                    && roundTripItems[0].Album == "大人"
+                    && roundTripItems[0].SourceAppId == "cloudmusic.exe"
+                    && roundTripItems[0].SourceAppDisplayName == "NetEase Music"
+                    && roundTripItems[0].SourceTrackId == "ncm:987654321"
+                    && roundTripItems[0].AccentColorHex == "#AA2244"
+                    && roundTripItems[0].LastPositionSeconds == 42.5
+                    && roundTripItems[0].DurationSeconds == 210.0
+                    && !string.IsNullOrEmpty(roundTripItems[0].ArtworkPath)
+                    && File.Exists(roundTripItems[0].ArtworkPath);
+
+                Check("旧版明文 JSON 自动加载并升级重写为 DPAPI 密文，全文本字段加密往返无明文残留", ok,
+                    $"count={roundTripItems.Count}, allEnc={allTextEncryptedOnDisk}, noPlain={noPlaintextOnDisk}, title={roundTripItems.FirstOrDefault()?.Title}");
+            }
+            finally
+            {
+                CleanupTempDir(dir);
+            }
+        }
+
+        // 14. 跨用户/损坏 DPAPI 密文安全丢弃（不抛异常、不误备份 .corrupt、保留同文件内本用户有效条目）
+        {
+            var dir = CreateTempDir("DpapiUndecryptable");
+            try
+            {
+                var artDir = Path.Combine(dir, RecentMediaStore.ArtworkFolderName);
+                Directory.CreateDirectory(artDir);
+                var foreignArt = Path.Combine(artDir, "foreign-user-art.png");
+                File.WriteAllBytes(foreignArt, pngBlue);
+
+                var foreignCipher = SecureText.Prefix + Convert.ToBase64String(Encoding.UTF8.GetBytes("other-windows-user-dpapi-blob-0123456789"));
+                var malformedCipher = SecureText.Prefix + "not-valid-base64!!!";
+                var validTitle = SecureText.Protect("Current User Song");
+                var validArtist = SecureText.Protect("Current User Artist");
+                var validSource = SecureText.Protect("Spotify.exe");
+                var validSourceName = SecureText.Protect("Spotify");
+
+                var mixedJson = $$"""
+                {
+                  "version": 1,
+                  "items": [
+                    {
+                      "title": "{{foreignCipher}}",
+                      "artist": "{{foreignCipher}}",
+                      "playedAtUtc": "2026-12-01T11:00:00+00:00",
+                      "artworkFile": "foreign-user-art.png"
+                    },
+                    {
+                      "title": "{{validTitle}}",
+                      "artist": "{{foreignCipher}}",
+                      "playedAtUtc": "2026-12-01T11:05:00+00:00"
+                    },
+                    {
+                      "title": "{{validTitle}}",
+                      "artist": "{{validArtist}}",
+                      "sourceAppId": "{{validSource}}",
+                      "sourceAppDisplayName": "{{validSourceName}}",
+                      "sourceTrackId": "{{malformedCipher}}",
+                      "playedAtUtc": "2026-12-01T11:10:00+00:00"
+                    },
+                    {
+                      "title": "{{validTitle}}",
+                      "artist": "{{validArtist}}",
+                      "sourceAppId": "{{validSource}}",
+                      "sourceAppDisplayName": "{{validSourceName}}",
+                      "playedAtUtc": "2026-12-01T11:15:00+00:00"
+                    }
+                  ]
+                }
+                """;
+                var dataPath = Path.Combine(dir, RecentMediaStore.DataFileName);
+                File.WriteAllText(dataPath, mixedJson, new UTF8Encoding(false));
+
+                var store = new RecentMediaStore(dir);
+                store.Load();
+                var mixedItems = store.GetItems();
+                var corruptBackupAfterMixed = File.Exists(dataPath + ".corrupt");
+                var foreignArtPruned = !File.Exists(foreignArt);
+
+                var allForeignJson = $$"""
+                {
+                  "version": 1,
+                  "items": [
+                    {
+                      "title": "{{foreignCipher}}",
+                      "artist": "{{foreignCipher}}",
+                      "playedAtUtc": "2026-12-01T12:00:00+00:00"
+                    }
+                  ]
+                }
+                """;
+                File.WriteAllText(dataPath, allForeignJson, new UTF8Encoding(false));
+                var storeAllForeign = new RecentMediaStore(dir);
+                storeAllForeign.Load();
+                var emptyAfterForeign = storeAllForeign.GetItems().Count == 0;
+                var corruptBackupAfterForeign = File.Exists(dataPath + ".corrupt");
+
+                var ok = mixedItems.Count == 1
+                    && mixedItems[0].Title == "Current User Song"
+                    && mixedItems[0].Artist == "Current User Artist"
+                    && mixedItems[0].SourceAppDisplayName == "Spotify"
+                    && !corruptBackupAfterMixed
+                    && foreignArtPruned
+                    && emptyAfterForeign
+                    && !corruptBackupAfterForeign;
+
+                Check("跨用户/损坏 DPAPI 密文安全丢弃而不抛异常，保留有效条目并清理孤立封面", ok,
+                    $"mixedCount={mixedItems.Count}, title={mixedItems.FirstOrDefault()?.Title}, corrupt={corruptBackupAfterMixed}/{corruptBackupAfterForeign}, pruned={foreignArtPruned}, emptyForeign={emptyAfterForeign}");
+            }
+            finally
+            {
+                CleanupTempDir(dir);
+            }
+        }
+
+        // 15. F01: recent-art / 数据目录联接点（mklink /J）与文件符号链接防护（不删写外部哨兵、不统计外部字节）
+        {
+            var dir = CreateTempDir("F01_ArtJunction");
+            var externalDir = CreateTempDir("F01_ExternalArt");
+            var dataLinkParent = CreateTempDir("F01_DataLinkParent");
+            var externalDataDir = CreateTempDir("F01_ExternalData");
+            var artJunction = Path.Combine(dir, RecentMediaStore.ArtworkFolderName);
+            var dataJunction = Path.Combine(dataLinkParent, "data-junction");
+            try
+            {
+                var sentinel = Path.Combine(externalDir, "synthetic-user-file.txt");
+                File.WriteAllText(sentinel, "SYNTHETIC_ONLY", Encoding.UTF8);
+                CreateJunction(artJunction, externalDir);
+
+                var store = new RecentMediaStore(dir);
+                var bytesBeforeRecord = store.GetStorageSizeBytes();
+                store.Load();
+                var sentinelAfterLoad = File.Exists(sentinel);
+
+                var clearBlocked = !store.TryClear();
+                var sentinelAfterClear = File.Exists(sentinel);
+
+                store.Clear();
+                var sentinelAfterVoidClear = File.Exists(sentinel);
+
+                var rec = store.RecordTrack("Junction Track", "Artist", null, "Spotify.exe",
+                    DateTimeOffset.UtcNow, pngRed, "#DC143C");
+                var externalFilesAfterRecord = Directory.GetFiles(externalDir);
+
+                // 数据目录自身是 junction 时同样拒绝加载、清空、写盘与字节统计
+                var externalDataArtDir = Path.Combine(externalDataDir, RecentMediaStore.ArtworkFolderName);
+                Directory.CreateDirectory(externalDataArtDir);
+                var dataSentinel = Path.Combine(externalDataArtDir, "data-sentinel.txt");
+                File.WriteAllText(dataSentinel, "SYNTHETIC_DATA_ONLY", Encoding.UTF8);
+                CreateJunction(dataJunction, externalDataDir);
+
+                var dataLinkStore = new RecentMediaStore(dataJunction);
+                dataLinkStore.Load();
+                var dataClearBlocked = !dataLinkStore.TryClear();
+                var dataSentinelIntact = File.Exists(dataSentinel);
+                var dataLinkStorageBytes = dataLinkStore.GetStorageSizeBytes();
+
+                var ok = bytesBeforeRecord == 0
+                    && sentinelAfterLoad
+                    && clearBlocked && sentinelAfterClear && sentinelAfterVoidClear
+                    && rec is not null && rec.ArtworkPath is null
+                    && externalFilesAfterRecord.Length == 1 && File.Exists(sentinel)
+                    && dataClearBlocked && dataSentinelIntact && dataLinkStorageBytes == 0;
+
+                Check("F01: 目录联接点（recent-art 与数据根目录）被拒绝，Load/TryClear/RecordTrack 均不删写或统计外部哨兵", ok,
+                    $"bytesBefore={bytesBeforeRecord}, load={sentinelAfterLoad}, clearBlocked={clearBlocked}, " +
+                    $"clearKeep={sentinelAfterClear}/{sentinelAfterVoidClear}, artPath={rec?.ArtworkPath ?? "null"}, " +
+                    $"extFiles={externalFilesAfterRecord.Length}, dataLink={dataClearBlocked}/{dataSentinelIntact}/{dataLinkStorageBytes}");
+            }
+            finally
+            {
+                CleanupJunction(artJunction);
+                CleanupJunction(dataJunction);
+                CleanupTempDir(dir);
+                CleanupTempDir(externalDir);
+                CleanupTempDir(dataLinkParent);
+                CleanupTempDir(externalDataDir);
+            }
+        }
+
+        // 16. F06: 临时读取失败（文件独占锁）保留内存记录与有效封面、不生成 .corrupt 备份，解锁后可恢复
+        {
+            var dir = CreateTempDir("F06_TransientLock");
+            try
+            {
+                var store = new RecentMediaStore(dir);
+                var recorded = store.RecordTrack(
+                    "Locked Valid Song", "Valid Artist", "Album", "Spotify.exe",
+                    DateTimeOffset.UtcNow, pngRed, "#DC143C");
+                var artPath = recorded?.ArtworkPath;
+                store.Load();
+
+                var preCount = store.Count;
+                var preArtExists = !string.IsNullOrEmpty(artPath) && File.Exists(artPath);
+
+                int countAfterLockedLoad;
+                bool artAfterLockedLoad;
+                bool corruptDuringLock;
+                int coldCountDuringLock;
+                bool artAfterColdLockedLoad;
+
+                using (var held = new FileStream(store.DataPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                {
+                    store.Load();
+                    countAfterLockedLoad = store.Count;
+                    artAfterLockedLoad = !string.IsNullOrEmpty(artPath) && File.Exists(artPath);
+                    corruptDuringLock = File.Exists(store.DataPath + ".corrupt");
+
+                    var coldStore = new RecentMediaStore(dir);
+                    coldStore.Load();
+                    coldCountDuringLock = coldStore.Count;
+                    artAfterColdLockedLoad = !string.IsNullOrEmpty(artPath) && File.Exists(artPath);
+                }
+
+                var recovered = new RecentMediaStore(dir);
+                recovered.Load();
+                var recoveredItems = recovered.GetItems();
+
+                var ok = preCount == 1 && preArtExists
+                    && countAfterLockedLoad == 1
+                    && store.GetItems()[0].Title == "Locked Valid Song"
+                    && artAfterLockedLoad
+                    && !corruptDuringLock
+                    && coldCountDuringLock == 0
+                    && artAfterColdLockedLoad
+                    && recoveredItems.Count == 1
+                    && recoveredItems[0].Title == "Locked Valid Song"
+                    && recoveredItems[0].ArtworkPath == artPath;
+
+                Check("F06: recent-media.json 被独占锁定时 Load() 保留内存记录与有效封面、不误写 .corrupt，解锁后正常恢复", ok,
+                    $"pre={preCount}/{preArtExists}, locked={countAfterLockedLoad}/{artAfterLockedLoad}, " +
+                    $"corrupt={corruptDuringLock}, cold={coldCountDuringLock}/{artAfterColdLockedLoad}, recovered={recoveredItems.Count}");
+            }
+            finally
+            {
+                CleanupTempDir(dir);
+            }
+        }
+
+        // 17. F02: recent-media.json 被锁定导致持久化失败时 TryClear() 诚实返回 false，解锁重试后返回 true 且不复活
+        {
+            var dir = CreateTempDir("F02_ClearFailureHonesty");
+            try
+            {
+                var store = new RecentMediaStore(dir);
+                var recorded = store.RecordTrack(
+                    "Locked Clear Song", "Artist", "Album", "Spotify.exe",
+                    DateTimeOffset.UtcNow, pngBlue, "#4169E1");
+                var artPath = recorded?.ArtworkPath;
+                var bytesBefore = File.ReadAllBytes(store.DataPath);
+
+                bool clearWhileLocked;
+                int countWhileLocked;
+                bool diskUnchangedWhileLocked;
+                bool artIntactWhileLocked;
+                int reloadWhileLocked;
+
+                using (var held = new FileStream(store.DataPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    clearWhileLocked = store.TryClear();
+                    countWhileLocked = store.Count;
+                    diskUnchangedWhileLocked = bytesBefore.SequenceEqual(File.ReadAllBytes(store.DataPath));
+                    artIntactWhileLocked = !string.IsNullOrEmpty(artPath) && File.Exists(artPath);
+
+                    var checkReload = new RecentMediaStore(dir);
+                    checkReload.Load();
+                    reloadWhileLocked = checkReload.Count;
+                }
+
+                var clearAfterUnlock = store.TryClear();
+                var countAfterUnlock = store.Count;
+                var artDeletedAfterUnlock = !string.IsNullOrEmpty(artPath) && !File.Exists(artPath);
+                var reloadAfterUnlock = new RecentMediaStore(dir);
+                reloadAfterUnlock.Load();
+
+                var ok = !clearWhileLocked
+                    && countWhileLocked == 1
+                    && diskUnchangedWhileLocked
+                    && artIntactWhileLocked
+                    && reloadWhileLocked == 1
+                    && clearAfterUnlock
+                    && countAfterUnlock == 0
+                    && artDeletedAfterUnlock
+                    && reloadAfterUnlock.Count == 0;
+
+                Check("F02: recent-media.json 锁定时 TryClear() 诚实返回 false 并保持状态一致，解锁重试后清空且重启不复活", ok,
+                    $"locked=({clearWhileLocked},{countWhileLocked},{diskUnchangedWhileLocked},{artIntactWhileLocked},{reloadWhileLocked}), " +
+                    $"unlock=({clearAfterUnlock},{countAfterUnlock},{artDeletedAfterUnlock},{reloadAfterUnlock.Count})");
+            }
+            finally
+            {
+                CleanupTempDir(dir);
+            }
+        }
+
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
     }
@@ -465,6 +839,37 @@ public static class RecentMediaTests
         var path = Path.Combine(Path.GetTempPath(), $"IslandX_RecentMediaTest_{suffix}_{Guid.NewGuid():N}");
         Directory.CreateDirectory(path);
         return path;
+    }
+
+    private static void CreateJunction(string linkPath, string targetPath)
+    {
+        using var cmd = Process.Start(new ProcessStartInfo(
+            "cmd.exe",
+            $"/c mklink /J \"{linkPath}\" \"{targetPath}\"")
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        });
+        if (cmd is null)
+            throw new InvalidOperationException("无法启动 mklink 进程");
+        cmd.WaitForExit();
+        if (cmd.ExitCode != 0)
+            throw new InvalidOperationException($"mklink /J 失败 (exit={cmd.ExitCode}): {cmd.StandardError.ReadToEnd()}");
+    }
+
+    private static void CleanupJunction(string linkPath)
+    {
+        try
+        {
+            if (Directory.Exists(linkPath) || (File.GetAttributes(linkPath) & FileAttributes.ReparsePoint) != 0)
+            {
+                // 仅移除联接点本身，绝不递归清理目标目录内容
+                Directory.Delete(linkPath, recursive: false);
+            }
+        }
+        catch { }
     }
 
     private static void CleanupTempDir(string dir)

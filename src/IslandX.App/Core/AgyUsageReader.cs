@@ -49,6 +49,7 @@ public sealed partial class AgyUsageReader
     private const int MaxCacheEntries = 160;
     private const int MaxWalHintEntries = 16;
     private const long WalHintTtlMs = 15_000L;
+    private const long WalDirFullScanIntervalMs = 6_000L;
     // 宿主进程存活检查较贵（系统进程快照），缓存 10s；WAL 变更触发的探测会绕过缓存，冷启动不受影响
     private const long HostAliveCacheTtlMs = 10_000L;
 
@@ -71,6 +72,10 @@ public sealed partial class AgyUsageReader
     private string? _lastKnownModelName;
     private bool _cachedHostAlive;
     private long _cachedHostAliveTickMs = long.MinValue;
+    private string? _cachedWalScanDir;
+    private DateTime _cachedWalDirWriteUtc;
+    private long _cachedWalScanTickMs = long.MinValue;
+    private List<string>? _cachedActiveWalPaths;
 
     internal readonly record struct ShmStamp(
         bool Present,
@@ -103,7 +108,10 @@ public sealed partial class AgyUsageReader
         string? LatestModelName,
         bool TransientBusy = false,
         AgyContextWindowSnapshot? LatestContext = null,
-        AgyTaskChecklistProgress? LatestChecklist = null);
+        AgyTaskChecklistProgress? LatestChecklist = null,
+        int MaxGenIdx = int.MinValue,
+        int LastGenDataLen = -1,
+        IReadOnlyList<UsageEvent>? ImmutableEvents = null);
 
     internal sealed record FastProbeDbState(
         int? LastStepStatus,
@@ -112,11 +120,19 @@ public sealed partial class AgyUsageReader
         AgyContextWindowSnapshot? LatestContext = null,
         AgyTaskChecklistProgress? LatestChecklist = null,
         int TurnStartIdx = TurnBoundaryUnknown,
-        bool ChecklistTransientBusy = false);
+        bool ChecklistTransientBusy = false,
+        int? LatestGenIdx = null,
+        int? LatestGenDataLen = null);
 
     private sealed record CachedDb(FileStamp Stamp, DbReadResult Result);
 
-    private sealed record CachedFastProbe(FastProbeStamp Stamp, FastProbeDbState State);
+    private sealed record CachedFastProbe(
+        FastProbeStamp Stamp,
+        FastProbeDbState State,
+        int? CachedGenIdx = null,
+        string? CachedGenModel = null,
+        int? CachedGenDataLen = null,
+        AgyContextWindowSnapshot? CachedGenContext = null);
 
     private sealed record ObservedShmState(ShmStamp LastStamp, long LastChangeMs);
 
@@ -287,7 +303,7 @@ public sealed partial class AgyUsageReader
 
         var walHints = SnapshotActiveWalHints();
         var minRecentUtc = DateTimeOffset.FromUnixTimeMilliseconds(Math.Max(0L, nowMs - WalFreshnessWindowMs - 10_000L)).UtcDateTime;
-        var candidateWals = EnumerateCandidateWals(conversationsDir, minRecentUtc, walHints);
+        var candidateWals = GetCandidateWalPaths(conversationsDir, minRecentUtc, walHints);
         if (candidateWals is null)
             return new AgyFastProbeResult([], 0, 0, 0, sw.ElapsedMilliseconds, HostAlive: true, RunningTasks: []);
 
@@ -474,6 +490,66 @@ public sealed partial class AgyUsageReader
         }
     }
 
+    private List<string>? GetCandidateWalPaths(
+        string conversationsDir,
+        DateTime minRecentUtc,
+        HashSet<string>? walHints)
+    {
+        DateTime dirWriteUtc;
+        try
+        {
+            dirWriteUtc = Directory.GetLastWriteTimeUtc(conversationsDir);
+        }
+        catch
+        {
+            return null;
+        }
+
+        var nowTick = Environment.TickCount64;
+        lock (_cacheGate)
+        {
+            if (_cachedActiveWalPaths is not null
+                && string.Equals(_cachedWalScanDir, conversationsDir, StringComparison.OrdinalIgnoreCase)
+                && dirWriteUtc == _cachedWalDirWriteUtc
+                && (nowTick - _cachedWalScanTickMs) >= 0
+                && (nowTick - _cachedWalScanTickMs) < WalDirFullScanIntervalMs)
+            {
+                if (walHints is { Count: > 0 })
+                {
+                    var seen = new HashSet<string>(_cachedActiveWalPaths, StringComparer.OrdinalIgnoreCase);
+                    var merged = new List<string>(_cachedActiveWalPaths.Count + walHints.Count);
+                    merged.AddRange(_cachedActiveWalPaths);
+                    foreach (var hintName in walHints)
+                    {
+                        var fullHint = Path.Combine(conversationsDir, hintName);
+                        if (seen.Add(fullHint))
+                        {
+                            merged.Add(fullHint);
+                            _cachedActiveWalPaths.Add(fullHint);
+                        }
+                    }
+                    return merged;
+                }
+
+                return [.. _cachedActiveWalPaths];
+            }
+        }
+
+        var scanned = EnumerateCandidateWals(conversationsDir, minRecentUtc, walHints);
+        if (scanned is null)
+            return null;
+
+        lock (_cacheGate)
+        {
+            _cachedWalScanDir = conversationsDir;
+            _cachedWalDirWriteUtc = dirWriteUtc;
+            _cachedWalScanTickMs = nowTick;
+            _cachedActiveWalPaths = [.. scanned];
+        }
+
+        return scanned;
+    }
+
     private static List<string>? EnumerateCandidateWals(
         string conversationsDir,
         DateTime minRecentUtc,
@@ -539,22 +615,41 @@ public sealed partial class AgyUsageReader
         ref int probedDatabases,
         ref int cacheHits)
     {
+        int? prevGenIdx = null;
+        string? prevGenModel = null;
+        int? prevGenDataLen = null;
+        AgyContextWindowSnapshot? prevGenContext = null;
         lock (_cacheGate)
         {
-            if (_fastProbeCache.TryGetValue(dbPath, out var cached) && cached.Stamp == stamp)
+            if (_fastProbeCache.TryGetValue(dbPath, out var cached))
             {
-                cacheHits++;
-                return cached.State;
+                if (cached.Stamp == stamp)
+                {
+                    cacheHits++;
+                    return cached.State;
+                }
+                prevGenIdx = cached.CachedGenIdx;
+                prevGenModel = cached.CachedGenModel;
+                prevGenDataLen = cached.CachedGenDataLen;
+                prevGenContext = cached.CachedGenContext;
             }
         }
 
         probedDatabases++;
-        var state = ReadFastProbeState(dbPath);
+        var state = ReadFastProbeState(dbPath, prevGenIdx, prevGenModel, prevGenDataLen, prevGenContext);
         if (state.Cacheable)
         {
+            var nextGenIdx = state.LatestGenIdx ?? prevGenIdx;
+            var nextGenDataLen = state.LatestGenDataLen ?? prevGenDataLen;
+            var nextGenModel = !string.IsNullOrWhiteSpace(state.LatestModelName)
+                ? state.LatestModelName
+                : prevGenModel;
+            var sameGenTail = state.LatestGenIdx is { } gIdx && prevGenIdx == gIdx
+                && state.LatestGenDataLen is { } gLen && prevGenDataLen == gLen;
+            var nextGenContext = state.LatestContext ?? (sameGenTail ? prevGenContext : null);
             lock (_cacheGate)
             {
-                _fastProbeCache[dbPath] = new CachedFastProbe(stamp, state);
+                _fastProbeCache[dbPath] = new CachedFastProbe(stamp, state, nextGenIdx, nextGenModel, nextGenDataLen, nextGenContext);
             }
             return state;
         }
@@ -727,7 +822,7 @@ public sealed partial class AgyUsageReader
         cacheHits = 0;
         var selectedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var resolvedResults = new DbReadResult?[selected.Count];
-        var toScan = new List<(int Slot, string Path, FileStamp Stamp)>();
+        var toScan = new List<(int Slot, string Path, FileStamp Stamp, DbReadResult? Previous)>();
 
         lock (_cacheGate)
         {
@@ -735,14 +830,21 @@ public sealed partial class AgyUsageReader
             {
                 var cand = selected[i];
                 selectedPaths.Add(cand.Path);
-                if (_cache.TryGetValue(cand.Path, out var cached) && cached.Stamp == cand.Stamp)
+                if (_cache.TryGetValue(cand.Path, out var cached))
                 {
-                    resolvedResults[i] = cached.Result;
-                    cacheHits++;
+                    if (cached.Stamp == cand.Stamp)
+                    {
+                        resolvedResults[i] = cached.Result;
+                        cacheHits++;
+                    }
+                    else
+                    {
+                        toScan.Add((i, cand.Path, cand.Stamp, cached.Result));
+                    }
                 }
                 else
                 {
-                    toScan.Add((i, cand.Path, cand.Stamp));
+                    toScan.Add((i, cand.Path, cand.Stamp, null));
                 }
             }
         }
@@ -751,7 +853,7 @@ public sealed partial class AgyUsageReader
         if (scanned == 1)
         {
             var item = toScan[0];
-            var res = ReadSingleDatabaseWithState(item.Path);
+            var res = ReadSingleDatabaseWithState(item.Path, item.Previous);
             lock (_cacheGate)
             {
                 resolvedResults[item.Slot] = StoreOrKeepPrevious(item.Path, item.Stamp, res);
@@ -766,7 +868,7 @@ public sealed partial class AgyUsageReader
                 new ParallelOptions { MaxDegreeOfParallelism = dop },
                 item =>
                 {
-                    var res = ReadSingleDatabaseWithState(item.Path);
+                    var res = ReadSingleDatabaseWithState(item.Path, item.Previous);
                     fresh.Add((item.Slot, item.Path, item.Stamp, res));
                 });
 
@@ -1394,9 +1496,180 @@ public sealed partial class AgyUsageReader
 
     private const int ActiveStepTailWindow = 20;
 
+    private static bool HasStepsCoveringIndexAndStepType(nint db, out bool transientError)
+    {
+        transientError = false;
+        nint idxStmt = 0;
+        try
+        {
+            var prepRc = NativeSqlite.PrepareV2(
+                db,
+                "SELECT 1 FROM sqlite_master WHERE type='index' AND tbl_name='steps' AND name='idx_steps_status' LIMIT 1",
+                -1,
+                out idxStmt,
+                out _);
+            if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return false;
+            }
+            if (prepRc != NativeSqlite.SQLITE_OK || idxStmt == 0)
+                return false;
+
+            var stepRc = NativeSqlite.Step(idxStmt);
+            if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return false;
+            }
+            if (stepRc != NativeSqlite.SQLITE_ROW)
+                return false;
+        }
+        finally
+        {
+            if (idxStmt != 0) _ = NativeSqlite.Finalize(idxStmt);
+        }
+
+        nint colStmt = 0;
+        try
+        {
+            var prepRc = NativeSqlite.PrepareV2(db, "SELECT step_type FROM steps LIMIT 0", -1, out colStmt, out _);
+            if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return false;
+            }
+            return prepRc == NativeSqlite.SQLITE_OK && colStmt != 0;
+        }
+        finally
+        {
+            if (colStmt != 0) _ = NativeSqlite.Finalize(colStmt);
+        }
+    }
+
+    private static int? QueryMaxStepIdx(nint db, out bool transientError, out bool hasRows)
+    {
+        transientError = false;
+        hasRows = false;
+        nint stmt = 0;
+        try
+        {
+            var prepRc = NativeSqlite.PrepareV2(db, "SELECT MAX(idx) FROM steps", -1, out stmt, out _);
+            if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return null;
+            }
+            if (prepRc != NativeSqlite.SQLITE_OK || stmt == 0)
+                return null;
+
+            var stepRc = NativeSqlite.Step(stmt);
+            if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return null;
+            }
+            if (stepRc != NativeSqlite.SQLITE_ROW || NativeSqlite.ColumnType(stmt, 0) == NativeSqlite.SQLITE_NULL)
+                return null;
+
+            hasRows = true;
+            return NativeSqlite.ColumnInt(stmt, 0);
+        }
+        finally
+        {
+            if (stmt != 0) _ = NativeSqlite.Finalize(stmt);
+        }
+    }
+
     private static int? QueryLastStepStatus(nint db, out bool transientError)
     {
         transientError = false;
+
+        // 真实 Antigravity DB 同时拥有 idx_steps_status 索引与 step_type 列：
+        // 先走覆盖索引 O(log N) 找最新活跃步，避免扫描最近 20 行包含大 payload 的主表页（480KB -> 64KB）。
+        if (HasStepsCoveringIndexAndStepType(db, out transientError))
+        {
+            var maxIdxVal = QueryMaxStepIdx(db, out transientError, out var hasRows);
+            if (transientError) return null;
+            if (!hasRows || maxIdxVal is not { } maxIdx) return null;
+
+            nint activeStmt = 0;
+            try
+            {
+                var prepRc = NativeSqlite.PrepareV2(
+                    db,
+                    "SELECT idx, status FROM steps WHERE status IN (1, 2, 8) ORDER BY idx DESC LIMIT 1",
+                    -1,
+                    out activeStmt,
+                    out _);
+                if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+                {
+                    transientError = true;
+                    return null;
+                }
+
+                if (prepRc == NativeSqlite.SQLITE_OK && activeStmt != 0)
+                {
+                    var stepRc = NativeSqlite.Step(activeStmt);
+                    if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
+                    {
+                        transientError = true;
+                        return null;
+                    }
+                    if (stepRc == NativeSqlite.SQLITE_ROW)
+                    {
+                        var activeIdx = NativeSqlite.ColumnInt(activeStmt, 0);
+                        var activeStatus = NativeSqlite.ColumnInt(activeStmt, 1);
+                        if (activeIdx >= maxIdx - (ActiveStepTailWindow - 1))
+                            return activeStatus;
+                    }
+                }
+            }
+            finally
+            {
+                if (activeStmt != 0) _ = NativeSqlite.Finalize(activeStmt);
+            }
+
+            nint lastStmt = 0;
+            try
+            {
+                var prepRc = NativeSqlite.PrepareV2(
+                    db,
+                    "SELECT status FROM steps WHERE idx = ?1",
+                    -1,
+                    out lastStmt,
+                    out _);
+                if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+                {
+                    transientError = true;
+                    return null;
+                }
+                if (prepRc != NativeSqlite.SQLITE_OK || lastStmt == 0)
+                    return null;
+
+                _ = NativeSqlite.BindInt(lastStmt, 1, maxIdx);
+                var stepRc = NativeSqlite.Step(lastStmt);
+                if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
+                {
+                    transientError = true;
+                    return null;
+                }
+                if (stepRc == NativeSqlite.SQLITE_ROW)
+                {
+                    return NativeSqlite.ColumnType(lastStmt, 0) == NativeSqlite.SQLITE_NULL
+                        ? null
+                        : NativeSqlite.ColumnInt(lastStmt, 0);
+                }
+                return null;
+            }
+            finally
+            {
+                if (lastStmt != 0) _ = NativeSqlite.Finalize(lastStmt);
+            }
+        }
+
+        if (transientError) return null;
+
         nint tailStmt = 0;
         try
         {
@@ -1483,7 +1756,21 @@ public sealed partial class AgyUsageReader
         }
     }
 
-    internal static unsafe FastProbeDbState ReadFastProbeState(string dbPath)
+    internal static FastProbeDbState ReadFastProbeState(string dbPath) =>
+        ReadFastProbeState(dbPath, cachedGenIdx: null, cachedModelName: null, cachedGenDataLen: null, cachedContext: null);
+
+    internal static FastProbeDbState ReadFastProbeState(
+        string dbPath,
+        int? cachedGenIdx,
+        string? cachedModelName) =>
+        ReadFastProbeState(dbPath, cachedGenIdx, cachedModelName, cachedGenDataLen: null, cachedContext: null);
+
+    internal static unsafe FastProbeDbState ReadFastProbeState(
+        string dbPath,
+        int? cachedGenIdx,
+        string? cachedModelName,
+        int? cachedGenDataLen,
+        AgyContextWindowSnapshot? cachedContext)
     {
         if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath))
             return EmptyFastProbeState;
@@ -1512,69 +1799,90 @@ public sealed partial class AgyUsageReader
                 return new FastProbeDbState(null, null, Cacheable: false);
 
             if (!TryMapRunningPhase(lastStepStatus, out _))
-                return new FastProbeDbState(lastStepStatus, null, Cacheable: true);
+                return new FastProbeDbState(lastStepStatus, null, Cacheable: true, LatestGenIdx: cachedGenIdx, LatestGenDataLen: cachedGenDataLen);
+
+            // 先仅查主键右缘 (idx, length(data))（~96KB），若代际与长度均未变直接复用缓存模型名与上下文，跳过读取 ~1MB data BLOB
+            if (!TryQueryLatestGenTailMeta(db, out var maxGenIdx, out var tailDataLen, out var tailGenBusy) && tailGenBusy)
+                return new FastProbeDbState(lastStepStatus, null, Cacheable: false, LatestGenIdx: cachedGenIdx, LatestGenDataLen: cachedGenDataLen);
 
             string? latestModelName = null;
             AgyContextWindowSnapshot? latestContext = null;
             var cacheable = true;
-            nint genStmt = 0;
-            try
+
+            if (maxGenIdx is { } latestIdx)
             {
-                // Walk gen_metadata newest-first via PK B-tree and stop as soon as both latest
-                // model name and latest valid context window are found (typically 1 row, while still
-                // finding earlier valid context consistently with the full ReadSingleDatabaseWithState scan).
-                var prepRc = NativeSqlite.PrepareV2(
-                    db,
-                    "SELECT data FROM gen_metadata ORDER BY idx DESC",
-                    -1,
-                    out genStmt,
-                    out _);
+                var canReuseCachedGen = cachedGenIdx is { } prevIdx
+                    && prevIdx == latestIdx
+                    && !string.IsNullOrWhiteSpace(cachedModelName)
+                    && (cachedGenDataLen is null || cachedGenDataLen.Value == tailDataLen);
 
-                if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+                if (canReuseCachedGen)
                 {
-                    cacheable = false;
+                    latestModelName = cachedModelName;
+                    latestContext = cachedContext;
                 }
-                else if (prepRc == NativeSqlite.SQLITE_OK && genStmt != 0)
+                else
                 {
-                    int stepRc;
-                    var foundBoth = false;
-                    while ((stepRc = NativeSqlite.Step(genStmt)) == NativeSqlite.SQLITE_ROW)
+                    nint genStmt = 0;
+                    try
                     {
-                        var blobPtr = NativeSqlite.ColumnBlob(genStmt, 0);
-                        var blobLen = NativeSqlite.ColumnBytes(genStmt, 0);
-                        if (blobPtr == 0 || blobLen <= 0) continue;
+                        // Walk gen_metadata newest-first via PK B-tree and stop as soon as both latest
+                        // model name and latest valid context window are found (typically 1 row, while still
+                        // finding earlier valid context consistently with the full ReadSingleDatabaseWithState scan).
+                        var prepRc = NativeSqlite.PrepareV2(
+                            db,
+                            "SELECT data FROM gen_metadata ORDER BY idx DESC",
+                            -1,
+                            out genStmt,
+                            out _);
 
-                        var span = new ReadOnlySpan<byte>((void*)blobPtr, blobLen);
-                        if (!TryDecodeFastProbeGeneration(
-                                span,
-                                needModel: latestModelName is null,
-                                needContext: latestContext is null,
-                                out var rowModel,
-                                out var rowContext))
+                        if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
                         {
-                            continue;
+                            cacheable = false;
                         }
-
-                        if (latestModelName is null && !string.IsNullOrWhiteSpace(rowModel))
-                            latestModelName = rowModel;
-
-                        if (latestContext is null && rowContext is { IsValid: true })
-                            latestContext = rowContext;
-
-                        if (latestModelName is not null && latestContext is not null)
+                        else if (prepRc == NativeSqlite.SQLITE_OK && genStmt != 0)
                         {
-                            foundBoth = true;
-                            break;
+                            int stepRc;
+                            var foundBoth = false;
+                            while ((stepRc = NativeSqlite.Step(genStmt)) == NativeSqlite.SQLITE_ROW)
+                            {
+                                var blobPtr = NativeSqlite.ColumnBlob(genStmt, 0);
+                                var blobLen = NativeSqlite.ColumnBytes(genStmt, 0);
+                                if (blobPtr == 0 || blobLen <= 0) continue;
+
+                                var span = new ReadOnlySpan<byte>((void*)blobPtr, blobLen);
+                                if (!TryDecodeFastProbeGeneration(
+                                        span,
+                                        needModel: latestModelName is null,
+                                        needContext: latestContext is null,
+                                        out var rowModel,
+                                        out var rowContext))
+                                {
+                                    continue;
+                                }
+
+                                if (latestModelName is null && !string.IsNullOrWhiteSpace(rowModel))
+                                    latestModelName = rowModel;
+
+                                if (latestContext is null && rowContext is { IsValid: true })
+                                    latestContext = rowContext;
+
+                                if (latestModelName is not null && latestContext is not null)
+                                {
+                                    foundBoth = true;
+                                    break;
+                                }
+                            }
+
+                            if (!foundBoth && stepRc != NativeSqlite.SQLITE_DONE)
+                                cacheable = false;
                         }
                     }
-
-                    if (!foundBoth && stepRc != NativeSqlite.SQLITE_DONE)
-                        cacheable = false;
+                    finally
+                    {
+                        if (genStmt != 0) _ = NativeSqlite.Finalize(genStmt);
+                    }
                 }
-            }
-            finally
-            {
-                if (genStmt != 0) _ = NativeSqlite.Finalize(genStmt);
             }
 
             var latestChecklist = QueryLatestChecklistProgress(db, out var turnStartIdx, out var checklistBusy);
@@ -1588,7 +1896,9 @@ public sealed partial class AgyUsageReader
                 LatestContext: latestContext,
                 LatestChecklist: latestChecklist,
                 TurnStartIdx: turnStartIdx,
-                ChecklistTransientBusy: checklistBusy);
+                ChecklistTransientBusy: checklistBusy,
+                LatestGenIdx: maxGenIdx ?? cachedGenIdx,
+                LatestGenDataLen: maxGenIdx is not null ? tailDataLen : cachedGenDataLen);
         }
         catch
         {
@@ -1603,7 +1913,10 @@ public sealed partial class AgyUsageReader
     internal static IReadOnlyList<UsageEvent> ReadSingleDatabase(string dbPath) =>
         ReadSingleDatabaseWithState(dbPath).Events;
 
-    internal static unsafe DbReadResult ReadSingleDatabaseWithState(string dbPath)
+    internal static DbReadResult ReadSingleDatabaseWithState(string dbPath) =>
+        ReadSingleDatabaseWithState(dbPath, previous: null);
+
+    internal static unsafe DbReadResult ReadSingleDatabaseWithState(string dbPath, DbReadResult? previous)
     {
         if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath))
             return EmptyDbResult;
@@ -1627,9 +1940,47 @@ public sealed partial class AgyUsageReader
                 NativeSqlite.Free(errPtr);
             }
 
+            // 增量快径：仅当已有上轮完整结果时，先探测 gen_metadata 尾行 idx 与 length(data)
+            var useIncrementalTail = false;
+            var minGenIdxInclusive = 0;
+            if (previous is { TransientBusy: false, ImmutableEvents: not null } && previous.MaxGenIdx != int.MinValue)
+            {
+                if (!TryQueryLatestGenTailMeta(db, out var tailGenIdx, out var tailDataLen, out var tailGenBusy))
+                {
+                    if (tailGenBusy) return TransientBusyDbResult;
+                }
+                else if (tailGenIdx is { } latestIdx)
+                {
+                    if (latestIdx == previous.MaxGenIdx && tailDataLen == previous.LastGenDataLen)
+                    {
+                        var tailStatus = QueryLastStepStatus(db, out var statusBusy);
+                        if (statusBusy) return TransientBusyDbResult;
+                        AgyTaskChecklistProgress? tailChecklist = null;
+                        if (TryMapRunningPhase(tailStatus, out _))
+                        {
+                            tailChecklist = QueryLatestChecklistProgress(db, out _, out var tailCheckBusy);
+                            if (tailCheckBusy) return TransientBusyDbResult;
+                        }
+                        return previous with
+                        {
+                            LastStepStatus = tailStatus,
+                            LatestChecklist = tailChecklist,
+                            TransientBusy = false,
+                        };
+                    }
+
+                    if (latestIdx >= previous.MaxGenIdx)
+                    {
+                        useIncrementalTail = true;
+                        minGenIdxInclusive = previous.MaxGenIdx;
+                    }
+                }
+            }
+
             var generations = new List<DecodedGeneration>();
             var neededStepIndices = new HashSet<int>();
             var latestGenIdx = int.MinValue;
+            var lastGenDataLen = -1;
             string? latestModelName = null;
             var latestContextIdx = int.MinValue;
             AgyContextWindowSnapshot? latestContext = null;
@@ -1637,9 +1988,12 @@ public sealed partial class AgyUsageReader
             nint genStmt = 0;
             try
             {
+                var genSql = useIncrementalTail
+                    ? "SELECT idx, data FROM gen_metadata WHERE idx >= ?1 ORDER BY idx"
+                    : "SELECT idx, data FROM gen_metadata ORDER BY idx";
                 var prepRc = NativeSqlite.PrepareV2(
                     db,
-                    "SELECT idx, data FROM gen_metadata ORDER BY idx",
+                    genSql,
                     -1,
                     out genStmt,
                     out _);
@@ -1649,12 +2003,20 @@ public sealed partial class AgyUsageReader
 
                 if (prepRc == NativeSqlite.SQLITE_OK && genStmt != 0)
                 {
+                    if (useIncrementalTail)
+                        _ = NativeSqlite.BindInt(genStmt, 1, minGenIdxInclusive);
+
                     int genRc;
                     while ((genRc = NativeSqlite.Step(genStmt)) == NativeSqlite.SQLITE_ROW)
                     {
                         var rowIdx = NativeSqlite.ColumnInt(genStmt, 0);
                         var blobPtr = NativeSqlite.ColumnBlob(genStmt, 1);
                         var blobLen = NativeSqlite.ColumnBytes(genStmt, 1);
+                        if (rowIdx >= latestGenIdx)
+                        {
+                            latestGenIdx = rowIdx;
+                            lastGenDataLen = blobLen;
+                        }
                         if (blobPtr == 0 || blobLen <= 0) continue;
 
                         var span = new ReadOnlySpan<byte>((void*)blobPtr, blobLen);
@@ -1670,11 +2032,7 @@ public sealed partial class AgyUsageReader
                         if (!string.IsNullOrWhiteSpace(decoded.ModelName))
                         {
                             generations.Add(decoded);
-                            if (decoded.Index >= latestGenIdx)
-                            {
-                                latestGenIdx = decoded.Index;
-                                latestModelName = decoded.ModelName;
-                            }
+                            latestModelName = decoded.ModelName;
                             foreach (var si in decoded.StepIndices)
                                 neededStepIndices.Add(si);
                         }
@@ -1692,7 +2050,10 @@ public sealed partial class AgyUsageReader
             }
 
             // Even on Turn 1 before the first gen_metadata row is written, check tail step status via PK index.
-            if (generations.Count == 0)
+            if (useIncrementalTail && latestGenIdx == int.MinValue)
+                return TransientBusyDbResult;
+
+            if (!useIncrementalTail && generations.Count == 0)
             {
                 var turn1Status = QueryLastStepStatus(db, out var turn1Busy);
                 if (turn1Busy)
@@ -1711,130 +2072,22 @@ public sealed partial class AgyUsageReader
             }
 
             var stepTimes = new Dictionary<int, long>(neededStepIndices.Count);
-            var maxStepIdx = int.MinValue;
-            int? lastStepStatus = null;
-
             if (neededStepIndices.Count > 0)
             {
-                nint stepStmt = 0;
-                try
+                var stepsLoaded = neededStepIndices.Count <= 256
+                    ? TryReadStepTimesByIndex(db, neededStepIndices, stepTimes, out var stepPkBusy)
+                    : TryReadStepTimesFullScan(db, neededStepIndices, stepTimes, out stepPkBusy);
+                if (stepPkBusy) return TransientBusyDbResult;
+                if (!stepsLoaded && neededStepIndices.Count <= 256)
                 {
-                    var hasStatusColumn = true;
-                    var hasStepTypeColumn = true;
-                    var prepRc = NativeSqlite.PrepareV2(
-                        db,
-                        "SELECT idx, metadata, status, step_type FROM steps",
-                        -1,
-                        out stepStmt,
-                        out _);
-
-                    if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+                    if (!TryReadStepTimesFullScan(db, neededStepIndices, stepTimes, out var fallbackBusy) && fallbackBusy)
                         return TransientBusyDbResult;
-
-                    if (prepRc != NativeSqlite.SQLITE_OK || stepStmt == 0)
-                    {
-                        hasStepTypeColumn = false;
-                        if (stepStmt != 0)
-                        {
-                            _ = NativeSqlite.Finalize(stepStmt);
-                            stepStmt = 0;
-                        }
-
-                        prepRc = NativeSqlite.PrepareV2(
-                            db,
-                            "SELECT idx, metadata, status FROM steps",
-                            -1,
-                            out stepStmt,
-                            out _);
-                    }
-
-                    if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
-                        return TransientBusyDbResult;
-
-                    // Graceful fallback for minimal test schemas without a status column.
-                    if (prepRc != NativeSqlite.SQLITE_OK || stepStmt == 0)
-                    {
-                        hasStatusColumn = false;
-                        if (stepStmt != 0)
-                        {
-                            _ = NativeSqlite.Finalize(stepStmt);
-                            stepStmt = 0;
-                        }
-
-                        prepRc = NativeSqlite.PrepareV2(
-                            db,
-                            "SELECT idx, metadata FROM steps",
-                            -1,
-                            out stepStmt,
-                            out _);
-                    }
-
-                    if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
-                        return TransientBusyDbResult;
-
-                    if (prepRc == NativeSqlite.SQLITE_OK && stepStmt != 0)
-                    {
-                        var maxActiveStepIdx = -1;
-                        int? lastActiveStepStatus = null;
-                        int stepsRc;
-                        while ((stepsRc = NativeSqlite.Step(stepStmt)) == NativeSqlite.SQLITE_ROW)
-                        {
-                            var stepIdx = NativeSqlite.ColumnInt(stepStmt, 0);
-                            if (hasStatusColumn)
-                            {
-                                int? rowStatus = NativeSqlite.ColumnType(stepStmt, 2) == NativeSqlite.SQLITE_NULL
-                                    ? null
-                                    : NativeSqlite.ColumnInt(stepStmt, 2);
-
-                                if (stepIdx >= maxStepIdx)
-                                {
-                                    maxStepIdx = stepIdx;
-                                    lastStepStatus = rowStatus;
-                                }
-
-                                if (hasStepTypeColumn && TryMapRunningPhase(rowStatus, out _) && stepIdx >= maxActiveStepIdx)
-                                {
-                                    maxActiveStepIdx = stepIdx;
-                                    lastActiveStepStatus = rowStatus;
-                                }
-                            }
-
-                            if (!neededStepIndices.Contains(stepIdx)) continue;
-
-                            var metaPtr = NativeSqlite.ColumnBlob(stepStmt, 1);
-                            var metaLen = NativeSqlite.ColumnBytes(stepStmt, 1);
-                            if (metaPtr == 0 || metaLen <= 0) continue;
-
-                            var span = new ReadOnlySpan<byte>((void*)metaPtr, metaLen);
-                            var createdMs = DecodeStepCreatedMs(span);
-                            if (createdMs is { } ts && ts > 0)
-                                stepTimes[stepIdx] = ts;
-                        }
-
-                        if (stepsRc != NativeSqlite.SQLITE_DONE)
-                            return TransientBusyDbResult;
-
-                        if (hasStatusColumn
-                            && hasStepTypeColumn
-                            && maxActiveStepIdx >= 0
-                            && maxActiveStepIdx >= maxStepIdx - (ActiveStepTailWindow - 1))
-                        {
-                            lastStepStatus = lastActiveStepStatus;
-                        }
-                    }
-                }
-                finally
-                {
-                    if (stepStmt != 0) _ = NativeSqlite.Finalize(stepStmt);
                 }
             }
-            else
-            {
-                // Even when no step metadata blobs are needed, check the tail step status via PK index.
-                lastStepStatus = QueryLastStepStatus(db, out var tailBusy);
-                if (tailBusy)
-                    return TransientBusyDbResult;
-            }
+
+            var lastStepStatus = QueryLastStepStatus(db, out var tailStepBusy);
+            if (tailStepBusy)
+                return TransientBusyDbResult;
 
             AgyTaskChecklistProgress? latestChecklist = null;
             if (TryMapRunningPhase(lastStepStatus, out _))
@@ -1844,7 +2097,8 @@ public sealed partial class AgyUsageReader
                     return TransientBusyDbResult;
             }
 
-            var events = new List<UsageEvent>(generations.Count);
+            var deltaImmutable = new List<UsageEvent>(Math.Max(0, generations.Count - 1));
+            var deltaLatest = new List<UsageEvent>(1);
             foreach (var g in generations)
             {
                 long minTs = 0;
@@ -1865,15 +2119,46 @@ public sealed partial class AgyUsageReader
                     + Math.Max(0L, g.CacheReadTokens)
                     + Math.Max(0L, g.OutputTokens);
 
-                events.Add(new UsageEvent(dedupeKey, g.ModelName, minTs, totalTokens));
+                var ev = new UsageEvent(dedupeKey, g.ModelName, minTs, totalTokens);
+                if (g.Index < latestGenIdx)
+                    deltaImmutable.Add(ev);
+                else
+                    deltaLatest.Add(ev);
+            }
+
+            IReadOnlyList<UsageEvent> nextImmutable;
+            IReadOnlyList<UsageEvent> events;
+            if (useIncrementalTail && previous?.ImmutableEvents is { } prevImmutable)
+            {
+                var imm = new List<UsageEvent>(prevImmutable.Count + deltaImmutable.Count);
+                imm.AddRange(prevImmutable);
+                imm.AddRange(deltaImmutable);
+                nextImmutable = imm;
+
+                var all = new List<UsageEvent>(imm.Count + deltaLatest.Count);
+                all.AddRange(imm);
+                all.AddRange(deltaLatest);
+                events = all;
+            }
+            else
+            {
+                nextImmutable = deltaImmutable;
+                var all = new List<UsageEvent>(deltaImmutable.Count + deltaLatest.Count);
+                all.AddRange(deltaImmutable);
+                all.AddRange(deltaLatest);
+                events = all;
             }
 
             return new DbReadResult(
                 events,
                 lastStepStatus,
-                latestModelName,
-                LatestContext: latestContext,
-                LatestChecklist: latestChecklist);
+                latestModelName ?? (useIncrementalTail ? previous?.LatestModelName : null),
+                TransientBusy: false,
+                LatestContext: latestContext ?? (useIncrementalTail ? previous?.LatestContext : null),
+                LatestChecklist: latestChecklist,
+                MaxGenIdx: latestGenIdx,
+                LastGenDataLen: lastGenDataLen,
+                ImmutableEvents: nextImmutable);
         }
         catch
         {
@@ -1883,6 +2168,161 @@ public sealed partial class AgyUsageReader
         finally
         {
             if (db != 0) _ = NativeSqlite.CloseV2(db);
+        }
+    }
+
+    private static bool TryQueryLatestGenTailMeta(nint db, out int? maxIdx, out int dataLen, out bool transientError)
+    {
+        maxIdx = null;
+        dataLen = -1;
+        transientError = false;
+        nint stmt = 0;
+        try
+        {
+            var prepRc = NativeSqlite.PrepareV2(
+                db,
+                "SELECT idx, length(data) FROM gen_metadata ORDER BY idx DESC LIMIT 1",
+                -1,
+                out stmt,
+                out _);
+            if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return false;
+            }
+            if (prepRc != NativeSqlite.SQLITE_OK || stmt == 0)
+                return false;
+
+            var stepRc = NativeSqlite.Step(stmt);
+            if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return false;
+            }
+            if (stepRc == NativeSqlite.SQLITE_ROW)
+            {
+                maxIdx = NativeSqlite.ColumnInt(stmt, 0);
+                dataLen = NativeSqlite.ColumnType(stmt, 1) == NativeSqlite.SQLITE_NULL
+                    ? 0
+                    : NativeSqlite.ColumnInt(stmt, 1);
+                return true;
+            }
+
+            return stepRc == NativeSqlite.SQLITE_DONE;
+        }
+        finally
+        {
+            if (stmt != 0) _ = NativeSqlite.Finalize(stmt);
+        }
+    }
+
+    private static unsafe bool TryReadStepTimesByIndex(
+        nint db,
+        HashSet<int> neededStepIndices,
+        Dictionary<int, long> stepTimes,
+        out bool transientError)
+    {
+        transientError = false;
+        nint stmt = 0;
+        try
+        {
+            var prepRc = NativeSqlite.PrepareV2(
+                db,
+                "SELECT metadata FROM steps WHERE idx = ?1",
+                -1,
+                out stmt,
+                out _);
+            if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return false;
+            }
+            if (prepRc != NativeSqlite.SQLITE_OK || stmt == 0)
+                return false;
+
+            foreach (var stepIdx in neededStepIndices)
+            {
+                _ = NativeSqlite.Reset(stmt);
+                _ = NativeSqlite.BindInt(stmt, 1, stepIdx);
+                var stepRc = NativeSqlite.Step(stmt);
+                if (stepRc == NativeSqlite.SQLITE_BUSY || stepRc == NativeSqlite.SQLITE_LOCKED)
+                {
+                    transientError = true;
+                    return false;
+                }
+                if (stepRc == NativeSqlite.SQLITE_ROW)
+                {
+                    var metaPtr = NativeSqlite.ColumnBlob(stmt, 0);
+                    var metaLen = NativeSqlite.ColumnBytes(stmt, 0);
+                    if (metaPtr == 0 || metaLen <= 0) continue;
+
+                    var span = new ReadOnlySpan<byte>((void*)metaPtr, metaLen);
+                    var createdMs = DecodeStepCreatedMs(span);
+                    if (createdMs is { } ts && ts > 0)
+                        stepTimes[stepIdx] = ts;
+                }
+            }
+
+            return true;
+        }
+        finally
+        {
+            if (stmt != 0) _ = NativeSqlite.Finalize(stmt);
+        }
+    }
+
+    private static unsafe bool TryReadStepTimesFullScan(
+        nint db,
+        HashSet<int> neededStepIndices,
+        Dictionary<int, long> stepTimes,
+        out bool transientError)
+    {
+        transientError = false;
+        nint stmt = 0;
+        try
+        {
+            var prepRc = NativeSqlite.PrepareV2(
+                db,
+                "SELECT idx, metadata FROM steps",
+                -1,
+                out stmt,
+                out _);
+            if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return false;
+            }
+            if (prepRc != NativeSqlite.SQLITE_OK || stmt == 0)
+                return false;
+
+            int stepsRc;
+            while ((stepsRc = NativeSqlite.Step(stmt)) == NativeSqlite.SQLITE_ROW)
+            {
+                var stepIdx = NativeSqlite.ColumnInt(stmt, 0);
+                if (!neededStepIndices.Contains(stepIdx)) continue;
+
+                var metaPtr = NativeSqlite.ColumnBlob(stmt, 1);
+                var metaLen = NativeSqlite.ColumnBytes(stmt, 1);
+                if (metaPtr == 0 || metaLen <= 0) continue;
+
+                var span = new ReadOnlySpan<byte>((void*)metaPtr, metaLen);
+                var createdMs = DecodeStepCreatedMs(span);
+                if (createdMs is { } ts && ts > 0)
+                    stepTimes[stepIdx] = ts;
+            }
+
+            if (stepsRc != NativeSqlite.SQLITE_DONE)
+            {
+                if (stepsRc == NativeSqlite.SQLITE_BUSY || stepsRc == NativeSqlite.SQLITE_LOCKED)
+                    transientError = true;
+                return false;
+            }
+
+            return true;
+        }
+        finally
+        {
+            if (stmt != 0) _ = NativeSqlite.Finalize(stmt);
         }
     }
 
@@ -2307,14 +2747,17 @@ public sealed partial class AgyUsageReader
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_prepare_v2", StringMarshalling = StringMarshalling.Utf8)]
         internal static partial int PrepareV2(nint db, string sql, int nByte, out nint stmt, out nint tail);
 
-        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_step")]
-        internal static partial int Step(nint stmt);
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_bind_int")]
+        internal static partial int BindInt(nint stmt, int index, int value);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_reset")]
         internal static partial int Reset(nint stmt);
 
-        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_bind_int")]
-        internal static partial int BindInt(nint stmt, int idx, int value);
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_clear_bindings")]
+        internal static partial int ClearBindings(nint stmt);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_step")]
+        internal static partial int Step(nint stmt);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_finalize")]
         internal static partial int Finalize(nint stmt);

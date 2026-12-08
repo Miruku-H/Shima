@@ -1583,8 +1583,11 @@
             </Grid.RenderTransform>
 
             <!-- 硬阴影：外观参数参考 WinIsland（独立实现），纯色 + 偏移，不加 BlurEffect。
-                 BlurEffect 会把这一层推上位图缓存，而它每帧都在动 —— 代价与观感不成正比 -->
-            <Path x:Name="ToolbarShadow" Fill="#3C000000" IsHitTestVisible="False"/>
+                 BlurEffect 会把这一层推上位图缓存，而它每帧都在动 —— 代价与观感不成正比。
+                 包裹在 Canvas 中避免被固定宽高的 Toolbar Grid 沿底边/右边裁成锐利灰角 -->
+            <Canvas IsHitTestVisible="False">
+                <Path x:Name="ToolbarShadow" Fill="#28000000" IsHitTestVisible="False"/>
+            </Canvas>
 
             <!-- 背板必须不透明：分层窗口按像素 alpha 决定鼠标是否穿透，
                  alpha=0 的地方系统连 WM_NCHITTEST 都不发（见 HoverZone 的注释） -->

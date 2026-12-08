@@ -51,6 +51,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     private static readonly TimeSpan WatcherDebounce = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan WalWatcherDebounce = TimeSpan.FromMilliseconds(150);
+    private static readonly TimeSpan ActiveWalWatcherDebounce = TimeSpan.FromMilliseconds(900);
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
     private static readonly TimeSpan CriticalAlertDwell = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RefillToastDwell = TimeSpan.FromSeconds(4);
@@ -99,7 +100,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private AgyQuotaSnapshot? _currentSnapshot;
 
     private bool _baselineEstablished;
-    private int? _lastActiveAccountIndex;
+    private string? _lastActiveAccountKey;
     private bool _emittedRunningActivity;
     private long _transientToastUntilMs;
     private readonly Dictionary<string, AgyPoolWindow> _lastWindowByBucket = new(StringComparer.OrdinalIgnoreCase);
@@ -648,7 +649,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             _emittedRunningActivity = false;
             _transientToastUntilMs = 0;
             _baselineEstablished = false;
-            _lastActiveAccountIndex = null;
+            _lastActiveAccountKey = null;
             _lastWindowByBucket.Clear();
             _drainHistory.Clear();
             _altFiveHourReadyState.Clear();
@@ -892,6 +893,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 Progress = null,
                 AccentColor = fallbackAccent,
                 WantsMainSlot = true,
+                MainSlotWeight = priority == ActivityPriority.Normal ? IslandSlotWeights.BackgroundTask : null,
             };
         }
 
@@ -967,6 +969,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             Progress = bestLowest.EffectiveFraction,
             AccentColor = ToneToColor(bestLowest.Tone),
             WantsMainSlot = true,
+            MainSlotWeight = priority == ActivityPriority.Normal ? IslandSlotWeights.BackgroundTask : null,
         };
     }
 
@@ -1600,7 +1603,13 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private void ScheduleDebouncedWalProbe()
     {
         if (_disposed) return;
-        try { _walDebounceTimer.Change(WalWatcherDebounce, Timeout.InfiniteTimeSpan); }
+        bool alreadyRunning;
+        lock (_stateGate)
+        {
+            alreadyRunning = _runningDebounce.IsRunning;
+        }
+        var delay = alreadyRunning ? ActiveWalWatcherDebounce : WalWatcherDebounce;
+        try { _walDebounceTimer.Change(delay, Timeout.InfiniteTimeSpan); }
         catch (ObjectDisposedException) { }
     }
 
@@ -2381,10 +2390,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             }
         }
 
-        var activeAccountIndex = activeAccount?.Index;
-        var switchedAccount = _lastActiveAccountIndex is { } prevAcct
-            && activeAccountIndex is { } currAcct
-            && prevAcct != currAcct;
+        var activeAccountKey = activeAccount is not null ? GetAccountTrackingKey(activeAccount) : null;
+        var switchedAccount = !string.IsNullOrEmpty(_lastActiveAccountKey)
+            && !string.IsNullOrEmpty(activeAccountKey)
+            && !string.Equals(_lastActiveAccountKey, activeAccountKey, StringComparison.Ordinal);
 
         var isBaselineOrSwitch = !_baselineEstablished || switchedAccount;
         EvaluateMilestonesLocked(snapshot, activeAccount, nowMs, isBaselineOrSwitch, milestones);
@@ -2397,12 +2406,12 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 SeedBaselineWindowLocked(pool.Window5h);
                 SeedBaselineWindowLocked(pool.WindowWeekly);
             }
-            _lastActiveAccountIndex = activeAccountIndex;
+            _lastActiveAccountKey = activeAccountKey;
             _baselineEstablished = true;
             return null;
         }
 
-        _lastActiveAccountIndex ??= activeAccountIndex;
+        _lastActiveAccountKey ??= activeAccountKey;
 
         (AgyPoolGroup Pool, AgyPoolWindow Window, long ResetKey)? refillHit = null;
         (AgyPoolGroup Pool, AgyPoolWindow Window)? criticalHit = null;
@@ -2514,8 +2523,6 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 ? AgyQuotaFormat.ShortenModelName(snapshot.ActiveModelName)
                 : null);
 
-        var targetPool = ResolveActiveTargetPool(snapshot.Pools, snapshot.ActiveModelName);
-
         foreach (var pool in snapshot.Pools)
         {
             var w = pool.Window5h ?? pool.WindowWeekly;
@@ -2533,7 +2540,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             }
 
             var resetOccurred = (isReady && !prevState.WasReset)
-                || (w.ResetTimeMs is { } crt && prevState.ResetTimeMs is { } prt && crt > prt)
+                || (w.ResetTimeMs is { } crt && prevState.ResetTimeMs is { } prt && (crt - prt) > 60_000L)
                 || (currPct >= 99.5 && prevState.LastPct < 95.0)
                 || (currPct - prevState.LastPct >= 15.0);
 
@@ -2548,7 +2555,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             var nextLowest = Math.Min(prevState.LowestBucket, currBucket);
             _activePoolDropState[key] = new ActiveDropState(currPct, nextLowest, w.ResetTimeMs ?? prevState.ResetTimeMs, isReady);
 
-            if (!isBaselineOrSwitch && crossedDown && ReferenceEquals(pool, targetPool))
+            if (!isBaselineOrSwitch && crossedDown)
             {
                 var displayPct = Math.Clamp((int)Math.Round(currPct, MidpointRounding.AwayFromZero), 0, 100);
                 var poolLabel = w.WindowKind == "weekly"
@@ -2565,35 +2572,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         }
     }
 
-    private static AgyPoolGroup? ResolveActiveTargetPool(IReadOnlyList<AgyPoolGroup> pools, string? activeModelName)
-    {
-        var preferredKey = !string.IsNullOrWhiteSpace(activeModelName)
-            ? AgyQuotaFormat.ClassifyModelPool(activeModelName)
-            : "gemini";
-
-        for (var i = 0; i < pools.Count; i++)
-        {
-            if (string.Equals(pools[i].Key, preferredKey, StringComparison.OrdinalIgnoreCase))
-                return pools[i];
-        }
-
-        for (var i = 0; i < pools.Count; i++)
-        {
-            if (string.Equals(pools[i].Key, "gemini", StringComparison.OrdinalIgnoreCase))
-                return pools[i];
-        }
-
-        for (var i = 0; i < pools.Count; i++)
-        {
-            if (pools[i].Window5h is not null)
-                return pools[i];
-        }
-
-        return pools.Count > 0 ? pools[0] : null;
-    }
-
     private static int BucketForPercent(double pct) =>
-        Math.Clamp((int)Math.Floor(pct / 10.0), 0, 9);
+        Math.Clamp((int)Math.Ceiling(pct / 10.0), 0, 10);
 
     private static bool IsWindowReady(AgyPoolWindow w, long nowMs) =>
         w.IsReset

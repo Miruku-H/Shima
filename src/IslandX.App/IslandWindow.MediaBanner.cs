@@ -167,13 +167,30 @@ public partial class IslandWindow
     private void SwitchToMusicFromSplitPulseOrb()
     {
         if (_isClosed || !_mediaPulseDisplayed) return;
-        SwitchToMusicOnFreshPlayback();
+        SwitchToMusicCore(respectLockedView: false);
         if (_scheduler is not null
             && !string.Equals(_scheduler.Peek()?.ProviderId, MediaViewId, StringComparison.Ordinal)
-            && _scheduler.CurrentOf(MediaViewId) is { } mediaAct)
+            && _scheduler.CurrentOf(MediaViewId) is not null)
         {
-            _scheduler.Pin(MediaViewId, mediaAct);
+            // 仅传 providerId 而不传静态快照，避免把歌词冻住在该刻的文本上
+            _scheduler.Pin(MediaViewId, peek: null);
         }
+    }
+
+    private void TryShowFreshPlaybackMediaBanner()
+    {
+        if (_isClosed || ComputeState() != IslandVisualState.Pill || IsOnMediaView)
+            return;
+
+        if (_scheduler?.CurrentOf(MediaViewId) is not { } mediaAct
+            || string.IsNullOrWhiteSpace(mediaAct.Title))
+            return;
+
+        TriggerMediaBanner(new MediaTrackBannerInfo(
+            mediaAct.Title,
+            mediaAct.Subtitle ?? string.Empty,
+            mediaAct.Artwork,
+            mediaAct.AccentColor));
     }
 
     private void OnBackgroundMediaActivityChanged(IslandActivity? activity)

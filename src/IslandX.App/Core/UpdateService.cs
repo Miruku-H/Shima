@@ -10,6 +10,8 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Windows.Media;
+using IslandX.Contracts;
 
 namespace IslandX.Core;
 
@@ -165,6 +167,8 @@ public sealed partial class UpdateService : IDisposable
     public const string PreviewWelcomeVersionEnvVar = "ISLANDX_PREVIEW_WELCOME_VER";
     public const string UpdateTempFolderName = "ShimaUpdate";
     public const int MaxBackups = 3;
+    internal static readonly TimeSpan StaleStagingMaxAge = TimeSpan.FromDays(7);
+    private const long MaxFailureMarkerBytes = 64 * 1024;
 
     public static readonly TimeSpan AutoCheckThrottle = TimeSpan.FromHours(6);
 
@@ -870,7 +874,9 @@ public sealed partial class UpdateService : IDisposable
         int maxBackups = MaxBackups,
         Func<string, string>? hashTargetOverrideForTest = null,
         Func<string, string[], bool>? launchCallbackOverride = null,
-        string? fromVersion = null)
+        string? fromVersion = null,
+        Action<string, string>? replaceTargetOverrideForTest = null,
+        string? failureMarkerPathOverride = null)
     {
         if (string.IsNullOrWhiteSpace(stagedExePath) || !File.Exists(stagedExePath))
             return (false, null, "staged_missing");
@@ -944,36 +950,99 @@ public sealed partial class UpdateService : IDisposable
 
             // 3. 原子替换目标 exe
             targetTouched = true;
-            ReplaceTargetFileWithRetry(sameDirTmp, fullTarget, FileUnlockRetryMs);
+            if (replaceTargetOverrideForTest is not null)
+                replaceTargetOverrideForTest(sameDirTmp, fullTarget);
+            else
+                ReplaceTargetFileWithRetry(sameDirTmp, fullTarget, FileUnlockRetryMs);
             sameDirTmp = null; // 已被移走
 
-            // 4. 二次校验目标 exe SHA-256；失败则从备份自动回滚
+            // 4. 二次校验目标 exe SHA-256；失败则从备份自动回滚并重拉旧版，避免用户桌面上应用彻底消失
             var verifiedHash = hashTargetOverrideForTest is not null
                 ? hashTargetOverrideForTest(fullTarget)
                 : ComputeFileSha256(fullTarget);
 
             if (!string.Equals(verifiedHash, expectedSha256, StringComparison.OrdinalIgnoreCase))
             {
-                RollbackFromBackup(backupPath, fullTarget);
-                return (false, backupPath, "target_hash_mismatch_rolled_back");
+                const string errorCode = "target_hash_mismatch_rolled_back";
+                var rolledBack = RollbackFromBackup(backupPath, fullTarget);
+                Diag.Log($"[update-apply] 替换后二次哈希校验失败 ({errorCode})，回滚旧版{(rolledBack ? "成功" : "失败")}: expected={expectedSha256}, actual={verifiedHash}");
+                RecordUpdateFailure(
+                    errorCode,
+                    detail: rolledBack
+                        ? $"Target SHA-256 verification failed after replacement (expected {expectedSha256}, got {verifiedHash ?? "null"}); rolled back to previous version."
+                        : $"Target SHA-256 verification failed after replacement (expected {expectedSha256}, got {verifiedHash ?? "null"}); rollback to previous version failed.",
+                    markerPathOverride: failureMarkerPathOverride);
+
+                if (rolledBack)
+                {
+                    // 旧进程已退出，回滚完成后尝试重拉已恢复的旧版 exe，防止用户陷入无运行实例状态
+                    string[] rollbackArgs = preserveAutoStart ? ["--autostart"] : [];
+                    var rollbackLaunched = TryFallbackRelaunch(fullTarget, rollbackArgs, launchCallbackOverride);
+                    Diag.Log($"[update-apply] {errorCode} 回滚后重拉旧版目标 exe: {(rollbackLaunched ? "成功" : "失败")} ({fullTarget})");
+                }
+
+                return (false, backupPath, errorCode);
             }
 
-            // 5. 备份轮转（最多保留 maxBackups 份，与 pack.ps1 保持一致）
-            PruneBackups(fullTarget, maxBackups);
-
-            // 6. 重拉新版 exe 并传入 --cleanup-update 与 --just-updated
+            // 5. 重拉新版 exe 并传入 --cleanup-update 与 --just-updated
             var relaunchArgs = new List<string>(5) { "--cleanup-update", fullStaged, "--just-updated" };
             if (!string.IsNullOrWhiteSpace(fromVersion))
                 relaunchArgs.Add(SanitizeVersionToken(fromVersion));
             if (preserveAutoStart) relaunchArgs.Add("--autostart");
 
-            var launched = launchCallbackOverride is not null
-                ? launchCallbackOverride(fullTarget, [.. relaunchArgs])
-                : LaunchProcessWithArgs(fullTarget, [.. relaunchArgs]);
+            var launched = TryInvokeLaunch(fullTarget, [.. relaunchArgs], launchCallbackOverride);
 
             if (!launched)
-                return (false, backupPath, "relaunch_failed");
+            {
+                const string errorCode = "relaunch_failed";
+                Diag.Log($"[update-apply] 新版 exe 首次重拉失败 ({errorCode})，落盘故障标记并尝试兜底重拉: {fullTarget}");
+                // 先写故障标记再拉起子进程，防止子进程抢先启动读取时磁盘尚未落盘
+                RecordUpdateFailure(
+                    errorCode,
+                    detail: "Primary relaunch after update replacement failed.",
+                    markerPathOverride: failureMarkerPathOverride);
 
+                // 旧进程已退出，若不尝试精简参数重拉，用户桌面将完全没有运行中的应用
+                string[] fallbackArgs = preserveAutoStart ? ["--autostart"] : [];
+                var fallbackLaunched = TryFallbackRelaunch(fullTarget, fallbackArgs, launchCallbackOverride);
+                Diag.Log($"[update-apply] {errorCode} 兜底重拉目标 exe: {(fallbackLaunched ? "成功" : "失败")} ({fullTarget})");
+
+                if (!fallbackLaunched)
+                {
+                    // 新版首次与兜底重拉均失败时不能把不可启动的新版留在原地：先回滚旧版再尝试重拉旧版
+                    if (backupPath is not null && File.Exists(backupPath))
+                    {
+                        var rolledBack = RollbackFromBackup(backupPath, fullTarget);
+                        Diag.Log($"[update-apply] {errorCode} 兜底重拉新版亦失败，回滚旧版{(rolledBack ? "成功" : "失败")}: {fullTarget}");
+                        RecordUpdateFailure(
+                            errorCode,
+                            detail: rolledBack
+                                ? "Primary and fallback relaunch of updated executable failed; rolled back to previous version."
+                                : "Primary and fallback relaunch of updated executable failed; rollback to previous version also failed.",
+                            markerPathOverride: failureMarkerPathOverride);
+
+                        if (rolledBack)
+                        {
+                            var rollbackLaunched = TryFallbackRelaunch(fullTarget, fallbackArgs, launchCallbackOverride);
+                            Diag.Log($"[update-apply] {errorCode} 回滚后重拉旧版目标 exe: {(rollbackLaunched ? "成功" : "失败")} ({fullTarget})");
+                        }
+                    }
+                    else
+                    {
+                        Diag.Log($"[update-apply] {errorCode} 兜底重拉新版亦失败，且无可用备份可供回滚 ({fullTarget})");
+                        RecordUpdateFailure(
+                            errorCode,
+                            detail: "Primary and fallback relaunch of updated executable failed; no backup available for rollback.",
+                            markerPathOverride: failureMarkerPathOverride);
+                    }
+                }
+
+                return (false, backupPath, errorCode);
+            }
+
+            // 6. 新版成功启动后再轮转旧备份（最多保留 maxBackups 份），避免失败回滚前过早删除可用旧版
+            PruneBackups(fullTarget, maxBackups);
+            ClearUpdateFailureNotice(failureMarkerPathOverride);
             return (true, backupPath, null);
         }
         catch (Exception ex)
@@ -981,9 +1050,26 @@ public sealed partial class UpdateService : IDisposable
             if (sameDirTmp is not null) TryDeleteFileQuietly(sameDirTmp);
             if (targetTouched && backupPath is not null)
             {
-                RollbackFromBackup(backupPath, fullTarget);
-                return (false, backupPath, $"replace_failed_rolled_back:{ex.GetType().Name}");
+                var rolledBack = RollbackFromBackup(backupPath, fullTarget);
+                var errorCode = $"replace_failed_rolled_back:{ex.GetType().Name}";
+                Diag.Log($"[update-apply] 替换目标 exe 异常并回滚旧版{(rolledBack ? "成功" : "失败")} ({errorCode}): {ex.Message}");
+                RecordUpdateFailure(
+                    errorCode,
+                    detail: rolledBack
+                        ? $"{ex.GetType().Name}: {ex.Message}"
+                        : $"{ex.GetType().Name}: {ex.Message}; rollback failed.",
+                    markerPathOverride: failureMarkerPathOverride);
+
+                // 回滚完成后重新拉起已恢复的旧版 exe，避免更新失败后应用彻底消失
+                if (rolledBack)
+                {
+                    string[] rollbackArgs = preserveAutoStart ? ["--autostart"] : [];
+                    var rollbackLaunched = TryFallbackRelaunch(fullTarget, rollbackArgs, launchCallbackOverride);
+                    Diag.Log($"[update-apply] 回滚后重拉旧版目标 exe: {(rollbackLaunched ? "成功" : "失败")} ({fullTarget})");
+                }
+                return (false, backupPath, errorCode);
             }
+            Diag.Log($"[update-apply] 更新应用失败 (apply_failed:{ex.GetType().Name}): {ex.Message}");
             return (false, backupPath, $"apply_failed:{ex.GetType().Name}");
         }
     }
@@ -1113,6 +1199,270 @@ public sealed partial class UpdateService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 清扫更新暂存目录（默认 %TEMP%\ShimaUpdate）中超过 7 天且不属于当前进程的遗留文件。
+    /// 仅删除顶层普通文件，严格复用 <see cref="IsPathInsideUpdateTempDir"/> 防止目录穿越与重解析点跟随。
+    /// </summary>
+    internal static int SweepStaleStagingFiles(
+        string? stagingRootOverride = null,
+        TimeSpan? maxAgeOverride = null,
+        DateTime? utcNowOverride = null,
+        string? currentProcessPathOverride = null)
+    {
+        var deleted = 0;
+        try
+        {
+            var root = Path.GetFullPath(stagingRootOverride ?? GetDefaultStagingRoot());
+            if (!Directory.Exists(root))
+                return 0;
+
+            // 若暂存根目录自身是重解析点，直接跳过以防止路径被重定向到外部目录
+            if (File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))
+            {
+                Diag.Log($"[update-cleanup] 暂存根目录为重解析点，跳过清扫: {root}");
+                return 0;
+            }
+
+            var maxAge = maxAgeOverride ?? StaleStagingMaxAge;
+            if (maxAge < TimeSpan.Zero) maxAge = TimeSpan.Zero;
+
+            var nowUtc = utcNowOverride ?? DateTime.UtcNow;
+            var cutoffUtc = nowUtc - maxAge;
+
+            var rawProcPath = currentProcessPathOverride ?? Environment.ProcessPath;
+            string? fullProcPath = null;
+            if (!string.IsNullOrWhiteSpace(rawProcPath))
+            {
+                try { fullProcPath = Path.GetFullPath(rawProcPath); }
+                catch { fullProcPath = null; }
+            }
+
+            var enumOpts = new EnumerationOptions
+            {
+                RecurseSubdirectories = false,
+                AttributesToSkip = 0, // 不默认跳过隐藏/系统文件，由安全校验统一裁决
+                IgnoreInaccessible = true,
+            };
+
+            foreach (var file in new DirectoryInfo(root).EnumerateFiles("*", enumOpts))
+            {
+                try
+                {
+                    var fullFile = Path.GetFullPath(file.FullName);
+
+                    // 绝不触碰当前进程对应的可执行文件
+                    if (fullProcPath is not null
+                        && string.Equals(fullFile, fullProcPath, StringComparison.OrdinalIgnoreCase))
+                    {
+                        continue;
+                    }
+
+                    // 必须严格位于暂存根目录内且非目录、非重解析点
+                    if (file.Attributes.HasFlag(FileAttributes.ReparsePoint)
+                        || !IsPathInsideUpdateTempDir(fullFile, root))
+                    {
+                        continue;
+                    }
+
+                    // 严格以 LastWriteTimeUtc 判断是否超过留存阈值（> 7 天）
+                    if (file.LastWriteTimeUtc >= cutoffUtc)
+                        continue;
+
+                    if (TryCleanupStagedFile(fullFile, root))
+                        deleted++;
+                }
+                catch
+                {
+                    // 单个暂存文件正被占用或无权限时静默跳过，不阻塞其余清理
+                }
+            }
+
+            if (deleted > 0)
+                Diag.Log($"[update-cleanup] 已清扫 {deleted} 个超过 {maxAge.TotalDays:F0} 天的过期更新暂存文件");
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[update-cleanup] 清扫过期更新暂存文件异常: {ex.GetType().Name}");
+        }
+
+        return deleted;
+    }
+
+    internal static string GetDefaultUpdateFailureMarkerPath()
+        => Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "IslandX",
+            "update-failure.json");
+
+    internal static string ResolveUpdateFailureMarkerPath(string? markerPathOverride = null)
+        => !string.IsNullOrWhiteSpace(markerPathOverride)
+            ? markerPathOverride
+            : GetDefaultUpdateFailureMarkerPath();
+
+    private static bool IsBlockedDefaultFailureMarkerPath(string resolvedFullPath)
+    {
+        if (!AppConfig.BlockDefaultPathWritesForTests) return false;
+
+        try
+        {
+            var defaultFull = Path.GetFullPath(GetDefaultUpdateFailureMarkerPath());
+            return string.Equals(resolvedFullPath, defaultFull, StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    internal static void RecordUpdateFailure(
+        string errorCode,
+        string? detail = null,
+        string? markerPathOverride = null,
+        DateTimeOffset? occurredAtUtcOverride = null)
+    {
+        if (string.IsNullOrWhiteSpace(errorCode)) return;
+
+        try
+        {
+            var path = Path.GetFullPath(ResolveUpdateFailureMarkerPath(markerPathOverride));
+            if (IsBlockedDefaultFailureMarkerPath(path))
+                return;
+
+            if (File.Exists(path) && File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint))
+            {
+                Diag.Log($"[update-apply] 故障标记路径为重解析点，拒绝写入: {path}");
+                return;
+            }
+
+            var dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+
+            var notice = new UpdateFailureNotice(
+                errorCode.Trim(),
+                string.IsNullOrWhiteSpace(detail) ? null : detail.Trim(),
+                occurredAtUtcOverride ?? DateTimeOffset.UtcNow);
+
+            var tmp = $"{path}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                var json = JsonSerializer.Serialize(notice);
+                File.WriteAllText(tmp, json, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+                File.Move(tmp, path, overwrite: true);
+            }
+            finally
+            {
+                TryDeleteFileQuietly(tmp);
+            }
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[update-apply] 写入更新故障标记失败: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    internal static UpdateFailureNotice? ConsumeUpdateFailureNotice(string? markerPathOverride = null)
+    {
+        try
+        {
+            var path = Path.GetFullPath(ResolveUpdateFailureMarkerPath(markerPathOverride));
+            if (IsBlockedDefaultFailureMarkerPath(path) || !File.Exists(path)) return null;
+
+            var attrs = File.GetAttributes(path);
+            if (attrs.HasFlag(FileAttributes.ReparsePoint))
+            {
+                Diag.Log($"[update] 更新故障标记路径为重解析点，跳过读取: {path}");
+                return null;
+            }
+
+            UpdateFailureNotice? parsed = null;
+            try
+            {
+                var info = new FileInfo(path);
+                if (info.Length is > 0 and <= MaxFailureMarkerBytes)
+                {
+                    var json = File.ReadAllText(path, Encoding.UTF8);
+                    parsed = JsonSerializer.Deserialize<UpdateFailureNotice>(json);
+                }
+            }
+            finally
+            {
+                // 无论解析是否成功均一次性消费并删除标记，避免损坏标记每次启动反复提示
+                TryDeleteFileQuietly(path);
+            }
+
+            return parsed is not null && !string.IsNullOrWhiteSpace(parsed.ErrorCode)
+                ? parsed
+                : null;
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[update] 读取更新故障标记失败: {ex.GetType().Name}");
+            return null;
+        }
+    }
+
+    internal static void ClearUpdateFailureNotice(string? markerPathOverride = null)
+    {
+        try
+        {
+            var path = Path.GetFullPath(ResolveUpdateFailureMarkerPath(markerPathOverride));
+            if (IsBlockedDefaultFailureMarkerPath(path) || !File.Exists(path)) return;
+            if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) return;
+            TryDeleteFileQuietly(path);
+        }
+        catch
+        {
+        }
+    }
+
+    internal void ApplyStartupFailureNotice(UpdateFailureNotice notice)
+    {
+        if (_disposed || notice is null) return;
+        var prev = CurrentSnapshot;
+        PublishSnapshot(prev with
+        {
+            Status = UpdateStatus.Error,
+            ErrorCode = notice.ErrorCode,
+            ErrorDetail = Loc.App.UpdateFailureSummary(notice.ErrorCode, notice.Detail),
+        });
+    }
+
+    internal static IslandActivity BuildUpdateFailureActivity(UpdateFailureNotice notice)
+    {
+        string title;
+        string subtitle;
+
+        if (notice.ErrorCode.StartsWith("relaunch_failed", StringComparison.OrdinalIgnoreCase))
+        {
+            title = Loc.App.UpdateRelaunchFailedTitle;
+            subtitle = Loc.App.UpdateRelaunchFailedSubtitle(notice.ErrorCode);
+        }
+        else if (notice.ErrorCode.StartsWith("replace_failed_rolled_back", StringComparison.OrdinalIgnoreCase)
+                 || notice.ErrorCode.Equals("target_hash_mismatch_rolled_back", StringComparison.OrdinalIgnoreCase))
+        {
+            title = Loc.App.UpdateRolledBackTitle;
+            subtitle = Loc.App.UpdateRolledBackSubtitle(notice.ErrorCode);
+        }
+        else
+        {
+            title = Loc.App.UpdateGenericFailedTitle;
+            subtitle = Loc.App.UpdateGenericFailedSubtitle(notice.ErrorCode);
+        }
+
+        return new IslandActivity
+        {
+            Id = $"update-failure:{notice.ErrorCode}",
+            ProviderId = UpdateFailureNoticeProvider.ProviderKey,
+            Priority = ActivityPriority.High,
+            Glyph = "\uE7BA",
+            Title = title,
+            Subtitle = subtitle,
+            AccentColor = Color.FromRgb(0xFF, 0x45, 0x3A),
+            AutoDismissAfter = TimeSpan.FromSeconds(8),
+            WantsMainSlot = true,
+        };
+    }
+
     internal static bool IsTargetDirectoryWritable(string? targetExePath)
     {
         if (string.IsNullOrWhiteSpace(targetExePath)) return false;
@@ -1140,28 +1490,50 @@ public sealed partial class UpdateService : IDisposable
 
     public static string GetCurrentAppVersion()
     {
+        var asm = typeof(UpdateService).Assembly;
+
+        string? infoVer = null;
         try
         {
-            var asm = typeof(UpdateService).Assembly;
-            var infoVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-            if (!string.IsNullOrWhiteSpace(infoVer))
-            {
-                var plusIdx = infoVer.IndexOf('+');
-                var cleaned = plusIdx >= 0 ? infoVer[..plusIdx] : infoVer;
-                if (TryParseSemVer(cleaned, out var parsed))
-                    return parsed.ToString();
-            }
-
-            var v = asm.GetName().Version;
-            if (v is not null)
-                return $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
+            infoVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         }
         catch
         {
-            // 回落兜底版本
+            // 反射自定义特性失败时继续尝试从程序集版本号推导
         }
 
-        return "1.0.2";
+        Version? asmVer = null;
+        try
+        {
+            asmVer = asm.GetName().Version;
+        }
+        catch
+        {
+            // 无法获取程序集版本号时由 ResolveAppVersion 提供中性兜底
+        }
+
+        return ResolveAppVersion(infoVer, asmVer);
+    }
+
+    /// <summary>
+    /// 解析当前应用版本号：优先使用 <see cref="AssemblyInformationalVersionAttribute"/>，
+    /// 缺失或无法解析时从程序集版本推导，绝不硬编码任何历史发布版本号。
+    /// </summary>
+    internal static string ResolveAppVersion(string? infoVersion, Version? assemblyVersion)
+    {
+        if (!string.IsNullOrWhiteSpace(infoVersion))
+        {
+            var plusIdx = infoVersion.IndexOf('+');
+            var cleaned = plusIdx >= 0 ? infoVersion[..plusIdx] : infoVersion;
+            if (TryParseSemVer(cleaned, out var parsed))
+                return parsed.ToString();
+        }
+
+        if (assemblyVersion is not null)
+            return $"{Math.Max(0, assemblyVersion.Major)}.{Math.Max(0, assemblyVersion.Minor)}.{Math.Max(0, assemblyVersion.Build)}";
+
+        // 仅当调用方传入 null 且程序集版本信息均不可用时返回中性零版本，避免写死历史发布号
+        return "0.0.0";
     }
 
     public static bool TryParseSemVer(string? text, out SemVer version)
@@ -2108,6 +2480,46 @@ public sealed partial class UpdateService : IDisposable
         return [.. list];
     }
 
+    private static bool TryInvokeLaunch(
+        string exePath,
+        string[] args,
+        Func<string, string[], bool>? launchCallbackOverride)
+    {
+        if (launchCallbackOverride is not null)
+        {
+            try
+            {
+                return launchCallbackOverride(exePath, args);
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[update-apply] 重拉回调异常 ({exePath}): {ex.GetType().Name}: {ex.Message}");
+                return false;
+            }
+        }
+
+        return LaunchProcessWithArgs(exePath, args);
+    }
+
+    private static bool TryFallbackRelaunch(
+        string exePath,
+        string[] args,
+        Func<string, string[], bool>? launchCallbackOverride)
+    {
+        if (launchCallbackOverride is not null)
+            return TryInvokeLaunch(exePath, args, launchCallbackOverride);
+
+        if (LaunchProcessWithArgs(exePath, args))
+            return true;
+
+        // 刚替换/回滚后的 exe 可能被杀毒软件短暂锁住扫描，短等后再重试并回落 ShellExecute
+        Thread.Sleep(350);
+        if (LaunchProcessWithArgs(exePath, args))
+            return true;
+
+        return LaunchProcessWithShellExecute(exePath, args);
+    }
+
     private static bool LaunchProcessWithArgs(string exePath, string[] args)
     {
         try
@@ -2122,8 +2534,28 @@ public sealed partial class UpdateService : IDisposable
 
             return Process.Start(psi) is not null;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.Log($"[update-apply] 启动目标进程失败 ({exePath}): {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
+    private static bool LaunchProcessWithShellExecute(string exePath, string[] args)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo(exePath)
+            {
+                UseShellExecute = true,
+                WorkingDirectory = Path.GetDirectoryName(exePath) ?? string.Empty,
+                Arguments = args.Length > 0 ? string.Join(' ', args) : string.Empty,
+            };
+            return Process.Start(psi) is not null;
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[update-apply] ShellExecute 兜底拉起失败 ({exePath}): {ex.GetType().Name}: {ex.Message}");
             return false;
         }
     }
@@ -2240,9 +2672,9 @@ public sealed partial class UpdateService : IDisposable
         }
     }
 
-    private static void RollbackFromBackup(string? backupPath, string fullTarget)
+    private static bool RollbackFromBackup(string? backupPath, string fullTarget)
     {
-        if (string.IsNullOrWhiteSpace(backupPath) || !File.Exists(backupPath)) return;
+        if (string.IsNullOrWhiteSpace(backupPath) || !File.Exists(backupPath)) return false;
         try
         {
             var rollbackTmp = $"{fullTarget}.{Guid.NewGuid():N}.rollback";
@@ -2250,6 +2682,7 @@ public sealed partial class UpdateService : IDisposable
             {
                 CopyFileWriteThrough(backupPath, rollbackTmp);
                 ReplaceTargetFileWithRetry(rollbackTmp, fullTarget, FileUnlockRetryMs);
+                return true;
             }
             finally
             {
@@ -2258,8 +2691,16 @@ public sealed partial class UpdateService : IDisposable
         }
         catch
         {
-            try { File.Copy(backupPath, fullTarget, overwrite: true); }
-            catch { }
+            try
+            {
+                File.Copy(backupPath, fullTarget, overwrite: true);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[update-apply] 从备份回滚失败 ({backupPath} -> {fullTarget}): {ex.GetType().Name}: {ex.Message}");
+                return false;
+            }
         }
     }
 
@@ -2286,4 +2727,33 @@ public sealed partial class UpdateService : IDisposable
 
     private static bool ReadBool(JsonElement obj, string propName)
         => obj.TryGetProperty(propName, out var prop) && prop.ValueKind == JsonValueKind.True;
+}
+
+/// <summary>持久化记录的自替换故障原因，供下次启动展示可见提示后一次性消费。</summary>
+internal sealed record UpdateFailureNotice(
+    string ErrorCode,
+    string? Detail,
+    DateTimeOffset OccurredAtUtc);
+
+/// <summary>将启动时消费到的上次更新故障一次性发布到岛体仲裁器。</summary>
+internal sealed class UpdateFailureNoticeProvider : IIslandProvider
+{
+    public const string ProviderKey = "update-notice";
+
+    private readonly UpdateFailureNotice _notice;
+
+    public UpdateFailureNoticeProvider(UpdateFailureNotice notice)
+    {
+        _notice = notice;
+    }
+
+    public string Id => ProviderKey;
+
+    public event Action<IslandActivity?>? ActivityChanged;
+
+    public Task StartAsync() => Task.CompletedTask;
+
+    public void Stop() => ActivityChanged?.Invoke(null);
+
+    public void Publish() => ActivityChanged?.Invoke(UpdateService.BuildUpdateFailureActivity(_notice));
 }

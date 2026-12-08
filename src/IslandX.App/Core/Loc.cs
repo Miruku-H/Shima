@@ -118,6 +118,45 @@ public static class Loc
         public static string StartupFailedMessage(string errorMessage, string crashPath) => Pick(
             $"Shima failed to start: {errorMessage}\n\nDetailed log written to:\n{crashPath}",
             $"Shima 启动失败：{errorMessage}\n\n详细日志已写入：\n{crashPath}");
+        public static string UpdateRelaunchFailedTitle => Pick(
+            "Update relaunch failed",
+            "更新后自动重启失败");
+        public static string UpdateRelaunchFailedSubtitle(string errorCode) => Pick(
+            $"Recovered launch ({errorCode}) · Check Settings → About",
+            $"已兜底重新拉起 ({errorCode}) · 请在设置 → 关于中查看");
+        public static string UpdateRolledBackTitle => Pick(
+            "Update failed & rolled back",
+            "更新失败，已回滚旧版本");
+        public static string UpdateRolledBackSubtitle(string errorCode) => Pick(
+            $"Restored previous version ({errorCode})",
+            $"已恢复先前版本 ({errorCode})");
+        public static string UpdateGenericFailedTitle => Pick(
+            "Last update failed",
+            "上次更新未完成");
+        public static string UpdateGenericFailedSubtitle(string errorCode) => Pick(
+            $"Reason: {errorCode} · Check Settings → About",
+            $"原因: {errorCode} · 请在设置 → 关于中查看");
+
+        public static string UpdateFailureSummary(string errorCode, string? detail)
+        {
+            if (errorCode.StartsWith("relaunch_failed", StringComparison.OrdinalIgnoreCase))
+            {
+                return Pick(
+                    $"Previous update replaced the app, but automatic relaunch failed ({errorCode}).",
+                    $"上次更新已替换程序，但自动重启失败（{errorCode}）。");
+            }
+
+            if (errorCode.StartsWith("replace_failed_rolled_back", StringComparison.OrdinalIgnoreCase))
+            {
+                return Pick(
+                    $"Could not replace executable; rolled back to previous version ({errorCode}).",
+                    $"替换程序文件失败，已自动回滚至旧版本（{errorCode}）。");
+            }
+
+            return string.IsNullOrWhiteSpace(detail)
+                ? Pick($"Previous update failed ({errorCode}).", $"上次更新失败（{errorCode}）。")
+                : Pick($"Previous update failed ({errorCode}: {detail}).", $"上次更新失败（{errorCode}: {detail}）。");
+        }
     }
 
     /// <summary>设置窗口全部文案（6 页双栏卡片布局）。</summary>
@@ -512,6 +551,9 @@ public static class Loc
         public static string AboutWinIslandCredit => Pick(
             "Visual style inspired by WinIsland — special thanks",
             "视觉风格受 WinIsland 启发，在此致谢");
+        public static string AboutContributorsCredit => Pick(
+            "Community contributor: @the-snowpear (AGY context & checklist)",
+            "社区贡献者：@the-snowpear（AGY 上下文窗口与任务清单）");
         public static string AboutPrivacyPromise => Pick(
             "Core processing stays local with zero telemetry. Anonymous update checks can be turned off above; lyrics & weather stay off by default.",
             "核心数据本机处理、零遥测。仅匿名检查版本更新（可随时关闭），歌词与天气联网默认关闭。");
@@ -577,6 +619,26 @@ public static class Loc
         public static string ClearFilesDone => Pick("File shelf cleared", "已清空文件中转站");
         public static string ClearRecentMediaButton => Pick("Clear recent media", "清空最近播放");
         public static string ClearRecentMediaDone => Pick("Recent media history cleared", "已清空最近播放记录");
+        public static string ClearDataFailed => Pick("Could not save cleared state — file may be in use. Please retry.", "未能保存清空状态（文件可能被占用），请重试。");
+        public static string ConfigReadOnlySaveFailed => Pick(
+            "Configuration is in read-only mode and cannot be written to disk.",
+            "当前配置处于只读会话，无法写入磁盘。");
+        public static string ConfigSaveFailed(string? detail) => string.IsNullOrWhiteSpace(detail)
+            ? Pick(
+                "Could not save configuration to disk (file may be in use); changes were rolled back.",
+                "无法将配置保存到磁盘（文件可能被占用），已回滚改动。")
+            : Pick(
+                $"Could not save configuration to disk ({detail}); changes were rolled back.",
+                $"无法将配置保存到磁盘（{detail}），已回滚改动。");
+        public static string ImportConfigEmptyObject => Pick(
+            "Configuration JSON contains no settings.",
+            "配置 JSON 不包含任何设置项。");
+        public static string ImportConfigHotkeyConflictItem(string targetLabel, string requestedCombo, string activeCombo) => Pick(
+            $"{targetLabel}: \"{requestedCombo}\" failed (keeping {activeCombo})",
+            $"{targetLabel}「{requestedCombo}」注册失败（仍保留 {activeCombo}）");
+        public static string ImportConfigWithHotkeyWarnings(string details) => Pick(
+            $"Configuration imported, but some hotkeys could not be registered: {details}",
+            $"配置已导入，但部分热键未能注册：{details}");
         public static string ClearConfirmButton => Pick("Confirm", "确认清空");
         public static string ConfigTransferLabel => Pick("Configuration backup", "配置备份与恢复");
         public static string ConfigTransferHint => Pick(
@@ -983,6 +1045,26 @@ public static class Loc
         // 省电模式纯状态提示（非点击切换）
         public static string PowerSaverTooltipOn => Pick("Battery Saver: On", "省电模式：已开启");
         public static string PowerSaverTooltipOff => Pick("Battery Saver: Off", "省电模式：未开启");
+
+        // 省电模式异常退出对账与一键恢复提示
+        public static string PowerSaverManualRestoreTitle => Pick(
+            "Battery Saver may still be on",
+            "节电模式可能仍未恢复");
+        public static string PowerSaverManualRestoreSubtitle(uint threshold) => Pick(
+            $"Click Battery Saver button to restore {threshold}%",
+            $"点击节电图标一键恢复至 {threshold}%");
+        public static string PowerSaverManualRestoreShort(uint threshold) => Pick(
+            $"Click icon to restore {threshold}%",
+            $"点击图标恢复 {threshold}%");
+        public static string PowerSaverManualRestoreHint(uint threshold) => Pick(
+            $"Previous session may have left Battery Saver at 100% · Click to restore {threshold}%",
+            $"上次异常退出前节电阈值可能仍为 100% · 点击恢复为 {threshold}%");
+        public static string PowerSaverManualRestoreTooltip(uint threshold) => Pick(
+            $"Previous session may have left Battery Saver at 100% — click to restore to {threshold}%",
+            $"上次异常退出前节电阈值可能仍为 100% — 点击一键恢复为 {threshold}%");
+        public static string PowerSaverRestoreFailed(uint errorCode) => Pick(
+            $"Failed to restore Battery Saver threshold (0x{errorCode:X8}).",
+            $"恢复节电阈值失败（错误码 0x{errorCode:X8}）。");
 
         // 右侧快捷状态轻提示（大写锁定 / 麦克风静音 / 屏幕亮度 / 下载完成 / 省电回执）
         public static string SideCapsLockOn => Pick("Caps Lock On", "大写锁定已开");

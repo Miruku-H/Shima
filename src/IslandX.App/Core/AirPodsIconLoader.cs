@@ -19,6 +19,9 @@ internal sealed record AirPodsIconLoadResult(
 /// </summary>
 internal sealed class AirPodsIconLoader
 {
+    /// <summary>自定义图标 JSON 读取上限（4 MB），防止异常超大文件导致内存飙升。</summary>
+    internal const int MaxJsonFileBytes = 4 * 1024 * 1024;
+
     private static readonly Regex SvgPathAttrRegex = new(
         @"(?<![\w-])d\s*=\s*(?:""([^""]+)""|'([^']+)')",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -114,11 +117,18 @@ internal sealed class AirPodsIconLoader
 
             try
             {
+                var info = new FileInfo(activePath);
+                if (info.Exists && info.Length > MaxJsonFileBytes)
+                    return RejectOversized(activePath, info.Length);
+
                 using var stream = new FileStream(
                     activePath,
                     FileMode.Open,
                     FileAccess.Read,
                     FileShare.ReadWrite | FileShare.Delete);
+                if (stream.CanSeek && stream.Length > MaxJsonFileBytes)
+                    return RejectOversized(activePath, stream.Length);
+
                 using var reader = new StreamReader(stream);
                 var json = reader.ReadToEnd();
 
@@ -157,6 +167,18 @@ internal sealed class AirPodsIconLoader
                     CasePathData: null);
             }
         }
+    }
+
+    private static AirPodsIconLoadResult RejectOversized(string activePath, long byteLength)
+    {
+        Diag.Log($"[AirPods] Custom icon json exceeds {MaxJsonFileBytes} bytes ({Path.GetFileName(activePath)}: {byteLength} bytes)");
+        return new AirPodsIconLoadResult(
+            Changed: false,
+            RevertedToDefault: false,
+            ActivePath: activePath,
+            LeftPathData: null,
+            RightPathData: null,
+            CasePathData: null);
     }
 
     private static string? TryReadSlot(JsonElement root, string propertyName)

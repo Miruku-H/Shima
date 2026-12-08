@@ -300,7 +300,9 @@ internal sealed class AgyContextPreviewCard : Border
 
     private static Border BuildSegmentedBar(AgyContextWindowSnapshot ctx, bool lightSurface, Brush trackBrush)
     {
-        var barGrid = new Grid();
+        var barGrid = new Grid { ClipToBounds = true };
+        // WPF Border.ClipToBounds 仅按外接矩形裁剪子级，显式设置与外框一致的冻结圆角裁剪（r=3）
+        barGrid.SizeChanged += (_, e) => ApplyRoundedRectClip(barGrid, e.NewSize, radius: 3.0);
         var col = 0;
 
         if (ctx.HasBreakdown)
@@ -561,6 +563,19 @@ internal sealed class AgyContextPreviewCard : Border
             });
         }
         return canvas;
+    }
+
+    private static void ApplyRoundedRectClip(UIElement target, Size size, double radius)
+    {
+        if (size.Width <= 0.0 || size.Height <= 0.0)
+        {
+            target.Clip = null;
+            return;
+        }
+
+        var clip = new RectangleGeometry(new Rect(0, 0, size.Width, size.Height), radius, radius);
+        clip.Freeze();
+        target.Clip = clip;
     }
 
     private static Brush ResolveToneBarBrush(AgyContextTone tone, bool lightSurface) => tone switch

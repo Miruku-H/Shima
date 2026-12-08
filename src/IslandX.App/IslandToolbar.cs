@@ -122,14 +122,20 @@ public partial class IslandWindow
     /// 被"锁住"的视图。非 null 时工具栏收起也不还原 —— 用户点某个图标是为了**一直看**，
     /// 而不是把指针挪开就变回时钟。再点同一个图标解锁。
     /// </summary>
+    private const int ToolbarAutoCloseDelayMs = 2000;
+    private const int ToolbarClosePollIntervalMs = 200;
+
     private string? _lockedView;
     private DispatcherTimer? _toolbarCloseTimer;
+    private long? _toolbarUnhoveredSinceMs;
 
     /// <summary>工具栏关着时的窗口高度，来自 XAML。撑高之后要能还原回去。</summary>
     private double _windowHeightIdle;
 
     private bool _toolbarWired;
 
+    internal int ToolbarAutoCloseDelayMsForTest { get; set; } = ToolbarAutoCloseDelayMs;
+    internal bool IsToolbarCloseTimerEnabledForTest => _toolbarCloseTimer is { IsEnabled: true };
     internal bool IsToolbarOpenForTest => _toolbarOpen;
     internal IReadOnlyList<string> ToolbarViewIdsForTest => _views.Select(v => v.ProviderId).ToList();
 
@@ -269,7 +275,10 @@ public partial class IslandWindow
             _toolbarWired = true;
             Toolbar.MouseEnter += (_, _) =>
             {
-                _toolbarCloseTimer?.Stop();
+                _toolbarUnhoveredSinceMs = null;
+                // 工具栏展开期间不停止轮询计时器，防止跨窗口移出丢失 MouseLeave 后永远滞留
+                if (_toolbarOpen)
+                    ScheduleToolbarClose();
                 _collapseTimer.Stop();
                 _dotLeaveTimer.Stop();
             };
@@ -549,6 +558,7 @@ public partial class IslandWindow
         if (_views.Count == 0) return;
 
         _toolbarOpen = open;
+        _toolbarUnhoveredSinceMs = null;
         _toolbarCloseTimer?.Stop();
         Toolbar.IsHitTestVisible = open;
 
@@ -642,11 +652,9 @@ public partial class IslandWindow
         ToolbarBackdrop.Data = Rendering.Squircle.Build(
             new Rect(0.25, 0.25, w - 0.5, h - 0.5), ToolbarShellRadius);
 
-        // WinIsland 的阴影是 (left, top+2, w+2, h+2) 的纯色圆角矩形，没有高斯模糊。
-        // 它比外壳大一圈、越出 Grid 边界，这没问题 —— Grid 默认不裁剪，
-        // 而尺寸已经写死，越界的部分不会再反过来把容器撑大
+        // 对称居中、左右各内缩 1px 的贴合接触投影：底部延伸 2px 至 y=h+2，消除左右下角灰耳
         ToolbarShadow.Data = Rendering.Squircle.Build(
-            new Rect(0, 2, w + 2, h + 2), ToolbarShellRadius);
+            new Rect(1, 2, Math.Max(0, w - 2), h), ToolbarShellRadius);
     }
 
     /// <summary>
@@ -761,6 +769,7 @@ public partial class IslandWindow
 
         _toolbarOpen = open;
         Toolbar.IsHitTestVisible = open;
+        _toolbarUnhoveredSinceMs = null;
         _toolbarCloseTimer?.Stop();
 
         if (open)
@@ -777,6 +786,11 @@ public partial class IslandWindow
 
             Toolbar.Visibility = Visibility.Visible;
             UpdateToolbarPosition(_height.Current);
+
+            // 打开即启动离场轮询计时器：即使指针从未进入或跨应用丢失 MouseLeave，无悬停超时后也能自动收回
+            _toolbarCloseTimer ??= CreateToolbarCloseTimer();
+            _toolbarCloseTimer.Stop();
+            _toolbarCloseTimer.Start();
 
             // 进场要弹，对应岛体那条 ζ≈0.58、约 11% 过冲的规矩。
             //
@@ -868,32 +882,42 @@ public partial class IslandWindow
         if (!_toolbarOpen) return;
 
         _toolbarCloseTimer ??= CreateToolbarCloseTimer();
-        _toolbarCloseTimer.Stop();
-        _toolbarCloseTimer.Start();
+        if (!_toolbarCloseTimer.IsEnabled)
+            _toolbarCloseTimer.Start();
     }
 
     private DispatcherTimer CreateToolbarCloseTimer()
     {
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(900) };
+        var timer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(ToolbarClosePollIntervalMs) };
 
         timer.Tick += (_, _) =>
         {
-            timer.Stop();
-
-            // 指针又回到工具栏或岛体上：**接着等**，而不是就此作罢。
-            //
-            // 原先这里直接 return，于是"从工具栏移到岛体上"会把这一轮消耗掉，
-            // 之后再离开岛体时没有任何事件重新启动它 —— 工具栏就一直挂着。
-            // 重新排一轮等于把它变成轮询：条件一满足就收，不依赖某个特定的
-            // 离开事件恰好发生过。工具栏会跟着岛体滑动，那种"指针没动、
-            // 元素却挪走了"的情况本来也发不出可靠的离开事件
-            if (PointerStillInside())
+            if (!_toolbarOpen)
             {
-                timer.Start();
+                _toolbarUnhoveredSinceMs = null;
+                timer.Stop();
                 return;
             }
 
-            SetToolbarOpen(false);
+            if (PointerStillInside())
+            {
+                _toolbarUnhoveredSinceMs = null;
+                return;
+            }
+
+            var nowMs = NowMs();
+            if (_toolbarUnhoveredSinceMs is null)
+            {
+                _toolbarUnhoveredSinceMs = nowMs;
+                return;
+            }
+
+            if (nowMs - _toolbarUnhoveredSinceMs.Value >= ToolbarAutoCloseDelayMsForTest)
+            {
+                _toolbarUnhoveredSinceMs = null;
+                timer.Stop();
+                SetToolbarOpen(false);
+            }
         };
 
         return timer;
@@ -955,10 +979,44 @@ public partial class IslandWindow
     /// </summary>
     private bool PointerStillInside()
     {
-        if (_hovering) return true;
-        if (!Toolbar.IsVisible) return false;
+        if (TryGetCursorInWindowDip() is { } p)
+        {
+            var centerX = CurrentWindowWidth / 2.0;
+            var effectiveW = Math.Max(_width.Current, _width.Target);
+            var effectiveH = Math.Max(_height.Current, _height.Target);
+            var rightExtra = CurrentRightSplitExtra();
 
-        return Toolbar.InputHitTest(Mouse.GetPosition(Toolbar)) is not null;
+            var bodyLeft = centerX - (effectiveW / 2.0) - 6.0;
+            var bodyRight = centerX + (effectiveW / 2.0) + rightExtra + 6.0;
+            var bodyTop = IslandLayout.Margin.Top - 4.0;
+            var bodyBottom = IslandLayout.Margin.Top + effectiveH + 4.0;
+
+            var insideBody = p.X >= bodyLeft
+                && p.X <= bodyRight
+                && p.Y >= bodyTop
+                && p.Y <= bodyBottom;
+
+            var insideToolbar = Toolbar.IsVisible
+                && Toolbar.Width > 0.0
+                && Toolbar.Height > 0.0
+                && p.X >= centerX - (Toolbar.Width / 2.0) - 6.0
+                && p.X <= centerX + (Toolbar.Width / 2.0) + 6.0
+                && p.Y >= ToolbarShift.Y - ToolbarOffsetY - 2.0
+                && p.Y <= ToolbarShift.Y + Toolbar.Height + 6.0;
+
+            if (insideBody || insideToolbar)
+                return true;
+
+            // 光标实测已离开岛体与工具栏：清除因跨应用移出丢失 MouseLeave 而滞留的悬停标志
+            var hadStaleHover = _bodyHover || _zoneHover;
+            _bodyHover = false;
+            _zoneHover = false;
+            if (hadStaleHover && !_isClosed)
+                ApplyState(animate: true);
+            return false;
+        }
+
+        return _hovering || (Toolbar.IsVisible && Toolbar.IsMouseOver);
     }
 
     /// <summary>

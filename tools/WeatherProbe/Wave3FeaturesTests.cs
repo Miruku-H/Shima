@@ -880,6 +880,381 @@ public static class Wave3FeaturesTests
             }
         });
 
+        // 7. F07：空对象 {} 拒绝 & 局部 JSON 导入保留未出现字段
+        RunCase("AppConfig (F07): 拒绝空对象 {} / 无有效配置项 JSON，局部导入仅更新显式字段并保留其余字段", () =>
+        {
+            var cfg = new AppConfig
+            {
+                MediaEnabled = false,
+                WeatherEnabled = true,
+                LyricsEnabled = true,
+                IgnoreBrowserMedia = true,
+                SkippedVersion = "99.1.0",
+                Latitude = 39.9,
+                Longitude = 116.4,
+                WeatherRegion = "北京市",
+                ExpandHotkey = "Ctrl+Shift+F9",
+                Providers = new Dictionary<string, bool>(StringComparer.Ordinal) { ["volume"] = false },
+            };
+
+            // 先固定本机 salt，确保后续比较 ExportToJson() 快照具有确定性
+            _ = cfg.GetAgyAccountKeySaltBytes();
+            var snapshotBefore = cfg.ExportToJson();
+
+            // 空对象、仅注释空对象、仅本机会话字段均必须拒绝且保持原配置分毫未动
+            var rejectEmptyObj = !cfg.TryImportFromJson("{}", out var errEmptyObj) && !string.IsNullOrWhiteSpace(errEmptyObj);
+            var rejectCommentObj = !cfg.TryImportFromJson("{ /* comment */ }", out var errComment) && !string.IsNullOrWhiteSpace(errComment);
+            var rejectSessionOnly = !cfg.TryImportFromJson("""{"HasSeenWelcome":true}""", out var errSession) && !string.IsNullOrWhiteSpace(errSession);
+            var intactAfterReject = string.Equals(snapshotBefore, cfg.ExportToJson(), StringComparison.Ordinal);
+
+            if (!rejectEmptyObj || !rejectCommentObj || !rejectSessionOnly || !intactAfterReject)
+            {
+                return (false, $"空/无效对象拦截失败: empty={rejectEmptyObj}({errEmptyObj}) comment={rejectCommentObj}({errComment}) session={rejectSessionOnly}({errSession}) intact={intactAfterReject}");
+            }
+
+            // 局部导入 {"DotMode":true} 必须只改 DotMode，其余缺席字段全部保留
+            if (!cfg.TryImportFromJson("""{"DotMode":true}""", out var partialErr))
+                return (false, $"局部导入 {{\"DotMode\":true}} 失败: {partialErr}");
+
+            if (!cfg.DotMode
+                || cfg.MediaEnabled
+                || !cfg.WeatherEnabled
+                || !cfg.LyricsEnabled
+                || !cfg.IgnoreBrowserMedia
+                || cfg.SkippedVersion != "99.1.0"
+                || cfg.Latitude != 39.9
+                || cfg.Longitude != 116.4
+                || cfg.WeatherRegion != "北京市"
+                || cfg.ExpandHotkey != "Ctrl+Shift+F9"
+                || cfg.IsProviderEnabled("volume"))
+            {
+                return (false, $"局部导入误改了缺席字段: dot={cfg.DotMode} media={cfg.MediaEnabled} weather={cfg.WeatherEnabled} lyrics={cfg.LyricsEnabled} skip={cfg.SkippedVersion} lat={cfg.Latitude} lon={cfg.Longitude}");
+            }
+
+            // 局部更新单侧 Latitude 时保留已有的配对 Longitude；旧版 AdaptiveLightSurface 同样保留未提及字段
+            if (!cfg.TryImportFromJson("""{"Latitude":31.2,"AdaptiveLightSurface":false}""", out var latErr))
+                return (false, $"局部更新 Latitude/AdaptiveLightSurface 失败: {latErr}");
+            if (Math.Abs((cfg.Latitude ?? 0) - 31.2) > 1e-6
+                || Math.Abs((cfg.Longitude ?? 0) - 116.4) > 1e-6
+                || cfg.SurfaceTheme != SurfaceThemeMode.Dark
+                || !cfg.DotMode
+                || cfg.MediaEnabled
+                || !cfg.LyricsEnabled)
+            {
+                return (false, $"局部合并不完整: lat={cfg.Latitude} lon={cfg.Longitude} theme={cfg.SurfaceTheme} dot={cfg.DotMode}");
+            }
+
+            return (true, "ok");
+        });
+
+        // 8. F04 & F08：TrySave 诚实写盘失败、Import 回滚磁盘/内存、General 实时应用保留 SkippedVersion
+        RunCase("AppConfig / App / SettingsBridge (F04 & F08): 锁盘时 TrySave==false 且导入失败回滚；General 实时应用保留 SkippedVersion", () =>
+        {
+            var dir = CreateTempDir("wave3-f04-f08");
+            var prevLang = Loc.Current;
+            try
+            {
+                var cfgPath = Path.Combine(dir, "config.json");
+                var cfg = new AppConfig
+                {
+                    PersistencePathOverride = cfgPath,
+                    MediaEnabled = false,
+                    AirPodsEnabled = false,
+                    ShelfEnabled = false,
+                    DotMode = false,
+                    SkippedVersion = "1.2.3",
+                };
+                cfg.SetAgyAccountAlias("acct0", "Main");
+                if (!cfg.TrySave(out var initErr))
+                    return (false, $"初始 TrySave 失败: {initErr}");
+
+                var keepSalt = cfg.AgyAccountKeySalt;
+                var initialBytes = File.ReadAllBytes(cfgPath);
+
+                // (a) 锁住 config.json 后 TrySave 必须返回 false 且磁盘不变；解锁后重试成功
+                string? lockedSaveErr;
+                bool lockedTrySave;
+                bool diskUnchangedAfterTrySave;
+                using (var held = new FileStream(cfgPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    cfg.MediaEnabled = true;
+                    lockedTrySave = cfg.TrySave(out lockedSaveErr);
+                    diskUnchangedAfterTrySave = initialBytes.SequenceEqual(File.ReadAllBytes(cfgPath));
+                }
+
+                if (lockedTrySave || string.IsNullOrWhiteSpace(lockedSaveErr) || !diskUnchangedAfterTrySave)
+                    return (false, $"锁盘 TrySave 未诚实失败: ok={lockedTrySave} err={lockedSaveErr} diskUnchanged={diskUnchangedAfterTrySave}");
+
+                cfg.MediaEnabled = false;
+                if (!cfg.TrySave(out var retrySaveErr) || retrySaveErr is not null)
+                    return (false, $"解锁后重试 TrySave 失败: {retrySaveErr}");
+
+                // 只读实例与测试拦截默认路径也必须返回 false（且 bare.Save() 仍抛异常护栏）
+                var roCfg = new AppConfig { IsReadOnly = true };
+                if (roCfg.TrySave(out var roErr) || string.IsNullOrWhiteSpace(roErr))
+                    return (false, $"只读 AppConfig.TrySave 应返回 false: err={roErr}");
+                var bareCfg = new AppConfig();
+                if (bareCfg.TrySave(out var bareErr) || string.IsNullOrWhiteSpace(bareErr))
+                    return (false, $"测试拦截默认路径 TrySave 应返回 false: err={bareErr}");
+
+                // (b) 锁住 config.json 后 App.ImportConfigFromFileCore 与 SettingsBridge.ApplyImportConfig 必须返回失败并完整回滚内存与磁盘
+                var importFile = Path.Combine(dir, "import.json");
+                File.WriteAllText(importFile,
+                    """{"MediaEnabled":true,"AirPodsEnabled":true,"ShelfEnabled":true,"DotMode":true,"SkippedVersion":"99.1.0","AgyAccountAliases":{"acct1":"Alt"}}""",
+                    Encoding.UTF8);
+
+                var bytesBeforeLockedImport = File.ReadAllBytes(cfgPath);
+                ConfigTransferResult appLockedRes;
+                ConfigTransferResult bridgeLockedRes;
+                bool diskUnchangedAfterImports;
+
+                var testBridge = CreateSettingsTestBridge(cfg, () => [], () => LocalDataUsageSnapshot.Empty, () => { }, () => { }, () => { });
+                using (var held = new FileStream(cfgPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    appLockedRes = App.ImportConfigFromFileCore(cfg, importFile, island: null, s =>
+                    {
+                        if (s == SettingsSection.General) App.ApplyGeneralSectionLive(cfg, null);
+                    });
+                    if (appLockedRes.Success || cfg.DotMode || cfg.MediaEnabled || cfg.SkippedVersion != "1.2.3"
+                        || !cfg.TryGetAgyAccountAlias("acct0", out var aliasAfterAppFail) || aliasAfterAppFail != "Main"
+                        || cfg.TryGetAgyAccountAlias("acct1", out _) || cfg.AgyAccountKeySalt != keepSalt)
+                    {
+                        return (false, $"App 锁盘导入未失败或未回滚内存: ok={appLockedRes.Success} dot={cfg.DotMode} media={cfg.MediaEnabled} skip={cfg.SkippedVersion}");
+                    }
+
+                    bridgeLockedRes = testBridge.ApplyImportConfig(importFile);
+                    diskUnchangedAfterImports = bytesBeforeLockedImport.SequenceEqual(File.ReadAllBytes(cfgPath));
+                }
+
+                if (bridgeLockedRes.Success || string.IsNullOrWhiteSpace(bridgeLockedRes.ErrorMessage)
+                    || string.IsNullOrWhiteSpace(testBridge.LastSaveError)
+                    || !diskUnchangedAfterImports
+                    || cfg.DotMode || cfg.MediaEnabled || cfg.SkippedVersion != "1.2.3"
+                    || !cfg.TryGetAgyAccountAlias("acct0", out var aliasAfterBridgeFail) || aliasAfterBridgeFail != "Main"
+                    || cfg.TryGetAgyAccountAlias("acct1", out _) || cfg.AgyAccountKeySalt != keepSalt)
+                {
+                    return (false, $"SettingsBridge 锁盘导入未失败或未回滚: ok={bridgeLockedRes.Success} err={bridgeLockedRes.ErrorMessage} lastSave={testBridge.LastSaveError} diskUnchanged={diskUnchangedAfterImports} dot={cfg.DotMode}");
+                }
+
+                // (c) 解锁后导入成功且 ApplyGeneralSectionLive 不抹除导入的 SkippedVersion (F08)
+                var unlockedRes = App.ImportConfigFromFileCore(cfg, importFile, island: null, s =>
+                {
+                    if (s == SettingsSection.General) App.ApplyGeneralSectionLive(cfg, null);
+                });
+                App.ApplyGeneralSectionLive(cfg, null);
+                var reloadedAfterImport = AppConfig.LoadFromFile(cfgPath);
+                if (!unlockedRes.Success
+                    || !cfg.DotMode
+                    || cfg.SkippedVersion != "99.1.0"
+                    || reloadedAfterImport.SkippedVersion != "99.1.0")
+                {
+                    return (false, $"F08 解锁导入或 General 实时应用破坏了 SkippedVersion: ok={unlockedRes.Success} memSkip={cfg.SkippedVersion} diskSkip={reloadedAfterImport.SkippedVersion}");
+                }
+
+                // 显式 ResetSection(General) 仍应重置 SkippedVersion
+                cfg.ResetSection(SettingsSection.General);
+                if (cfg.SkippedVersion is not null)
+                    return (false, $"ResetSection(General) 应清空 SkippedVersion，实得 {cfg.SkippedVersion}");
+
+                return (true, "ok");
+            }
+            finally
+            {
+                AgyQuotaParser.SetAccountKeySalt(null);
+                Loc.SetLanguage(prevLang, notify: false);
+                TryDeleteDir(dir);
+            }
+        });
+
+        // 9. F13 & F02-Bridge：导入热键冲突双语告警（保留可用热键）+ SettingsBridge/App 诚实清空契约
+        RunCase("App / SettingsBridge (F13 & F02-Bridge): 导入热键冲突保留可用热键并告警；清空历史返回真实落盘结果", () =>
+        {
+            var dir = CreateTempDir("wave3-f13-f02");
+            var prevLang = Loc.Current;
+            try
+            {
+                // (a) ConfigTransferResult 与 SettingsBridge.ApplyTryClear* 契约
+                var warnRes = ConfigTransferResult.OkWithWarning("hotkey warning");
+                if (!ConfigTransferResult.Ok.Success || ConfigTransferResult.Ok.WarningMessage is not null
+                    || ConfigTransferResult.Fail("boom").Success || ConfigTransferResult.Fail("boom").ErrorMessage != "boom"
+                    || !warnRes.Success || warnRes.ErrorMessage is not null || warnRes.WarningMessage != "hotkey warning")
+                {
+                    return (false, "ConfigTransferResult 契约异常");
+                }
+
+                var bareBridge = CreateSettingsTestBridge(
+                    new AppConfig { IsReadOnly = true },
+                    () => [],
+                    () => LocalDataUsageSnapshot.Empty,
+                    () => { },
+                    () => { },
+                    () => { });
+                bareBridge.TryClearClipboardHistory = () => false;
+                bareBridge.TryClearFileShelf = () => false;
+                bareBridge.TryClearRecentMediaHistory = () => false;
+                if (bareBridge.ApplyTryClearClipboardHistory()
+                    || bareBridge.ApplyTryClearFileShelf()
+                    || bareBridge.ApplyTryClearRecentMediaHistory())
+                {
+                    return (false, "SettingsBridge.ApplyTryClear* 在 TryClear 返回 false 时未透传 false");
+                }
+
+                // 仅设置传统 Action 委托时保持向后兼容返回 true
+                var legacyClipHit = 0;
+                var legacyOnlyBridge = CreateSettingsTestBridge(
+                    new AppConfig { IsReadOnly = true },
+                    () => [],
+                    () => LocalDataUsageSnapshot.Empty,
+                    () => legacyClipHit++,
+                    () => { },
+                    () => { });
+                if (!legacyOnlyBridge.ApplyTryClearClipboardHistory() || legacyClipHit != 1)
+                    return (false, "SettingsBridge.ApplyTryClearClipboardHistory 未兼容旧版 Action 委托");
+
+                // (b) App.Clear*Core 对隔离 ShelfStore / RecentMediaStore 锁盘失败返回 false，解锁后返回 true
+                var shelfDir = Path.Combine(dir, "shelf");
+                var recentDir = Path.Combine(dir, "recent");
+                var recentStore = new RecentMediaStore(recentDir);
+                recentStore.RecordTrack("F02 Track", "Artist", null, "TestApp");
+                var recentJsonPath = Path.Combine(recentDir, RecentMediaStore.DataFileName);
+
+                var shelfLockedAndRetryOk = RunSta(() =>
+                {
+                    using var shelf = new ShelfStore(shelfDir);
+                    shelf.AddText("locked-clip");
+                    var tempFile = Path.Combine(shelf.TempDir, "temp.txt");
+                    Directory.CreateDirectory(shelf.TempDir);
+                    File.WriteAllText(tempFile, "temp", Encoding.UTF8);
+                    shelf.AddFiles([tempFile]);
+                    shelf.Flush();
+
+                    bool clipFail, filesFail, recentFail;
+                    using (var lockShelf = new FileStream(shelf.DataPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    using (var lockRecent = new FileStream(recentJsonPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        clipFail = App.ClearClipboardHistoryCore(shelf, null, bareBridge);
+                        filesFail = App.ClearFileShelfCore(shelf, null, bareBridge);
+                        recentFail = App.ClearRecentMediaHistoryCore(null, recentStore, bareBridge);
+                    }
+
+                    var clipRetry = App.ClearClipboardHistoryCore(shelf, null, bareBridge);
+                    var filesRetry = App.ClearFileShelfCore(shelf, null, bareBridge);
+                    var recentRetry = App.ClearRecentMediaHistoryCore(null, recentStore, bareBridge);
+
+                    var ok = !clipFail && !filesFail && !recentFail
+                        && clipRetry && filesRetry && recentRetry
+                        && shelf.ClipboardCount == 0 && shelf.FilesCount == 0 && recentStore.Count == 0;
+                    return (ok, $"fail=({clipFail},{filesFail},{recentFail}) retry=({clipRetry},{filesRetry},{recentRetry}) counts=({shelf.ClipboardCount},{shelf.FilesCount},{recentStore.Count})");
+                });
+                if (!shelfLockedAndRetryOk.Ok)
+                    return (false, $"F02-Bridge App.Clear*Core 失败: {shelfLockedAndRetryOk.Detail}");
+
+                // (c) F13：IslandWindow 热键冲突与无效语法导入在 EN / ZH 下返回 OkWithWarning 并保留可用热键
+                var f13Sta = RunSta(() =>
+                {
+                    var cfgPath = Path.Combine(dir, "f13-config.json");
+                    var importConflictPath = Path.Combine(dir, "f13-conflict.json");
+                    var importValidPath = Path.Combine(dir, "f13-valid.json");
+                    var cfg = new AppConfig { PersistencePathOverride = cfgPath };
+                    cfg.Save();
+
+                    var scheduler = new ActivityScheduler();
+                    var win = new IslandWindow { ShowActivated = false, Opacity = 0.0 };
+                    var blocker = new System.Windows.Interop.HwndSource(
+                        new System.Windows.Interop.HwndSourceParameters("ShimaF13HotkeyBlocker")
+                        {
+                            WindowStyle = 0,
+                            ParentWindow = new IntPtr(-3),
+                        });
+                    string? registeredBlockerCombo = null;
+                    const int blockerId = 0x5F13;
+
+                    try
+                    {
+                        win.BindScheduler(scheduler);
+                        win.Show();
+                        FlushDispatcher();
+
+                        foreach (var cand in new[] { "Ctrl+Alt+Shift+F9", "Ctrl+Alt+Shift+F10", "Ctrl+Alt+Shift+F8", "Ctrl+Alt+Shift+F7" })
+                        {
+                            if (Hotkey.TryParse(cand, out var mod, out var vk, out _)
+                                && NativeMethods.RegisterHotKey(blocker.Handle, blockerId, mod, vk))
+                            {
+                                registeredBlockerCombo = cand;
+                                break;
+                            }
+                        }
+
+                        var occupiedCombo = registeredBlockerCombo ?? "Ctrl+Alt+Shift+F9";
+                        File.WriteAllText(importConflictPath,
+                            $$"""{"ExpandHotkey":"{{occupiedCombo}}","DotHotkey":"Shift+A"}""",
+                            Encoding.UTF8);
+
+                        Loc.SetLanguage(UiLanguage.En, notify: false);
+                        var enRes = App.ImportConfigFromFileCore(cfg, importConflictPath, win, s =>
+                        {
+                            if (s == SettingsSection.General) App.ApplyGeneralSectionLive(cfg, win);
+                        });
+                        var enOk = enRes.Success
+                            && !string.IsNullOrWhiteSpace(enRes.WarningMessage)
+                            && enRes.WarningMessage.Contains(occupiedCombo, StringComparison.Ordinal)
+                            && enRes.WarningMessage.Contains("Shift+A", StringComparison.Ordinal)
+                            && !string.IsNullOrWhiteSpace(win.ExpandHotkeyLabel)
+                            && !string.IsNullOrWhiteSpace(win.DotHotkeyLabel);
+
+                        File.WriteAllText(importConflictPath,
+                            $$"""{"Language":"Zh","ExpandHotkey":"{{occupiedCombo}}","DotHotkey":"Shift+A"}""",
+                            Encoding.UTF8);
+                        var zhRes = App.ImportConfigFromFileCore(cfg, importConflictPath, win, s =>
+                        {
+                            if (s == SettingsSection.General) App.ApplyGeneralSectionLive(cfg, win);
+                        });
+                        var zhOk = zhRes.Success
+                            && !string.IsNullOrWhiteSpace(zhRes.WarningMessage)
+                            && zhRes.WarningMessage.Contains("部分热键", StringComparison.Ordinal)
+                            && zhRes.WarningMessage.Contains(occupiedCombo, StringComparison.Ordinal)
+                            && !string.IsNullOrWhiteSpace(win.ExpandHotkeyLabel)
+                            && !string.IsNullOrWhiteSpace(win.DotHotkeyLabel);
+
+                        // 失败热键不应残留到配置中：后续局部导入或显式置 null 均应无告警且落盘一致
+                        File.WriteAllText(importValidPath, """{"Language":"En","DotMode":false}""", Encoding.UTF8);
+                        var partialAfterFailRes = App.ImportConfigFromFileCore(cfg, importValidPath, win, s =>
+                        {
+                            if (s == SettingsSection.General) App.ApplyGeneralSectionLive(cfg, win);
+                        });
+                        File.WriteAllText(importValidPath, """{"Language":"En","DotMode":false,"ExpandHotkey":null,"DotHotkey":null}""", Encoding.UTF8);
+                        var cleanRes = App.ImportConfigFromFileCore(cfg, importValidPath, win, s =>
+                        {
+                            if (s == SettingsSection.General) App.ApplyGeneralSectionLive(cfg, win);
+                        });
+                        var reloadedF13 = AppConfig.LoadFromFile(cfgPath);
+                        var cleanOk = partialAfterFailRes.Success && partialAfterFailRes.WarningMessage is null
+                            && cleanRes.Success && cleanRes.WarningMessage is null
+                            && cfg.ExpandHotkey is null && cfg.DotHotkey is null
+                            && reloadedF13.ExpandHotkey is null && reloadedF13.DotHotkey is null;
+
+                        return (enOk && zhOk && cleanOk,
+                            $"en={enOk}({enRes.WarningMessage}) zh={zhOk}({zhRes.WarningMessage}) partialAfter={partialAfterFailRes.WarningMessage} clean={cleanOk} expand={win.ExpandHotkeyLabel} dot={win.DotHotkeyLabel}");
+                    }
+                    finally
+                    {
+                        if (registeredBlockerCombo is not null)
+                            NativeMethods.UnregisterHotKey(blocker.Handle, blockerId);
+                        blocker.Dispose();
+                        win.Close();
+                    }
+                });
+
+                return f13Sta;
+            }
+            finally
+            {
+                AgyQuotaParser.SetAccountKeySalt(null);
+                Loc.SetLanguage(prevLang, notify: false);
+                TryDeleteDir(dir);
+            }
+        });
+
         Console.WriteLine($"Wave3FeaturesTests 汇总：{passed} 通过，{failed} 失败");
         return (passed, failed);
     }

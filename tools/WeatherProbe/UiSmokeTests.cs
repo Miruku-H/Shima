@@ -1,6 +1,8 @@
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -445,6 +447,352 @@ public static class UiSmokeTests
                         win.Close();
                     }
                 }
+
+                // (c) T14: SettingsWindow 无障碍 Name/HelpText（EN↔ZH）、Focusable/键盘操作（分段条/开关/工具栏/导航/无焦点陷阱）与 F11/Esc 全屏键流
+                {
+                    var prevLang = Loc.Current;
+                    var cfg = CreateSampleConfig(mediaEnabled: true, shelfEnabled: true, dotMode: false);
+                    cfg.IsReadOnly = true;
+                    cfg.MonitorTarget = MonitorTargetMode.Specific;
+                    cfg.ClipboardRetention = ClipboardRetentionMode.Custom;
+                    cfg.FilesRetention = FilesRetentionMode.Custom;
+
+                    var bridge = CreateSampleBridge(cfg, agyEnabled: true, autoStart: true, startMenu: true);
+                    bridge.GetAgyAccountItems = () =>
+                    [
+                        new("k1", 1, "Main", IsActive: true, IsHidden: false, "G 5h 98%", null),
+                        new("k2", 2, "Alt", IsActive: false, IsHidden: false, "G 5h 100%", null),
+                        new("k3", 3, "Old", IsActive: false, IsHidden: true, "G 5h 100%", null),
+                    ];
+                    bridge.GetHiddenAgyAccountCount = () => 1;
+                    bridge.GetUpdateSnapshot = () => new UpdateSnapshot(
+                        UpdateStatus.Available,
+                        "1.2.3",
+                        new UpdateInfo(
+                            "1.2.4",
+                            "v1.2.4",
+                            DateTimeOffset.UtcNow,
+                            "https://example.com/release",
+                            "新特性",
+                            "New features",
+                            new string('a', 64),
+                            1024,
+                            null,
+                            0,
+                            ["https://example.com/app.exe"],
+                            IsPreview: false),
+                        BytesReceived: 0,
+                        TotalBytes: 0,
+                        Progress: null,
+                        ErrorCode: null,
+                        ErrorDetail: null,
+                        LastCheckedAt: DateTimeOffset.UtcNow,
+                        IsSkipped: false);
+
+                    Loc.SetLanguage(UiLanguage.En, notify: false);
+                    var win = new SettingsWindow(bridge);
+                    try
+                    {
+                        var src = new TestPresentationSource(win.RenderRoot);
+
+                        static bool HasA11yName(DependencyObject obj)
+                            => !string.IsNullOrWhiteSpace(AutomationProperties.GetName(obj));
+
+                        static bool IsInteractiveReady(Control ctrl)
+                            => ctrl.Focusable && HasA11yName(ctrl);
+
+                        var enNamesOk = HasA11yName(win)
+                            && IsInteractiveReady(win.NavGeneral)
+                            && IsInteractiveReady(win.NavModules)
+                            && IsInteractiveReady(win.NavMusic)
+                            && IsInteractiveReady(win.NavWeather)
+                            && IsInteractiveReady(win.NavHotkeys)
+                            && IsInteractiveReady(win.NavAbout)
+                            && IsInteractiveReady(win.ResetAllButton)
+                            && IsInteractiveReady(win.ResetPageButton)
+                            && IsInteractiveReady(win.FullScreenButton)
+                            && IsInteractiveReady(win.CloseButton);
+
+                        win.SelectTabForTest(0);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        Grid[] tab0Segs = [win.LangSegRoot, win.ThemeSegRoot, win.MonitorTargetSegRoot, win.IslandScaleSegRoot, win.FullscreenBehaviorSegRoot];
+                        enNamesOk &= IsInteractiveReady(win.LivePreviewStage)
+                            && IsInteractiveReady(win.DotModeBox)
+                            && IsInteractiveReady(win.ResetPositionButton)
+                            && IsInteractiveReady(win.MonitorSelectCombo)
+                            && IsInteractiveReady(win.AutoStartBox)
+                            && IsInteractiveReady(win.StartMenuBox)
+                            && tab0Segs.All(seg =>
+                            {
+                                var btns = win.GetSegmentButtonsForTest(seg);
+                                return btns.Count >= 2 && btns.All(b => b.Focusable && b.FocusVisualStyle is not null && HasA11yName(b));
+                            });
+
+                        win.SelectTabForTest(1);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var upBtns = win.GetToolbarMoveUpButtonsForTest();
+                        var downBtns = win.GetToolbarMoveDownButtonsForTest();
+                        var visSwitches = win.GetToolbarVisibilitySwitchesForTest();
+                        var aliasBoxes = win.GetAgyAliasBoxesForTest();
+                        var removeBtns = win.GetAgyRemoveButtonsForTest();
+                        var restoreSingles = win.GetAgyRestoreSingleButtonsForTest();
+                        enNamesOk &= IsInteractiveReady(win.MediaEnabledBox)
+                            && IsInteractiveReady(win.AgyQuotaBox)
+                            && IsInteractiveReady(win.AgyRestoreHiddenButton)
+                            && IsInteractiveReady(win.AgySyncToolButton)
+                            && IsInteractiveReady(win.WeatherModuleBox)
+                            && IsInteractiveReady(win.AirPodsModuleBox)
+                            && IsInteractiveReady(win.ShelfModuleBox)
+                            && IsInteractiveReady(win.ClipCustomRetentionBox)
+                            && IsInteractiveReady(win.ClipCustomUnitButton)
+                            && IsInteractiveReady(win.FilesCustomRetentionBox)
+                            && IsInteractiveReady(win.FilesCustomUnitButton)
+                            && IsInteractiveReady(win.ToolbarResetOrderButton)
+                            && win.GetSegmentButtonsForTest(win.ClipRetentionSegRoot).All(IsInteractiveReady)
+                            && win.GetSegmentButtonsForTest(win.FilesRetentionSegRoot).All(IsInteractiveReady)
+                            && upBtns.Count > 0 && upBtns.All(IsInteractiveReady)
+                            && downBtns.Count > 0 && downBtns.All(IsInteractiveReady)
+                            && visSwitches.Count > 0 && visSwitches.All(s => s.Focusable && s.FocusVisualStyle is not null && HasA11yName(s))
+                            && aliasBoxes.Count > 0 && aliasBoxes.All(IsInteractiveReady)
+                            && removeBtns.Count > 0 && removeBtns.All(IsInteractiveReady)
+                            && restoreSingles.Count > 0 && restoreSingles.All(IsInteractiveReady);
+
+                        win.SelectTabForTest(2);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        enNamesOk &= IsInteractiveReady(win.EnableMediaQuickButton)
+                            && IsInteractiveReady(win.PulseBox)
+                            && IsInteractiveReady(win.EarDetectionBox)
+                            && IsInteractiveReady(win.IgnoreBrowserMediaBox)
+                            && IsInteractiveReady(win.BackgroundMusicOrbBox)
+                            && IsInteractiveReady(win.LyricsBox)
+                            && win.GetSegmentButtonsForTest(win.SegRoot).All(IsInteractiveReady)
+                            && IsInteractiveReady(win.LyricOffsetSlider)
+                            && IsInteractiveReady(win.LyricOffsetBox);
+
+                        win.SelectTabForTest(3);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        enNamesOk &= IsInteractiveReady(win.WeatherBox)
+                            && IsInteractiveReady(win.LatBox)
+                            && IsInteractiveReady(win.LonBox)
+                            && IsInteractiveReady(win.DetectButton)
+                            && IsInteractiveReady(win.RegionBox);
+
+                        win.SelectTabForTest(4);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var hotkeyTabPassThrough = !RaiseKey(win.ExpandHotkeyBox, src, Keyboard.PreviewKeyDownEvent, Key.Tab).Handled;
+                        enNamesOk &= IsInteractiveReady(win.ExpandHotkeyBox)
+                            && IsInteractiveReady(win.DotHotkeyBox)
+                            && hotkeyTabPassThrough;
+
+                        win.SelectTabForTest(5);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        enNamesOk &= IsInteractiveReady(win.UpdatePreviewButton)
+                            && IsInteractiveReady(win.UpdateCheckButton)
+                            && IsInteractiveReady(win.UpdateNowButton)
+                            && IsInteractiveReady(win.UpdateSkipButton)
+                            && IsInteractiveReady(win.AutoCheckUpdatesBox)
+                            && IsInteractiveReady(win.ClearClipboardButton)
+                            && IsInteractiveReady(win.ClearFilesButton)
+                            && IsInteractiveReady(win.ClearRecentMediaButton)
+                            && IsInteractiveReady(win.OpenConfigFolderButton)
+                            && IsInteractiveReady(win.ExportConfigButton)
+                            && IsInteractiveReady(win.ImportConfigButton)
+                            && IsInteractiveReady(win.AboutUpstreamButton)
+                            && IsInteractiveReady(win.AboutMyRepoButton)
+                            && IsInteractiveReady(win.AboutWebsiteButton)
+                            && IsInteractiveReady(win.AboutLicenseButton);
+
+                        var enPreviewName = AutomationProperties.GetName(win.LivePreviewStage);
+                        var enThemeFirst = AutomationProperties.GetName(win.GetSegmentButtonsForTest(win.ThemeSegRoot)[0]);
+
+                        // 切到中文验证全部 UIA Name 同步刷新
+                        Loc.SetLanguage(UiLanguage.Zh);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        var zhPreviewName = AutomationProperties.GetName(win.LivePreviewStage);
+                        var zhThemeFirst = AutomationProperties.GetName(win.GetSegmentButtonsForTest(win.ThemeSegRoot)[0]);
+                        var zhNamesOk = AutomationProperties.GetName(win) == "Shima 设置"
+                            && AutomationProperties.GetName(win.NavGeneral) == Loc.Settings.NavGeneral
+                            && AutomationProperties.GetName(win.ClearClipboardButton) == Loc.Settings.ClearClipboardButton
+                            && !string.IsNullOrWhiteSpace(zhPreviewName)
+                            && !string.Equals(enPreviewName, zhPreviewName, StringComparison.Ordinal)
+                            && !string.Equals(enThemeFirst, zhThemeFirst, StringComparison.Ordinal)
+                            && HasA11yName(win.GetToolbarMoveUpButtonsForTest()[0])
+                            && HasA11yName(win.GetToolbarVisibilitySwitchesForTest()[0]);
+
+                        // 键盘交互：分段条 Left/Right/Up/Down/Enter/Space + Switch Enter/Space + CompactSwitch Enter/Space + Nav Enter
+                        Loc.SetLanguage(UiLanguage.En);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        win.SelectTabForTest(0);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        var themeBtns = win.GetSegmentButtonsForTest(win.ThemeSegRoot);
+                        RaiseKey(themeBtns[0], src, Keyboard.KeyDownEvent, Key.Right);
+                        var segRight = cfg.SurfaceTheme == SurfaceThemeMode.Dark && themeBtns[1].IsChecked == true;
+                        RaiseKey(themeBtns[1], src, Keyboard.KeyDownEvent, Key.Down);
+                        var segDown = cfg.SurfaceTheme == SurfaceThemeMode.Light && themeBtns[2].IsChecked == true;
+                        RaiseKey(themeBtns[2], src, Keyboard.KeyDownEvent, Key.Left);
+                        var segLeft = cfg.SurfaceTheme == SurfaceThemeMode.Dark && themeBtns[1].IsChecked == true;
+                        RaiseKey(themeBtns[1], src, Keyboard.KeyDownEvent, Key.Up);
+                        var segUp = cfg.SurfaceTheme == SurfaceThemeMode.Auto && themeBtns[0].IsChecked == true;
+                        RaiseKey(themeBtns[2], src, Keyboard.KeyDownEvent, Key.Enter);
+                        var segEnter = cfg.SurfaceTheme == SurfaceThemeMode.Light;
+                        RaiseKey(themeBtns[0], src, Keyboard.KeyDownEvent, Key.Space);
+                        var segSpace = cfg.SurfaceTheme == SurfaceThemeMode.Auto;
+
+                        RaiseKey(win.DotModeBox, src, Keyboard.KeyDownEvent, Key.Enter);
+                        var dotEnterOn = cfg.DotMode;
+                        RaiseKey(win.DotModeBox, src, Keyboard.PreviewKeyDownEvent, Key.Space);
+                        var dotSpaceOff = !cfg.DotMode;
+
+                        RaiseKey(win.LivePreviewStage, src, Keyboard.KeyDownEvent, Key.Enter);
+
+                        RaiseKey(win.NavModules, src, Keyboard.KeyDownEvent, Key.Enter);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var navEnterOk = win.ActiveTabIndex == 1;
+
+                        win.SelectTabForTest(1);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var firstToolbarToggle = win.GetToolbarVisibilitySwitchesForTest()[0];
+                        var beforeVis = firstToolbarToggle.IsChecked == true;
+                        RaiseKey(firstToolbarToggle, src, Keyboard.KeyDownEvent, Key.Enter);
+                        var compactEnterOk = firstToolbarToggle.IsChecked == !beforeVis;
+                        RaiseKey(firstToolbarToggle, src, Keyboard.PreviewKeyDownEvent, Key.Space);
+                        var compactSpaceOk = firstToolbarToggle.IsChecked == beforeVis;
+
+                        // F11 进入全屏 -> 首次 Esc 仅退出全屏不关窗 -> 再次 Esc 关闭窗口
+                        RaiseKey(win, src, Keyboard.PreviewKeyDownEvent, Key.F11);
+                        var f11EnterOk = win.IsFullScreen
+                            && !win.IsClosedForTest
+                            && AutomationProperties.GetName(win.FullScreenButton) == Loc.Settings.ExitFullScreenTooltip;
+                        RaiseKey(win, src, Keyboard.PreviewKeyDownEvent, Key.Escape);
+                        var escExitFsOk = !win.IsFullScreen
+                            && !win.IsClosedForTest
+                            && AutomationProperties.GetName(win.FullScreenButton) == Loc.Settings.FullScreenTooltip;
+                        RaiseKey(win, src, Keyboard.PreviewKeyDownEvent, Key.Escape);
+                        var escCloseOk = win.IsClosedForTest;
+
+                        var keyboardOk = segRight && segDown && segLeft && segUp && segEnter && segSpace
+                            && dotEnterOn && dotSpaceOff && navEnterOk && compactEnterOk && compactSpaceOk
+                            && f11EnterOk && escExitFsOk && escCloseOk;
+
+                        results.Add((
+                            "SettingsWindow T14 STA：EN/ZH 双语无障碍名称、动态控件 Focusable=True、分段/开关键盘激活与 F11/Esc 路径完整",
+                            enNamesOk && zhNamesOk && keyboardOk,
+                            $"enNames={enNamesOk}, zhNames={zhNamesOk}, seg=({segRight},{segDown},{segLeft},{segUp},{segEnter},{segSpace}), dot=({dotEnterOn},{dotSpaceOff}), nav={navEnterOk}, compact=({compactEnterOk},{compactSpaceOk}), fs=({f11EnterOk},{escExitFsOk},{escCloseOk})"));
+                    }
+                    finally
+                    {
+                        if (!win.IsClosedForTest) win.Close();
+                        Loc.SetLanguage(prevLang, notify: false);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                    }
+                }
+
+                // (d) F02-UI: 诚实清空失败/重试回执 + 配置导入告警信息展示
+                {
+                    var prevLang = Loc.Current;
+                    var cfg = CreateSampleConfig(mediaEnabled: true, shelfEnabled: true, dotMode: false);
+                    cfg.IsReadOnly = true;
+
+                    var clearClipOk = false;
+                    var clearFilesOk = false;
+                    var clearRecentOk = false;
+                    var importResult = ConfigTransferResult.Ok;
+
+                    var bridge = CreateSampleBridge(cfg, agyEnabled: true, autoStart: true, startMenu: true);
+                    bridge.TryClearClipboardHistory = () => clearClipOk;
+                    bridge.TryClearFileShelf = () => clearFilesOk;
+                    bridge.TryClearRecentMediaHistory = () => clearRecentOk;
+                    bridge.ImportConfig = _ => importResult;
+
+                    Loc.SetLanguage(UiLanguage.En, notify: false);
+                    var win = new SettingsWindow(bridge);
+                    try
+                    {
+                        win.SelectTabForTest(5);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        static Color ColorOf(Brush brush)
+                            => brush is SolidColorBrush scb ? scb.Color : Colors.Transparent;
+
+                        // 1) 清空失败时不显示成功文案，报红并可继续重试
+                        win.ClearClipboardButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        win.ClearClipboardButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var failClipC = ColorOf(win.DataClearFeedbackText.Foreground);
+                        var enFailText = win.DataClearFeedbackText.Text;
+                        var clipFailOk = win.DataClearFeedbackText.Visibility == Visibility.Visible
+                            && !string.IsNullOrWhiteSpace(enFailText)
+                            && string.Equals(enFailText, Loc.Settings.ClearDataFailed, StringComparison.Ordinal)
+                            && failClipC.R > failClipC.G
+                            && string.Equals(win.ClearClipboardButton.Content as string, Loc.Settings.ClearClipboardButton, StringComparison.Ordinal);
+
+                        // 切换中文后失败提示同步切换为中文且与英文不同
+                        Loc.SetLanguage(UiLanguage.Zh);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var zhFailText = win.DataClearFeedbackText.Text;
+                        var clipFailZhOk = string.Equals(zhFailText, Loc.Settings.ClearDataFailed, StringComparison.Ordinal)
+                            && !string.Equals(enFailText, zhFailText, StringComparison.Ordinal);
+                        Loc.SetLanguage(UiLanguage.En);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        // 解锁后重试清空剪贴板、文件板、最近播放均应先败后成
+                        clearClipOk = true;
+                        win.ClearClipboardButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        win.ClearClipboardButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var okClipC = ColorOf(win.DataClearFeedbackText.Foreground);
+                        var clipRetryOk = string.Equals(win.DataClearFeedbackText.Text, Loc.Settings.ClearClipboardDone, StringComparison.Ordinal)
+                            && okClipC.G > okClipC.R;
+
+                        win.ClearFilesButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        win.ClearFilesButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        var filesFailOk = string.Equals(win.DataClearFeedbackText.Text, Loc.Settings.ClearDataFailed, StringComparison.Ordinal);
+                        clearFilesOk = true;
+                        win.ClearFilesButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        win.ClearFilesButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        var filesRetryOk = string.Equals(win.DataClearFeedbackText.Text, Loc.Settings.ClearFilesDone, StringComparison.Ordinal);
+
+                        win.ClearRecentMediaButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        win.ClearRecentMediaButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        var recentFailOk = string.Equals(win.DataClearFeedbackText.Text, Loc.Settings.ClearDataFailed, StringComparison.Ordinal);
+                        clearRecentOk = true;
+                        win.ClearRecentMediaButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        win.ClearRecentMediaButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        var recentRetryOk = string.Equals(win.DataClearFeedbackText.Text, Loc.Settings.ClearRecentMediaDone, StringComparison.Ordinal);
+
+                        // 2) 配置导入带 WarningMessage 时以琥珀警告态展示，不吞掉警告
+                        const string warningText = "Hotkey Ctrl+Shift+Space could not be registered.";
+                        importResult = ConfigTransferResult.OkWithWarning(warningText);
+                        var warnRes = win.ImportConfigFromPathForTest("mock-import.json");
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var warnC = ColorOf(win.ConfigTransferFeedbackText.Foreground);
+                        var warnShownOk = warnRes.Success
+                            && win.ConfigTransferFeedbackText.Visibility == Visibility.Visible
+                            && win.ConfigTransferFeedbackText.Text.Contains(warningText, StringComparison.Ordinal)
+                            && warnC.R > warnC.G && warnC.G > warnC.B;
+
+                        importResult = ConfigTransferResult.Ok;
+                        var cleanRes = win.ImportConfigFromPathForTest("mock-import.json");
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var okImpC = ColorOf(win.ConfigTransferFeedbackText.Foreground);
+                        var cleanImportOk = cleanRes.Success
+                            && string.Equals(win.ConfigTransferFeedbackText.Text, Loc.Settings.ImportConfigDone, StringComparison.Ordinal)
+                            && okImpC.G > okImpC.R;
+
+                        results.Add((
+                            "SettingsWindow F02-UI STA：清空失败诚实提示与可重试、语言同步及配置导入 WarningMessage 清晰展示",
+                            clipFailOk && clipFailZhOk && clipRetryOk && filesFailOk && filesRetryOk && recentFailOk && recentRetryOk && warnShownOk && cleanImportOk,
+                            $"clip=({clipFailOk},{clipFailZhOk},{clipRetryOk}), files=({filesFailOk},{filesRetryOk}), recent=({recentFailOk},{recentRetryOk}), importWarn={warnShownOk}, importClean={cleanImportOk}"));
+                    }
+                    finally
+                    {
+                        if (!win.IsClosedForTest) win.Close();
+                        Loc.SetLanguage(prevLang, notify: false);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                    }
+                }
             }
             catch (Exception ex)
             {
@@ -458,6 +806,25 @@ public static class UiSmokeTests
             results.Add(("STA UI 冒烟在 30s 内完成", false, "STA 线程超时"));
 
         return results;
+    }
+
+    private sealed class TestPresentationSource : PresentationSource
+    {
+        private Visual? _root;
+        public TestPresentationSource(Visual root) => _root = root;
+        public override Visual RootVisual { get => _root!; set => _root = value; }
+        public override bool IsDisposed => false;
+        protected override CompositionTarget? GetCompositionTargetCore() => null;
+    }
+
+    private static KeyEventArgs RaiseKey(UIElement target, PresentationSource source, RoutedEvent routedEvent, Key key)
+    {
+        var args = new KeyEventArgs(Keyboard.PrimaryDevice, source, 0, key)
+        {
+            RoutedEvent = routedEvent,
+        };
+        target.RaiseEvent(args);
+        return args;
     }
 
     private static AppConfig CreateSampleConfig(bool mediaEnabled, bool shelfEnabled, bool dotMode)

@@ -35,6 +35,7 @@ public sealed class AgySplitSpinner : FrameworkElement
         FontStretches.Normal);
     private static readonly Brush CountBrush;
     private static readonly Brush LightCountBrush;
+    private static readonly Dictionary<(bool Light, int DpiKey), ImageSource> CachedRingBitmaps = new();
 
     static AgySplitSpinner()
     {
@@ -106,6 +107,7 @@ public sealed class AgySplitSpinner : FrameworkElement
         IsHitTestVisible = false;
         SnapsToDevicePixels = false;
         RenderOptions.SetEdgeMode(this, EdgeMode.Unspecified);
+        RenderOptions.SetBitmapScalingMode(this, BitmapScalingMode.HighQuality);
     }
 
     /// <summary>当前是否处于旋转动画状态。</summary>
@@ -184,19 +186,27 @@ public sealed class AgySplitSpinner : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         var trackPen = _lightSurface ? LightTrackPen : TrackPen;
-        var arcs = _lightSurface ? LightTaperedArcs : TaperedArcs;
-        var headBrush = _lightSurface ? LightHeadCapBrush : HeadCapBrush;
         var countBrush = _lightSurface ? LightCountBrush : CountBrush;
 
         dc.DrawEllipse(null, trackPen, new Point(Center, Center), RingRadius, RingRadius);
 
+        var ringBitmap = EnsureRingBitmap();
         _rotate.Angle = _angleDeg;
         dc.PushTransform(_rotate);
-        foreach (var (geometry, pen) in arcs)
+        if (ringBitmap is not null)
         {
-            dc.DrawGeometry(null, pen, geometry);
+            dc.DrawImage(ringBitmap, new Rect(0, 0, CanvasSize, CanvasSize));
         }
-        dc.DrawEllipse(headBrush, null, HeadCapCenter, HeadCapRadius, HeadCapRadius);
+        else
+        {
+            var arcs = _lightSurface ? LightTaperedArcs : TaperedArcs;
+            var headBrush = _lightSurface ? LightHeadCapBrush : HeadCapBrush;
+            foreach (var (geometry, pen) in arcs)
+            {
+                dc.DrawGeometry(null, pen, geometry);
+            }
+            dc.DrawEllipse(headBrush, null, HeadCapCenter, HeadCapRadius, HeadCapRadius);
+        }
         dc.Pop();
 
         if (!string.IsNullOrEmpty(_countText))
@@ -206,6 +216,57 @@ public sealed class AgySplitSpinner : FrameworkElement
             {
                 dc.DrawGeometry(countBrush, null, geo);
             }
+        }
+    }
+
+    private ImageSource? EnsureRingBitmap()
+    {
+        var ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        if (ppd <= 0.0 || !double.IsFinite(ppd)) ppd = 1.0;
+
+        var dpiKey = Math.Clamp((int)Math.Round(ppd * 100.0), 50, 400);
+        var cacheKey = (_lightSurface, dpiKey);
+        lock (CachedRingBitmaps)
+        {
+            if (CachedRingBitmaps.TryGetValue(cacheKey, out var cached))
+                return cached;
+        }
+
+        try
+        {
+            var effScale = dpiKey / 100.0;
+            var pxSize = Math.Max(24, (int)Math.Ceiling(CanvasSize * effScale));
+            var visual = new DrawingVisual();
+            using (var ctx = visual.RenderOpen())
+            {
+                var arcs = _lightSurface ? LightTaperedArcs : TaperedArcs;
+                var headBrush = _lightSurface ? LightHeadCapBrush : HeadCapBrush;
+                foreach (var (geometry, pen) in arcs)
+                {
+                    ctx.DrawGeometry(null, pen, geometry);
+                }
+                ctx.DrawEllipse(headBrush, null, HeadCapCenter, HeadCapRadius, HeadCapRadius);
+            }
+
+            var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(
+                pxSize,
+                pxSize,
+                96.0 * effScale,
+                96.0 * effScale,
+                PixelFormats.Pbgra32);
+            rtb.Render(visual);
+            rtb.Freeze();
+
+            lock (CachedRingBitmaps)
+            {
+                if (CachedRingBitmaps.Count >= 8) CachedRingBitmaps.Clear();
+                CachedRingBitmaps[cacheKey] = rtb;
+            }
+            return rtb;
+        }
+        catch
+        {
+            return null;
         }
     }
 

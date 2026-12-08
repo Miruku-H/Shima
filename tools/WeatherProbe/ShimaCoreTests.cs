@@ -440,6 +440,7 @@ internal static class ShimaCoreTests
                     && Loc.Settings.AboutAuthorCopyright.Contains("Miruku-H", StringComparison.Ordinal)
                     && Loc.Settings.AboutUpstreamCredit.Contains("IslandX", StringComparison.Ordinal)
                     && Loc.Settings.AboutWinIslandCredit.Contains("WinIsland", StringComparison.Ordinal)
+                    && Loc.Settings.AboutContributorsCredit.Contains("@the-snowpear", StringComparison.Ordinal)
                     && Loc.Tray.NotifyIconText == "Shima"
                     && Loc.Tray.QuitShima == "Quit Shima"
                     && Loc.Tray.AppearanceLabel == "Appearance"
@@ -451,6 +452,7 @@ internal static class ShimaCoreTests
                 var zhOk = Loc.Settings.WindowTitle == "Shima 设置"
                     && Loc.Settings.NavAbout == "关于"
                     && Loc.Settings.PageMeta(5).Title == "关于 Shima"
+                    && Loc.Settings.AboutContributorsCredit.Contains("@the-snowpear", StringComparison.Ordinal)
                     && Loc.Tray.QuitShima == "退出 Shima"
                     && Loc.Tray.AppearanceLabel == "外观"
                     && Loc.Island.BootGreetingNight == "夜深了"

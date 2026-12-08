@@ -22,11 +22,14 @@ public sealed class TrayIconHost : IDisposable
     /// 随后 MouseUp 立即把菜单重新弹开的防抖窗口（毫秒）。
     /// </summary>
     private const long ReopenBounceGuardMs = 180;
+    private static readonly TimeSpan PopupIdleReleaseDelay = TimeSpan.FromSeconds(30);
 
     private readonly SettingsBridge _bridge;
     private WinForms.NotifyIcon? _notifyIcon;
     private Icon? _trayIcon;
     private TrayMenuWindow? _popup;
+    private System.Windows.Threading.DispatcherTimer? _popupReleaseTimer;
+    private bool _releasingStalePopup;
 
     private IntPtr _iconHandle;
     private int _iconSizePx;
@@ -105,6 +108,7 @@ public sealed class TrayIconHost : IDisposable
             return;
         }
 
+        _popupReleaseTimer?.Stop();
         var popup = _popup ??= CreatePopup();
         popup.ShowAtCursor(cursorScreenPx);
     }
@@ -117,6 +121,7 @@ public sealed class TrayIconHost : IDisposable
         {
             if (popup.ClosedByDeactivate)
                 _lastDeactivatedCloseTick = Environment.TickCount64;
+            SchedulePopupIdleRelease();
         };
 
         popup.Closed += (_, _) =>
@@ -124,11 +129,41 @@ public sealed class TrayIconHost : IDisposable
             if (ReferenceEquals(_popup, popup))
                 _popup = null;
 
-            if (popup.ClosedByDeactivate)
+            if (!_releasingStalePopup && popup.ClosedByDeactivate)
                 _lastDeactivatedCloseTick = Environment.TickCount64;
         };
 
         return popup;
+    }
+
+    private void SchedulePopupIdleRelease()
+    {
+        if (_disposed) return;
+        _popupReleaseTimer ??= CreatePopupReleaseTimer();
+        _popupReleaseTimer.Stop();
+        _popupReleaseTimer.Start();
+    }
+
+    private System.Windows.Threading.DispatcherTimer CreatePopupReleaseTimer()
+    {
+        var timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background)
+        {
+            Interval = PopupIdleReleaseDelay,
+        };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (_disposed) return;
+            if (_popup is { IsVisible: false } stale)
+            {
+                _popup = null;
+                _releasingStalePopup = true;
+                try { stale.ForceDisposeClose(); }
+                catch { }
+                finally { _releasingStalePopup = false; }
+            }
+        };
+        return timer;
     }
 
     internal static bool ShouldSuppressReopen(long lastDeactivatedTick, long nowTick, long guardMs = ReopenBounceGuardMs)
@@ -268,6 +303,13 @@ public sealed class TrayIconHost : IDisposable
         _disposed = true;
         Loc.Changed -= OnLanguageChanged;
         SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
+
+        var releaseTimer = _popupReleaseTimer;
+        _popupReleaseTimer = null;
+        if (releaseTimer is not null)
+        {
+            InvokeOnUiThread(() => releaseTimer.Stop());
+        }
 
         var popup = _popup;
         _popup = null;

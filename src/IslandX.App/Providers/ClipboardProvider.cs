@@ -272,7 +272,7 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
 
             if (image is not null)
             {
-                if (!_store.TryAddImage(image))
+                if (!_store.TryAddImage(image, out var storeThumb))
                 {
                     // 自己写回剪贴板的图片（含双次 WM_CLIPBOARDUPDATE 回声）：不重复入库也不重复弹横幅
                     return;
@@ -280,15 +280,8 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
 
                 size = $"{image.PixelWidth} × {image.PixelHeight}";
 
-                // 缩略图缩到岛体实际用得上的尺寸再冻结：
-                // 原图可能是 4K 截图，整张挂在活动上纯属浪费内存
-                var scale = Math.Min(1.0, 96.0 / Math.Max(image.PixelWidth, image.PixelHeight));
-                var scaled = scale < 1.0
-                    ? new TransformedBitmap(image, new System.Windows.Media.ScaleTransform(scale, scale))
-                    : (BitmapSource)image;
-
-                scaled.Freeze();
-                thumb = scaled;
+                // 使用独立光栅化后的 96px 冻结缩略图，绝不通过 TransformedBitmap 链住 21MB 原图
+                thumb = storeThumb ?? ShelfStore.CreateRasterizedThumbnail(image, 96);
             }
         }
         catch (ExternalException)

@@ -59,8 +59,21 @@ public sealed class AudioPulse : IDisposable
     /// <summary>静音时的轮询间隔（ms），需短于 100ms 的环回缓冲以免溢出。</summary>
     private const int SilentPollMs = 80;
 
-    /// <summary>整数组原子替换，读侧拿到的永远是一致的一帧。</summary>
-    private volatile float[] _spectrum = new float[BandCount];
+    /// <summary>整数组原子替换（三槽环形缓冲轮转），读侧拿到的永远是一致的一帧且稳态零堆分配。</summary>
+    private readonly float[][] _spectrumRing =
+    [
+        new float[BandCount],
+        new float[BandCount],
+        new float[BandCount],
+    ];
+    private int _spectrumRingIndex;
+    private bool _spectrumZeroed = true;
+    private volatile float[] _spectrum;
+
+    public AudioPulse()
+    {
+        _spectrum = _spectrumRing[0];
+    }
 
     // FFT 的累积缓冲与工作区（只在采集线程访问）
     private readonly double[] _fftBuffer = new double[FftSize];
@@ -146,7 +159,10 @@ public sealed class AudioPulse : IDisposable
             _smoothLevel = 0;
             _level = 0;
             Array.Clear(_bandSmooth);
-            _spectrum = new float[BandCount];
+            for (var i = 0; i < _spectrumRing.Length; i++) Array.Clear(_spectrumRing[i]);
+            _spectrumRingIndex = 0;
+            _spectrumZeroed = true;
+            _spectrum = _spectrumRing[0];
 
             _thread = new Thread(Loop)
             {
@@ -234,7 +250,10 @@ public sealed class AudioPulse : IDisposable
         _smoothLevel = 0;
         _level = 0;
         Array.Clear(_bandSmooth);
-        _spectrum = new float[BandCount];
+        for (var i = 0; i < _spectrumRing.Length; i++) Array.Clear(_spectrumRing[i]);
+        _spectrumRingIndex = 0;
+        _spectrumZeroed = true;
+        _spectrum = _spectrumRing[0];
         return joined;
     }
 
@@ -615,7 +634,7 @@ public sealed class AudioPulse : IDisposable
 
         Fft(_fftRe, _fftIm);
 
-        var snapshot = new float[BandCount];
+        var snapshot = NextSpectrumSlot();
         var binHz = _sampleRate / (double)FftSize;
         var lowBin = Math.Max(1, (int)(40 / binHz));   // 40Hz 以下多是直流与噪声
 
@@ -653,7 +672,14 @@ public sealed class AudioPulse : IDisposable
             snapshot[band] = (float)Math.Clamp(_bandSmooth[band], 0, 1);
         }
 
+        _spectrumZeroed = false;
         _spectrum = snapshot;
+    }
+
+    private float[] NextSpectrumSlot()
+    {
+        _spectrumRingIndex = (_spectrumRingIndex + 1) % _spectrumRing.Length;
+        return _spectrumRing[_spectrumRingIndex];
     }
 
     private static double[] BuildHannWindow(int size)
@@ -746,18 +772,30 @@ public sealed class AudioPulse : IDisposable
 
     private void Decay()
     {
+        if (_spectrumZeroed && _smoothLevel <= 1e-4)
+        {
+            _level = 0;
+            return;
+        }
+
         if (!double.IsFinite(_smoothLevel)) _smoothLevel = 0;
         _smoothLevel *= 1 - FallRate;
+        if (_smoothLevel <= 1e-4) _smoothLevel = 0;
         _level = (float)Math.Clamp(_smoothLevel, 0, 1);
 
-        var snapshot = new float[BandCount];
+        var snapshot = NextSpectrumSlot();
+        var allZero = true;
         for (var i = 0; i < BandCount; i++)
         {
             if (!double.IsFinite(_bandSmooth[i])) _bandSmooth[i] = 0;
             _bandSmooth[i] *= 1 - FallRate;
-            snapshot[i] = (float)Math.Clamp(_bandSmooth[i], 0, 1);
+            if (_bandSmooth[i] <= 1e-4) _bandSmooth[i] = 0;
+            var val = (float)Math.Clamp(_bandSmooth[i], 0, 1);
+            snapshot[i] = val;
+            if (val > 0f) allZero = false;
         }
 
+        _spectrumZeroed = allZero;
         _spectrum = snapshot;
     }
 

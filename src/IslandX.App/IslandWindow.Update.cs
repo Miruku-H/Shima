@@ -64,34 +64,7 @@ namespace IslandX
             _pendingUpdateAnimation = null;
             _pendingUpdateOnDone = null;
 
-            DismissBootGreeting(applyState: false);
-            ClearCompetingOverlaysFor(OverlayTarget.StandardActivity);
-            if (_toolbarOpen) SetToolbarOpen(false);
-            if (_snapshotActive) EndContentTransition();
-
-            _expanded = false;
-            _collapseTimer.Stop();
-            _dotLeaveTimer.Stop();
-
-            if (_updateBannerActive)
-            {
-                UpdateView.Stop();
-            }
-
-            _updateBannerActive = true;
-            _updateBannerOnDone = onDone;
-
-            UpdateView.Mode = UpdateBannerMode.UpdateAvailable;
-            UpdateView.IsLightSurface = _lightSurface.Current > 0.5;
-            UpdateView.DisplayLanguage = Loc.Current;
-            UpdateView.VersionTag = NormalizeUpdateVersionTag(info);
-            UpdateView.Visibility = Visibility.Visible;
-            UpdateView.Opacity = 0.0;
-
-            _updateBannerOpacity.SnapTo(0);
-
-            ApplyState(animate: true);
-            UpdateView.Start(OnUpdateAvailableAnimationCompleted);
+            StartUpdateBanner(UpdateBannerMode.UpdateAvailable, NormalizeUpdateVersionTag(info), onDone);
         }
 
         /// <summary>
@@ -123,6 +96,11 @@ namespace IslandX
             _pendingVersionWelcome = null;
             _pendingVersionWelcomeOnDone = null;
 
+            StartUpdateBanner(UpdateBannerMode.VersionWelcome, normalized, onDone);
+        }
+
+        private void StartUpdateBanner(UpdateBannerMode mode, string versionTag, Action? onDone)
+        {
             DismissBootGreeting(applyState: false);
             ClearCompetingOverlaysFor(OverlayTarget.StandardActivity);
             if (_toolbarOpen) SetToolbarOpen(false);
@@ -140,16 +118,34 @@ namespace IslandX
             _updateBannerActive = true;
             _updateBannerOnDone = onDone;
 
-            UpdateView.Mode = UpdateBannerMode.VersionWelcome;
+            UpdateView.Mode = mode;
             UpdateView.IsLightSurface = _lightSurface.Current > 0.5;
             UpdateView.DisplayLanguage = Loc.Current;
-            UpdateView.VersionTag = normalized;
+            UpdateView.VersionTag = versionTag;
             UpdateView.Visibility = Visibility.Visible;
-            UpdateView.Opacity = 0.0;
 
-            _updateBannerOpacity.SnapTo(0);
+            if (MotionPreferences.IsReducedMotion)
+            {
+                // 减少动画模式：跳过淡入与胶囊缩放形变，直接显示完整尺寸与全不透明手写终态
+                UpdateView.Opacity = 1.0;
+                _width.SnapTo(ShimaUpdateView.TargetPillWidth);
+                _height.SnapTo(ShimaUpdateView.TargetPillHeight);
+                _radius.SnapTo(ShimaUpdateView.TargetPillHeight / 2.0);
+                _compactOpacity.SnapTo(0);
+                _expandedOpacity.SnapTo(0);
+                _bootGreetingOpacity.SnapTo(0);
+                _updateBannerOpacity.SnapTo(1);
 
-            ApplyState(animate: true);
+                ApplyState(animate: false);
+                ApplyVisuals();
+            }
+            else
+            {
+                UpdateView.Opacity = 0.0;
+                _updateBannerOpacity.SnapTo(0);
+                ApplyState(animate: true);
+            }
+
             UpdateView.Start(OnUpdateAvailableAnimationCompleted);
         }
 
@@ -191,7 +187,7 @@ namespace IslandX
             UpdateView.Visibility = Visibility.Collapsed;
 
             if (!_isClosed)
-                ApplyState(animate: true);
+                ApplyMotionAwareState();
 
             callback?.Invoke();
         }
@@ -227,7 +223,7 @@ namespace IslandX
             UpdateView.Visibility = Visibility.Collapsed;
 
             if (applyState && !_isClosed)
-                ApplyState(animate: true);
+                ApplyMotionAwareState();
 
             if (invokeOnDone)
                 callback?.Invoke();
@@ -386,6 +382,9 @@ namespace IslandX.Rendering
 
         private const double MaxFrameDt = 0.05;
         private const double DefaultFrameDt = 1.0 / 120.0;
+        // 减少动画模式：跳过逐笔书写与斜掠光效，直接静态展示完整手写终态与徽章/提示，停留 2.2s 后自动收起
+        private const double ReducedMotionFinalStateTime = 2.85;
+        private const double ReducedMotionHoldSeconds = 2.2;
 
         private const double EnStrokeThickness = 2.15;
         private const double EnTargetScale = 0.96;
@@ -1173,6 +1172,7 @@ namespace IslandX.Rendering
         }
 
         private readonly Stopwatch _clock = new();
+        private DispatcherTimer? _reducedMotionHoldTimer;
         private Action? _onCompleted;
         private bool _isLightSurface;
         private UiLanguage _language = UiLanguage.En;
@@ -1181,6 +1181,7 @@ namespace IslandX.Rendering
         private CalligraphySet? _welcomeVersionCalligraphy;
         private string? _welcomeVersionCalligraphyTag;
         private bool _isRunning;
+        private bool _reducedMotionHoldActive;
         private bool _hasActivated;
         private bool _completedFired;
         private bool _renderHooked;
@@ -1287,6 +1288,9 @@ namespace IslandX.Rendering
             }
         }
 
+        /// <summary>供单元测试缩短减少动画静态停留时长，避免真实等待 2.2s 阻塞自检。</summary>
+        internal static double? ReducedMotionHoldSecondsOverrideForTest { get; set; }
+
         internal static Rect GetEnBoundsForTest() => EnCalligraphy.BoundsInTargetPill;
         internal static Rect GetZhBoundsForTest() => ZhCalligraphy.BoundsInTargetPill;
         internal static int GetEnStrokeCountForTest() => EnCalligraphy.Strokes.Length;
@@ -1296,11 +1300,26 @@ namespace IslandX.Rendering
 
         public void Start(Action? onCompleted = null)
         {
+            _reducedMotionHoldTimer?.Stop();
+            _reducedMotionHoldActive = false;
+
             _onCompleted = onCompleted;
             _completedFired = false;
             _hasActivated = true;
-            _elapsed = 0.0;
             _isRunning = true;
+
+            if (MotionPreferences.IsReducedMotion)
+            {
+                _reducedMotionHoldActive = true;
+                _elapsed = ReducedMotionFinalStateTime;
+                _currentPhase = ComputePhase(_elapsed);
+                UnhookRender();
+                StartReducedMotionHoldTimer();
+                InvalidateVisual();
+                return;
+            }
+
+            _elapsed = 0.0;
             _currentPhase = ComputePhase(0.0);
 
             if (Visibility == Visibility.Visible)
@@ -1311,6 +1330,8 @@ namespace IslandX.Rendering
 
         public void Stop()
         {
+            _reducedMotionHoldTimer?.Stop();
+            _reducedMotionHoldActive = false;
             _isRunning = false;
             _hasActivated = false;
             _completedFired = false;
@@ -1319,6 +1340,29 @@ namespace IslandX.Rendering
             _currentPhase = "Idle";
             UnhookRender();
             InvalidateVisual();
+        }
+
+        private void StartReducedMotionHoldTimer()
+        {
+            var holdSec = ReducedMotionHoldSecondsOverrideForTest is { } ov && double.IsFinite(ov) && ov > 0.0
+                ? ov
+                : ReducedMotionHoldSeconds;
+
+            if (_reducedMotionHoldTimer is null)
+            {
+                _reducedMotionHoldTimer = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher);
+                _reducedMotionHoldTimer.Tick += (_, _) =>
+                {
+                    _reducedMotionHoldTimer.Stop();
+                    if (!_isRunning || !_reducedMotionHoldActive) return;
+                    UpdateTimelineState(TotalDurationSeconds);
+                    InvalidateVisual();
+                };
+            }
+
+            _reducedMotionHoldTimer.Stop();
+            _reducedMotionHoldTimer.Interval = TimeSpan.FromSeconds(holdSec);
+            _reducedMotionHoldTimer.Start();
         }
 
         public void StepToTimeForTest(double elapsedSeconds)
@@ -1337,6 +1381,8 @@ namespace IslandX.Rendering
 
             if (elapsed >= TotalDurationSeconds)
             {
+                _reducedMotionHoldTimer?.Stop();
+                _reducedMotionHoldActive = false;
                 _isRunning = false;
                 UnhookRender();
                 FireCompletedOnce();
@@ -1366,7 +1412,7 @@ namespace IslandX.Rendering
 
         private void UpdateRenderHook()
         {
-            if (_isRunning && Visibility == Visibility.Visible)
+            if (_isRunning && !_reducedMotionHoldActive && Visibility == Visibility.Visible)
                 HookRender();
             else
                 UnhookRender();

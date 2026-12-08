@@ -11,6 +11,30 @@ public enum ActivityPriority
 }
 
 /// <summary>
+/// 主胶囊槽位权重体系与优先级映射。将"视觉宽位需求与紧迫程度"从粗粒度的四档 Priority 拆解出细粒度分档，
+/// 避免仅依赖时间顺序导致后台常驻活动（如 AGY 运行态）与强视觉活动（如正在听歌）反复互抢主位。
+/// </summary>
+public static class IslandSlotWeights
+{
+    public const int ClockFallback = 100;
+    public const int BackgroundTask = 200;
+    public const int MediaPaused = 250;
+    public const int MediaPlaying = 300;
+    public const int TransientNotice = 400;
+    public const int EmergencyAlert = 500;
+
+    public static int ResolveMainWeight(IslandActivity activity) =>
+        activity.MainSlotWeight ?? activity.Priority switch
+        {
+            ActivityPriority.Low => ClockFallback,
+            ActivityPriority.Normal => MediaPlaying,
+            ActivityPriority.High => TransientNotice,
+            ActivityPriority.Critical => EmergencyAlert,
+            _ => MediaPlaying,
+        };
+}
+
+/// <summary>
 /// 所有系统事件归一化后的统一模型。Provider 只负责把系统状态翻译成活动，
 /// 完全不碰 UI；加新功能等于加一个 Provider，而不是改渲染层。
 /// </summary>
@@ -93,6 +117,16 @@ public sealed record IslandActivity
     /// 塞进 32px 的圆里等于没显示 —— 这类活动要临时占据主位，几秒后自动让回去。
     /// </summary>
     public bool WantsMainSlot { get; init; }
+
+    /// <summary>
+    /// 主槽位精细权重；未显式指定时按 <see cref="Priority"/> 自动映射为默认档位（见 <see cref="IslandSlotWeights"/>）。
+    /// </summary>
+    public int? MainSlotWeight { get; init; }
+
+    /// <summary>
+    /// 即使 <see cref="Id"/> 未变化，本次更新也作为显式跃迁重新声明主位顺序权（普通刷新默认 false，绝不触发跨模块抢占）。
+    /// </summary>
+    public bool ReassertMainSlot { get; init; }
 }
 
 public interface IIslandProvider

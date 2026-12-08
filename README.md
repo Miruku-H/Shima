@@ -130,6 +130,10 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
 | [IslandX](https://github.com/fttawa/IslandX) | MIT | 上游核心框架、弹簧引擎、G3 圆角与基础 Provider |
 | [WinIsland](https://github.com/WinIslandProject/WinIsland) | GPL-3.0 | 视觉风格启发与工具栏外观尺寸常量参照（独立实现，非源码引入） |
 
+### 贡献者
+
+- [@the-snowpear](https://github.com/the-snowpear) — PR #4（AGY 零插件原生上下文窗口占用与任务清单进度）
+
 ## 许可
 
 [MIT](LICENSE) — 上游核心代码 © 2026 fttawa；本版本新增与修改部分 © 2026 Miruku-H

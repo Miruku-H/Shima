@@ -1810,6 +1810,168 @@ public static class AgyQuotaTests
             return (ok, $"frac={w?.EffectiveFraction:F4}, tok={w?.ObservedTokens}, req={w?.ObservedRequests}");
         });
 
+        // ---- 14k. 本地 JSON 4 MB 读取上限保护（超限文件安全拒绝且不抛异常，恰好 4 MB 仍正常解析）----
+        RunCase("14k. AgyQuotaParser 拒绝超过 4 MB 的本地 JSON 且不抛异常，恰好 4 MB 仍正常解析", () =>
+        {
+            var sizeDir = Path.Combine(Path.GetTempPath(), $"islandx-agy-size-{Guid.NewGuid():N}");
+            try
+            {
+                Directory.CreateDirectory(sizeDir);
+                var validSamplesJson = $$"""
+                [
+                  {
+                    "id": "limit@local.invalid::gemini-5h",
+                    "resetTimeMs": {{BaseNow + 2 * HourMs}},
+                    "active": true,
+                    "lastAt": {{BaseNow - 10_000}},
+                    "checkpoints": [
+                      { "atMs": {{BaseNow - 10_000}}, "fraction": 0.64, "observedTokens": 1200, "observedRequests": 3 }
+                    ]
+                  }
+                ]
+                """;
+                var validTimelineJson = """
+                [
+                  { "email": "limit@local.invalid", "sinceMs": 1000 }
+                ]
+                """;
+
+                static void WritePaddedJsonFile(string targetPath, string prefixJson, long targetBytes)
+                {
+                    var prefixBytes = Encoding.UTF8.GetBytes(prefixJson);
+                    using var fs = new FileStream(targetPath, FileMode.Create, FileAccess.Write, FileShare.None);
+                    fs.Write(prefixBytes, 0, prefixBytes.Length);
+                    var remaining = targetBytes - prefixBytes.Length;
+                    if (remaining > 0)
+                    {
+                        var padBlock = new byte[64 * 1024];
+                        Array.Fill(padBlock, (byte)' ');
+                        while (remaining > 0)
+                        {
+                            var chunk = (int)Math.Min(padBlock.Length, remaining);
+                            fs.Write(padBlock, 0, chunk);
+                            remaining -= chunk;
+                        }
+                    }
+                }
+
+                var exactSamplesPath = Path.Combine(sizeDir, "exact-4mb-samples.json");
+                var overSamplesPath = Path.Combine(sizeDir, "over-4mb-samples.json");
+                var normalSamplesPath = Path.Combine(sizeDir, "normal-samples.json");
+                var overTimelinePath = Path.Combine(sizeDir, "over-4mb-timeline.json");
+
+                File.WriteAllText(normalSamplesPath, validSamplesJson, new UTF8Encoding(false));
+                WritePaddedJsonFile(exactSamplesPath, validSamplesJson, AgyQuotaParser.MaxJsonFileBytes);
+                WritePaddedJsonFile(overSamplesPath, validSamplesJson, (long)AgyQuotaParser.MaxJsonFileBytes + 1);
+                WritePaddedJsonFile(overTimelinePath, validTimelineJson, (long)AgyQuotaParser.MaxJsonFileBytes + 1);
+
+                var exactSnap = AgyQuotaParser.ParseFromFiles(exactSamplesPath, null, BaseNow);
+                var overSamplesSnap = AgyQuotaParser.ParseFromFiles(overSamplesPath, null, BaseNow);
+                var overTimelineSnap = AgyQuotaParser.ParseFromFiles(normalSamplesPath, overTimelinePath, BaseNow);
+                var multiWithOverSnap = AgyQuotaParser.ParseFromMultipleFiles(
+                    [(overSamplesPath, null), (normalSamplesPath, overTimelinePath)],
+                    BaseNow);
+
+                var exactOk = exactSnap.HasQuotaData
+                    && exactSnap.Pools.FirstOrDefault(p => p.Key == "gemini")?.Window5h is { EffectiveFraction: >= 0.639 and <= 0.641 };
+                var overRejected = !overSamplesSnap.HasQuotaData && overSamplesSnap.Accounts.Count == 0;
+                var overTimelineSafe = overTimelineSnap.HasQuotaData && overTimelineSnap.Accounts.Count == 1;
+                var multiSafe = multiWithOverSnap.HasQuotaData && multiWithOverSnap.Accounts.Count == 1;
+
+                var ok = exactOk && overRejected && overTimelineSafe && multiSafe;
+                return (ok, $"exactOk={exactOk}, overRejected={overRejected}, overTimelineSafe={overTimelineSafe}, multiSafe={multiSafe}");
+            }
+            finally
+            {
+                try { if (Directory.Exists(sizeDir)) Directory.Delete(sizeDir, recursive: true); } catch { }
+            }
+        });
+
+        // ---- 14l. 覆盖索引快探（idx_steps_status + step_type）+ 模型缓存复用 + ReadUsage 增量读取等价性 ----
+        RunCase("14l. 覆盖索引快探与增量 ReadUsage 读写等价性验证", () =>
+        {
+            var optDir = Path.Combine(Path.GetTempPath(), $"islandx-agy-opt-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(optDir);
+            try
+            {
+                var nowMs = BaseNow;
+                var nowUtc = DateTimeOffset.FromUnixTimeMilliseconds(nowMs).UtcDateTime;
+                var dbPath = Path.Combine(optDir, "conv-covering.db");
+                var stepMeta1 = BuildStepMetadataProtobuf((nowMs - 30_000L) / 1000L, 0);
+                var stepMeta2 = BuildStepMetadataProtobuf((nowMs - 5_000L) / 1000L, 0);
+
+                var pathUtf8 = Encoding.UTF8.GetBytes(dbPath + "\0");
+                nint db = 0;
+                if (SqliteTestNative.OpenV2(pathUtf8, out db, 0x00000002 | 0x00000004, 0) != 0 || db == 0)
+                    return (false, "open db failed");
+
+                try
+                {
+                    ExecOrThrow(db,
+                        "PRAGMA journal_mode=WAL;"
+                        + "PRAGMA wal_autocheckpoint=0;"
+                        + "CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);"
+                        + "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 0, metadata BLOB);"
+                        + "CREATE INDEX idx_steps_status ON steps(status);");
+
+                    var gen1 = BuildGenerationProtobuf("Gemini 4 Neon (XHigh)", null, 1_000, 500, 200, "req-opt-1", "ex-opt", [1], true);
+                    InsertBlobRows(db, "INSERT INTO gen_metadata (idx, data) VALUES (?, ?);", [(1, gen1)]);
+                    InsertStepRows(db, [(1, stepMeta1, 2), (2, stepMeta1, 3)]);
+                    File.SetLastWriteTimeUtc(dbPath + "-wal", nowUtc);
+
+                    var reader = new AgyUsageReader(() => true);
+
+                    // 1) 并行运行态：尾部 idx=2 为 status=3，前一行 idx=1 为 status=2（20 行滑窗内）→ 覆盖索引应检出 Tool
+                    var probeParallel = reader.ProbeRunningConversations(optDir, nowMs + 100L);
+                    var parallelOk = probeParallel.RunningConversations.Count == 1
+                        && probeParallel.RunningConversations[0].Phase == "tool"
+                        && probeParallel.RunningConversations[0].ModelName == "Gemini 4 Neon (XHigh)";
+
+                    // 2) 全部完成（超过 20 行）：追加 25 个 status=3 行，验证旧 status=2 越出 20 行滑窗后正确判停
+                    var tailDoneRows = Enumerable.Range(3, 25).Select(i => (i, stepMeta1, 3)).ToArray();
+                    InsertStepRows(db, tailDoneRows);
+                    File.SetLastWriteTimeUtc(dbPath + "-wal", nowUtc.AddSeconds(1));
+                    var probeDone = reader.ProbeRunningConversations(optDir, nowMs + 1_100L);
+                    var doneOk = probeDone.RunningConversations.Count == 0;
+
+                    // 3) 增量 ReadUsage 等价性：先基线全量读，再追加第 2 代 + step，比对缓存增量读与全新 Reader 全量读
+                    var baseSummary = reader.ReadUsage(optDir, nowMs + 1_500L, () => true);
+                    var gen2 = BuildGenerationProtobuf("Claude Opus 5.5 (High)", null, 3_000, 0, 500, "req-opt-2", "ex-opt", [28], true);
+                    InsertBlobRows(db, "INSERT INTO gen_metadata (idx, data) VALUES (?, ?);", [(2, gen2)]);
+                    InsertStepRows(db, [(28, stepMeta2, 8)]);
+                    File.SetLastWriteTimeUtc(dbPath + "-wal", nowUtc.AddSeconds(2));
+
+                    var incrSummary = reader.ReadUsage(optDir, nowMs + 2_000L, () => true);
+                    var freshReader = new AgyUsageReader(() => true);
+                    var freshSummary = freshReader.ReadUsage(optDir, nowMs + 2_000L, () => true);
+
+                    // 验证同代重读（cacheGenIdx 命中）也能返回模型名
+                    var fastCached = AgyUsageReader.ReadFastProbeState(dbPath, cachedGenIdx: 2, cachedModelName: "Claude Opus 5.5 (High)");
+                    var fastReuseOk = fastCached.LastStepStatus == 8 && fastCached.LatestModelName == "Claude Opus 5.5 (High)";
+
+                    var tokensIncr = incrSummary.TopModels.Sum(m => m.TotalTokens);
+                    var tokensFresh = freshSummary.TopModels.Sum(m => m.TotalTokens);
+                    var incrOk = baseSummary.TopModels.Sum(m => m.TotalTokens) == 1_700
+                        && tokensIncr == 5_200
+                        && tokensIncr == tokensFresh
+                        && incrSummary.ActiveModelName == freshSummary.ActiveModelName
+                        && incrSummary.RunningConversations.Count == 1
+                        && incrSummary.RunningConversations[0].Phase == "generating";
+
+                    var ok = parallelOk && doneOk && incrOk && fastReuseOk;
+                    return (ok, $"parallel={parallelOk}, done={doneOk}, incr={incrOk}({tokensIncr}/{tokensFresh}), fastReuse={fastReuseOk}");
+                }
+                finally
+                {
+                    if (db != 0) _ = SqliteTestNative.CloseV2(db);
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(optDir)) Directory.Delete(optDir, recursive: true); } catch { }
+            }
+        });
+
         // ---- 15. STA WPF：原图标复原 + 右侧白色旋转小球空闲摘除（0 CPU）+ 卡片 UI 全项核验 + 可选真图导出 ----
         {
             var shotDir = Environment.GetEnvironmentVariable("ISLANDX_AGY_SHOT_DIR");

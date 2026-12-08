@@ -410,6 +410,35 @@ internal static class RenderV2Tests
             });
         });
 
+        RunCase("IslandWindow.ComputeNextBackdropInterval: 前台切窗/亮度跳变/待确认快速采样与稳态渐进退避", () =>
+        {
+            var stable = 0;
+            var iFirst = IslandX.IslandWindow.ComputeNextBackdropInterval(false, false, double.NaN, 0.80, ref stable);
+            var iSteady1 = IslandX.IslandWindow.ComputeNextBackdropInterval(false, false, 0.80, 0.81, ref stable);
+            var iMid1 = IslandX.IslandWindow.ComputeNextBackdropInterval(false, false, 0.81, 0.81, ref stable);
+            var iMid2 = IslandX.IslandWindow.ComputeNextBackdropInterval(false, false, 0.81, 0.81, ref stable);
+            var iMid3 = IslandX.IslandWindow.ComputeNextBackdropInterval(false, false, 0.81, 0.81, ref stable);
+            var iIdle = IslandX.IslandWindow.ComputeNextBackdropInterval(false, false, 0.81, 0.81, ref stable);
+
+            var iFlip = IslandX.IslandWindow.ComputeNextBackdropInterval(true, false, 0.81, 0.10, ref stable);
+            var stableAfterFlip = stable;
+            var iFg = IslandX.IslandWindow.ComputeNextBackdropInterval(false, true, 0.81, 0.81, ref stable);
+            var iDelta = IslandX.IslandWindow.ComputeNextBackdropInterval(false, false, 0.81, 0.70, ref stable);
+
+            var ok = iFirst == IslandX.IslandWindow.BackdropSteadyInterval
+                && iSteady1 == IslandX.IslandWindow.BackdropSteadyInterval
+                && iMid1 == IslandX.IslandWindow.BackdropMidInterval
+                && iMid2 == IslandX.IslandWindow.BackdropMidInterval
+                && iMid3 == IslandX.IslandWindow.BackdropMidInterval
+                && iIdle == IslandX.IslandWindow.BackdropIdleInterval
+                && iFlip == IslandX.IslandWindow.BackdropFastConfirmInterval
+                && stableAfterFlip == 0
+                && iFg == IslandX.IslandWindow.BackdropSteadyInterval
+                && iDelta == IslandX.IslandWindow.BackdropSteadyInterval;
+
+            return (ok, $"first={iFirst.TotalMilliseconds}, s1={iSteady1.TotalMilliseconds}, mid={iMid1.TotalMilliseconds}, idle={iIdle.TotalMilliseconds}, flip={iFlip.TotalMilliseconds}, fg={iFg.TotalMilliseconds}, delta={iDelta.TotalMilliseconds}");
+        });
+
         Console.WriteLine($"  {passed} 项通过，{failed} 项失败");
         return (passed, failed);
     }

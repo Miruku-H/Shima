@@ -70,17 +70,34 @@ public partial class IslandWindow
         WelcomeView.Visibility = Visibility.Visible;
         WelcomeView.Opacity = 1.0;
 
-        // 起点收束为顶部细条（Compact Dot），随后在 Bloom 期（0.00–0.65s）流畅展开至 284 × 64
-        _width.SnapTo(DotWidth);
-        _height.SnapTo(DotHeight);
-        _radius.SnapTo(DotRadius);
-        _compactOpacity.SnapTo(0);
-        _expandedOpacity.SnapTo(0);
-        _bootGreetingOpacity.SnapTo(0);
-        _welcomeOpacity.SnapTo(1);
+        if (MotionPreferences.IsReducedMotion)
+        {
+            // 减少动画模式：跳过顶部细条到胶囊的弹性舒展，直接以终态尺寸与全不透明呈现
+            _width.SnapTo(ShimaWelcomeView.TargetPillWidth);
+            _height.SnapTo(ShimaWelcomeView.TargetPillHeight);
+            _radius.SnapTo(ShimaWelcomeView.TargetPillHeight / 2.0);
+            _compactOpacity.SnapTo(0);
+            _expandedOpacity.SnapTo(0);
+            _bootGreetingOpacity.SnapTo(0);
+            _welcomeOpacity.SnapTo(1);
 
-        ApplyVisuals();
-        ApplyState(animate: true);
+            ApplyState(animate: false);
+            ApplyVisuals();
+        }
+        else
+        {
+            // 起点收束为顶部细条（Compact Dot），随后在 Bloom 期（0.00–0.65s）流畅展开至 284 × 64
+            _width.SnapTo(DotWidth);
+            _height.SnapTo(DotHeight);
+            _radius.SnapTo(DotRadius);
+            _compactOpacity.SnapTo(0);
+            _expandedOpacity.SnapTo(0);
+            _bootGreetingOpacity.SnapTo(0);
+            _welcomeOpacity.SnapTo(1);
+
+            ApplyVisuals();
+            ApplyState(animate: true);
+        }
 
         WelcomeView.Start(OnFirstLaunchWelcomeCompleted);
     }
@@ -108,9 +125,22 @@ public partial class IslandWindow
         WelcomeView.Visibility = Visibility.Collapsed;
 
         if (!_isClosed)
-            ApplyState(animate: true);
+            ApplyMotionAwareState();
 
         callback?.Invoke();
+    }
+
+    private void ApplyMotionAwareState()
+    {
+        if (MotionPreferences.IsReducedMotion)
+        {
+            ApplyState(animate: false);
+            ApplyVisuals();
+        }
+        else
+        {
+            ApplyState(animate: true);
+        }
     }
 
     private void StopFirstLaunchWelcome()
@@ -155,7 +185,7 @@ public partial class IslandWindow
         _bootGreetingTimer.Stop();
         _bootGreetingTimer.Start();
 
-        ApplyState(animate: true);
+        ApplyMotionAwareState();
     }
 
     private DispatcherTimer CreateBootGreetingTimer()
@@ -177,7 +207,7 @@ public partial class IslandWindow
 
         _bootGreetingActive = false;
         if (applyState && !_isClosed)
-            ApplyState(animate: true);
+            ApplyMotionAwareState();
     }
 
     private void MaybeCollapseBootGreetingContent()

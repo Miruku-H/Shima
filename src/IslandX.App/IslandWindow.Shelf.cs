@@ -560,10 +560,12 @@ public partial class IslandWindow
             sb.Append((int)entry.Kind).Append(':')
               .Append(entry.At.Ticks).Append(':')
               .Append(entry.IsTemporary ? '1' : '0').Append(':');
-            if (entry.Kind == ShelfKind.Image && entry.Image is { } bmp)
+            if (entry.Kind == ShelfKind.Image && entry.HasImage)
             {
-                sb.Append(RuntimeHelpers.GetHashCode(bmp)).Append('x')
-                  .Append(bmp.PixelWidth).Append('x').Append(bmp.PixelHeight);
+                var w = entry.ImagePixelWidth > 0 ? entry.ImagePixelWidth : (entry.Image?.PixelWidth ?? 0);
+                var h = entry.ImagePixelHeight > 0 ? entry.ImagePixelHeight : (entry.Image?.PixelHeight ?? 0);
+                sb.Append(RuntimeHelpers.GetHashCode(entry)).Append('x')
+                  .Append(w).Append('x').Append(h);
             }
             else
             {
@@ -869,9 +871,10 @@ public partial class IslandWindow
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
-        // 左侧 28×28 小方块：图片给缩略图，文字 / 文件给字形。与标题区 40×40 的图标块同一种语言
+        // 左侧 28×28 小方块：图片优先用轻量化缩略图，文字 / 文件给字形。与标题区 40×40 的图标块同一种语言
         Border tile;
-        if (entry.Image is { } bitmap)
+        var previewBitmap = entry.Thumbnail ?? entry.Image;
+        if (previewBitmap is { } bitmap)
         {
             var brush = new ImageBrush(bitmap) { Stretch = Stretch.UniformToFill };
             brush.Freeze();
@@ -1145,7 +1148,7 @@ public partial class IslandWindow
                     FlashShelfHint(Loc.Island.ShelfTypedAtCursor);
                     break;
 
-                case ShelfKind.Image when entry.Image is not null:
+                case ShelfKind.Image when entry.HasImage:
                     PasteEntry(entry);
                     break;
 
@@ -1279,8 +1282,9 @@ public partial class IslandWindow
                 Clipboard.SetText(entry.Text);
                 break;
 
-            case ShelfKind.Image when entry.Image is not null:
-                Clipboard.SetImage(entry.Image);
+            case ShelfKind.Image when entry.HasImage:
+                if (entry.Image is { } img)
+                    Clipboard.SetImage(img);
                 break;
 
             case ShelfKind.File:

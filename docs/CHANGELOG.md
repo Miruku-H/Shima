@@ -2,6 +2,24 @@
 
 本文件记录 **Shima**（基于开源项目 [fttawa/IslandX](https://github.com/fttawa/IslandX) MIT 版本演进）的主要新增能力、界面迭代与工程改进。
 
+## v1.2.4 — 2026-12-08
+
+新增 AGY 零插件原生上下文窗口占用与任务清单进度（首条社区 PR #4），全面优化内存占用与后台读盘功耗，重构主位权重与跳转防抖、右键工具栏收回与圆角投影，并加固本地数据安全与稳定性、系统减动效和无障碍支持。
+
+### 新增与优化
+
+- **AGY 零插件原生上下文窗口与任务清单进度**：特别感谢首位社区贡献者 [@the-snowpear](https://github.com/the-snowpear)（[PR #4](https://github.com/Miruku-H/Shima/pull/4) / Closes #3），新增任务浮层进度填充、悬浮 8 类上下文明细卡、触顶 ETA 预测与高水位里程碑提醒，并修复 WPF 进度条圆角裁剪与扩展卡片防打扰逻辑。
+- **全面内存与功耗优化**：剪贴板图片无损 PNG 压缩与 96px 缩略图、AGY SQLite 覆盖索引/增量读取/目录缓存/WAL 防抖、环形光栅缓存与环形零分配音频缓冲、无媒体自动挂起、背景采样渐进退避及托盘弹层 30s 闲置释放（实测私有工作集 221→~75 MB、读盘降至 0.02~0.37 MB/s、UI 线程负载大幅下降）。
+- **主位权重与跳转防抖重构**：音乐固定压过 AGY 主位、普通刷新不抢位、2.5s 同级冷却、手锁尊重与小球切回不冻词，修复 AGY 掉 10% 与里程碑横幅被遮挡/误吞问题。
+- **右键工具栏交互与投影精修**：改用真实光标坐标检测，离开岛体与工具栏约 2 秒自动收回（0% 空闲开销），修复底部左右圆角投影裁切黑耳。
+
+### 安全与稳定性
+
+- **安全与持久化诚实性加固**：最近播放历史 DPAPI 加密落盘与自动迁移、本地 JSON 4 MB 读取上限、封面清理与存储统计目录联接点（ReparsePoint）防越界、临时读锁与损坏隔离、清空/保存/导入失败诚实反馈与原子回滚、最近播放后台写入代际屏障、拒绝空配置与保护部分导入未出现字段、保留跳过版本与导入热键冲突提示。
+- **稳定性、系统适配与无障碍升级**：去除硬编码版本兜底、更新重拉失败自动重拉与双失败回滚旧版 + 7 天过期暂存清理、音频输出切换异步 MTA 不阻塞 UI、节电模式残留启动三态对账与一键恢复、媒体发布 `Interlocked` 重入闸门、`SafeFireAndForget` 异常诊断、单实例唤醒 ACK 握手、尊重系统减少动画（`ClientAreaAnimation`/`UIEffects`）、设置中心全页键盘导航与 `AutomationProperties` 读屏支持、Release CI 自动生成并校验 `update.json`。
+
+<!-- notesEn: Added zero-plugin native AGY context window usage and task checklist progress (special thanks to first community contributor @the-snowpear in PR #4 / Closes #3) with task-pill fill, 8-category hover breakdown, ETA prediction, high-watermark milestones, rounded progress-bar clipping, and expanded-card non-intrusiveness fixes. Delivered broad memory and power optimizations (lossless PNG clipboard compression & 96px thumbnails, AGY SQLite covering index/incremental read/dir cache/WAL debounce, ring raster & zero-alloc audio buffers, idle media suspension, progressive backdrop sampling backoff, and 30s tray popup idle release: ~221 to ~75 MB private working set, 0.02-0.37 MB/s disk read). Reworked priority arbitration and jump debounce (music outranks AGY, regular refreshes yield, 2.5s same-priority cooldown, manual-lock respect, lyrics unfreeze on orb return, milestone visibility fixes), cursor-based right-click toolbar auto-retract (~2s, 0% idle) & bottom corner shadow clipping fixes, DPAPI-encrypted recent media history with 4 MB JSON caps, ReparsePoint traversal guards, atomic rollback/honest error reporting, update self-rollback & 7-day staging cleanup, async MTA audio switching, startup power-saver reconciliation, Interlocked media gates, SafeFireAndForget diagnostics, single-instance ACK handshake, system reduced-motion support, full Settings keyboard/screen-reader accessibility, and CI-verified update.json generation. -->
+
 ## v1.2.3 — 2026-12-07
 
 新增多显示器与岛体缩放、全屏避让策略、右键工具栏自定义、音乐音源过滤与本地数据管理；同步升级设置页灵动岛同款弹簧切页动效，并将自适应黑/白岛过渡提速约 4 倍。

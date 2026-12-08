@@ -160,35 +160,48 @@ public partial class IslandWindow
             : Visibility.Collapsed;
     }
 
-    private void TriggerAudioOutputToggle()
+    /// <summary>STA 测试辅助：模拟点击音频输出一键切换按钮。</summary>
+    internal void ClickAudioOutputButtonForTest() => TriggerAudioOutputToggle();
+
+    internal bool IsAudioSwitchingForTest => Volatile.Read(ref _audioSwitching) != 0;
+
+    // 仅在此单一 UI 点击边界使用 async void，通过完整 try/catch + Diag.Log 兜底未处理异常并在 finally 复位防重入锁
+    private async void TriggerAudioOutputToggle()
     {
         var service = _audioDevice;
         if (service is null || !service.CurrentOutput.CanSwitch) return;
         if (Interlocked.Exchange(ref _audioSwitching, 1) != 0) return;
 
-        _ = Task.Run(() =>
+        try
         {
-            try
+            _ = await service.TryToggleOutputAsync();
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[AudioDevice] 切换输出设备失败: {ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message}");
+        }
+        finally
+        {
+            Interlocked.Exchange(ref _audioSwitching, 0);
+            if (!_isClosed)
             {
-                _ = service.TryToggleOutput(out _);
-            }
-            catch (Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[audio] 切换输出设备失败: {ex.Message}");
-            }
-            finally
-            {
-                Interlocked.Exchange(ref _audioSwitching, 0);
-                if (!_isClosed)
+                // 正常 WPF UI 上下文下 await 已回到 Dispatcher；若从无 SynchronizationContext 的测试线程触发，显式切回 UI 线程刷新
+                if (Dispatcher.CheckAccess())
                 {
-                    Dispatcher.BeginInvoke(() =>
-                    {
-                        if (!_isClosed && _audioDevice is { } active)
-                            UpdateAudioOutputVisuals(active.CurrentOutput);
-                    });
+                    RefreshAudioOutputVisualsIfAlive();
+                }
+                else if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                {
+                    _ = Dispatcher.BeginInvoke(RefreshAudioOutputVisualsIfAlive);
                 }
             }
-        });
+        }
+    }
+
+    private void RefreshAudioOutputVisualsIfAlive()
+    {
+        if (!_isClosed && _audioDevice is { } active)
+            UpdateAudioOutputVisuals(active.CurrentOutput);
     }
 
     // ================= 独立右侧 Split 隐私指示气泡 =================

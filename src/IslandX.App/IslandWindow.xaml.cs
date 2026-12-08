@@ -278,9 +278,12 @@ public partial class IslandWindow : Window
         Color.FromArgb(0x00, 0x1D, 0x1D, 0x1F));
 
     // ===== 自适应亮面（深色桌面背景自动平滑切换为 #F5F5F7 白岛，支持 Auto / Dark / Light 三态）=====
-    private static readonly TimeSpan BackdropSteadyInterval = TimeSpan.FromMilliseconds(220);
-    private static readonly TimeSpan BackdropFastConfirmInterval = TimeSpan.FromMilliseconds(75);
+    internal static readonly TimeSpan BackdropSteadyInterval = TimeSpan.FromMilliseconds(220);
+    internal static readonly TimeSpan BackdropMidInterval = TimeSpan.FromMilliseconds(750);
+    internal static readonly TimeSpan BackdropIdleInterval = TimeSpan.FromMilliseconds(2500);
+    internal static readonly TimeSpan BackdropFastConfirmInterval = TimeSpan.FromMilliseconds(75);
     private static readonly TimeSpan BackdropForegroundDelay = TimeSpan.FromMilliseconds(65);
+    private const double BackdropStableLuminanceDelta = 0.03;
     private readonly BackdropContrastSampler _backdropSampler = new();
     private readonly DispatcherTimer _backdropSampleTimer;
     private SurfaceThemeMode _surfaceThemeMode = SurfaceThemeMode.Auto;
@@ -288,6 +291,9 @@ public partial class IslandWindow : Window
     private bool _lightSurfaceTestOverride;
     private double _lastAppliedLightSurface = -1.0;
     private bool _lastAppliedIsLight;
+    private double _lastBackdropLuminance = double.NaN;
+    private int _backdropStableTicks;
+    private IntPtr _lastBackdropForegroundHwnd;
 
     private static readonly Color DarkShellFillColor = Color.FromArgb(0xFA, 0x00, 0x00, 0x00);
     private static readonly Color LightShellFillColor = Color.FromArgb(0xF7, 0xF5, 0xF5, 0xF7);
@@ -295,8 +301,8 @@ public partial class IslandWindow : Window
     private static readonly Color LightShellStrokeColor = Color.FromArgb(0x24, 0x00, 0x00, 0x00);
     private static readonly Color DarkToolbarStrokeColor = Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF);
     private static readonly Color LightToolbarStrokeColor = Color.FromArgb(0x24, 0x00, 0x00, 0x00);
-    private static readonly Color DarkToolbarShadowColor = Color.FromArgb(0x3C, 0x00, 0x00, 0x00);
-    private static readonly Color LightToolbarShadowColor = Color.FromArgb(0x28, 0x00, 0x00, 0x00);
+    private static readonly Color DarkToolbarShadowColor = Color.FromArgb(0x28, 0x00, 0x00, 0x00);
+    private static readonly Color LightToolbarShadowColor = Color.FromArgb(0x1E, 0x00, 0x00, 0x00);
 
     private static readonly Brush ThemeSemanticGreenDark = CreateFrozenBrush(0xFF, 0x34, 0xC7, 0x59);
     private static readonly Brush ThemeSemanticGreenLight = CreateFrozenBrush(0xFF, 0x24, 0x8A, 0x3D);
@@ -358,7 +364,8 @@ public partial class IslandWindow : Window
         Color LightAccent,
         int DwellMs = MilestoneBannerDurationMs,
         bool ReplaceActiveSameKind = false,
-        Action? OnClick = null);
+        Action? OnClick = null,
+        long EnqueuedAtMs = 0);
 
     private Providers.SideAlertsProvider? _sideAlerts;
     private Action<bool>? _sideCapsHandler;
@@ -368,6 +375,7 @@ public partial class IslandWindow : Window
     private Action<bool>? _sidePowerSaverHandler;
 
     private const int MilestoneBannerDurationMs = 3000;
+    private const long MaxMilestoneDeferMs = 45_000L;
     private const int MilestoneBannerMaxQueue = 4;
     private const double MilestoneBannerFontSize = 11.5;
     private const double MilestoneBannerMaxTextWidth = 216;
@@ -380,6 +388,9 @@ public partial class IslandWindow : Window
     private SideBannerItem? _activeMilestoneBanner;
     private bool _milestoneBannerActive;
     private bool _milestoneBannerDisplayed;
+    private bool _milestoneBannerTimerArmedForCurrent;
+    private long _activeMilestoneEnqueuedAtMs;
+    internal long? MilestoneClockMsOverrideForTest;
     private bool _milestoneBannerSwapActive;
     private double _milestoneBannerSwapHostWidth;
     private double _milestoneBannerBubbleWidth = SplitDotSize;
@@ -482,6 +493,7 @@ public partial class IslandWindow : Window
     }
 
     private readonly Stopwatch _frameClock = new();
+    private double _cachedPixelsPerDip;
 
     /// <summary>收起态的自适应目标宽度，由标题/副标题实测文本宽度算出。</summary>
     private double _pillWidth = 300;
@@ -769,6 +781,7 @@ public partial class IslandWindow : Window
         DpiChanged += (_, e) =>
         {
             var dpi = e.NewDpi.PixelsPerDip;
+            _cachedPixelsPerDip = dpi;
             LyricA.SetPixelsPerDip(dpi);
             LyricB.SetPixelsPerDip(dpi);
 
@@ -1220,6 +1233,7 @@ public partial class IslandWindow : Window
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _cachedPixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         Reposition();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
@@ -3610,7 +3624,7 @@ public partial class IslandWindow : Window
     private static void Invoke(Func<Task>? action)
     {
         if (action is null) return;
-        _ = action();
+        action().SafeFireAndForget("IslandWindow.MediaAction");
     }
 
     /// <summary>IslandScaleRoot 内部的未缩放逻辑画布宽度（恒定 880 DIP）。</summary>
@@ -3968,12 +3982,24 @@ public partial class IslandWindow : Window
     }
 
     /// <summary>
-    /// 当媒体从未在播放状态（无会话 / 已停止）全新开始播放时自动切回音乐主胶囊：
-    /// 清除所有互斥覆盖层（中转站 / AGY 额度 / 最近播放 / AirPods）、解除非音乐视图的锁定与钉住。
+    /// 当媒体从未在播放状态（无会话 / 已停止）全新开始播放时尝试切回音乐主胶囊：
+    /// 若用户已通过右键工具栏手动锁定在非音乐视图（如 AGY / 天气 / 电量），则尊重手动锁定不强行切走主位，
+    /// 仅在胶囊态右侧弹出 2.8s 新歌名+封面提示；未锁定时清除互斥覆盖层并切回音乐主胶囊。
     /// </summary>
-    public void SwitchToMusicOnFreshPlayback()
+    public void SwitchToMusicOnFreshPlayback() => SwitchToMusicCore(respectLockedView: true);
+
+    private void SwitchToMusicCore(bool respectLockedView)
     {
         if (_isClosed || _welcomeActive) return;
+
+        if (respectLockedView
+            && _lockedView is not null
+            && !string.Equals(_lockedView, MediaViewId, StringComparison.Ordinal))
+        {
+            if (ComputeState() == IslandVisualState.Pill)
+                TryShowFreshPlaybackMediaBanner();
+            return;
+        }
 
         if (_updateBannerActive) StopUpdateAvailableAnimation(applyState: false, invokeOnDone: true);
         DismissBootGreeting(applyState: false);
@@ -4116,6 +4142,8 @@ public partial class IslandWindow : Window
         _wantHintGlyph = wantHintGlyph;
         var wantPrivacy = !specialBanner && !wantTransient && !muteHintActive && effectivePrivacy.AnyActive;
         var wantMilestoneBanner = !specialBanner && !wantTransient && !wantPrivacy && _milestoneBannerActive && !IsViewingMilestoneOwner && state == IslandVisualState.Pill;
+        if (SyncMilestoneBannerTimer(wantMilestoneBanner || wantHintGlyph))
+            return;
         var wantMediaBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && _mediaBannerActive && !IsOnMediaView && state == IslandVisualState.Pill;
         var wantAgyBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && effectiveAgyRunning && _agyBannerActive && state == IslandVisualState.Pill;
         var wantAgySpinner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && effectiveAgyRunning && !wantAgyBanner && state == IslandVisualState.Pill;
@@ -4811,10 +4839,11 @@ public partial class IslandWindow : Window
         // 阈值一旦接近 vsync 周期，浮点抖动会让约一半回调恰好落在阈值下方被跳过，
         // 帧率减半且节奏不均（实测限 240 反而只剩 92fps，而不限帧有 194fps）。
         // 分频锁在回调流本身上，间隔恒为整数个 vsync，节奏均匀。
-        // 满帧条件：形变/插值中、音频律动中、中转卡惯性滚动中、长歌词跑马灯平滑滚动中；
-        // 仅 AGY 活动环运行时按 AgyGlyphTargetFps（48–60fps）平滑分频。
-        // 标题/副标题跑马灯（32 DIP/s 匀速）与 AGY 活动环同档，避免按律动档 36fps 走出顿挫
-        var target = (morphing || IsPulsing || IsScrolling || IsLyricScrolling)
+        // 满帧条件：形变/插值中、中转卡惯性滚动中、长歌词跑马灯平滑滚动中；
+        // AGY 活动环与标题/副标题跑马灯按 AgyGlyphTargetFps（48–120fps）分频；
+        // 纯音频频谱律动 FFT 数据每 ~21ms 才出一帧（Spectrum.SetValues 已 27ms 限流），
+        // 走 PulseTargetFps（36fps）即可避免听歌稳态按 120–240fps 空转推给 DWM。
+        var target = (morphing || IsScrolling || IsLyricScrolling)
             ? MorphTargetFps
             : (IsAgyAnimating || IsMarqueeScrolling)
                 ? AgyGlyphTargetFps
@@ -4867,11 +4896,14 @@ public partial class IslandWindow : Window
         if (IsChartAnimating) Chart.Step(dt);
         if (IsAgyTaskSheenAnimating) StepAgyTaskSheen(dt);
 
-        foreach (var spring in _allSprings)
+        if (morphing)
         {
-            spring.Update(dt);
-            if (ReferenceEquals(spring, _progressSpring))
-                UpdateProgressStretchTarget();
+            foreach (var spring in _allSprings)
+            {
+                spring.Update(dt);
+                if (ReferenceEquals(spring, _progressSpring))
+                    UpdateProgressStretchTarget();
+            }
         }
 
         ApplyVisuals(dt);
@@ -5101,6 +5133,57 @@ public partial class IslandWindow : Window
         return true;
     }
 
+    private double GetPixelsPerDip()
+    {
+        if (_cachedPixelsPerDip > 0.0 && double.IsFinite(_cachedPixelsPerDip))
+            return _cachedPixelsPerDip;
+        var ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        if (ppd > 0.0 && double.IsFinite(ppd))
+        {
+            _cachedPixelsPerDip = ppd;
+            return ppd;
+        }
+        return 1.0;
+    }
+
+    private static void SetOpacityIfChanged(UIElement el, double value)
+    {
+        if (Math.Abs(el.Opacity - value) > 1e-6)
+            el.Opacity = value;
+    }
+
+    private static void SetHitTestIfChanged(UIElement el, bool value)
+    {
+        if (el.IsHitTestVisible != value)
+            el.IsHitTestVisible = value;
+    }
+
+    private static void SetTranslateXIfChanged(TranslateTransform t, double x)
+    {
+        if (Math.Abs(t.X - x) > 1e-6)
+            t.X = x;
+    }
+
+    private static void SetTranslateYIfChanged(TranslateTransform t, double y)
+    {
+        if (Math.Abs(t.Y - y) > 1e-6)
+            t.Y = y;
+    }
+
+    private static void SetTranslateIfChanged(TranslateTransform t, double x, double y)
+    {
+        if (Math.Abs(t.X - x) > 1e-6) t.X = x;
+        if (Math.Abs(t.Y - y) > 1e-6) t.Y = y;
+    }
+
+    private static void SetUniformScaleIfChanged(ScaleTransform s, double cx, double cy, double scale)
+    {
+        if (Math.Abs(s.CenterX - cx) > 1e-6) s.CenterX = cx;
+        if (Math.Abs(s.CenterY - cy) > 1e-6) s.CenterY = cy;
+        if (Math.Abs(s.ScaleX - scale) > 1e-6) s.ScaleX = scale;
+        if (Math.Abs(s.ScaleY - scale) > 1e-6) s.ScaleY = scale;
+    }
+
     private double ApplyOverlayLayerOpacitiesAndTransforms(double w, double offsetY)
     {
         var compact = Math.Clamp(_compactOpacity.Current, 0, 1);
@@ -5124,25 +5207,25 @@ public partial class IslandWindow : Window
             var oldGate = Math.Clamp(1 - Math.Max(ShelfCrossGate * Math.Max(Math.Max(Math.Max(shelf, agyQuota), recentMedia), specialOverlay), 3.0 * airpods), 0, 1);
             var bootGreetingShown = bootGreeting * Math.Clamp(1 - (ShelfCrossGate * Math.Max(oldVisible, Math.Max(welcome, updateBanner))), 0, 1);
 
-            CompactContent.Opacity = compact * oldGate;
-            ExpandedContent.Opacity = expanded * oldGate;
-            ShelfContent.Opacity = shelfShown;
-            AirPodsContent.Opacity = airpodsShown;
-            AgyQuotaContent.Opacity = agyQuotaShown;
-            RecentMediaContent.Opacity = recentMediaShown;
-            BootGreetingContent.Opacity = bootGreetingShown;
+            SetOpacityIfChanged(CompactContent, compact * oldGate);
+            SetOpacityIfChanged(ExpandedContent, expanded * oldGate);
+            SetOpacityIfChanged(ShelfContent, shelfShown);
+            SetOpacityIfChanged(AirPodsContent, airpodsShown);
+            SetOpacityIfChanged(AgyQuotaContent, agyQuotaShown);
+            SetOpacityIfChanged(RecentMediaContent, recentMediaShown);
+            SetOpacityIfChanged(BootGreetingContent, bootGreetingShown);
             if (WelcomeView.Visibility == Visibility.Visible)
-                WelcomeView.Opacity = welcome;
+                SetOpacityIfChanged(WelcomeView, welcome);
             if (UpdateView.Visibility == Visibility.Visible)
-                UpdateView.Opacity = updateBanner;
+                SetOpacityIfChanged(UpdateView, updateBanner);
 
-            CompactTransform.Y = (1 - compact) * -ContentShift;
-            ExpandedTransform.Y = (1 - expanded) * ContentShift;
-            ShelfShift.Y = (1 - shelf) * ContentShift;
-            AirPodsShift.Y = (1 - airpods) * 2.0;
-            AgyQuotaShift.Y = offsetY + AgyQuotaPadV + ((1 - agyQuota) * ContentShift);
-            RecentMediaShift.Y = (1 - recentMedia) * ContentShift;
-            BootGreetingShift.Y = (1 - bootGreeting) * (ContentShift * 0.75);
+            SetTranslateYIfChanged(CompactTransform, (1 - compact) * -ContentShift);
+            SetTranslateYIfChanged(ExpandedTransform, (1 - expanded) * ContentShift);
+            SetTranslateYIfChanged(ShelfShift, (1 - shelf) * ContentShift);
+            SetTranslateYIfChanged(AirPodsShift, (1 - airpods) * 2.0);
+            SetTranslateYIfChanged(AgyQuotaShift, offsetY + AgyQuotaPadV + ((1 - agyQuota) * ContentShift));
+            SetTranslateYIfChanged(RecentMediaShift, (1 - recentMedia) * ContentShift);
+            SetTranslateYIfChanged(BootGreetingShift, (1 - bootGreeting) * (ContentShift * 0.75));
 
             if (!_lyricSwap.IsAtRest || !_titleHold.IsAtRest || _lyricDirty)
             {
@@ -5153,24 +5236,24 @@ public partial class IslandWindow : Window
             }
 
             var half = w / 2;
-            CompactArtShift.X = -half + CompactPadLeft + (CompactArtSize / 2);
+            SetTranslateXIfChanged(CompactArtShift, -half + CompactPadLeft + (CompactArtSize / 2));
 
             if (Spectrum.Visibility == Visibility.Visible && Spectrum.Width > 0)
-                SpectrumShift.X = half - CompactPadRight - (Spectrum.Width / 2);
+                SetTranslateXIfChanged(SpectrumShift, half - CompactPadRight - (Spectrum.Width / 2));
 
             if (_activity is not null)
             {
                 var (left, right) = CompactSides(_activity);
-                CompactTextShift.X = (left - right) / 2;
+                SetTranslateXIfChanged(CompactTextShift, (left - right) / 2);
             }
         }
 
-        CompactContent.IsHitTestVisible = compact > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible;
-        ExpandedContent.IsHitTestVisible = expanded > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible;
-        ShelfContent.IsHitTestVisible = _shelfMode is not null && shelf > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive;
-        AirPodsContent.IsHitTestVisible = _airpodsActive && airpods > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive;
-        AgyQuotaContent.IsHitTestVisible = IsAgyQuotaCardVisible && agyQuota > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive;
-        RecentMediaContent.IsHitTestVisible = IsRecentMediaCardVisible && recentMedia > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive;
+        SetHitTestIfChanged(CompactContent, compact > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible);
+        SetHitTestIfChanged(ExpandedContent, expanded > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible);
+        SetHitTestIfChanged(ShelfContent, _shelfMode is not null && shelf > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive);
+        SetHitTestIfChanged(AirPodsContent, _airpodsActive && airpods > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive);
+        SetHitTestIfChanged(AgyQuotaContent, IsAgyQuotaCardVisible && agyQuota > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive);
+        SetHitTestIfChanged(RecentMediaContent, IsRecentMediaCardVisible && recentMedia > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive);
         return compact;
     }
 
@@ -5281,12 +5364,9 @@ public partial class IslandWindow : Window
         {
             var gw = SplitGlyph.ActualWidth;
             var gh = SplitGlyph.ActualHeight;
-            SplitScale.CenterX = gw / 2;
-            SplitScale.CenterY = gh / 2;
-            SplitScale.ScaleX = SplitScale.ScaleY = split;
-            SplitShift.X = bubbleCenter.X - (gw / 2);
-            SplitShift.Y = bubbleCenter.Y - (gh / 2);
-            SplitGlyph.Opacity = transientOp;
+            SetUniformScaleIfChanged(SplitScale, gw / 2, gh / 2, split);
+            SetTranslateIfChanged(SplitShift, bubbleCenter.X - (gw / 2), bubbleCenter.Y - (gh / 2));
+            SetOpacityIfChanged(SplitGlyph, transientOp);
         }
         else if (SplitGlyph.Opacity != 0)
         {
@@ -5299,12 +5379,9 @@ public partial class IslandWindow : Window
                 ApplyPrivacyDotVisuals(bubbleW);
 
             var (pw, ph) = ResolvePrivacyPanelSize();
-            PrivacySplitScale.CenterX = pw / 2;
-            PrivacySplitScale.CenterY = ph / 2;
-            PrivacySplitScale.ScaleX = PrivacySplitScale.ScaleY = split;
-            PrivacySplitShift.X = bubbleCenter.X - (pw / 2);
-            PrivacySplitShift.Y = bubbleCenter.Y - (ph / 2);
-            PrivacySplitPanel.Opacity = privacyOp;
+            SetUniformScaleIfChanged(PrivacySplitScale, pw / 2, ph / 2, split);
+            SetTranslateIfChanged(PrivacySplitShift, bubbleCenter.X - (pw / 2), bubbleCenter.Y - (ph / 2));
+            SetOpacityIfChanged(PrivacySplitPanel, privacyOp);
         }
         else if (PrivacySplitPanel.Opacity != 0)
         {
@@ -5318,11 +5395,8 @@ public partial class IslandWindow : Window
                 : Math.Max(SplitDotSize, _milestoneBannerBubbleWidth);
             const double hostH = SplitDotSize;
 
-            MilestoneSplitBannerScale.CenterX = hostW / 2;
-            MilestoneSplitBannerScale.CenterY = hostH / 2;
-            MilestoneSplitBannerScale.ScaleX = MilestoneSplitBannerScale.ScaleY = split;
-            MilestoneSplitBannerShift.X = bubbleCenter.X - (hostW / 2);
-            MilestoneSplitBannerShift.Y = bubbleCenter.Y - (hostH / 2);
+            SetUniformScaleIfChanged(MilestoneSplitBannerScale, hostW / 2, hostH / 2, split);
+            SetTranslateIfChanged(MilestoneSplitBannerShift, bubbleCenter.X - (hostW / 2), bubbleCenter.Y - (hostH / 2));
 
             ApplySplitBannerClip(
                 MilestoneSplitBannerHost,
@@ -5333,7 +5407,7 @@ public partial class IslandWindow : Window
                 hostW,
                 hostH);
 
-            MilestoneSplitBannerHost.Opacity = milestoneBannerOp;
+            SetOpacityIfChanged(MilestoneSplitBannerHost, milestoneBannerOp);
             var clickable = _activeMilestoneBanner?.OnClick is not null && milestoneBannerOp > 0.5;
             if (MilestoneSplitBannerHost.IsHitTestVisible != clickable)
                 MilestoneSplitBannerHost.IsHitTestVisible = clickable;
@@ -5355,11 +5429,8 @@ public partial class IslandWindow : Window
                 : Math.Max(SplitDotSize, _mediaBannerBubbleWidth);
             const double hostH = SplitDotSize;
 
-            MediaSplitBannerScale.CenterX = hostW / 2;
-            MediaSplitBannerScale.CenterY = hostH / 2;
-            MediaSplitBannerScale.ScaleX = MediaSplitBannerScale.ScaleY = split;
-            MediaSplitBannerShift.X = bubbleCenter.X - (hostW / 2);
-            MediaSplitBannerShift.Y = bubbleCenter.Y - (hostH / 2);
+            SetUniformScaleIfChanged(MediaSplitBannerScale, hostW / 2, hostH / 2, split);
+            SetTranslateIfChanged(MediaSplitBannerShift, bubbleCenter.X - (hostW / 2), bubbleCenter.Y - (hostH / 2));
 
             ApplySplitBannerClip(
                 MediaSplitBannerHost,
@@ -5370,7 +5441,7 @@ public partial class IslandWindow : Window
                 hostW,
                 hostH);
 
-            MediaSplitBannerHost.Opacity = mediaBannerOp;
+            SetOpacityIfChanged(MediaSplitBannerHost, mediaBannerOp);
         }
         else if (MediaSplitBannerHost.Opacity != 0)
         {
@@ -5384,11 +5455,8 @@ public partial class IslandWindow : Window
                 : Math.Max(SplitDotSize, _agyBannerBubbleWidth);
             const double hostH = SplitDotSize;
 
-            AgySplitBannerScale.CenterX = hostW / 2;
-            AgySplitBannerScale.CenterY = hostH / 2;
-            AgySplitBannerScale.ScaleX = AgySplitBannerScale.ScaleY = split;
-            AgySplitBannerShift.X = bubbleCenter.X - (hostW / 2);
-            AgySplitBannerShift.Y = bubbleCenter.Y - (hostH / 2);
+            SetUniformScaleIfChanged(AgySplitBannerScale, hostW / 2, hostH / 2, split);
+            SetTranslateIfChanged(AgySplitBannerShift, bubbleCenter.X - (hostW / 2), bubbleCenter.Y - (hostH / 2));
 
             ApplySplitBannerClip(
                 AgySplitBannerHost,
@@ -5399,7 +5467,7 @@ public partial class IslandWindow : Window
                 hostW,
                 hostH);
 
-            AgySplitBannerHost.Opacity = agyBannerOp;
+            SetOpacityIfChanged(AgySplitBannerHost, agyBannerOp);
         }
         else if (AgySplitBannerHost.Opacity != 0)
         {
@@ -5410,28 +5478,21 @@ public partial class IslandWindow : Window
         {
             const double spinnerSize = AgySplitSpinner.CanvasSize;
             var effScale = Math.Abs(split - 1.0) < 0.001 ? 1.0 : split;
-            AgySplitScale.CenterX = spinnerSize / 2;
-            AgySplitScale.CenterY = spinnerSize / 2;
-            AgySplitScale.ScaleX = AgySplitScale.ScaleY = effScale;
+            SetUniformScaleIfChanged(AgySplitScale, spinnerSize / 2, spinnerSize / 2, effScale);
 
             var rawX = bubbleCenter.X - (spinnerSize / 2);
             var rawY = bubbleCenter.Y - (spinnerSize / 2);
             if (effScale == 1.0)
             {
-                var ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                if (ppd > 0.0 && double.IsFinite(ppd))
-                {
-                    rawX = Math.Round(rawX * ppd) / ppd;
-                    rawY = Math.Round(rawY * ppd) / ppd;
-                }
+                var ppd = GetPixelsPerDip();
+                rawX = Math.Round(rawX * ppd) / ppd;
+                rawY = Math.Round(rawY * ppd) / ppd;
             }
 
-            AgySplitShift.X = rawX;
-            AgySplitShift.Y = rawY;
-            AgySplitSpinner.Opacity = agySpinnerOp;
+            SetTranslateIfChanged(AgySplitShift, rawX, rawY);
+            SetOpacityIfChanged(AgySplitSpinner, agySpinnerOp);
 
-            AgySplitSpinnerHitShift.X = bubbleCenter.X - (SplitDotSize / 2.0);
-            AgySplitSpinnerHitShift.Y = bubbleCenter.Y - (SplitDotSize / 2.0);
+            SetTranslateIfChanged(AgySplitSpinnerHitShift, bubbleCenter.X - (SplitDotSize / 2.0), bubbleCenter.Y - (SplitDotSize / 2.0));
             SetSenseHitTargetActive(AgySplitSpinnerHitTarget, agySpinnerOp > 0.5 && split > 0.8);
             _lastAgySpinnerBubbleCenter = bubbleCenter;
             if (_agyTasksPopoverOpen)
@@ -5456,28 +5517,21 @@ public partial class IslandWindow : Window
                 ? MediaSplitSpectrum.Height
                 : 16.0;
             var effScale = Math.Abs(split - 1.0) < 0.001 ? 1.0 : split;
-            MediaSplitPulseScale.CenterX = mw / 2.0;
-            MediaSplitPulseScale.CenterY = mh / 2.0;
-            MediaSplitPulseScale.ScaleX = MediaSplitPulseScale.ScaleY = effScale;
+            SetUniformScaleIfChanged(MediaSplitPulseScale, mw / 2.0, mh / 2.0, effScale);
 
             var rawX = bubbleCenter.X - (mw / 2.0);
             var rawY = bubbleCenter.Y - (mh / 2.0);
             if (effScale == 1.0)
             {
-                var ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-                if (ppd > 0.0 && double.IsFinite(ppd))
-                {
-                    rawX = Math.Round(rawX * ppd) / ppd;
-                    rawY = Math.Round(rawY * ppd) / ppd;
-                }
+                var ppd = GetPixelsPerDip();
+                rawX = Math.Round(rawX * ppd) / ppd;
+                rawY = Math.Round(rawY * ppd) / ppd;
             }
 
-            MediaSplitPulseShift.X = rawX;
-            MediaSplitPulseShift.Y = rawY;
-            MediaSplitSpectrum.Opacity = mediaPulseOp;
+            SetTranslateIfChanged(MediaSplitPulseShift, rawX, rawY);
+            SetOpacityIfChanged(MediaSplitSpectrum, mediaPulseOp);
 
-            MediaSplitPulseHitShift.X = bubbleCenter.X - (SplitDotSize / 2.0);
-            MediaSplitPulseHitShift.Y = bubbleCenter.Y - (SplitDotSize / 2.0);
+            SetTranslateIfChanged(MediaSplitPulseHitShift, bubbleCenter.X - (SplitDotSize / 2.0), bubbleCenter.Y - (SplitDotSize / 2.0));
             SetSenseHitTargetActive(MediaSplitPulseHitTarget, mediaPulseOp > 0.5 && split > 0.8);
         }
         else
@@ -5755,6 +5809,8 @@ public partial class IslandWindow : Window
         {
             if (!_backdropSampleTimer.IsEnabled)
             {
+                _backdropStableTicks = 0;
+                _lastBackdropLuminance = double.NaN;
                 _backdropSampleTimer.Interval = BackdropSteadyInterval;
                 _backdropSampleTimer.Start();
             }
@@ -5762,6 +5818,8 @@ public partial class IslandWindow : Window
         else if (_backdropSampleTimer.IsEnabled)
         {
             _backdropSampleTimer.Stop();
+            _backdropStableTicks = 0;
+            _lastBackdropLuminance = double.NaN;
             _backdropSampleTimer.Interval = BackdropSteadyInterval;
         }
     }
@@ -5778,9 +5836,39 @@ public partial class IslandWindow : Window
             return;
         }
 
+        _backdropStableTicks = 0;
+        _lastBackdropLuminance = double.NaN;
         _backdropSampleTimer.Stop();
         _backdropSampleTimer.Interval = BackdropForegroundDelay;
         _backdropSampleTimer.Start();
+    }
+
+    internal static TimeSpan ComputeNextBackdropInterval(
+        bool hasPendingFlip,
+        bool foregroundChanged,
+        double prevLuminance,
+        double newLuminance,
+        ref int stableTicks)
+    {
+        if (hasPendingFlip)
+        {
+            stableTicks = 0;
+            return BackdropFastConfirmInterval;
+        }
+
+        if (foregroundChanged
+            || !double.IsFinite(prevLuminance)
+            || !double.IsFinite(newLuminance)
+            || Math.Abs(newLuminance - prevLuminance) >= BackdropStableLuminanceDelta)
+        {
+            stableTicks = 0;
+            return BackdropSteadyInterval;
+        }
+
+        stableTicks = Math.Min(stableTicks + 1, 100);
+        if (stableTicks < 2) return BackdropSteadyInterval;
+        if (stableTicks < 5) return BackdropMidInterval;
+        return BackdropIdleInterval;
     }
 
     /// <summary>计算当前缩放后岛体外壳在窗口客户区内的 DIP 边界（供背景对比度采样避开岛体自身防频闪）。</summary>
@@ -5814,10 +5902,18 @@ public partial class IslandWindow : Window
                 widthPx,
                 heightPx,
                 out var wantLight,
-                out _))
+                out var luma))
             {
-                if (_backdropSampler.Hysteresis.HasPendingFlip)
-                    nextInterval = BackdropFastConfirmInterval;
+                var fg = NativeMethods.GetForegroundWindow();
+                var fgChanged = fg != _lastBackdropForegroundHwnd;
+                nextInterval = ComputeNextBackdropInterval(
+                    _backdropSampler.Hysteresis.HasPendingFlip,
+                    fgChanged,
+                    _lastBackdropLuminance,
+                    luma,
+                    ref _backdropStableTicks);
+                _lastBackdropForegroundHwnd = fg;
+                _lastBackdropLuminance = luma;
 
                 var target = wantLight ? 1.0 : 0.0;
                 if (Math.Abs(_lightSurface.Target - target) > 0.01)
@@ -6057,12 +6153,8 @@ public partial class IslandWindow : Window
 
         if (string.Equals(ownerProviderId, Providers.AgyQuotaProvider.ProviderKey, StringComparison.Ordinal))
         {
-            if (IsAgyQuotaCardVisible) return true;
-            if (_shelfMode is null && !_airpodsActive && !_recentMediaActive
-                && string.Equals(_activity?.ProviderId, ownerProviderId, StringComparison.Ordinal))
-                return true;
-            return string.Equals(_lockedView, ownerProviderId, StringComparison.Ordinal)
-                || string.Equals(_peeking, ownerProviderId, StringComparison.Ordinal);
+            // 收起态 AGY 胶囊不展示其余池或备号全貌，仅在展开完整 AGY 配额卡片时才免打扰
+            return IsAgyQuotaCardVisible;
         }
 
         if (_shelfMode is null && !_airpodsActive && !_recentMediaActive && !_agyQuotaDemoActive
@@ -6230,6 +6322,11 @@ public partial class IslandWindow : Window
         }
     }
 
+    private long CurrentMilestoneClockMs() => MilestoneClockMsOverrideForTest ?? Environment.TickCount64;
+
+    private static bool IsMilestoneEnqueuedTimestampExpired(long enqueuedAtMs, long nowMs) =>
+        enqueuedAtMs > 0 && nowMs >= enqueuedAtMs && (nowMs - enqueuedAtMs) > MaxMilestoneDeferMs;
+
     private bool TryEnqueueMilestoneBanner(SideBannerItem item)
     {
         if (_isClosed) return false;
@@ -6239,37 +6336,41 @@ public partial class IslandWindow : Window
         if (IsViewingProvider(item.OwnerProviderId))
             return false;
 
+        var stamped = item.EnqueuedAtMs > 0
+            ? item
+            : item with { EnqueuedAtMs = CurrentMilestoneClockMs() };
+
         if (!_milestoneBannerActive)
         {
-            ShowMilestoneBanner(item, crossFade: false);
+            ShowMilestoneBanner(stamped, crossFade: false);
             return true;
         }
 
         // 同类型高频/状态翻转轻提示（如亮度连续调节、大写锁定、静音、勿扰、省电）就地平滑替换，不堆积队列
         if (_activeMilestoneBanner is not null
-            && item.ReplaceActiveSameKind
-            && _activeMilestoneBanner.Kind == item.Kind)
+            && stamped.ReplaceActiveSameKind
+            && _activeMilestoneBanner.Kind == stamped.Kind)
         {
-            ShowMilestoneBanner(item, crossFade: false);
+            ShowMilestoneBanner(stamped, crossFade: false);
             return true;
         }
 
         // 去重（同类型同文案已在展示或已在队列）
         if (_activeMilestoneBanner is not null
-            && _activeMilestoneBanner.Kind == item.Kind
-            && string.Equals(_activeMilestoneBanner.Text, item.Text, StringComparison.Ordinal))
+            && _activeMilestoneBanner.Kind == stamped.Kind
+            && string.Equals(_activeMilestoneBanner.Text, stamped.Text, StringComparison.Ordinal))
             return false;
 
         foreach (var queued in _milestoneBannerQueue)
         {
-            if (queued.Kind == item.Kind && string.Equals(queued.Text, item.Text, StringComparison.Ordinal))
+            if (queued.Kind == stamped.Kind && string.Equals(queued.Text, stamped.Text, StringComparison.Ordinal))
                 return false;
         }
 
         while (_milestoneBannerQueue.Count >= MilestoneBannerMaxQueue)
             _milestoneBannerQueue.Dequeue();
 
-        _milestoneBannerQueue.Enqueue(item);
+        _milestoneBannerQueue.Enqueue(stamped);
         return true;
     }
 
@@ -6287,6 +6388,9 @@ public partial class IslandWindow : Window
 
         _activeMilestoneBanner = item;
         _milestoneBannerActive = true;
+        _activeMilestoneEnqueuedAtMs = item.EnqueuedAtMs > 0 ? item.EnqueuedAtMs : CurrentMilestoneClockMs();
+        _milestoneBannerTimerArmedForCurrent = false;
+        StopMilestoneBannerTimer();
 
         var ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         _milestoneBannerBubbleWidth = MeasureMilestoneBannerBubbleWidth(item, ppd > 0 ? ppd : 1.0);
@@ -6312,8 +6416,43 @@ public partial class IslandWindow : Window
             EndMilestoneBannerSwapTransition();
         }
 
-        RestartMilestoneBannerTimer();
+        // 计时器交由 ApplyState 里的 SyncMilestoneBannerTimer 按实际可见性武装：
+        // 若此刻正被瞬时圆点 / 隐私点 / 展开态遮挡，先暂停计时，待真正露出后再计满停留时长。
         ApplyState(animate: true);
+    }
+
+    private bool SyncMilestoneBannerTimer(bool currentlyVisible)
+    {
+        if (!_milestoneBannerActive || _activeMilestoneBanner is null)
+        {
+            if (_milestoneBannerTimerArmedForCurrent || _milestoneBannerTimer?.IsEnabled == true)
+                StopMilestoneBannerTimer();
+            _milestoneBannerTimerArmedForCurrent = false;
+            return false;
+        }
+
+        if (!currentlyVisible)
+        {
+            if (_milestoneBannerTimerArmedForCurrent || _milestoneBannerTimer?.IsEnabled == true)
+                StopMilestoneBannerTimer();
+            _milestoneBannerTimerArmedForCurrent = false;
+            return false;
+        }
+
+        if (!_milestoneBannerTimerArmedForCurrent)
+        {
+            if (IsMilestoneEnqueuedTimestampExpired(_activeMilestoneEnqueuedAtMs, CurrentMilestoneClockMs()))
+            {
+                StopMilestoneBannerTimer();
+                AdvanceMilestoneBannerQueue();
+                return true;
+            }
+
+            _milestoneBannerTimerArmedForCurrent = true;
+            RestartMilestoneBannerTimer();
+        }
+
+        return false;
     }
 
     private void ApplyMilestoneBannerTheme()
@@ -6571,16 +6710,23 @@ public partial class IslandWindow : Window
 
     private void AdvanceMilestoneBannerQueue()
     {
+        var nowMs = CurrentMilestoneClockMs();
         while (_milestoneBannerQueue.Count > 0)
         {
             var next = _milestoneBannerQueue.Dequeue();
-            if (IsViewingProvider(next.OwnerProviderId)) continue;
+            if (IsViewingProvider(next.OwnerProviderId)
+                || IsMilestoneEnqueuedTimestampExpired(next.EnqueuedAtMs, nowMs))
+            {
+                continue;
+            }
             ShowMilestoneBanner(next, crossFade: true);
             return;
         }
 
         _milestoneBannerActive = false;
         _activeMilestoneBanner = null;
+        _activeMilestoneEnqueuedAtMs = 0;
+        _milestoneBannerTimerArmedForCurrent = false;
         ApplyState(animate: true);
     }
 
@@ -6593,6 +6739,7 @@ public partial class IslandWindow : Window
 
     internal bool IsMilestoneBannerActive => _milestoneBannerActive;
     internal bool IsMilestoneBannerDisplayed => _milestoneBannerDisplayed;
+    internal bool IsMilestoneBannerTimerRunningForTest => _milestoneBannerTimer?.IsEnabled == true;
     internal string MilestoneBannerText => MilestoneSplitBannerText.Text;
     internal int MilestoneBannerQueueCount => _milestoneBannerQueue.Count;
     internal bool IsMilestoneBannerDotVisible => MilestoneSplitBannerDot.Visibility == Visibility.Visible;

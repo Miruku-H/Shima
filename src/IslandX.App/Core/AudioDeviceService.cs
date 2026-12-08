@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using IslandX.Interop;
 
@@ -32,14 +33,18 @@ public sealed class AudioDeviceService : IDisposable
         TargetName: null,
         TargetIsAirPods: false);
 
-    // 麦克风会话轮询：隐私气泡另有 ConsentStore 注册表变更通知兜底即时性，此处 2s 足够（完整刷新约每 6s 一次）
+    // 麦克风会话轮询：隐私气泡另有 ConsentStore 注册表变更通知兜底即时性；
+    // 端点通知已挂载且无麦克风占用时退避至 5s（60s 做一次防漏全刷新），麦克风占用期间切回 2s 快速侦测结束。
     private static readonly TimeSpan MicPollInterval = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan IdleMicPollInterval = TimeSpan.FromSeconds(5);
     private const int FullRefreshEveryNTicks = 3;
+    private const int RegisteredFullRefreshEveryNTicks = 12;
     private const int RefreshModeNone = 0;
     private const int RefreshModeMicOnly = 1;
     private const int RefreshModeFull = 2;
 
     private readonly AirPodsService? _airPods;
+    private readonly Func<(bool Success, string? SwitchedToName, AudioOutputState? UpdatedOutput)>? _toggleOutputOverride;
     private readonly object _lifecycleLock = new();
     private readonly object _stateLock = new();
 
@@ -57,10 +62,22 @@ public sealed class AudioDeviceService : IDisposable
     private int _refreshRunning;
     private int _pendingRefreshMode;
     private int _pollTickCount;
+    private TimeSpan _currentPollInterval = MicPollInterval;
 
     public AudioDeviceService(AirPodsService? airPods = null)
     {
         _airPods = airPods;
+    }
+
+    internal AudioDeviceService(
+        Func<(bool Success, string? SwitchedToName, AudioOutputState? UpdatedOutput)> toggleOutputOverride,
+        AudioOutputState? initialOutput = null,
+        AirPodsService? airPods = null)
+    {
+        _airPods = airPods;
+        _toggleOutputOverride = toggleOutputOverride ?? throw new ArgumentNullException(nameof(toggleOutputOverride));
+        if (initialOutput is not null)
+            _currentOutput = initialOutput;
     }
 
     public AudioOutputState CurrentOutput
@@ -145,11 +162,13 @@ public sealed class AudioDeviceService : IDisposable
                     ReleaseNotificationRegistration(enumerator, null);
                 }
 
+                var initialPollInterval = registered ? IdleMicPollInterval : MicPollInterval;
+                _currentPollInterval = initialPollInterval;
                 _pollTimer = new System.Threading.Timer(
                     OnPollTimerTick,
                     generation,
-                    MicPollInterval,
-                    MicPollInterval);
+                    initialPollInterval,
+                    initialPollInterval);
             }
 
             // 首轮完整快照（受 generation 保护，Stop/Dispose 后自动跳过）
@@ -211,10 +230,7 @@ public sealed class AudioDeviceService : IDisposable
 
     public void RefreshNow()
     {
-        lock (_lifecycleLock)
-        {
-            if (_disposed) return;
-        }
+        if (IsDisposed()) return;
 
         var (output, micInUse) = RunOnMta(QuerySnapshotCore);
         ApplySnapshot(output, micInUse);
@@ -223,22 +239,53 @@ public sealed class AudioDeviceService : IDisposable
     public bool TryToggleOutput(out string? switchedToName)
     {
         switchedToName = null;
+        if (IsDisposed()) return false;
+
+        var result = RunOnMta(ExecuteToggleOutput);
+        var finalized = FinalizeToggleResult(result);
+        switchedToName = finalized.SwitchedToName;
+        return finalized.Success;
+    }
+
+    /// <summary>
+    /// 异步切换默认音频输出端点：COM 枚举与 IPolicyConfig 调用全程在 MTA 线程执行，
+    /// 绝不在 STA/UI 调用线程上同步等待，切换完成后更新状态并触发 <see cref="OutputChanged"/>。
+    /// </summary>
+    public async Task<(bool Success, string? SwitchedToName)> TryToggleOutputAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (IsDisposed()) return (false, null);
+
+        var result = await RunOnMtaAsync(ExecuteToggleOutput, ct).ConfigureAwait(false);
+        var finalized = FinalizeToggleResult(result);
+        ct.ThrowIfCancellationRequested();
+        return finalized;
+    }
+
+    private bool IsDisposed()
+    {
         lock (_lifecycleLock)
         {
-            if (_disposed) return false;
+            return _disposed;
         }
+    }
 
-        var result = RunOnMta(ToggleOutputCore);
+    private (bool Success, string? SwitchedToName, AudioOutputState? UpdatedOutput) ExecuteToggleOutput()
+        => _toggleOutputOverride is not null ? _toggleOutputOverride() : ToggleOutputCore();
+
+    private (bool Success, string? SwitchedToName) FinalizeToggleResult(
+        (bool Success, string? SwitchedToName, AudioOutputState? UpdatedOutput) result)
+    {
+        if (IsDisposed()) return (false, null);
+
         if (result.UpdatedOutput is not null)
         {
             ApplyOutputState(result.UpdatedOutput);
         }
 
-        if (!result.Success)
-            return false;
-
-        switchedToName = result.SwitchedToName;
-        return true;
+        return result.Success
+            ? (true, result.SwitchedToName)
+            : (false, null);
     }
 
     /// <summary>
@@ -845,7 +892,11 @@ public sealed class AudioDeviceService : IDisposable
         }
 
         if (outputChanged) SafeInvoke(OutputChanged, output, nameof(OutputChanged));
-        if (micChanged) SafeInvoke(MicrophoneInUseChanged, micInUse, nameof(MicrophoneInUseChanged));
+        if (micChanged)
+        {
+            UpdatePollCadence(micInUse);
+            SafeInvoke(MicrophoneInUseChanged, micInUse, nameof(MicrophoneInUseChanged));
+        }
     }
 
     private void ApplyOutputState(AudioOutputState output)
@@ -875,15 +926,41 @@ public sealed class AudioDeviceService : IDisposable
             }
         }
 
-        if (micChanged) SafeInvoke(MicrophoneInUseChanged, micInUse, nameof(MicrophoneInUseChanged));
+        if (micChanged)
+        {
+            UpdatePollCadence(micInUse);
+            SafeInvoke(MicrophoneInUseChanged, micInUse, nameof(MicrophoneInUseChanged));
+        }
+    }
+
+    private void UpdatePollCadence(bool micInUse)
+    {
+        lock (_lifecycleLock)
+        {
+            if (_disposed || !_running || _pollTimer is null) return;
+            var desired = (micInUse || _notificationClient is null)
+                ? MicPollInterval
+                : IdleMicPollInterval;
+            if (desired == _currentPollInterval) return;
+            _currentPollInterval = desired;
+            try { _pollTimer.Change(desired, desired); }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     private void OnPollTimerTick(object? state)
     {
         if (state is long gen)
         {
+            int everyN;
+            lock (_lifecycleLock)
+            {
+                everyN = _notificationClient is not null
+                    ? RegisteredFullRefreshEveryNTicks
+                    : FullRefreshEveryNTicks;
+            }
             int tick = Interlocked.Increment(ref _pollTickCount);
-            ScheduleRefresh(gen, fullRefresh: (tick % FullRefreshEveryNTicks) == 0);
+            ScheduleRefresh(gen, fullRefresh: (tick % everyN) == 0);
         }
     }
 
@@ -1016,12 +1093,58 @@ public sealed class AudioDeviceService : IDisposable
         return string.IsNullOrWhiteSpace(status.DeviceName) ? null : status.DeviceName;
     }
 
+    private static Task<T> RunOnMtaAsync<T>(Func<T> action, CancellationToken ct = default)
+    {
+        if (ct.IsCancellationRequested)
+            return Task.FromCanceled<T>(ct);
+
+        // 总是派发到线程池 MTA 执行，确保 STA/UI（以及任意同步上下文）调用方绝不在此同步阻塞等待 COM 结果
+        return Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA)
+                return action();
+
+            // 极少数宿主环境下线程池线程若未处于 MTA，显式切到一次性 MTA 线程保证 COM 套间安全
+            return RunOnDedicatedMtaThread(action);
+        }, ct);
+    }
+
+    private static T RunOnDedicatedMtaThread<T>(Func<T> action)
+    {
+        T result = default!;
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                result = action();
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+        })
+        {
+            IsBackground = true,
+            Name = "IslandX.AudioMta",
+        };
+        thread.SetApartmentState(ApartmentState.MTA);
+        thread.Start();
+        thread.Join();
+
+        if (error is not null)
+            ExceptionDispatchInfo.Capture(error).Throw();
+
+        return result;
+    }
+
     private static T RunOnMta<T>(Func<T> action)
     {
         if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA)
             return action();
 
-        return Task.Run(action).GetAwaiter().GetResult();
+        return RunOnMtaAsync(action).GetAwaiter().GetResult();
     }
 
     private static void RunOnMta(Action action)
@@ -1032,7 +1155,11 @@ public sealed class AudioDeviceService : IDisposable
             return;
         }
 
-        Task.Run(action).GetAwaiter().GetResult();
+        RunOnMtaAsync(() =>
+        {
+            action();
+            return true;
+        }).GetAwaiter().GetResult();
     }
 
     private static void ReleaseNotificationRegistration(

@@ -70,6 +70,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private int _repickPending;
     private int _refreshPending;
 
+    /// <summary>
+    /// 快照发布重入门闩（0 = 空闲，1 = 发布中）与合并挂起标志。
+    /// 110ms 周期定时器若因 WinRT 调用或事件分发耗时超过周期而重入，并发 tick 直接返回以防回调在线程池叠加；
+    /// 封面落地、会话切换、手动 seek 等直调入口繁忙时则置挂起标志并立即返回，
+    /// 由当前持闸者退出前合并补跑，避免阻塞 UI 线程或丢失重要更新、产生乱序覆盖。
+    /// </summary>
+    private int _publishGate;
+    private int _publishPending;
+
     // 封面解码开销大，用缩略图内容的哈希判断是否真的换了图
     private ImageSource? _cachedArtwork;
     private byte[]? _cachedArtworkBytes;
@@ -91,6 +100,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private readonly RecentMediaStore _recentStore;
     private readonly object _recentWriteLock = new();
     private Task _recentWriteTail = Task.CompletedTask;
+    private long _recentWriteGeneration;
+    private bool _recentWriteClosed;
 
     private CancellationTokenSource? _chaseCts;
     private bool _languageSubscribed;
@@ -319,7 +330,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
     public MediaSessionProvider(RecentMediaStore? recentStore)
     {
-        _tickTimer = new System.Threading.Timer(_ => PublishFromCache(), null, Timeout.Infinite, Timeout.Infinite);
+        _tickTimer = new System.Threading.Timer(_ => OnPublishTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
         if (recentStore is not null)
         {
             _recentStore = recentStore;
@@ -424,27 +435,62 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     /// <summary>从最近播放历史中移除单条曲目并同步清理孤立封面缓存。</summary>
     public bool RemoveRecentTrack(RecentMediaItem item) => _recentStore.Remove(item);
 
-    /// <summary>清空全部最近播放历史与本地封面缓存（与 <see cref="ClearRecentTracks"/> 等价）。</summary>
-    public void ClearRecentMedia() => ClearRecentTracks();
+    /// <summary>清空全部最近播放历史与本地封面缓存（与 <see cref="TryClearRecentTracks"/> 等价），返回磁盘与封面清理是否全部成功。</summary>
+    public bool TryClearRecentMedia() => TryClearRecentTracks();
 
-    /// <summary>清空全部最近播放历史与本地封面缓存。</summary>
-    public void ClearRecentTracks()
+    /// <summary>清空全部最近播放历史与本地封面缓存，返回磁盘与封面清理是否全部成功。</summary>
+    public bool TryClearRecentTracks()
     {
         Task pendingTail;
-        lock (_recentWriteLock) pendingTail = _recentWriteTail;
+        var clearBarrier = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        // 先在队列锁内递增代际并推进 Store 写入纪元，随后挂入清空屏障：
+        // 1) 未执行的旧任务会在出队时被 _recentWriteGeneration 直接跳过；
+        // 2) 已在慢 I/O 中阻塞的旧任务苏醒后也会被 Store 写入纪元拦截，绝不在清空后写回；
+        // 3) 清空完成前新入队的下一代任务排在 clearBarrier 之后，防止新写入被随后执行的 TryClear 误删。
+        lock (_recentWriteLock)
+        {
+            Interlocked.Increment(ref _recentWriteGeneration);
+            _recentStore.AdvanceWriteEpoch();
+            pendingTail = _recentWriteTail;
+            _recentWriteTail = _recentWriteTail.ContinueWith(
+                static (_, state) => ((TaskCompletionSource)state!).Task,
+                clearBarrier,
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default).Unwrap();
+        }
+
+        // 短超时有界等待已入队任务收尾，避免旧写入卡死时无限阻塞 UI 线程
         if (!pendingTail.IsCompleted)
         {
-            try { pendingTail.Wait(TimeSpan.FromMilliseconds(500)); } catch { }
+            try { pendingTail.Wait(TimeSpan.FromMilliseconds(200)); } catch { }
         }
 
-        lock (_stateLock)
+        try
         {
-            _currentTrackRecorded = false;
-            _lastRecordedKey = "";
+            var cleared = _recentStore.TryClear();
+            if (cleared)
+            {
+                lock (_stateLock)
+                {
+                    _currentTrackRecorded = false;
+                    _lastRecordedKey = "";
+                }
+            }
+            return cleared;
         }
-
-        _recentStore.Clear();
+        finally
+        {
+            clearBarrier.TrySetResult();
+        }
     }
+
+    /// <summary>清空全部最近播放历史与本地封面缓存（与 <see cref="ClearRecentTracks"/> 等价）。</summary>
+    public void ClearRecentMedia() => _ = TryClearRecentMedia();
+
+    /// <summary>清空全部最近播放历史与本地封面缓存。</summary>
+    public void ClearRecentTracks() => _ = TryClearRecentTracks();
 
     private void OnLanguageChanged(UiLanguage _)
     {
@@ -472,22 +518,64 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
     private void EnqueueRecentStoreWrite(Action work)
     {
+        ArgumentNullException.ThrowIfNull(work);
+
         lock (_recentWriteLock)
         {
-            _recentWriteTail = _recentWriteTail.ContinueWith(
-                static (_, state) =>
+            if (_recentWriteClosed) return;
+            var gen = Interlocked.Read(ref _recentWriteGeneration);
+            var epoch = _recentStore.CurrentWriteEpoch;
+            EnqueueRecentStoreWriteLocked(work, gen, epoch);
+        }
+    }
+
+    private void EnqueueRecentStoreWriteWithGeneration(Action work, long expectedGeneration, long expectedEpoch)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+
+        lock (_recentWriteLock)
+        {
+            if (_recentWriteClosed) return;
+            if (expectedGeneration != Interlocked.Read(ref _recentWriteGeneration))
+                return;
+            EnqueueRecentStoreWriteLocked(work, expectedGeneration, expectedEpoch);
+        }
+    }
+
+    private void EnqueueRecentStoreWriteLocked(Action work, long expectedGeneration, long expectedEpoch)
+    {
+        _recentWriteTail = _recentWriteTail.ContinueWith(
+            static (_, state) =>
+            {
+                var (provider, action, gen, epoch) =
+                    ((MediaSessionProvider Provider, Action Action, long Gen, long Epoch))state!;
+
+                if (gen != Interlocked.Read(ref provider._recentWriteGeneration))
                 {
-                    try { ((Action)state!)(); }
+                    Diag.Log($"[media] 跳过过期队列写回 (capturedGen={gen}, currentGen={Interlocked.Read(ref provider._recentWriteGeneration)})");
+                    return;
+                }
+
+                using (provider._recentStore.EnterWriteEpochScope(epoch))
+                {
+                    if (gen != Interlocked.Read(ref provider._recentWriteGeneration))
+                        return;
+
+                    try
+                    {
+                        action();
+                    }
                     catch (Exception ex)
                     {
                         System.Diagnostics.Debug.WriteLine($"[media] 最近播放落盘失败: {ex.Message}");
+                        Diag.Log($"[media] 最近播放落盘异常 ({ex.GetType().Name}): {ex.Message}");
                     }
-                },
-                work,
-                CancellationToken.None,
-                TaskContinuationOptions.None,
-                TaskScheduler.Default);
-        }
+                }
+            },
+            (this, work, expectedGeneration, expectedEpoch),
+            CancellationToken.None,
+            TaskContinuationOptions.None,
+            TaskScheduler.Default);
     }
 
     internal Task FlushRecentWritesForTestAsync()
@@ -788,6 +876,14 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         _recentStore.Changed -= OnRecentStoreChanged;
         lyricsToDispose?.Dispose();
         FlushRecentWritesOnStop();
+
+        // 停止或等待超时后封闭写队列并推进代际与 Store 纪元，确保停止后苏醒的旧任务无法写回
+        lock (_recentWriteLock)
+        {
+            _recentWriteClosed = true;
+            Interlocked.Increment(ref _recentWriteGeneration);
+            _recentStore.AdvanceWriteEpoch();
+        }
     }
 
     /// <summary>
@@ -1190,12 +1286,13 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 : (!string.IsNullOrEmpty(ncmSongId) ? "cloudmusic.exe" : "");
             if (manager is not null && !string.IsNullOrWhiteSpace(effectiveAppId))
             {
-                _ = WaitAndEnsureSessionPlayingAsync(
+                WaitAndEnsureSessionPlayingAsync(
                     manager,
                     effectiveAppId,
                     targetItem?.Title,
                     ncmSongId: launchedViaOrpheus || !string.IsNullOrEmpty(ncmSongId) ? ncmSongId : null,
-                    maxWaitMs: 10_000);
+                    maxWaitMs: 10_000)
+                    .SafeFireAndForget("Media.WaitAndEnsurePlaying");
             }
 
             return true;
@@ -2313,15 +2410,26 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     }
 
-    private void EnqueueRecentArtworkUpdate(string title, string artist, byte[]? bytes, Color? accent, DateTimeOffset? updatedAt = null)
+    private void EnqueueRecentArtworkUpdate(
+        string title,
+        string artist,
+        byte[]? bytes,
+        Color? accent,
+        DateTimeOffset? updatedAt = null,
+        long? expectedGeneration = null,
+        long? expectedEpoch = null)
     {
         if (bytes is not { Length: > 0 }) return;
         var updBytes = bytes;
         var updAccent = RecentMediaStore.FormatAccentHex(accent);
-        if (updatedAt is { } at)
-            EnqueueRecentStoreWrite(() => _recentStore.UpdateArtwork(title, artist, updBytes, updAccent, at));
+        Action work = updatedAt is { } at
+            ? () => _recentStore.UpdateArtwork(title, artist, updBytes, updAccent, at)
+            : () => _recentStore.UpdateArtwork(title, artist, updBytes, updAccent);
+
+        if (expectedGeneration is { } gen && expectedEpoch is { } epoch)
+            EnqueueRecentStoreWriteWithGeneration(work, gen, epoch);
         else
-            EnqueueRecentStoreWrite(() => _recentStore.UpdateArtwork(title, artist, updBytes, updAccent));
+            EnqueueRecentStoreWrite(work);
     }
 
     private void EnqueueRecentTrackRecord(
@@ -2333,10 +2441,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         string? accentHex,
         string? sourceTrackId = null,
         double? lastPositionSeconds = null,
-        double? durationSeconds = null)
+        double? durationSeconds = null,
+        long? expectedGeneration = null,
+        long? expectedEpoch = null)
     {
         var recNow = DateTimeOffset.UtcNow;
-        EnqueueRecentStoreWrite(() => _recentStore.RecordTrack(
+        Action work = () => _recentStore.RecordTrack(
             title,
             artist,
             album,
@@ -2346,7 +2456,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             accentHex,
             sourceTrackId: sourceTrackId,
             lastPositionSeconds: lastPositionSeconds,
-            durationSeconds: durationSeconds));
+            durationSeconds: durationSeconds);
+
+        if (expectedGeneration is { } gen && expectedEpoch is { } epoch)
+            EnqueueRecentStoreWriteWithGeneration(work, gen, epoch);
+        else
+            EnqueueRecentStoreWrite(work);
     }
 
     private void EnqueueRecentProgressUpdate(
@@ -2354,11 +2469,18 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         string artist,
         double? positionSeconds,
         double? durationSeconds,
-        string? sourceTrackId = null)
+        string? sourceTrackId = null,
+        long? expectedGeneration = null,
+        long? expectedEpoch = null)
     {
         if (string.IsNullOrWhiteSpace(title)) return;
-        EnqueueRecentStoreWrite(() => _recentStore.UpdatePlaybackProgress(
-            title, artist, positionSeconds, durationSeconds, sourceTrackId));
+        Action work = () => _recentStore.UpdatePlaybackProgress(
+            title, artist, positionSeconds, durationSeconds, sourceTrackId);
+
+        if (expectedGeneration is { } gen && expectedEpoch is { } epoch)
+            EnqueueRecentStoreWriteWithGeneration(work, gen, epoch);
+        else
+            EnqueueRecentStoreWrite(work);
     }
 
     private void ResetCachedStateLocked(bool clearTrackAndArtwork)
@@ -2463,6 +2585,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         double? savePos = null;
         double? saveDur = null;
         string? saveTrackId = null;
+        long saveGen = 0;
+        long saveEpoch = 0;
 
         lock (_stateLock)
         {
@@ -2478,11 +2602,13 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 savePos = _lastValidPosition?.TotalSeconds ?? (_timerElapsed > TimeSpan.Zero ? _timerElapsed.TotalSeconds : null);
                 saveDur = _cachedDuration?.TotalSeconds;
                 saveTrackId = ExtractSourceTrackId(_cachedSourceAppId, _cachedGenre);
+                saveGen = Interlocked.Read(ref _recentWriteGeneration);
+                saveEpoch = _recentStore.CurrentWriteEpoch;
             }
         }
 
         if (!string.IsNullOrWhiteSpace(saveTitle))
-            EnqueueRecentProgressUpdate(saveTitle, saveArtist, savePos, saveDur, saveTrackId);
+            EnqueueRecentProgressUpdate(saveTitle, saveArtist, savePos, saveDur, saveTrackId, saveGen, saveEpoch);
 
         DetachAndUnsubscribeSession(old);
     }
@@ -2557,6 +2683,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         byte[]? ArtBytesToRecord,
         Color? AccentToRecord,
         long ArtVersion,
+        long RecentWriteGeneration,
+        long RecentWriteEpoch,
         MediaTrackBannerInfo? TrackBannerToNotify);
 
     /// <summary>重新拉取标题/艺人/封面。多个事件同时到达时合并串行化，不丢更新也不重复解码。</summary>
@@ -2743,6 +2871,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         byte[]? artBytesToRecord = null;
         Color? accentToRecord = null;
         long artVersion;
+        long recentWriteGen;
+        long recentWriteEpoch;
         MediaTrackBannerInfo? trackBannerToNotify = null;
         bool trackChanged;
 
@@ -2852,6 +2982,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             }
 
             artVersion = ++_artVersion;
+            recentWriteGen = Interlocked.Read(ref _recentWriteGeneration);
+            recentWriteEpoch = _recentStore.CurrentWriteEpoch;
         }
 
         return new MediaCommitResult(
@@ -2863,6 +2995,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             artBytesToRecord,
             accentToRecord,
             artVersion,
+            recentWriteGen,
+            recentWriteEpoch,
             trackBannerToNotify);
     }
 
@@ -2885,11 +3019,19 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 commit.ArtBytesToRecord,
                 RecentMediaStore.FormatAccentHex(commit.AccentToRecord),
                 sourceTrackId: ExtractSourceTrackId(snap.SourceAppId, snap.Genre),
-                durationSeconds: snap.TrackDuration?.TotalSeconds);
+                durationSeconds: snap.TrackDuration?.TotalSeconds,
+                expectedGeneration: commit.RecentWriteGeneration,
+                expectedEpoch: commit.RecentWriteEpoch);
         }
         else if (commit.ShouldUpdateRecentArt)
         {
-            EnqueueRecentArtworkUpdate(snap.Title, snap.Artist, commit.ArtBytesToRecord, commit.AccentToRecord);
+            EnqueueRecentArtworkUpdate(
+                snap.Title,
+                snap.Artist,
+                commit.ArtBytesToRecord,
+                commit.AccentToRecord,
+                expectedGeneration: commit.RecentWriteGeneration,
+                expectedEpoch: commit.RecentWriteEpoch);
         }
 
         if (commit.TrackBannerToNotify is not null && !IsDisposed)
@@ -2957,6 +3099,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             bool shouldChase;
             bool shouldFallbackArtwork;
             bool shouldUpdateRecentArt = false;
+            long artWriteGen = 0;
+            long artWriteEpoch = 0;
             var hasThumbRef = thumbnail is not null;
 
             lock (_stateLock)
@@ -2971,7 +3115,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
                 ApplyArtworkOutcomeLocked(artOutcome);
                 if (artOutcome.Updated)
+                {
                     shouldUpdateRecentArt = _currentTrackRecorded && hasRealTitle && artOutcome.Bytes is { Length: > 0 };
+                    artWriteGen = Interlocked.Read(ref _recentWriteGeneration);
+                    artWriteEpoch = _recentStore.CurrentWriteEpoch;
+                }
 
                 var artworkChanged = artOutcome.Updated || artOutcome.Cleared;
                 shouldChase = !artworkChanged && (hadTrackChange || (hasThumbRef && _cachedArtwork is null));
@@ -2986,7 +3134,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 if (shouldUpdateRecentArt)
                 {
                     EnqueueRecentArtworkUpdate(
-                        title, artist, artOutcome.Bytes, artOutcome.Accent, DateTimeOffset.UtcNow);
+                        title, artist, artOutcome.Bytes, artOutcome.Accent, DateTimeOffset.UtcNow,
+                        artWriteGen, artWriteEpoch);
                 }
                 if (artOutcome.Updated && hasRealTitle && !IsDisposed)
                 {
@@ -3115,7 +3264,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             CancelChase();
             return;
         }
-        _ = ChaseArtworkAsync(cts.Token);
+        ChaseArtworkAsync(cts.Token).SafeFireAndForget("Media.ChaseArtwork");
     }
 
     private void CancelChase()
@@ -3166,6 +3315,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
                 var committed = false;
                 var shouldUpdateRecentArt = false;
+                long chaseWriteGen = 0;
+                long chaseWriteEpoch = 0;
                 lock (_stateLock)
                 {
                     if (!_disposed && ReferenceEquals(session, _session)
@@ -3173,7 +3324,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     {
                         ApplyArtworkOutcomeLocked(outcome);
                         if (outcome.Updated)
+                        {
                             shouldUpdateRecentArt = _currentTrackRecorded && _cachedHasRealTitle && outcome.Bytes is { Length: > 0 };
+                            chaseWriteGen = Interlocked.Read(ref _recentWriteGeneration);
+                            chaseWriteEpoch = _recentStore.CurrentWriteEpoch;
+                        }
                         committed = true;
                     }
                 }
@@ -3189,7 +3344,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                         if (shouldUpdateRecentArt)
                         {
                             EnqueueRecentArtworkUpdate(
-                                snapTitle, snapArtist, outcome.Bytes, outcome.Accent, DateTimeOffset.UtcNow);
+                                snapTitle, snapArtist, outcome.Bytes, outcome.Accent, DateTimeOffset.UtcNow,
+                                chaseWriteGen, chaseWriteEpoch);
                         }
                         if (!string.IsNullOrWhiteSpace(snapTitle) && !IsDisposed)
                             TrackArtworkUpdated?.Invoke(new MediaTrackBannerInfo(snapTitle, snapArtist, outcome.Image, outcome.Accent));
@@ -3267,6 +3423,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
             var committed = false;
             var shouldUpdateRecentArt = false;
+            long fbWriteGen = 0;
+            long fbWriteEpoch = 0;
             lock (_stateLock)
             {
                 // 切歌（含同名不同艺人/流派）、已注销、关闭联网或本地缩略图已解析成功，则不覆盖
@@ -3278,6 +3436,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     _cachedArtworkBytes = bytes;
                     _cachedAccent = accent;
                     shouldUpdateRecentArt = _currentTrackRecorded;
+                    fbWriteGen = Interlocked.Read(ref _recentWriteGeneration);
+                    fbWriteEpoch = _recentStore.CurrentWriteEpoch;
                     committed = true;
                 }
             }
@@ -3287,7 +3447,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 PublishFromCache();
                 if (shouldUpdateRecentArt)
                 {
-                    EnqueueRecentArtworkUpdate(title, artist, bytes, accent, DateTimeOffset.UtcNow);
+                    EnqueueRecentArtworkUpdate(title, artist, bytes, accent, DateTimeOffset.UtcNow, fbWriteGen, fbWriteEpoch);
                 }
                 if (!IsDisposed)
                     TrackArtworkUpdated?.Invoke(new MediaTrackBannerInfo(title, artist, image, accent));
@@ -3299,8 +3459,82 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     }
 
-    /// <summary>用缓存的标题/封面加上实时进度，合成一个活动快照发出去。</summary>
-    private void PublishFromCache()
+    /// <summary>
+    /// 非阻塞快照发布闸门（纯逻辑，支持独立并发单测与零分配热路径）：
+    /// - <paramref name="coalesceIfBusy"/> 为 <c>false</c>（定时器 tick）：抢闸失败直接跳过并返回 <c>false</c>，
+    ///   不置挂起标志，防止耗时超过 110ms 周期时回调在线程池持续堆积；
+    /// - <paramref name="coalesceIfBusy"/> 为 <c>true</c>（封面/切歌/seek 等直调）：先置 <paramref name="pending"/> 再抢闸，
+    ///   繁忙时立即返回，由当前持闸者在释放前循环合并补跑，确保重要状态不丢失且发布顺序不倒挂。
+    /// </summary>
+    internal static bool RunWithPublishGate<TState>(
+        ref int gate,
+        ref int pending,
+        bool coalesceIfBusy,
+        TState state,
+        Func<TState, bool> shouldAbort,
+        Action<TState> body)
+    {
+        if (shouldAbort(state)) return false;
+
+        if (coalesceIfBusy)
+        {
+            Interlocked.Exchange(ref pending, 1);
+        }
+
+        var entered = false;
+        while (true)
+        {
+            if (Interlocked.CompareExchange(ref gate, 1, 0) != 0)
+            {
+                return entered;
+            }
+
+            entered = true;
+            try
+            {
+                do
+                {
+                    Interlocked.Exchange(ref pending, 0);
+                    if (shouldAbort(state)) return true;
+                    body(state);
+                }
+                while (!shouldAbort(state) && Volatile.Read(ref pending) == 1);
+            }
+            finally
+            {
+                Interlocked.Exchange(ref gate, 0);
+            }
+
+            // 边界窗口兜底：在检查 pending == 0 之后、释放 gate 之前，
+            // 若直调线程刚好置入 pending = 1 并因抢闸失败返回，由此处接手再进闸补跑一次。
+            if (shouldAbort(state) || Volatile.Read(ref pending) != 1)
+            {
+                return true;
+            }
+        }
+    }
+
+    /// <summary>周期发布定时器回调：上一轮仍在发布时直接跳过，防止耗时超 110ms 时回调叠加。</summary>
+    internal void OnPublishTimerTick()
+        => RunWithPublishGate(
+            ref _publishGate,
+            ref _publishPending,
+            coalesceIfBusy: false,
+            this,
+            static p => p.IsDisposed,
+            static p => p.PublishFromCacheCore());
+
+    /// <summary>用缓存的标题/封面加上实时进度，合成一个活动快照发出去；并发直调时合并补跑。</summary>
+    internal void PublishFromCache()
+        => RunWithPublishGate(
+            ref _publishGate,
+            ref _publishPending,
+            coalesceIfBusy: true,
+            this,
+            static p => p.IsDisposed,
+            static p => p.PublishFromCacheCore());
+
+    private void PublishFromCacheCore()
     {
         GlobalSystemMediaTransportControlsSession? session;
         bool lyricsEnabled;
@@ -3363,6 +3597,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             bool freshPlaybackStarted = false;
             byte[]? artBytesToRecord = null;
             string? accentHexToRecord = null;
+            long publishWriteGen = 0;
+            long publishWriteEpoch = 0;
 
             lock (_stateLock)
             {
@@ -3390,6 +3626,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 trackChangedAt = _trackChangedAt;
                 lastValidPosition = _lastValidPosition;
                 timerElapsed = _timerElapsed;
+                publishWriteGen = Interlocked.Read(ref _recentWriteGeneration);
+                publishWriteEpoch = _recentStore.CurrentWriteEpoch;
 
                 // 若歌曲先以 Paused 接入、随后用户按播放恢复，补记进最近播放历史
                 if (isPlaying && !_currentTrackRecorded && _cachedHasRealTitle && !string.IsNullOrWhiteSpace(title))
@@ -3413,7 +3651,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     accentHexToRecord,
                     sourceTrackId: ExtractSourceTrackId(sourceAppId, genre),
                     lastPositionSeconds: lastValidPosition?.TotalSeconds,
-                    durationSeconds: cachedDuration?.TotalSeconds);
+                    durationSeconds: cachedDuration?.TotalSeconds,
+                    expectedGeneration: publishWriteGen,
+                    expectedEpoch: publishWriteEpoch);
             }
 
             if (isPlaying)
@@ -3431,7 +3671,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                         artist,
                         lastValidPosition?.TotalSeconds ?? (timerElapsed > TimeSpan.Zero ? timerElapsed.TotalSeconds : null),
                         cachedDuration?.TotalSeconds,
-                        ExtractSourceTrackId(sourceAppId, genre));
+                        ExtractSourceTrackId(sourceAppId, genre),
+                        publishWriteGen,
+                        publishWriteEpoch);
                 }
             }
 
@@ -3503,6 +3745,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         IsPlaying = isPlaying,
         AutoDismissAfter = isPlaying ? null : TimeSpan.FromSeconds(5),
         WantsMainSlot = true,
+        MainSlotWeight = isPlaying ? IslandSlotWeights.MediaPlaying : IslandSlotWeights.MediaPaused,
     };
 
     internal static string FormatTranslationCode(LyricTranslationMode mode) => mode switch

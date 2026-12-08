@@ -34,7 +34,10 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
 
     private static readonly TimeSpan Dwell = TimeSpan.FromSeconds(3.5);
     private static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan ManualRestoreNoticeDwell = TimeSpan.FromSeconds(12);
     private static readonly Color EnergySaverAmber = Color.FromRgb(0xF5, 0xB8, 0x2E);
+
+    public const string ManualRestoreActivityId = "power:manual-restore";
 
     private enum WarnSeverity
     {
@@ -58,6 +61,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     private PowerSnapshotKey _lastSnapshotKey;
     private readonly BatteryMilestoneState _milestoneState = new();
     private Timer? _pollTimer;
+    private bool _manualRestoreNoticeActive;
 
     public string Id => "power";
 
@@ -68,6 +72,9 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
 
     /// <summary>Windows 节能模式 / 节电模式状态或可切换性发生变化时触发。</summary>
     public event Action<PowerSaverState>? EnergySaverChanged;
+
+    /// <summary>节电模式异常退出对账需要用户手动确认恢复（或恢复完成清除）时触发。</summary>
+    public event Action<bool>? ManualRestorePendingChanged;
 
     /// <summary>使用电池放电期间电量每向下跨越 10% 整数档位（90..10）时触发一次。</summary>
     public event Action<int>? BatteryDropMilestone;
@@ -82,6 +89,10 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     public bool IsEnergySaverOn => _powerSaver?.IsActive ?? false;
 
     public bool CanToggleEnergySaver => _powerSaver?.CanToggle ?? false;
+
+    public bool ManualRestorePending => _powerSaver?.ManualRestorePending ?? false;
+
+    public uint PendingRestoreThresholdPercent => _powerSaver?.PendingRestoreThresholdPercent ?? PowerSaverService.DefaultRestoreThreshold;
 
     public bool IsOnAcPower => _powerSaver?.IsOnAcPower ?? (ReadStatus(out var st) && st.ACLineStatus == 1);
 
@@ -144,6 +155,66 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     public Task<bool> SetEnergySaverAsync(bool enable, CancellationToken ct = default)
         => _powerSaver is null ? Task.FromResult(false) : _powerSaver.SetEnergySaverAsync(enable, ct);
 
+    public bool TryRestoreManualPowerSaver(out string? failureReason)
+    {
+        if (_powerSaver is null)
+        {
+            failureReason = null;
+            return false;
+        }
+
+        var ok = _powerSaver.TryRestoreManualPowerSaver(out failureReason);
+        if (ok)
+        {
+            ClearManualRestoreNotice();
+        }
+        return ok;
+    }
+
+    public Task<bool> RestoreManualPowerSaverAsync(CancellationToken ct = default)
+        => _powerSaver is null ? Task.FromResult(false) : _powerSaver.RestoreManualPowerSaverAsync(ct);
+
+    public IslandActivity BuildManualRestoreActivity()
+    {
+        var restoreTarget = PendingRestoreThresholdPercent;
+        return new IslandActivity
+        {
+            Id = ManualRestoreActivityId,
+            ProviderId = Id,
+            Priority = ActivityPriority.High,
+            Glyph = "\uE7BA",
+            Title = Loc.Island.PowerSaverManualRestoreTitle,
+            Subtitle = Loc.Island.PowerSaverManualRestoreSubtitle(restoreTarget),
+            AccentColor = EnergySaverAmber,
+            AutoDismissAfter = ManualRestoreNoticeDwell,
+            WantsMainSlot = true,
+        };
+    }
+
+    public void PublishManualRestoreNotice()
+    {
+        if (!ManualRestorePending) return;
+        lock (_gate)
+        {
+            _manualRestoreNoticeActive = true;
+        }
+        ActivityChanged?.Invoke(BuildManualRestoreActivity());
+    }
+
+    private void ClearManualRestoreNotice()
+    {
+        bool shouldClear;
+        lock (_gate)
+        {
+            shouldClear = _manualRestoreNoticeActive;
+            _manualRestoreNoticeActive = false;
+        }
+        if (shouldClear)
+        {
+            ActivityChanged?.Invoke(null);
+        }
+    }
+
     public Task StartAsync()
     {
         lock (_gate)
@@ -178,6 +249,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
             if (_powerSaver is not null && !_powerSaverSubscribed)
             {
                 _powerSaver.StateChanged += OnPowerSaverStateChanged;
+                _powerSaver.ManualRestorePendingChanged += OnPowerSaverManualRestorePendingChanged;
                 _powerSaverSubscribed = true;
             }
             if (!_languageSubscribed)
@@ -192,6 +264,11 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
         {
             if (_ownsPowerSaver) _powerSaver.Start();
             else _powerSaver.Refresh();
+
+            if (_powerSaver.ManualRestorePending)
+            {
+                PublishManualRestoreNotice();
+            }
         }
         return Task.CompletedTask;
     }
@@ -214,6 +291,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
             if (_powerSaver is not null && _powerSaverSubscribed)
             {
                 _powerSaver.StateChanged -= OnPowerSaverStateChanged;
+                _powerSaver.ManualRestorePendingChanged -= OnPowerSaverManualRestorePendingChanged;
                 _powerSaverSubscribed = false;
                 shouldStopPowerSaver = _ownsPowerSaver;
             }
@@ -228,6 +306,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
             _started = false;
             _lastWarnSeverity = WarnSeverity.None;
             _lastSnapshotKey = default;
+            _manualRestoreNoticeActive = false;
             _milestoneState.Reset();
             Interlocked.Exchange(ref _lastAirPodsWarnLevel, 0);
         }
@@ -350,10 +429,44 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
         if (active) SafeInvokeStatusChanged();
     }
 
+    private void OnPowerSaverManualRestorePendingChanged(bool pending)
+    {
+        var handler = ManualRestorePendingChanged;
+        if (handler is not null)
+        {
+            foreach (Action<bool> subscriber in handler.GetInvocationList())
+            {
+                try
+                {
+                    subscriber(pending);
+                }
+                catch (Exception ex)
+                {
+                    Diag.Log($"[Power] ManualRestorePendingChanged 订阅者异常: {ex.GetType().Name}");
+                }
+            }
+        }
+
+        bool active;
+        lock (_gate) active = _started;
+        if (!pending) ClearManualRestoreNotice();
+        if (!active) return;
+
+        if (pending) PublishManualRestoreNotice();
+
+        SafeInvokeStatusChanged();
+    }
+
     private void OnLanguageChanged(UiLanguage _)
     {
         bool active;
-        lock (_gate) active = _started;
+        bool republishManualNotice;
+        lock (_gate)
+        {
+            active = _started;
+            republishManualNotice = _started && _manualRestoreNoticeActive && ManualRestorePending;
+        }
+        if (republishManualNotice) PublishManualRestoreNotice();
         if (active) SafeInvokeStatusChanged();
     }
 
@@ -470,13 +583,19 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
         var hasSystemPower = ReadStatus(out var status);
         var pct = hasSystemPower ? PercentOf(status) : null;
         var airPodsStatus = _airPods?.CurrentStatus;
+        var manualRestorePending = ManualRestorePending;
 
-        // 若电脑既无自身电池，也无 AirPods 连接，则返回 null（工具栏置灰按钮）
-        if (pct is null && airPodsStatus is null) return null;
+        // 若电脑既无自身电池，也无 AirPods 连接，则返回 null（工具栏置灰按钮）；
+        // 但若存在待用户手动恢复的节电阈值残留，仍允许点击查看并执行一键恢复
+        if (pct is null && airPodsStatus is null)
+            return manualRestorePending ? BuildManualRestoreActivity() : null;
 
         // 台式机无内置电池但连接了 AirPods：直接以 AirPods 作为电量模块的主体展示
         if (pct is null && airPodsStatus is not null)
         {
+            if (manualRestorePending)
+                return BuildManualRestoreActivity();
+
             var apSummary = FormatAirPodsSummary(airPodsStatus);
             return new IslandActivity
             {
@@ -509,6 +628,11 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
             detail = $"{detail} · {Loc.Island.EnergySaverShort}";
         }
 
+        if (manualRestorePending)
+        {
+            detail = $"{detail} · {Loc.Island.PowerSaverManualRestoreShort(PendingRestoreThresholdPercent)}";
+        }
+
         if (airPodsStatus is not null)
         {
             var apSummary = FormatAirPodsSummary(airPodsStatus);
@@ -524,7 +648,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
             Title = Loc.Island.BatteryTitle(pct!.Value),
             Subtitle = detail,
             Progress = pct is { } p ? p / 100.0 : null,
-            AccentColor = energySaverOn ? EnergySaverAmber : null,
+            AccentColor = (energySaverOn || manualRestorePending) ? EnergySaverAmber : null,
             WantsMainSlot = true,
 
             // 没有 AutoDismissAfter：主动看的东西不该自己跑掉

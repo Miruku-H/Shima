@@ -47,6 +47,16 @@ public partial class IslandWindow
     private static readonly Brush LightPowerSaverDisabledBorder = CreateFrozenBrush(0x12, 0x00, 0x00, 0x00);
     private static readonly Brush LightPowerSaverDisabledFg = CreateFrozenBrush(0x66, 0x1D, 0x1D, 0x1F);
 
+    private static readonly Brush PowerSaverManualBg = CreateFrozenBrush(0x30, 0xF5, 0xB8, 0x2E);
+    private static readonly Brush PowerSaverManualHoverBg = CreateFrozenBrush(0x45, 0xF5, 0xB8, 0x2E);
+    private static readonly Brush PowerSaverManualBorder = CreateFrozenBrush(0x99, 0xF5, 0xB8, 0x2E);
+    private static readonly Brush PowerSaverManualGlyph = CreateFrozenBrush(0xFF, 0xF5, 0xB8, 0x2E);
+
+    private static readonly Brush LightPowerSaverManualBg = CreateFrozenBrush(0x24, 0xB4, 0x53, 0x09);
+    private static readonly Brush LightPowerSaverManualHoverBg = CreateFrozenBrush(0x36, 0xB4, 0x53, 0x09);
+    private static readonly Brush LightPowerSaverManualBorder = CreateFrozenBrush(0x80, 0xB4, 0x53, 0x09);
+    private static readonly Brush LightPowerSaverManualGlyph = CreateFrozenBrush(0xFF, 0xB4, 0x53, 0x09);
+
     private static readonly Brush DefaultProgressFillBrush = CreateFrozenBrush(0xE0, 0xFF, 0xFF, 0xFF);
     private static readonly Brush LightProgressFillBrush = CreateFrozenBrush(0xE6, 0x1D, 0x1D, 0x1F);
     private static readonly Brush PowerSaverAmberBrush = CreateFrozenBrush(0xFF, 0xF5, 0xB8, 0x2E);
@@ -64,6 +74,7 @@ public partial class IslandWindow
 
     private PowerProvider? _powerSaverProvider;
     private Action<PowerSaverState>? _powerSaverChangedHandler;
+    private Action<bool>? _powerSaverManualRestoreHandler;
     private Action<UiLanguage>? _powerSaverLanguageHandler;
     private bool _powerSaverWired;
     private bool _powerSaverHovering;
@@ -88,6 +99,17 @@ public partial class IslandWindow
                 UpdatePowerSaverVisuals();
             });
         };
+        _powerSaverManualRestoreHandler = _ =>
+        {
+            if (_isClosed) return;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_isClosed) return;
+                _powerSaverFailureFlash = null;
+                RefreshPinnedPowerPeek();
+                UpdatePowerSaverVisuals();
+            });
+        };
         _powerSaverLanguageHandler = _ =>
         {
             if (_isClosed) return;
@@ -99,6 +121,7 @@ public partial class IslandWindow
         };
 
         provider.EnergySaverChanged += _powerSaverChangedHandler;
+        provider.ManualRestorePendingChanged += _powerSaverManualRestoreHandler;
         Loc.Changed += _powerSaverLanguageHandler;
 
         UpdatePowerSaverVisuals();
@@ -106,9 +129,12 @@ public partial class IslandWindow
 
     private void UnbindPowerSaver()
     {
-        if (_powerSaverProvider is not null && _powerSaverChangedHandler is not null)
+        if (_powerSaverProvider is not null)
         {
-            _powerSaverProvider.EnergySaverChanged -= _powerSaverChangedHandler;
+            if (_powerSaverChangedHandler is not null)
+                _powerSaverProvider.EnergySaverChanged -= _powerSaverChangedHandler;
+            if (_powerSaverManualRestoreHandler is not null)
+                _powerSaverProvider.ManualRestorePendingChanged -= _powerSaverManualRestoreHandler;
         }
 
         if (_powerSaverLanguageHandler is not null)
@@ -117,6 +143,7 @@ public partial class IslandWindow
         }
 
         _powerSaverChangedHandler = null;
+        _powerSaverManualRestoreHandler = null;
         _powerSaverLanguageHandler = null;
         _powerSaverProvider = null;
     }
@@ -324,6 +351,9 @@ public partial class IslandWindow
         if (string.Equals(_activity.Id, "power:peek:airpods", StringComparison.Ordinal))
             return false;
 
+        if (_powerSaverProvider?.ManualRestorePending == true)
+            return true;
+
         if (_powerSaverProvider?.EnergySaverState is { } state)
             return state.HasBattery;
 
@@ -349,12 +379,14 @@ public partial class IslandWindow
             && string.Equals(_activity.ProviderId, "power", StringComparison.Ordinal);
 
         var state = _powerSaverProvider?.EnergySaverState;
+        var manualRestorePending = _powerSaverProvider?.ManualRestorePending == true
+            || (state?.ManualRestorePending ?? false);
         var isOn = state?.IsActive ?? (_activity?.AccentColor is not null && isPowerCard);
         var canToggle = state?.CanToggle ?? false;
         var isBusy = Volatile.Read(ref _powerSaverToggling) != 0;
 
         // 同步点亮或恢复进度条与左侧电池图标色调（保留 Windows 节能模式琥珀色或活动指定强调色，绝不污染其他展开卡）
-        if (isPowerCard && isOn)
+        if (isPowerCard && (isOn || manualRestorePending))
         {
             var barAccent = _activity?.AccentColor is { } accent
                 ? (accent == Color.FromRgb(0xF5, 0xB8, 0x2E)
@@ -373,6 +405,25 @@ public partial class IslandWindow
         if (!showButton)
         {
             PowerSaverButton.Opacity = 1.0;
+            return;
+        }
+
+        if (manualRestorePending)
+        {
+            // 启动对账未确定时允许直接点击恢复（即使当前处于 AC 电源也可安全写回 DC 阈值）
+            PowerSaverButton.Cursor = Cursors.Hand;
+            PowerSaverButton.Opacity = isBusy ? 0.65 : _powerSaverPressed ? 0.82 : 1.0;
+            PowerSaverButton.Background = _powerSaverHovering
+                ? (light ? LightPowerSaverManualHoverBg : PowerSaverManualHoverBg)
+                : (light ? LightPowerSaverManualBg : PowerSaverManualBg);
+            PowerSaverButton.BorderBrush = light ? LightPowerSaverManualBorder : PowerSaverManualBorder;
+            PowerSaverGlyph.Foreground = light ? LightPowerSaverManualGlyph : PowerSaverManualGlyph;
+
+            var restoreTarget = _powerSaverProvider?.PendingRestoreThresholdPercent
+                ?? PowerSaverService.DefaultRestoreThreshold;
+            PowerSaverButton.ToolTip = !string.IsNullOrWhiteSpace(_powerSaverFailureFlash)
+                ? _powerSaverFailureFlash
+                : Loc.Island.PowerSaverManualRestoreTooltip(restoreTarget);
             return;
         }
 
@@ -419,9 +470,13 @@ public partial class IslandWindow
     private void TriggerPowerSaverToggle()
     {
         var provider = _powerSaverProvider;
-        if (provider is null || !provider.CanToggleEnergySaver) return;
+        if (provider is null) return;
+
+        var isManualRestore = provider.ManualRestorePending;
+        if (!isManualRestore && !provider.CanToggleEnergySaver) return;
         if (Interlocked.Exchange(ref _powerSaverToggling, 1) != 0) return;
 
+        var wasManualRestoreCard = string.Equals(_activity?.Id, PowerProvider.ManualRestoreActivityId, StringComparison.Ordinal);
         _powerSaverFailureFlash = null;
         UpdatePowerSaverVisuals();
 
@@ -431,7 +486,9 @@ public partial class IslandWindow
             var ok = false;
             try
             {
-                ok = provider.TryToggleEnergySaver(out failureReason);
+                ok = isManualRestore
+                    ? provider.TryRestoreManualPowerSaver(out failureReason)
+                    : provider.TryToggleEnergySaver(out failureReason);
             }
             catch (Exception ex)
             {
@@ -447,12 +504,29 @@ public partial class IslandWindow
                     {
                         if (_isClosed) return;
                         _powerSaverFailureFlash = ok ? null : failureReason;
+                        if (ok && isManualRestore && _peeking is null && _expanded && wasManualRestoreCard)
+                        {
+                            _expanded = false;
+                            _collapseTimer.Stop();
+                            ApplyState(animate: true);
+                        }
                         RefreshPinnedPowerPeek();
                         UpdatePowerSaverVisuals();
                     });
                 }
             }
         });
+    }
+
+    internal bool IsPowerSaverButtonVisible => PowerSaverButton.Visibility == Visibility.Visible;
+
+    internal bool IsPowerSaverTogglingForTest => Volatile.Read(ref _powerSaverToggling) != 0;
+
+    internal bool ClickPowerSaverButtonForTest()
+    {
+        if (!IsPowerSaverButtonVisible) return false;
+        TriggerPowerSaverToggle();
+        return true;
     }
 
     /// <summary>STA 测试辅助：触发节电按钮可视化刷新（同步校验状态/样式）。</summary>

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Threading;
 using System.Windows;
@@ -134,37 +135,7 @@ internal static class UpdateUiTests
             static (int NonZeroPixels, double AvgLuma) RenderView(ShimaUpdateView view, double t)
             {
                 view.StepToTimeForTest(t);
-                view.Measure(new Size(ShimaUpdateView.TargetPillWidth, ShimaUpdateView.TargetPillHeight));
-                view.Arrange(new Rect(0, 0, ShimaUpdateView.TargetPillWidth, ShimaUpdateView.TargetPillHeight));
-                view.UpdateLayout();
-
-                const double scale = 2.0;
-                var pxW = (int)Math.Ceiling(ShimaUpdateView.TargetPillWidth * scale);
-                var pxH = (int)Math.Ceiling(ShimaUpdateView.TargetPillHeight * scale);
-                var rtb = new RenderTargetBitmap(pxW, pxH, 96.0 * scale, 96.0 * scale, PixelFormats.Pbgra32);
-                rtb.Render(view);
-
-                var stride = pxW * 4;
-                var buf = new byte[pxH * stride];
-                rtb.CopyPixels(buf, stride, 0);
-
-                var nonZero = 0;
-                var lumaSum = 0.0;
-                for (var i = 0; i < buf.Length; i += 4)
-                {
-                    var a = buf[i + 3];
-                    if (a > 140)
-                    {
-                        nonZero++;
-                        var b = buf[i];
-                        var g = buf[i + 1];
-                        var r = buf[i + 2];
-                        var af = a / 255.0;
-                        lumaSum += ((0.2126 * r) + (0.7152 * g) + (0.0722 * b)) / af;
-                    }
-                }
-
-                return (nonZero, nonZero > 0 ? lumaSum / nonZero : 0.0);
+                return MeasureRenderedViewPixels(view);
             }
 
             var enDark = new ShimaUpdateView { DisplayLanguage = UiLanguage.En, IsLightSurface = false, VersionTag = "v1.1.0" };
@@ -486,6 +457,122 @@ internal static class UpdateUiTests
             }
         });
 
+        RunCase("减少动画模式：EN「Update Available」/ ZH「发现更新」与版本欢迎立即呈现终态并摘除渲染回调", () =>
+        {
+            var prevLang = Loc.Current;
+            try
+            {
+                MotionPreferences.ReducedMotionOverrideForTest = true;
+                ShimaUpdateView.ReducedMotionHoldSecondsOverrideForTest = 0.05;
+
+                // 1) 独立 ShimaUpdateView（EN / ZH / VersionWelcome）：Start() 后立即呈现完整描边终态且不挂接渲染循环
+                var enView = new ShimaUpdateView { DisplayLanguage = UiLanguage.En, IsLightSurface = false, VersionTag = "v1.2.3" };
+                var enViewDone = 0;
+                enView.Start(() => enViewDone++);
+                var (enPx, enLuma) = MeasureRenderedViewPixels(enView);
+                var enViewImmediateOk = enView.IsRunning
+                    && !enView.IsRenderHookedForTest
+                    && enView.CurrentPhaseForTest == "Dwell"
+                    && Math.Abs(enView.StrokeProgressForTest - 1.0) < 1e-9
+                    && enPx > 200
+                    && enLuma > 180.0;
+                var enViewTimerOk = PumpUntil(() => !enView.IsRunning && enViewDone == 1)
+                    && !enView.IsRenderHookedForTest
+                    && enView.CurrentPhaseForTest == "Done";
+
+                var zhView = new ShimaUpdateView { DisplayLanguage = UiLanguage.Zh, IsLightSurface = true, VersionTag = "v1.2.3" };
+                zhView.Start();
+                var (zhPx, zhLuma) = MeasureRenderedViewPixels(zhView);
+                var zhViewImmediateOk = !zhView.IsRenderHookedForTest
+                    && Math.Abs(zhView.StrokeProgressForTest - 1.0) < 1e-9
+                    && zhPx > 200
+                    && zhLuma < 85.0;
+                zhView.Stop();
+
+                var verView = new ShimaUpdateView { Mode = UpdateBannerMode.VersionWelcome, IsLightSurface = false, VersionTag = "v1.2.3" };
+                verView.Start();
+                var (verPx, _) = MeasureRenderedViewPixels(verView);
+                var verViewImmediateOk = !verView.IsRenderHookedForTest
+                    && Math.Abs(verView.StrokeProgressForTest - 1.0) < 1e-9
+                    && verPx > 200;
+                verView.Stop();
+
+                // 2) IslandWindow 集成：EN 更新横幅 / ZH 更新横幅 / 版本欢迎横幅立即 340×72 全不透明终态并干净摘除回调
+                var win = new IslandWindow();
+                try
+                {
+                    Loc.SetLanguage(UiLanguage.En, notify: false);
+                    win.SetActivityForTest(MakeClockActivity("10:15", "Sun, Dec 6"), agyRunningOverride: false);
+
+                    var info = MakeSampleUpdateInfo("1.2.3");
+                    var enDone = 0;
+                    win.PlayUpdateAvailableAnimation(info, () => enDone++);
+                    var enIslandStartOk = win.IsUpdateBannerActiveForTest
+                        && win.UpdateView.Visibility == Visibility.Visible
+                        && Math.Abs(win.UpdateView.Opacity - 1.0) < 1e-6
+                        && Math.Abs(win.UpdateView.StrokeProgressForTest - 1.0) < 1e-9
+                        && Math.Abs(win.CurrentWidth - ShimaUpdateView.TargetPillWidth) < 0.5
+                        && Math.Abs(win.CurrentHeight - ShimaUpdateView.TargetPillHeight) < 0.5
+                        && !win.UpdateView.IsRenderHookedForTest
+                        && !win.IsRenderHooked;
+                    var enIslandDoneOk = PumpUntil(() => !win.IsUpdateBannerActiveForTest && enDone == 1)
+                        && win.UpdateView.Visibility == Visibility.Collapsed
+                        && !win.UpdateView.IsRunning
+                        && !win.UpdateView.IsRenderHookedForTest
+                        && !win.IsRenderHooked
+                        && win.CompactContent.Opacity > 0.99
+                        && Math.Abs(win.CurrentHeight - 40.0) < 0.5;
+
+                    // 中文「发现更新」+ 点击直达关于页（取消停留定时器且无残留钩子）
+                    Loc.SetLanguage(UiLanguage.Zh, notify: false);
+                    var zhDone = 0;
+                    var aboutOpened = 0;
+                    win.OnOpenAboutSettings = () => aboutOpened++;
+                    win.PlayUpdateAvailableAnimation(info, () => zhDone++);
+                    var zhIslandStartOk = win.IsUpdateBannerActiveForTest
+                        && win.UpdateView.DisplayLanguage == UiLanguage.Zh
+                        && Math.Abs(win.UpdateView.Opacity - 1.0) < 1e-6
+                        && Math.Abs(win.UpdateView.StrokeProgressForTest - 1.0) < 1e-9
+                        && !win.UpdateView.IsRenderHookedForTest
+                        && !win.IsRenderHooked;
+                    var zhClickedOk = win.TriggerUpdateBannerClickForTest()
+                        && aboutOpened == 1
+                        && zhDone == 1
+                        && !win.IsUpdateBannerActiveForTest
+                        && !win.UpdateView.IsRenderHookedForTest
+                        && !win.IsRenderHooked
+                        && win.CompactContent.Opacity > 0.99;
+
+                    // 升级后「Welcome to v1.2.3」
+                    var verDone = 0;
+                    win.PlayVersionWelcomeAnimation("v1.2.3", () => verDone++);
+                    var verStartOk = win.IsUpdateBannerActiveForTest
+                        && win.UpdateBannerModeForTest == UpdateBannerMode.VersionWelcome
+                        && Math.Abs(win.UpdateView.Opacity - 1.0) < 1e-6
+                        && Math.Abs(win.UpdateView.StrokeProgressForTest - 1.0) < 1e-9
+                        && !win.UpdateView.IsRenderHookedForTest
+                        && !win.IsRenderHooked;
+                    var verEndOk = PumpUntil(() => !win.IsUpdateBannerActiveForTest && verDone == 1)
+                        && !win.UpdateView.IsRenderHookedForTest
+                        && !win.IsRenderHooked;
+
+                    var ok = enViewImmediateOk && enViewTimerOk && zhViewImmediateOk && verViewImmediateOk
+                        && enIslandStartOk && enIslandDoneOk && zhIslandStartOk && zhClickedOk && verStartOk && verEndOk;
+                    return (ok, $"enV=({enViewImmediateOk},{enViewTimerOk},px={enPx}), zhV=({zhViewImmediateOk},px={zhPx}), verV=({verViewImmediateOk},px={verPx}), enI=({enIslandStartOk},{enIslandDoneOk}), zhI=({zhIslandStartOk},{zhClickedOk}), ver=({verStartOk},{verEndOk})");
+                }
+                finally
+                {
+                    win.Close();
+                }
+            }
+            finally
+            {
+                ShimaUpdateView.ReducedMotionHoldSecondsOverrideForTest = null;
+                MotionPreferences.ReducedMotionOverrideForTest = null;
+                Loc.SetLanguage(prevLang, notify: false);
+            }
+        });
+
         var shotsDir = Environment.GetEnvironmentVariable("SHIMA_UPDATE_SHOTS_DIR");
         if (!string.IsNullOrWhiteSpace(shotsDir))
         {
@@ -739,6 +826,66 @@ internal static class UpdateUiTests
 
         var bytes = new FileInfo(outputPath).Length;
         return (bytes > 4096, $"{outPxW}x{outPxH}, {bytes}B");
+    }
+
+    private static (int NonZeroPixels, double AvgLuma) MeasureRenderedViewPixels(ShimaUpdateView view)
+    {
+        view.Measure(new Size(ShimaUpdateView.TargetPillWidth, ShimaUpdateView.TargetPillHeight));
+        view.Arrange(new Rect(0, 0, ShimaUpdateView.TargetPillWidth, ShimaUpdateView.TargetPillHeight));
+        view.UpdateLayout();
+
+        const double scale = 2.0;
+        var pxW = (int)Math.Ceiling(ShimaUpdateView.TargetPillWidth * scale);
+        var pxH = (int)Math.Ceiling(ShimaUpdateView.TargetPillHeight * scale);
+        var rtb = new RenderTargetBitmap(pxW, pxH, 96.0 * scale, 96.0 * scale, PixelFormats.Pbgra32);
+        rtb.Render(view);
+
+        var stride = pxW * 4;
+        var buf = new byte[pxH * stride];
+        rtb.CopyPixels(buf, stride, 0);
+
+        var nonZero = 0;
+        var lumaSum = 0.0;
+        for (var i = 0; i < buf.Length; i += 4)
+        {
+            var a = buf[i + 3];
+            if (a > 140)
+            {
+                nonZero++;
+                var b = buf[i];
+                var g = buf[i + 1];
+                var r = buf[i + 2];
+                var af = a / 255.0;
+                lumaSum += ((0.2126 * r) + (0.7152 * g) + (0.0722 * b)) / af;
+            }
+        }
+
+        return (nonZero, nonZero > 0 ? lumaSum / nonZero : 0.0);
+    }
+
+    private static bool PumpUntil(Func<bool> condition, int timeoutMs = 2000)
+    {
+        if (condition()) return true;
+
+        var frame = new DispatcherFrame();
+        var met = false;
+        var sw = Stopwatch.StartNew();
+        var poll = new DispatcherTimer(DispatcherPriority.Background, Dispatcher.CurrentDispatcher)
+        {
+            Interval = TimeSpan.FromMilliseconds(10),
+        };
+        poll.Tick += (_, _) =>
+        {
+            if (condition() || sw.ElapsedMilliseconds >= timeoutMs)
+            {
+                met = condition();
+                poll.Stop();
+                frame.Continue = false;
+            }
+        };
+        poll.Start();
+        Dispatcher.PushFrame(frame);
+        return met;
     }
 
     private static void FlushUi(DispatcherPriority priority)

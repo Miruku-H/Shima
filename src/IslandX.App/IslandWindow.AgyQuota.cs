@@ -619,6 +619,8 @@ public partial class IslandWindow
         };
 
         var fillGrid = new Grid { ClipToBounds = true };
+        // WPF Border.ClipToBounds 仅按外接矩形裁剪，必须为 fillGrid 绑定冻结圆角 Clip 才能保留进度填充圆角轮廓
+        fillGrid.SizeChanged += (_, e) => ApplyAgyRoundedRectClip(fillGrid, e.NewSize, radius: 6.0);
         fillGrid.Children.Add(new Border
         {
             Background = CreateProgressTintBrush(poolColor, light),
@@ -1073,6 +1075,19 @@ public partial class IslandWindow
         {
             return false;
         }
+    }
+
+    private static void ApplyAgyRoundedRectClip(UIElement target, Size size, double radius)
+    {
+        if (size.Width <= 0.0 || size.Height <= 0.0)
+        {
+            target.Clip = null;
+            return;
+        }
+
+        var clip = new RectangleGeometry(new Rect(0, 0, size.Width, size.Height), radius, radius);
+        clip.Freeze();
+        target.Clip = clip;
     }
 
     private static Brush ResolveContextTubeBrush(AgyContextTone tone, bool light) => tone switch

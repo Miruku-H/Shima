@@ -231,6 +231,152 @@ public static class AuditRegressionTests
                 $"recovered={recovered.IsPrimaryInstance}");
         }
 
+        // ---- 8b. T12: 唤醒 ACK 握手与主实例未 ACK 退出时次实例接管 ----
+        var ackTestMutex = $@"Local\IslandX.Test.AckMutex.{testSuffix}";
+        var ackTestWake = $@"Local\IslandX.Test.AckWake.{testSuffix}";
+        var ackTestAck = $@"Local\IslandX.Test.AckEvent.{testSuffix}";
+        using (var wakeHandled = new ManualResetEventSlim(false))
+        {
+            var wakeCount = 0;
+            using var primary = SingleInstanceGuard.AcquireOrSignal(
+                ackTestMutex,
+                ackTestWake,
+                shutdownTakeoverMs: 400,
+                wakeAckEventName: ackTestAck,
+                wakeAckTimeoutMs: 600);
+            primary.StartListening(() =>
+            {
+                Interlocked.Increment(ref wakeCount);
+                wakeHandled.Set();
+            });
+
+            var sec1Primary = true;
+            var sec1CallbackReady = false;
+            var t1 = new Thread(() =>
+            {
+                using var sec1 = SingleInstanceGuard.AcquireOrSignal(
+                    ackTestMutex,
+                    ackTestWake,
+                    shutdownTakeoverMs: 400,
+                    wakeAckEventName: ackTestAck,
+                    wakeAckTimeoutMs: 600);
+                sec1Primary = sec1.IsPrimaryInstance;
+                sec1CallbackReady = wakeHandled.Wait(0);
+            });
+            t1.Start();
+            var t1Done = t1.Join(3000);
+
+            wakeHandled.Reset();
+            var sec2Primary = true;
+            var sec2CallbackReady = false;
+            var t2 = new Thread(() =>
+            {
+                using var sec2 = SingleInstanceGuard.AcquireOrSignal(
+                    ackTestMutex,
+                    ackTestWake,
+                    shutdownTakeoverMs: 400,
+                    wakeAckEventName: ackTestAck,
+                    wakeAckTimeoutMs: 600);
+                sec2Primary = sec2.IsPrimaryInstance;
+                sec2CallbackReady = wakeHandled.Wait(0);
+            });
+            t2.Start();
+            var t2Done = t2.Join(3000);
+
+            Check("T12 唤醒 ACK 握手成功：连续多次次实例唤醒后均返回非主实例且回调已执行",
+                primary.IsPrimaryInstance && t1Done && t2Done
+                && !sec1Primary && !sec2Primary
+                && sec1CallbackReady && sec2CallbackReady
+                && Volatile.Read(ref wakeCount) == 2,
+                $"primary={primary.IsPrimaryInstance}, t1=({t1Done},{sec1Primary},{sec1CallbackReady}), t2=({t2Done},{sec2Primary},{sec2CallbackReady}), count={wakeCount}");
+        }
+
+        // 模拟主实例处于退出中（持有互斥锁与唤醒句柄但不回 ACK，收到唤醒后延迟释放锁）：次实例等满 ACK 超时后接管互斥锁而不双退或死锁
+        var noAckMutex = $@"Local\IslandX.Test.NoAckMutex.{testSuffix}";
+        var noAckWake = $@"Local\IslandX.Test.NoAckWake.{testSuffix}";
+        var noAckEvent = $@"Local\IslandX.Test.NoAckEvent.{testSuffix}";
+        using (var primaryReady = new ManualResetEventSlim(false))
+        {
+            var wakeSignaled = false;
+            var exitingPrimary = new Thread(() =>
+            {
+                using var m = new Mutex(initiallyOwned: true, name: noAckMutex);
+                using var wake = new EventWaitHandle(initialState: false, mode: EventResetMode.AutoReset, name: noAckWake);
+                primaryReady.Set();
+
+                // 收到次实例唤醒信号但不发 ACK，等待超过 wakeAckTimeoutMs(120ms) 后再销毁句柄并释放锁
+                wakeSignaled = wake.WaitOne(2000);
+                Thread.Sleep(220);
+                wake.Dispose();
+                m.ReleaseMutex();
+            });
+            exitingPrimary.Start();
+            primaryReady.Wait(1500);
+
+            var secTakeover = false;
+            var swNoAck = System.Diagnostics.Stopwatch.StartNew();
+            var secThread = new Thread(() =>
+            {
+                using var sec = SingleInstanceGuard.AcquireOrSignal(
+                    noAckMutex,
+                    noAckWake,
+                    shutdownTakeoverMs: 1500,
+                    wakeAckEventName: noAckEvent,
+                    wakeAckTimeoutMs: 120);
+                secTakeover = sec.IsPrimaryInstance;
+            });
+            secThread.Start();
+            var secDone = secThread.Join(3000);
+            swNoAck.Stop();
+            var primaryDone = exitingPrimary.Join(2000);
+
+            Check("T12 主实例未发 ACK 退出释放互斥锁时，次实例等待 ACK 超时后成功接管且不死锁",
+                secDone && primaryDone && wakeSignaled && secTakeover && swNoAck.ElapsedMilliseconds >= 180,
+                $"secDone={secDone}, primaryDone={primaryDone}, wakeSignaled={wakeSignaled}, takeover={secTakeover}, elapsed={swNoAck.ElapsedMilliseconds}ms");
+        }
+
+        // 模拟主实例在 ACK 超时窗内迅速释放锁（不发 ACK）：WaitAny 立即感知互斥锁释放并接管
+        var fastMutex = $@"Local\IslandX.Test.FastNoAckMutex.{testSuffix}";
+        var fastWake = $@"Local\IslandX.Test.FastNoAckWake.{testSuffix}";
+        var fastAck = $@"Local\IslandX.Test.FastNoAckEvent.{testSuffix}";
+        using (var fastReady = new ManualResetEventSlim(false))
+        {
+            var fastWakeSignaled = false;
+            var fastExiting = new Thread(() =>
+            {
+                using var m = new Mutex(initiallyOwned: true, name: fastMutex);
+                using var wake = new EventWaitHandle(initialState: false, mode: EventResetMode.AutoReset, name: fastWake);
+                fastReady.Set();
+                fastWakeSignaled = wake.WaitOne(2000);
+                Thread.Sleep(20);
+                wake.Dispose();
+                m.ReleaseMutex();
+            });
+            fastExiting.Start();
+            fastReady.Wait(1500);
+
+            var fastTakeover = false;
+            var swFast = System.Diagnostics.Stopwatch.StartNew();
+            var fastSecThread = new Thread(() =>
+            {
+                using var sec = SingleInstanceGuard.AcquireOrSignal(
+                    fastMutex,
+                    fastWake,
+                    shutdownTakeoverMs: 1500,
+                    wakeAckEventName: fastAck,
+                    wakeAckTimeoutMs: 1500);
+                fastTakeover = sec.IsPrimaryInstance;
+            });
+            fastSecThread.Start();
+            var fastSecDone = fastSecThread.Join(3000);
+            swFast.Stop();
+            var fastPrimaryDone = fastExiting.Join(2000);
+
+            Check("T12 主实例未 ACK 但在超时前快速释放互斥锁时，次实例立即接管不空等",
+                fastSecDone && fastPrimaryDone && fastWakeSignaled && fastTakeover && swFast.ElapsedMilliseconds < 1200,
+                $"secDone={fastSecDone}, primaryDone={fastPrimaryDone}, wakeSignaled={fastWakeSignaled}, takeover={fastTakeover}, elapsed={swFast.ElapsedMilliseconds}ms");
+        }
+
         // ---- 9. Diag.WriteCrash 在未开启 ISLANDX_DIAG 时也能稳定落盘并轮转 ----
         var crashDir = Path.Combine(Path.GetTempPath(), $"islandx-crash-{testSuffix}");
         try
@@ -320,21 +466,28 @@ public static class AuditRegressionTests
         var unscopedNull = SingleInstanceGuard.BuildScopedName(SingleInstanceGuard.DefaultMutexName, null);
         var scopedExebox = SingleInstanceGuard.BuildScopedName(SingleInstanceGuard.DefaultMutexName, "exebox-test");
         var scopedSanitized = SingleInstanceGuard.BuildScopedName(SingleInstanceGuard.DefaultWakeEventName, @"WinSta0\exebox:1");
+        var unscopedAckDefault = SingleInstanceGuard.BuildScopedName(SingleInstanceGuard.DefaultWakeAckEventName, "Default");
+        var scopedAckSanitized = SingleInstanceGuard.BuildScopedName(SingleInstanceGuard.DefaultWakeAckEventName, @"WinSta0\exebox:1");
         Check("SingleInstanceGuard.BuildScopedName 保持 Default 原名并为 exebox 等隔离桌面追加安全后缀",
             unscopedDefault == SingleInstanceGuard.DefaultMutexName
             && unscopedLower == SingleInstanceGuard.DefaultMutexName
             && unscopedNull == SingleInstanceGuard.DefaultMutexName
+            && unscopedAckDefault == SingleInstanceGuard.DefaultWakeAckEventName
             && scopedExebox == $@"{SingleInstanceGuard.DefaultMutexName}.desk_exebox-test"
-            && scopedSanitized == $@"{SingleInstanceGuard.DefaultWakeEventName}.desk_WinSta0_exebox_1",
-            $"default={unscopedDefault}, exebox={scopedExebox}, sanitized={scopedSanitized}");
+            && scopedSanitized == $@"{SingleInstanceGuard.DefaultWakeEventName}.desk_WinSta0_exebox_1"
+            && scopedAckSanitized == $@"{SingleInstanceGuard.DefaultWakeAckEventName}.desk_WinSta0_exebox_1",
+            $"default={unscopedDefault}, exebox={scopedExebox}, sanitized={scopedSanitized}, ack={scopedAckSanitized}");
 
         // ---- 12. 长卡片（6 行 Clipboard / AGY 额度）+ 右键工具栏同屏窗口高度防截断 ----
         {
             string? toolbarClipError = null;
             string toolbarDiag = "";
+            bool shadowAndAutoCloseOk = false;
+            string shadowAndAutoCloseDiag = "STA 未完成";
             var sta = new Thread(() =>
             {
                 var tempDir = Path.Combine(Path.GetTempPath(), "IslandX_ToolbarHeightTest_" + Guid.NewGuid().ToString("N"));
+                IslandX.IslandWindow? win = null;
                 try
                 {
                     Directory.CreateDirectory(tempDir);
@@ -354,7 +507,7 @@ public static class AuditRegressionTests
                         store.AddText($"Clipboard test item #{i} for tall shelf height");
                     }
 
-                    var win = new IslandX.IslandWindow();
+                    win = new IslandX.IslandWindow();
                     win.BindShelf(store);
                     win.BindViews(
                     [
@@ -411,24 +564,241 @@ public static class AuditRegressionTests
                         toolbarClipError = $"窗口高度不足以容纳工具栏 ({toolbarDiag})";
                     }
 
-                    win.Close();
+                    // 场景 E：投影包在 Canvas 内且左右内缩无灰耳 + 真实光标离场自动收回工具栏并停表
+                    var shadowBounds = win.ToolbarShadow.Data?.Bounds ?? System.Windows.Rect.Empty;
+                    var shadowOk = win.ToolbarShadow.Parent is System.Windows.Controls.Canvas
+                        && !shadowBounds.IsEmpty
+                        && shadowBounds.Left >= 0.5
+                        && shadowBounds.Right <= win.Toolbar.Width - 0.5
+                        && shadowBounds.Bottom <= win.Toolbar.Height + 3.0;
+
+                    static void PumpDispatcherMs(int ms)
+                    {
+                        var frame = new System.Windows.Threading.DispatcherFrame();
+                        var timer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Background)
+                        {
+                            Interval = TimeSpan.FromMilliseconds(ms),
+                        };
+                        timer.Tick += (_, _) =>
+                        {
+                            timer.Stop();
+                            frame.Continue = false;
+                        };
+                        timer.Start();
+                        System.Windows.Threading.Dispatcher.PushFrame(frame);
+                    }
+
+                    var centerX = win.IslandScaleRoot.Width > 0 ? win.IslandScaleRoot.Width * 0.5 : 440.0;
+                    var cursorPoint = new System.Windows.Point(centerX, win.ToolbarShift.Y + (win.Toolbar.Height * 0.5));
+                    win.ToolbarAutoCloseDelayMsForTest = 120;
+                    win.CursorPositionOverrideForTest = () => cursorPoint;
+                    win.SetToolbarOpen(false);
+                    win.SetToolbarOpen(true);
+                    win.UpdateToolbarPosition(298);
+                    cursorPoint = new System.Windows.Point(centerX, win.ToolbarShift.Y + (win.Toolbar.Height * 0.5));
+
+                    // 光标在工具栏内 -> 保持打开与轮询计时器运行
+                    PumpDispatcherMs(320);
+                    var keptOnToolbar = win.IsToolbarOpenForTest && win.IsToolbarCloseTimerEnabledForTest;
+
+                    // 光标移入岛体 -> 仍保持打开与轮询计时器运行
+                    cursorPoint = new System.Windows.Point(centerX, 20.0);
+                    PumpDispatcherMs(320);
+                    var keptOnIsland = win.IsToolbarOpenForTest && win.IsToolbarCloseTimerEnabledForTest;
+
+                    // 光标移出岛体与工具栏之外（无 MouseLeave）-> 自动收回并停表
+                    cursorPoint = new System.Windows.Point(20.0, 520.0);
+                    for (var step = 0; step < 15 && win.IsToolbarOpenForTest; step++)
+                        PumpDispatcherMs(120);
+
+                    var autoClosed = !win.IsToolbarOpenForTest && !win.IsToolbarCloseTimerEnabledForTest;
+
+                    shadowAndAutoCloseOk = shadowOk && keptOnToolbar && keptOnIsland && autoClosed;
+                    shadowAndAutoCloseDiag = $"shadow={shadowOk}({shadowBounds.Left:F1},{shadowBounds.Right:F1}/{win.Toolbar.Width:F1},{shadowBounds.Bottom:F1}/{win.Toolbar.Height:F1}), onToolbar={keptOnToolbar}, onIsland={keptOnIsland}, autoClosed={autoClosed}";
                 }
                 catch (Exception ex)
                 {
-                    toolbarClipError = ex.ToString();
+                    toolbarClipError ??= ex.ToString();
+                    shadowAndAutoCloseDiag = ex.ToString();
                 }
                 finally
                 {
+                    if (win is not null)
+                    {
+                        win.CursorPositionOverrideForTest = null;
+                        try { win.Close(); } catch { }
+                    }
                     try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, recursive: true); } catch { }
                 }
             });
             sta.SetApartmentState(ApartmentState.STA);
             sta.Start();
-            sta.Join(15000);
+            sta.Join(20000);
 
             Check("长中转卡（6 行 Clipboard）与右键工具栏切换/增长时窗口高度完整容纳工具栏与阴影（不截断）",
                 toolbarClipError is null && !string.IsNullOrEmpty(toolbarDiag),
                 toolbarClipError ?? "STA 线程超时");
+            Check("右键工具栏无底角灰耳投影（Canvas 内缩几何）+ 真实光标离场自动收回与空闲停表",
+                shadowAndAutoCloseOk,
+                shadowAndAutoCloseDiag);
+        }
+
+        // ---- 13. AirPodsIconLoader 4 MB JSON 读取上限保护 ----
+        {
+            var iconDir = Path.Combine(Path.GetTempPath(), $"islandx-airpods-icon-limit-{testSuffix}");
+            try
+            {
+                Directory.CreateDirectory(iconDir);
+                var iconPath = Path.Combine(iconDir, "airpods_icons.json");
+                var validIconJson = """{"left":"M 0,0 L 1,1","right":"M 2,2 L 3,3","case":"M 4,4 L 5,5"}""";
+
+                static void WritePaddedIconJson(string path, string prefixJson, long totalBytes)
+                {
+                    var prefix = System.Text.Encoding.UTF8.GetBytes(prefixJson);
+                    using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
+                    fs.Write(prefix, 0, prefix.Length);
+                    var remaining = totalBytes - prefix.Length;
+                    if (remaining > 0)
+                    {
+                        var pad = new byte[64 * 1024];
+                        Array.Fill(pad, (byte)' ');
+                        while (remaining > 0)
+                        {
+                            var chunk = (int)Math.Min(pad.Length, remaining);
+                            fs.Write(pad, 0, chunk);
+                            remaining -= chunk;
+                        }
+                    }
+                }
+
+                WritePaddedIconJson(iconPath, validIconJson, (long)AirPodsIconLoader.MaxJsonFileBytes + 1);
+                var freshLoader = new AirPodsIconLoader();
+                var freshOver = freshLoader.TryReload([iconPath]);
+
+                WritePaddedIconJson(iconPath, validIconJson, AirPodsIconLoader.MaxJsonFileBytes);
+                var t0 = new DateTime(2026, 12, 7, 12, 0, 0, DateTimeKind.Utc);
+                File.SetLastWriteTimeUtc(iconPath, t0);
+                var warmLoader = new AirPodsIconLoader();
+                var exactLoad = warmLoader.TryReload([iconPath]);
+
+                WritePaddedIconJson(iconPath, """{"left":"M 9,9 L 10,10"}""", (long)AirPodsIconLoader.MaxJsonFileBytes + 1);
+                File.SetLastWriteTimeUtc(iconPath, t0.AddSeconds(5));
+                var warmOver = warmLoader.TryReload([iconPath]);
+
+                File.WriteAllText(iconPath, """{"left":"M 7,7 L 8,8"}""");
+                File.SetLastWriteTimeUtc(iconPath, t0.AddSeconds(10));
+                var recovered = warmLoader.TryReload([iconPath]);
+
+                Check("AirPodsIconLoader 拒绝超过 4 MB 的 JSON（零异常且保留既有有效缓存），恰好 4 MB 正常加载",
+                    !freshOver.Changed && !freshOver.RevertedToDefault && freshOver.LeftPathData is null
+                    && exactLoad.Changed && !exactLoad.RevertedToDefault && exactLoad.LeftPathData == "M 0,0 L 1,1"
+                    && !warmOver.Changed && !warmOver.RevertedToDefault && warmOver.LeftPathData is null
+                    && recovered.Changed && recovered.LeftPathData == "M 7,7 L 8,8",
+                    $"freshOver=({freshOver.Changed},{freshOver.LeftPathData}), exact=({exactLoad.Changed},{exactLoad.LeftPathData}), warmOver=({warmOver.Changed},{warmOver.LeftPathData}), rec=({recovered.Changed},{recovered.LeftPathData})");
+            }
+            finally
+            {
+                try { if (Directory.Exists(iconDir)) Directory.Delete(iconDir, recursive: true); } catch { }
+            }
+        }
+
+        // ---- 14. TaskExtensions.SafeFireAndForget 异常观测与非故障路径零副作用 ----
+        {
+            var marker = $"sff-{testSuffix}";
+            var logGate = new Lock();
+            var loggedLines = new List<string>();
+            using var asyncFaultObserved = new ManualResetEventSlim(false);
+            var unobservedHits = 0;
+
+            EventHandler<UnobservedTaskExceptionEventArgs> onUnobserved = (_, args) =>
+            {
+                var flattened = args.Exception.Flatten();
+                if (flattened.InnerExceptions.Any(ex => ex.Message.Contains(marker, StringComparison.Ordinal)))
+                {
+                    Interlocked.Increment(ref unobservedHits);
+                    args.SetObserved();
+                }
+            };
+
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            static void DispatchSyncFault(string msg)
+                => Task.FromException(new InvalidOperationException(msg)).SafeFireAndForget("sync-fault");
+
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            static void DispatchAsyncFault(TaskCompletionSource tcs)
+                => tcs.Task.SafeFireAndForget("async-fault");
+
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            static void DispatchOceFault(string msg)
+                => Task.FromException(new OperationCanceledException(msg)).SafeFireAndForget("oce-fault");
+
+            [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+            static void DispatchBlankCtxFault(string msg)
+                => Task.FromException(new InvalidDataException(msg)).SafeFireAndForget("   ");
+
+            TaskScheduler.UnobservedTaskException += onUnobserved;
+            IslandX.Core.TaskExtensions.LogHookForTest = line =>
+            {
+                lock (logGate)
+                {
+                    loggedLines.Add(line);
+                }
+                if (line.Contains("async-fault", StringComparison.Ordinal))
+                    asyncFaultObserved.Set();
+            };
+
+            try
+            {
+                Task? nullTask = null;
+                nullTask.SafeFireAndForget("null-ctx");
+                Task.CompletedTask.SafeFireAndForget("completed-ctx");
+
+                var okTcs = new TaskCompletionSource();
+                okTcs.Task.SafeFireAndForget("async-ok");
+                okTcs.SetResult();
+
+                var preCanceled = Task.FromCanceled(new CancellationToken(canceled: true));
+                preCanceled.SafeFireAndForget("pre-canceled");
+
+                using var cts = new CancellationTokenSource();
+                var asyncCanceled = Task.Delay(Timeout.InfiniteTimeSpan, cts.Token);
+                asyncCanceled.SafeFireAndForget("async-canceled");
+                cts.Cancel();
+
+                SpinWait.SpinUntil(() => okTcs.Task.IsCompleted && asyncCanceled.IsCompleted, 1000);
+
+                DispatchSyncFault($"sync-{marker}");
+                DispatchOceFault($"oce-{marker}");
+                DispatchBlankCtxFault($"blank-{marker}");
+
+                var asyncTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                DispatchAsyncFault(asyncTcs);
+                asyncTcs.SetException(new InvalidOperationException($"async-{marker}"));
+
+                var asyncLoggedInTime = asyncFaultObserved.Wait(3000);
+
+                // 确保在释放栈帧引用后触发 GC + Finalizer，验证异常确实已被观测而不触发 UnobservedTaskException
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+
+                List<string> snapshot;
+                lock (logGate) snapshot = [.. loggedLines];
+
+                var hasSyncLog = snapshot.Any(l => l == $"[async] sync-fault: InvalidOperationException - sync-{marker}");
+                var hasAsyncLog = snapshot.Any(l => l == $"[async] async-fault: InvalidOperationException - async-{marker}");
+                var hasBlankLog = snapshot.Any(l => l == $"[async] unknown: InvalidDataException - blank-{marker}");
+                var noOceOrOkLogs = snapshot.Count == 3;
+
+                Check("SafeFireAndForget 安全处理 null/成功/取消任务，并将同步与异步故障写入诊断上下文且不泄漏 UnobservedTaskException",
+                    asyncLoggedInTime && hasSyncLog && hasAsyncLog && hasBlankLog && noOceOrOkLogs && Volatile.Read(ref unobservedHits) == 0,
+                    $"inTime={asyncLoggedInTime}, sync={hasSyncLog}, async={hasAsyncLog}, blank={hasBlankLog}, count={snapshot.Count}, unobserved={unobservedHits}, logs=[{string.Join(" | ", snapshot)}]");
+            }
+            finally
+            {
+                IslandX.Core.TaskExtensions.LogHookForTest = null;
+                TaskScheduler.UnobservedTaskException -= onUnobserved;
+            }
         }
 
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");

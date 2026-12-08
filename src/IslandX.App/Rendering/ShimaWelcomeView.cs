@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using System.Windows.Threading;
+using IslandX.Core;
 
 namespace IslandX.Rendering;
 
@@ -41,6 +43,9 @@ public sealed class ShimaWelcomeView : FrameworkElement
 
     private const double MaxFrameDt = 0.05;
     private const double DefaultFrameDt = 1.0 / 120.0;
+    // 减少动画模式：直接呈现最终品牌终态（Shima + © 2026 Miruku-H，无逐笔描边或斜掠），停留 2.0s 后自动收起
+    private const double ReducedMotionFinalStateTime = 11.20;
+    private const double ReducedMotionHoldSeconds = 2.0;
     private const double NiHaoStrokeThickness = 2.65;
     private const double NiHaoTargetScale = 1.04;
     private const double HelloStrokeThickness = 2.8;
@@ -442,9 +447,11 @@ public sealed class ShimaWelcomeView : FrameworkElement
     }
 
     private readonly Stopwatch _clock = new();
+    private DispatcherTimer? _reducedMotionHoldTimer;
     private Action? _onCompleted;
     private bool _isLightSurface;
     private bool _isRunning;
+    private bool _reducedMotionHoldActive;
     private bool _hasActivated;
     private bool _completedFired;
     private bool _renderHooked;
@@ -529,20 +536,38 @@ public sealed class ShimaWelcomeView : FrameworkElement
         }
     }
 
+    /// <summary>供单元测试缩短减少动画静态停留时长，避免真实等待 2s 阻塞自检。</summary>
+    internal static double? ReducedMotionHoldSecondsOverrideForTest { get; set; }
+
     /// <summary>供单元测试校验原创手写「你好」几何在 284 × 64 胶囊内的边界与边距。</summary>
     internal Rect GetNiHaoBoundsForTest() => NiHaoBoundsInTargetPill;
 
     /// <summary>供单元测试校验原创草书「hello」几何在 284 × 64 胶囊内的边界与边距。</summary>
     internal Rect GetHelloBoundsForTest() => HelloBoundsInTargetPill;
 
-    /// <summary>启动 7.80s 欢迎序列；播放结束或调用 <see cref="Stop"/> 后自动摘除帧回调。</summary>
+    /// <summary>启动 12.50s 欢迎序列；在减少动画模式下直接呈现终态并在 2.0s 后完播；结束或调用 <see cref="Stop"/> 后摘除帧回调。</summary>
     public void Start(Action? onCompleted = null)
     {
+        _reducedMotionHoldTimer?.Stop();
+        _reducedMotionHoldActive = false;
+
         _onCompleted = onCompleted;
         _completedFired = false;
         _hasActivated = true;
-        _elapsed = 0.0;
         _isRunning = true;
+
+        if (MotionPreferences.IsReducedMotion)
+        {
+            _reducedMotionHoldActive = true;
+            _elapsed = ReducedMotionFinalStateTime;
+            _currentPhase = ComputePhase(_elapsed);
+            UnhookRender();
+            StartReducedMotionHoldTimer();
+            InvalidateVisual();
+            return;
+        }
+
+        _elapsed = 0.0;
         _currentPhase = ComputePhase(0.0);
 
         if (Visibility == Visibility.Visible)
@@ -554,6 +579,8 @@ public sealed class ShimaWelcomeView : FrameworkElement
     /// <summary>立即停止欢迎动画并摘除帧回调，恢复空闲状态（0% CPU）。</summary>
     public void Stop()
     {
+        _reducedMotionHoldTimer?.Stop();
+        _reducedMotionHoldActive = false;
         _isRunning = false;
         _hasActivated = false;
         _completedFired = false;
@@ -562,6 +589,29 @@ public sealed class ShimaWelcomeView : FrameworkElement
         _currentPhase = "Idle";
         UnhookRender();
         InvalidateVisual();
+    }
+
+    private void StartReducedMotionHoldTimer()
+    {
+        var holdSec = ReducedMotionHoldSecondsOverrideForTest is { } ov && double.IsFinite(ov) && ov > 0.0
+            ? ov
+            : ReducedMotionHoldSeconds;
+
+        if (_reducedMotionHoldTimer is null)
+        {
+            _reducedMotionHoldTimer = new DispatcherTimer(DispatcherPriority.Normal, Dispatcher);
+            _reducedMotionHoldTimer.Tick += (_, _) =>
+            {
+                _reducedMotionHoldTimer.Stop();
+                if (!_isRunning || !_reducedMotionHoldActive) return;
+                UpdateTimelineState(TotalDurationSeconds);
+                InvalidateVisual();
+            };
+        }
+
+        _reducedMotionHoldTimer.Stop();
+        _reducedMotionHoldTimer.Interval = TimeSpan.FromSeconds(holdSec);
+        _reducedMotionHoldTimer.Start();
     }
 
     /// <summary>确定性时间步进接口：直接设置已流逝秒数并刷新视觉状态（适合测试与多 DPI 截图）。</summary>
@@ -581,6 +631,8 @@ public sealed class ShimaWelcomeView : FrameworkElement
 
         if (elapsed >= TotalDurationSeconds)
         {
+            _reducedMotionHoldTimer?.Stop();
+            _reducedMotionHoldActive = false;
             _isRunning = false;
             UnhookRender();
             FireCompletedOnce();
@@ -612,7 +664,7 @@ public sealed class ShimaWelcomeView : FrameworkElement
 
     private void UpdateRenderHook()
     {
-        if (_isRunning && Visibility == Visibility.Visible)
+        if (_isRunning && !_reducedMotionHoldActive && Visibility == Visibility.Visible)
             HookRender();
         else
             UnhookRender();

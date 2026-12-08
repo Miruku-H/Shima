@@ -25,6 +25,137 @@
 
         <!-- ===== 文字 ===== -->
 
+        <!-- ===== 键盘焦点环（仅键盘 Tab / 方向键导航时绘制，保持暖米宣纸常态零干扰） ===== -->
+        <Style x:Key="WarmPillFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-2.5"
+                                CornerRadius="10"
+                                BorderBrush="#CC141413"
+                                BorderThickness="1.5"
+                                SnapsToDevicePixels="True"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="WarmCompactFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-2"
+                                CornerRadius="7"
+                                BorderBrush="#CC141413"
+                                BorderThickness="1.5"
+                                SnapsToDevicePixels="True"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="WarmCompactPillFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-2.5"
+                                CornerRadius="13.5"
+                                BorderBrush="#CC141413"
+                                BorderThickness="1.5"
+                                SnapsToDevicePixels="True"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="WarmButtonFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-2.5"
+                                CornerRadius="16.5"
+                                BorderBrush="#CC141413"
+                                BorderThickness="1.5"
+                                SnapsToDevicePixels="True"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="WarmCircleFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-2"
+                                CornerRadius="17"
+                                BorderBrush="#CC141413"
+                                BorderThickness="1.5"
+                                SnapsToDevicePixels="True"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <Style x:Key="WarmCardFocusVisual">
+            <Setter Property="Control.Template">
+                <Setter.Value>
+                    <ControlTemplate>
+                        <Border Margin="-2.5"
+                                CornerRadius="14"
+                                BorderBrush="#CC141413"
+                                BorderThickness="1.5"
+                                SnapsToDevicePixels="True"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 分段选择器无外观变化透明按钮单元（保留白胶囊滑块与精确尺寸度量，支持 Tab / 方向键 / Enter / Space 与 UIA） -->
+        <Style TargetType="RadioButton" x:Key="SegmentCellStyle">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmPillFocusVisual}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Center"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="RadioButton">
+                        <Border Background="Transparent"
+                                Padding="{TemplateBinding Padding}"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 通用页实时互动迷你岛预览舞台（转为无外观变化 Button，支持键盘聚焦与激活） -->
+        <Style TargetType="Button" x:Key="PreviewStageButton">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmCardFocusVisual}"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="VerticalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border CornerRadius="14"
+                                BorderBrush="#FFE2DFD2"
+                                BorderThickness="1"
+                                ClipToBounds="True"
+                                SnapsToDevicePixels="True">
+                            <ContentPresenter HorizontalAlignment="Stretch"
+                                              VerticalAlignment="Stretch"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
         <!-- 紧凑小圆角删除按钮（AGY 账号删除） -->
         <Style TargetType="Button" x:Key="AgyAccountRemoveButton">
             <Setter Property="Width" Value="20"/>
@@ -33,7 +164,8 @@
             <Setter Property="Foreground" Value="#FF8B8981"/>
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmCompactFocusVisual}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -89,7 +221,8 @@
             <Setter Property="FontSize" Value="10.5"/>
             <Setter Property="Foreground" Value="#FF5E5D59"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmCompactFocusVisual}"/>
             <Setter Property="Margin" Value="5,1,0,1"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -213,8 +346,11 @@
             <Setter Property="FontFamily" Value="{StaticResource UiFont}"/>
             <Setter Property="FontSize" Value="13"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmPillFocusVisual}"/>
             <Setter Property="Height" Value="39"/>
             <Setter Property="Margin" Value="0,0,0,4"/>
+            <EventSetter Event="PreviewKeyDown" Handler="OnNavPillPreviewKeyDown"/>
+            <EventSetter Event="KeyDown" Handler="OnNavPillKeyDown"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="RadioButton">
@@ -279,7 +415,10 @@
             <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Foreground" Value="#FF141413"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmPillFocusVisual}"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <EventSetter Event="PreviewKeyDown" Handler="OnSwitchPreviewKeyDown"/>
+            <EventSetter Event="KeyDown" Handler="OnSwitchKeyDown"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
@@ -350,6 +489,7 @@
             <Setter Property="IsMoveToPointEnabled" Value="True"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmPillFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Slider">
@@ -474,6 +614,7 @@
             <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Foreground" Value="#FF141413"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmButtonFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -522,6 +663,7 @@
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="Foreground" Value="#FF5E5D59"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmPillFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -550,6 +692,7 @@
             <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Foreground" Value="#FF3B3A37"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmCompactPillFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -600,6 +743,7 @@
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Foreground" Value="#FFFAF9F5"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmPillFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -626,6 +770,7 @@
             <Setter Property="FontWeight" Value="Medium"/>
             <Setter Property="Foreground" Value="#FF141413"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmCardFocusVisual}"/>
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -673,6 +818,7 @@
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Foreground" Value="#FFFAF9F5"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmButtonFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -719,6 +865,7 @@
             <Setter Property="FontSize" Value="11"/>
             <Setter Property="Foreground" Value="#FF5E5D59"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmCircleFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -740,8 +887,11 @@
         <!-- 无文字标签的紧凑胶囊开关（用于右键工具栏行右侧显隐切换，保持 Track/Knob 同源物理） -->
         <Style TargetType="CheckBox" x:Key="CompactSwitch">
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmCompactPillFocusVisual}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
+            <EventSetter Event="PreviewKeyDown" Handler="OnSwitchPreviewKeyDown"/>
+            <EventSetter Event="KeyDown" Handler="OnSwitchKeyDown"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="CheckBox">
@@ -799,7 +949,8 @@
             <Setter Property="FontSize" Value="9"/>
             <Setter Property="Foreground" Value="#FF5E5D59"/>
             <Setter Property="Cursor" Value="Hand"/>
-            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Focusable" Value="True"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmCompactFocusVisual}"/>
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="Template">
                 <Setter.Value>
@@ -836,6 +987,7 @@
             <Setter Property="FontWeight" Value="SemiBold"/>
             <Setter Property="Foreground" Value="#FFFAF9F5"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmCompactPillFocusVisual}"/>
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="Button">
@@ -895,6 +1047,7 @@
             <Setter Property="FontSize" Value="12"/>
             <Setter Property="Foreground" Value="#FF141413"/>
             <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FocusVisualStyle" Value="{StaticResource WarmPillFocusVisual}"/>
             <Setter Property="SnapsToDevicePixels" Value="True"/>
             <Setter Property="MaxDropDownHeight" Value="220"/>
             <Setter Property="ItemContainerStyle" Value="{StaticResource WarmCreamComboBoxItem}"/>
@@ -1124,19 +1277,26 @@
                             </Border.RenderTransform>
                         </Border>
 
-                        <StackPanel x:Name="NavStack">
+                        <StackPanel x:Name="NavStack"
+                                    KeyboardNavigation.DirectionalNavigation="Contained">
                             <RadioButton x:Name="NavGeneral" Style="{StaticResource NavPill}"
-                                         Tag="&#xE771;" Content="General" IsChecked="True"/>
+                                         Tag="&#xE771;" Content="General" IsChecked="True"
+                                         AutomationProperties.Name="General"/>
                             <RadioButton x:Name="NavModules" Style="{StaticResource NavPill}"
-                                         Tag="&#xE74C;" Content="Modules"/>
+                                         Tag="&#xE74C;" Content="Modules"
+                                         AutomationProperties.Name="Modules"/>
                             <RadioButton x:Name="NavMusic" Style="{StaticResource NavPill}"
-                                         Tag="&#xE8D6;" Content="Music &amp; Lyrics"/>
+                                         Tag="&#xE8D6;" Content="Music &amp; Lyrics"
+                                         AutomationProperties.Name="Music &amp; Lyrics"/>
                             <RadioButton x:Name="NavWeather" Style="{StaticResource NavPill}"
-                                         Tag="&#xE753;" Content="Weather"/>
+                                         Tag="&#xE753;" Content="Weather"
+                                         AutomationProperties.Name="Weather"/>
                             <RadioButton x:Name="NavHotkeys" Style="{StaticResource NavPill}"
-                                         Tag="&#xE765;" Content="Hotkeys"/>
+                                         Tag="&#xE765;" Content="Hotkeys"
+                                         AutomationProperties.Name="Hotkeys"/>
                             <RadioButton x:Name="NavAbout" Style="{StaticResource NavPill}"
-                                         Tag="&#xE946;" Content="About"/>
+                                         Tag="&#xE946;" Content="About"
+                                         AutomationProperties.Name="About"/>
                         </StackPanel>
                     </Grid>
 
@@ -1261,12 +1421,14 @@
                                     Content="&#xE740;"
                                     VerticalAlignment="Center"
                                     Margin="0,0,2,0"
-                                    ToolTip="Full screen (F11)"/>
+                                    ToolTip="Full screen (F11)"
+                                    AutomationProperties.Name="Full screen (F11)"/>
                             <Button x:Name="CloseButton"
                                     Style="{StaticResource CloseGlyph}"
                                     Content="&#xE8BB;"
                                     VerticalAlignment="Center"
-                                    ToolTip="Close (Esc)"/>
+                                    ToolTip="Close (Esc)"
+                                    AutomationProperties.Name="Close (Esc)"/>
                         </StackPanel>
                         <TextBlock x:Name="ResetPageFeedbackText"
                                    Text="Page restored to defaults"
@@ -1303,6 +1465,7 @@
                     </Image>
 
                     <ScrollViewer x:Name="ContentScroll"
+                                  Focusable="False"
                                   VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled"
                                   RenderTransformOrigin="0.5,0.42"
@@ -1321,15 +1484,12 @@
                         <!-- ============ Page 1: 通用与外观 ============ -->
                         <StackPanel x:Name="PageGeneral" Visibility="Visible">
 
-                            <!-- 官网同款半暖米 / 半深夜实时互动迷你岛预览舞台（点击会弹性呼吸，实时反映主题与灵动点） -->
-                            <Border x:Name="LivePreviewStage"
-                                    CornerRadius="14"
-                                    BorderBrush="#FFE2DFD2"
-                                    BorderThickness="1"
+                            <!-- 官网同款半暖米 / 半深夜实时互动迷你岛预览舞台（点击或按回车/空格会弹性呼吸，实时反映主题与灵动点） -->
+                            <Button x:Name="LivePreviewStage"
+                                    Style="{StaticResource PreviewStageButton}"
                                     Height="68"
                                     Margin="0,0,0,10"
-                                    ClipToBounds="True"
-                                    Cursor="Hand">
+                                    AutomationProperties.Name="Interactive island preview">
                                 <Grid>
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
@@ -1401,7 +1561,7 @@
                                         </Grid>
                                     </Border>
                                 </Grid>
-                            </Border>
+                            </Button>
 
                             <TextBlock x:Name="SectionGeneralAppearance" Text="Appearance &amp; Position" Style="{StaticResource SectionTitle}" Margin="4,0,0,5"/>
                             <Border Style="{StaticResource Card}" Padding="16,10">
@@ -2449,6 +2609,14 @@
 
                                     <TextBlock x:Name="AboutWinIslandCreditText"
                                                Text="Visual style inspired by WinIsland — special thanks"
+                                               FontFamily="{StaticResource UiFont}"
+                                               FontSize="12"
+                                               Foreground="#FF78766F"
+                                               TextWrapping="Wrap"
+                                               Margin="0,3,0,0"/>
+
+                                    <TextBlock x:Name="AboutContributorsCreditText"
+                                               Text="Community contributor: @the-snowpear (AGY context &amp; checklist)"
                                                FontFamily="{StaticResource UiFont}"
                                                FontSize="12"
                                                Foreground="#FF78766F"

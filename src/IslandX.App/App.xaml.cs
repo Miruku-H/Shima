@@ -45,11 +45,16 @@ public partial class App : Application
     private UpdateService? _updateService;
     private SettingsBridge? _bridge;
     private bool _isAutoStartLaunch;
+    private bool _justUpdatedLaunch;
     private readonly CancellationTokenSource _shutdownCts = new();
 
     /// <summary>歌词偏移滑块的提交防抖（落盘 + 通知设置页），见 <see cref="ScheduleLyricOffsetCommit"/>。</summary>
     private DispatcherTimer? _lyricOffsetCommitTimer;
     private const int LyricOffsetCommitDebounceMs = 300;
+    private DispatcherTimer? _audioIdleSuspendTimer;
+    private const int AudioIdleSuspendDelaySeconds = 5;
+    private bool _wantAudioPulseRunning;
+    private readonly Lock _audioPulseSyncGate = new();
     private volatile bool _isExiting;
     private long? _firstFrameMs;
     private long? _fullInitMs;
@@ -202,6 +207,7 @@ public partial class App : Application
     /// </summary>
     private void InitializePrimaryInstance(Stopwatch startupSw, bool isAutoStartLaunch, bool justUpdatedLaunch = false)
     {
+        _justUpdatedLaunch = justUpdatedLaunch;
         AutoStart.UpgradeCommandLineIfNeeded();
 
         var config = AppConfig.Load();
@@ -381,11 +387,15 @@ public partial class App : Application
             _mediaStarted = true;
         }
 
-        // 音频能量源：让频谱条随音乐律动。采集失败不影响其余功能
+        // 音频能量源：让频谱条随音乐律动。采集失败不影响其余功能；无音乐播放 5s 后自动挂起释放 WASAPI 环回
         var audio = new AudioPulse();
         _audio = audio;
-        if (config.MediaEnabled && config.PulseEnabled) audio.Start();
         island.BindAudio(audio);
+        if (config.MediaEnabled && config.PulseEnabled)
+        {
+            SetAudioPulsePowerState(true);
+            ScheduleAudioPulseIdleSuspend();
+        }
 
         // AirPods 广播监听与状态管理服务 (原生 WinRT BLE，0 外部依赖)
         var airPods = new AirPodsService();
@@ -446,21 +456,22 @@ public partial class App : Application
         var power = new PowerProvider(airPods);
         _power = power;
         RegisterToggleable(power, Loc.ProviderLabel(power.Id, "Power"));
-        island.BindPower(power);
-        island.BindPowerSaver(power);
         if (power.PowerSaver is { } powerSaver)
         {
-            // 开启节电前的原阈值落盘：重启后关闭节电恢复的是用户自己的阈值，而不是默认 20%
-            if (config.PowerSaverRestoreThreshold is { } savedThreshold)
-                powerSaver.SeedSavedDcThreshold(savedThreshold);
-            powerSaver.SavedDcThresholdChanged += threshold =>
-                Dispatcher.BeginInvoke(() =>
-                {
-                    if (_isExiting || _config is not { } cfg || cfg.PowerSaverRestoreThreshold == threshold) return;
-                    cfg.PowerSaverRestoreThreshold = threshold;
-                    cfg.Save();
-                });
+            // 开启节电前的原阈值与"由 Shima 开启"标记落盘：崩溃或被杀重启后可据此对账并安全恢复
+            powerSaver.SeedPersistenceState(
+                config.PowerSaverRestoreThreshold,
+                config.PowerSaverEnabledByShima,
+                config.PowerSaverAppliedThreshold);
+            powerSaver.PersistenceStateChanged += ps =>
+            {
+                if (Dispatcher.CheckAccess()) PersistPowerSaverState(ps);
+                else _ = Dispatcher.BeginInvoke(() => PersistPowerSaverState(ps));
+            };
+            _ = powerSaver.ReconcileStartupState();
         }
+        island.BindPower(power);
+        island.BindPowerSaver(power);
         var volume = new VolumeProvider();
         RegisterToggleable(volume, Loc.ProviderLabel(volume.Id, "Volume"));
 
@@ -671,7 +682,7 @@ public partial class App : Application
                 {
                     if (enabled)
                     {
-                        _ = wx.StartAsync();
+                        wx.StartAsync().SafeFireAndForget("Weather.Start");
                     }
                     else
                     {
@@ -790,9 +801,12 @@ public partial class App : Application
                 _bridge?.NotifyChanged();
             },
             GetLocalDataUsage = ComputeLocalDataUsage,
-            ClearClipboardHistory = ClearClipboardHistoryLive,
-            ClearFileShelf = ClearFileShelfLive,
-            ClearRecentMediaHistory = ClearRecentMediaHistoryLive,
+            ClearClipboardHistory = () => _ = ClearClipboardHistoryLive(),
+            ClearFileShelf = () => _ = ClearFileShelfLive(),
+            ClearRecentMediaHistory = () => _ = ClearRecentMediaHistoryLive(),
+            TryClearClipboardHistory = ClearClipboardHistoryLive,
+            TryClearFileShelf = ClearFileShelfLive,
+            TryClearRecentMediaHistory = ClearRecentMediaHistoryLive,
             ExportConfig = ExportConfigToFile,
             ImportConfig = ImportConfigFromFile,
 
@@ -1020,6 +1034,15 @@ public partial class App : Application
             ScheduleDeferredUpdateCheck(hasPreviewEnv ? PreviewUpdateCheckDelayMs : AutoUpdateCheckDelayMs);
         }
 
+        // 启动早期后台清扫过期（>7 天）且不属于当前进程的更新暂存文件，不阻塞首帧
+        _ = Task.Run(() => UpdateService.SweepStaleStagingFiles());
+
+        // 仅在主实例首帧渲染后消费并提示上次更新故障（--just-updated 成功启动时静默清掉残留标记）
+        HandleStartupUpdateFailureNotice(updateService, scheduler, island);
+
+        // 若上次异常退出后节电模式归属状态无法确定，延后到启动动画结束后展示界面一键恢复提示
+        HandleStartupPowerSaverManualRestoreNotice(power, island);
+
         var fullMs = startupSw.ElapsedMilliseconds;
         _fullInitMs = fullMs;
         Diag.Log($"[startup] 后台服务挂载完成: {fullMs}ms");
@@ -1060,6 +1083,7 @@ public partial class App : Application
         media.SetIgnoreBrowserMedia(config.IgnoreBrowserMedia);
         if (config.LyricsEnabled) media.SetLyricsEnabled(true);
         media.FreshPlaybackStarted += OnMediaFreshPlaybackStarted;
+        media.ActivityChanged += OnMediaActivityChangedForAudioPulse;
         _media = media;
         _scheduler?.Register(media);
         _island?.BindMedia(media);
@@ -1072,8 +1096,82 @@ public partial class App : Application
         if (_isExiting) return;
         _ = Dispatcher.InvokeAsync(() =>
         {
-            if (!_isExiting) _island?.SwitchToMusicOnFreshPlayback();
+            if (_isExiting) return;
+            UpdateAudioPulseForPlayback(isPlaying: true);
+            _island?.SwitchToMusicOnFreshPlayback();
         });
+    }
+
+    private void OnMediaActivityChangedForAudioPulse(IslandActivity? activity)
+    {
+        if (_isExiting) return;
+        var isPlaying = activity is { HasTransportControls: true, IsPlaying: true };
+        _ = Dispatcher.BeginInvoke(() =>
+        {
+            if (!_isExiting) UpdateAudioPulseForPlayback(isPlaying);
+        });
+    }
+
+    private void UpdateAudioPulseForPlayback(bool isPlaying)
+    {
+        if (_config is not { MediaEnabled: true, PulseEnabled: true })
+        {
+            _audioIdleSuspendTimer?.Stop();
+            SetAudioPulsePowerState(false);
+            return;
+        }
+
+        if (isPlaying)
+        {
+            _audioIdleSuspendTimer?.Stop();
+            SetAudioPulsePowerState(true);
+        }
+        else
+        {
+            ScheduleAudioPulseIdleSuspend();
+        }
+    }
+
+    private void ScheduleAudioPulseIdleSuspend()
+    {
+        if (_isExiting) return;
+        if (_audioIdleSuspendTimer is null)
+        {
+            _audioIdleSuspendTimer = new DispatcherTimer(DispatcherPriority.Background)
+            {
+                Interval = TimeSpan.FromSeconds(AudioIdleSuspendDelaySeconds),
+            };
+            _audioIdleSuspendTimer.Tick += (_, _) =>
+            {
+                _audioIdleSuspendTimer?.Stop();
+                if (_isExiting) return;
+                if (_config is { MediaEnabled: true, PulseEnabled: true } && _media?.IsCurrentlyPlaying == true)
+                    return;
+                SetAudioPulsePowerState(false);
+            };
+        }
+
+        if (!_audioIdleSuspendTimer.IsEnabled)
+            _audioIdleSuspendTimer.Start();
+    }
+
+    private void SetAudioPulsePowerState(bool shouldRun)
+    {
+        Volatile.Write(ref _wantAudioPulseRunning, shouldRun);
+        if (_audio is null) return;
+
+        // AudioPulse.Stop() 最多会 Join 1.5s，绝不在 UI 线程同步阻塞
+        Task.Run(() =>
+        {
+            lock (_audioPulseSyncGate)
+            {
+                if (_isExiting || _audio is not { } audio) return;
+                var want = Volatile.Read(ref _wantAudioPulseRunning)
+                    && _config is { MediaEnabled: true, PulseEnabled: true };
+                if (want) audio.Start();
+                else audio.Stop();
+            }
+        }).SafeFireAndForget("AudioPulse.PowerState");
     }
 
     private bool IsEffectiveProviderEnabled(string id)
@@ -1095,9 +1193,24 @@ public partial class App : Application
         if (_config is not { } config) return;
         var active = config.MediaEnabled && config.PulseEnabled;
         _island?.SetMediaPulseEnabled(active);
-        if (_audio is not { } audio) return;
-        if (active) audio.Start();
-        else audio.Stop();
+        if (_audio is null) return;
+        if (!active)
+        {
+            _audioIdleSuspendTimer?.Stop();
+            SetAudioPulsePowerState(false);
+            return;
+        }
+
+        if (_media?.IsCurrentlyPlaying == true)
+        {
+            _audioIdleSuspendTimer?.Stop();
+            SetAudioPulsePowerState(true);
+        }
+        else
+        {
+            SetAudioPulsePowerState(true);
+            ScheduleAudioPulseIdleSuspend();
+        }
     }
 
     private void SyncEarDetection()
@@ -1154,6 +1267,7 @@ public partial class App : Application
             if (oldMedia is not null)
             {
                 oldMedia.FreshPlaybackStarted -= OnMediaFreshPlaybackStarted;
+                oldMedia.ActivityChanged -= OnMediaActivityChangedForAudioPulse;
                 _scheduler?.Unregister(oldMedia);
                 oldMedia.Stop();
             }
@@ -1373,7 +1487,7 @@ public partial class App : Application
         {
             if (effectiveEnabled)
             {
-                _ = provider.StartAsync();
+                provider.StartAsync().SafeFireAndForget($"Provider.Start:{provider.Id}");
             }
             else
             {
@@ -1435,6 +1549,7 @@ public partial class App : Application
             if (oldMedia is not null)
             {
                 oldMedia.FreshPlaybackStarted -= OnMediaFreshPlaybackStarted;
+                oldMedia.ActivityChanged -= OnMediaActivityChangedForAudioPulse;
                 _scheduler?.Unregister(oldMedia);
                 oldMedia.Stop();
             }
@@ -1483,7 +1598,7 @@ public partial class App : Application
         {
             if (enabled)
             {
-                _ = wx.StartAsync();
+                wx.StartAsync().SafeFireAndForget("Weather.Start");
             }
             else
             {
@@ -1502,7 +1617,7 @@ public partial class App : Application
             {
                 if (effectiveEnabled)
                 {
-                    _ = provider.StartAsync();
+                    provider.StartAsync().SafeFireAndForget($"Provider.Start:{id}");
                 }
                 else
                 {
@@ -1519,6 +1634,17 @@ public partial class App : Application
         }
     }
 
+    internal static void ApplyGeneralSectionLive(AppConfig config, IslandWindow? island)
+    {
+        // 只把配置同步到语言与岛体视觉/窗口策略，绝不顺手抹掉用户或导入配置里的 SkippedVersion
+        Loc.SetLanguage(config.Language);
+        island?.SetSurfaceThemeMode(config.SurfaceTheme);
+        island?.SetDotMode(config.DotMode);
+        island?.SetMonitorTarget(config.MonitorTarget, config.TargetMonitorDeviceName);
+        island?.SetIslandScalePreset(config.IslandScale);
+        island?.SetFullscreenBehavior(config.FullscreenBehavior);
+    }
+
     private void ApplySectionLive(SettingsSection section)
     {
         if (_config is not { } config) return;
@@ -1526,13 +1652,7 @@ public partial class App : Application
         switch (section)
         {
             case SettingsSection.General:
-                Loc.SetLanguage(config.Language);
-                _island?.SetSurfaceThemeMode(config.SurfaceTheme);
-                _island?.SetDotMode(config.DotMode);
-                _island?.SetMonitorTarget(config.MonitorTarget, config.TargetMonitorDeviceName);
-                _island?.SetIslandScalePreset(config.IslandScale);
-                _island?.SetFullscreenBehavior(config.FullscreenBehavior);
-                _updateService?.ClearSkippedVersion();
+                ApplyGeneralSectionLive(config, _island);
                 break;
 
             case SettingsSection.Modules:
@@ -1643,42 +1763,64 @@ public partial class App : Application
         }
     }
 
-    private void ClearClipboardHistoryLive()
+    private bool ClearClipboardHistoryLive()
+        => ClearClipboardHistoryCore(_shelf, Dispatcher, _bridge);
+
+    internal static bool ClearClipboardHistoryCore(
+        ShelfStore? shelf,
+        Dispatcher? dispatcher,
+        SettingsBridge? bridge)
     {
-        if (_shelf is { } shelf)
+        var cleared = false;
+        if (shelf is not null)
         {
-            if (Dispatcher.CheckAccess())
-                shelf.ClearClipboard();
-            else
-                Dispatcher.Invoke(shelf.ClearClipboard);
+            cleared = dispatcher is null || dispatcher.CheckAccess()
+                ? shelf.TryClearClipboard()
+                : dispatcher.Invoke(shelf.TryClearClipboard);
         }
-        _bridge?.NotifyChanged();
+        bridge?.NotifyChanged();
+        return cleared;
     }
 
-    private void ClearFileShelfLive()
+    private bool ClearFileShelfLive()
+        => ClearFileShelfCore(_shelf, Dispatcher, _bridge);
+
+    internal static bool ClearFileShelfCore(
+        ShelfStore? shelf,
+        Dispatcher? dispatcher,
+        SettingsBridge? bridge)
     {
-        if (_shelf is { } shelf)
+        var cleared = false;
+        if (shelf is not null)
         {
-            if (Dispatcher.CheckAccess())
-                _ = shelf.ClearFiles();
-            else
-                Dispatcher.Invoke(() => _ = shelf.ClearFiles());
+            cleared = dispatcher is null || dispatcher.CheckAccess()
+                ? shelf.TryClearFiles()
+                : dispatcher.Invoke(shelf.TryClearFiles);
         }
-        _bridge?.NotifyChanged();
+        bridge?.NotifyChanged();
+        return cleared;
     }
 
-    private void ClearRecentMediaHistoryLive()
+    private bool ClearRecentMediaHistoryLive()
+        => ClearRecentMediaHistoryCore(_media, fallbackStore: null, _bridge);
+
+    internal static bool ClearRecentMediaHistoryCore(
+        MediaSessionProvider? media,
+        RecentMediaStore? fallbackStore,
+        SettingsBridge? bridge)
     {
-        if (_media is { } media)
+        bool cleared;
+        if (media is not null)
         {
-            media.ClearRecentMedia();
+            cleared = media.TryClearRecentMedia();
         }
         else
         {
-            var store = new RecentMediaStore();
-            store.Clear();
+            var store = fallbackStore ?? new RecentMediaStore();
+            cleared = store.TryClear();
         }
-        _bridge?.NotifyChanged();
+        bridge?.NotifyChanged();
+        return cleared;
     }
 
     private ConfigTransferResult ExportConfigToFile(string destinationPath)
@@ -1696,34 +1838,165 @@ public partial class App : Application
         if (_config is not { } config)
             return ConfigTransferResult.Fail(Loc.Pick("Configuration is not ready.", "配置尚未就绪。"));
 
+        return ImportConfigFromFileCore(
+            config,
+            sourcePath,
+            _island,
+            ApplySectionLive,
+            () =>
+            {
+                RebuildToolbarViews();
+                _agyQuota?.NotifyAliasesChanged();
+                _agyQuota?.NotifyHiddenAccountsChanged();
+                _tray?.RefreshMenuState();
+                _bridge?.NotifyChanged();
+            });
+    }
+
+    internal static ConfigTransferResult ImportConfigFromFileCore(
+        AppConfig config,
+        string sourcePath,
+        IslandWindow? island,
+        Action<SettingsSection> applySectionLive,
+        Action? onApplied = null)
+    {
+        // 导入前先拍快照：一旦后续写盘失败，立刻回滚内存，避免出现"运行中看似已改、磁盘未变"的假象
+        var snapshot = config.CaptureUserSettingsSnapshot();
         if (!config.TryImportFromFile(sourcePath, out var error))
             return ConfigTransferResult.Fail(error);
 
-        config.Save();
-        AgyQuotaParser.SetAccountKeySalt(config.GetAgyAccountKeySaltBytes());
-
-        ApplySectionLive(SettingsSection.General);
-        ApplySectionLive(SettingsSection.Modules);
-        ApplySectionLive(SettingsSection.Music);
-        ApplySectionLive(SettingsSection.Weather);
-
-        if (_island is { } island)
+        if (!config.TrySave(out var saveError))
         {
-            island.ResetHotkeysToDefault();
-            island.PreferredExpandHotkey = config.ExpandHotkey;
-            island.PreferredDotHotkey = config.DotHotkey;
-            if (!string.IsNullOrWhiteSpace(config.ExpandHotkey))
-                _ = island.TrySetHotkey(HotkeyKind.Expand, config.ExpandHotkey);
-            if (!string.IsNullOrWhiteSpace(config.DotHotkey))
-                _ = island.TrySetHotkey(HotkeyKind.Dot, config.DotHotkey);
+            config.RestoreUserSettingsSnapshot(snapshot);
+            Diag.Log($"[config] 导入配置后写盘失败，已回滚内存更改: {saveError}");
+            return ConfigTransferResult.Fail(Loc.Settings.ConfigSaveFailed(saveError));
         }
 
-        RebuildToolbarViews();
-        _agyQuota?.NotifyAliasesChanged();
-        _agyQuota?.NotifyHiddenAccountsChanged();
-        _tray?.RefreshMenuState();
-        _bridge?.NotifyChanged();
-        return ConfigTransferResult.Ok;
+        AgyQuotaParser.SetAccountKeySalt(config.GetAgyAccountKeySaltBytes());
+
+        applySectionLive(SettingsSection.General);
+        applySectionLive(SettingsSection.Modules);
+        applySectionLive(SettingsSection.Music);
+        applySectionLive(SettingsSection.Weather);
+
+        var hotkeyWarning = ApplyImportedHotkeys(config, snapshot, island);
+
+        onApplied?.Invoke();
+        return string.IsNullOrWhiteSpace(hotkeyWarning)
+            ? ConfigTransferResult.Ok
+            : ConfigTransferResult.OkWithWarning(hotkeyWarning);
+    }
+
+    private static string? ApplyImportedHotkeys(
+        AppConfig config,
+        AppConfig preImportSnapshot,
+        IslandWindow? island)
+    {
+        if (island is null) return null;
+
+        var expandHotkey = config.ExpandHotkey;
+        var dotHotkey = config.DotHotkey;
+        var prevExpand = island.ExpandHotkeyLabel;
+        var prevDot = island.DotHotkeyLabel;
+        var hasHwnd = new System.Windows.Interop.WindowInteropHelper(island).Handle != IntPtr.Zero;
+
+        island.ResetHotkeysToDefault();
+        island.PreferredExpandHotkey = expandHotkey;
+        island.PreferredDotHotkey = dotHotkey;
+
+        var expandFailed = false;
+        var dotFailed = false;
+
+        if (!string.IsNullOrWhiteSpace(expandHotkey))
+        {
+            expandFailed = hasHwnd
+                ? island.TrySetHotkey(HotkeyKind.Expand, expandHotkey) is null
+                : !Core.Hotkey.TryParse(expandHotkey, out _, out _, out _);
+        }
+
+        if (!string.IsNullOrWhiteSpace(dotHotkey))
+        {
+            dotFailed = hasHwnd
+                ? island.TrySetHotkey(HotkeyKind.Dot, dotHotkey) is null
+                : !Core.Hotkey.TryParse(dotHotkey, out _, out _, out _);
+        }
+
+        // 若 Expand 仅因与默认 Dot 候选撞车而失败，在 Dot 切换后再复试一次
+        if (expandFailed && hasHwnd && !string.IsNullOrWhiteSpace(expandHotkey)
+            && island.TrySetHotkey(HotkeyKind.Expand, expandHotkey) is not null)
+        {
+            expandFailed = false;
+        }
+
+        var configAdjusted = false;
+        var warnings = new List<string>(2);
+        if (expandFailed)
+        {
+            var restoredPrev = false;
+            if (hasHwnd && !string.IsNullOrWhiteSpace(prevExpand))
+                restoredPrev = island.TrySetHotkey(HotkeyKind.Expand, prevExpand) is not null;
+
+            // 回退配置值与实际生效热键保持一致，避免失败的热键残留在配置里影响后续局部导入或重启
+            var revertedConfig = ResolveRevertedHotkeyConfig(
+                preImportSnapshot.ExpandHotkey, prevExpand, restoredPrev, hasHwnd);
+            if (!string.Equals(config.ExpandHotkey, revertedConfig, StringComparison.Ordinal))
+            {
+                config.ExpandHotkey = revertedConfig;
+                configAdjusted = true;
+            }
+            island.PreferredExpandHotkey = config.ExpandHotkey;
+
+            var active = island.ExpandHotkeyLabel ?? Loc.Settings.HotkeyNone;
+            warnings.Add(Loc.Settings.ImportConfigHotkeyConflictItem(
+                Loc.Settings.HotkeyExpandLabel,
+                expandHotkey!.Trim(),
+                active));
+            Diag.Log($"[hotkey] 导入展开热键「{expandHotkey}」注册失败，当前保留 {active}");
+        }
+
+        if (dotFailed)
+        {
+            var restoredPrev = false;
+            if (hasHwnd && !string.IsNullOrWhiteSpace(prevDot))
+                restoredPrev = island.TrySetHotkey(HotkeyKind.Dot, prevDot) is not null;
+
+            var revertedConfig = ResolveRevertedHotkeyConfig(
+                preImportSnapshot.DotHotkey, prevDot, restoredPrev, hasHwnd);
+            if (!string.Equals(config.DotHotkey, revertedConfig, StringComparison.Ordinal))
+            {
+                config.DotHotkey = revertedConfig;
+                configAdjusted = true;
+            }
+            island.PreferredDotHotkey = config.DotHotkey;
+
+            var active = island.DotHotkeyLabel ?? Loc.Settings.HotkeyNone;
+            warnings.Add(Loc.Settings.ImportConfigHotkeyConflictItem(
+                Loc.Settings.HotkeyDotLabel,
+                dotHotkey!.Trim(),
+                active));
+            Diag.Log($"[hotkey] 导入灵动点热键「{dotHotkey}」注册失败，当前保留 {active}");
+        }
+
+        if (configAdjusted)
+            _ = config.TrySave(out _);
+
+        return warnings.Count > 0
+            ? Loc.Settings.ImportConfigWithHotkeyWarnings(string.Join("; ", warnings))
+            : null;
+    }
+
+    private static string? ResolveRevertedHotkeyConfig(
+        string? preImportHotkey,
+        string? prevActiveLabel,
+        bool restoredPrev,
+        bool hasHwnd)
+    {
+        if (string.IsNullOrWhiteSpace(preImportHotkey)) return null;
+        if (!Core.Hotkey.TryParse(preImportHotkey, out _, out _, out var parsedLabel)) return null;
+        if (!hasHwnd) return preImportHotkey;
+        return restoredPrev && string.Equals(parsedLabel, prevActiveLabel, StringComparison.OrdinalIgnoreCase)
+            ? preImportHotkey
+            : null;
     }
 
     private void ResetSettingsSection(SettingsSection section)
@@ -1731,9 +2004,11 @@ public partial class App : Application
         if (_config is not { } config) return;
 
         config.ResetSection(section);
-        config.Save();
+        _ = config.TrySave(out _);
 
         ApplySectionLive(section);
+        if (section == SettingsSection.General)
+            _updateService?.ClearSkippedVersion();
         RebuildToolbarViews();
         _bridge?.NotifyChanged();
     }
@@ -1743,9 +2018,10 @@ public partial class App : Application
         if (_config is not { } config) return;
 
         config.ResetAll();
-        config.Save();
+        _ = config.TrySave(out _);
 
         ApplySectionLive(SettingsSection.General);
+        _updateService?.ClearSkippedVersion();
         ApplySectionLive(SettingsSection.Modules);
         ApplySectionLive(SettingsSection.Music);
         ApplySectionLive(SettingsSection.Weather);
@@ -1850,6 +2126,105 @@ public partial class App : Application
         }, token);
     }
 
+    private void HandleStartupUpdateFailureNotice(
+        UpdateService updateService,
+        ActivityScheduler scheduler,
+        IslandWindow island)
+    {
+        if (_justUpdatedLaunch)
+        {
+            UpdateService.ClearUpdateFailureNotice();
+            return;
+        }
+
+        if (UpdateService.ConsumeUpdateFailureNotice() is not { } failureNotice)
+            return;
+
+        Diag.Log($"[update] 启动检测到上次更新失败记录 ({failureNotice.ErrorCode}): {failureNotice.Detail}");
+        updateService.ApplyStartupFailureNotice(failureNotice);
+
+        var noticeProvider = new UpdateFailureNoticeProvider(failureNotice);
+        scheduler.Register(noticeProvider);
+
+        // 避免与首次欢迎 / 版本欢迎 / 开机问候动画在同一时刻争抢岛体展示位
+        var hasStartupBanner = island.IsWelcomeActiveForTest
+            || island.IsUpdateBannerActiveForTest
+            || island.IsBootGreetingActiveForTest;
+
+        if (!hasStartupBanner)
+        {
+            noticeProvider.Publish();
+            return;
+        }
+
+        var token = _shutdownCts.Token;
+        Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(4_200, token).ConfigureAwait(false);
+                if (_isExiting || token.IsCancellationRequested) return;
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (!_isExiting && !token.IsCancellationRequested)
+                        noticeProvider.Publish();
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                // 正常退出取消
+            }
+        }, token).SafeFireAndForget("Startup.UpdateFailureNoticeDelay");
+    }
+
+    private void PersistPowerSaverState(PowerSaverPersistenceState ps)
+    {
+        if (_isExiting || _config is not { } cfg) return;
+        var changed = cfg.PowerSaverRestoreThreshold != ps.RestoreThreshold
+            || cfg.PowerSaverEnabledByShima != ps.EnabledByShima
+            || cfg.PowerSaverAppliedThreshold != ps.AppliedThreshold;
+        if (!changed) return;
+
+        cfg.PowerSaverRestoreThreshold = ps.RestoreThreshold;
+        cfg.PowerSaverEnabledByShima = ps.EnabledByShima;
+        cfg.PowerSaverAppliedThreshold = ps.AppliedThreshold;
+        cfg.Save();
+    }
+
+    private void HandleStartupPowerSaverManualRestoreNotice(PowerProvider power, IslandWindow island)
+    {
+        if (!power.ManualRestorePending) return;
+
+        var hasStartupBanner = island.IsWelcomeActiveForTest
+            || island.IsUpdateBannerActiveForTest
+            || island.IsBootGreetingActiveForTest;
+
+        if (!hasStartupBanner)
+        {
+            power.PublishManualRestoreNotice();
+            return;
+        }
+
+        var token = _shutdownCts.Token;
+        Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(4_200, token).ConfigureAwait(false);
+                if (_isExiting || token.IsCancellationRequested) return;
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (!_isExiting && !token.IsCancellationRequested && power.ManualRestorePending)
+                        power.PublishManualRestoreNotice();
+                });
+            }
+            catch (OperationCanceledException)
+            {
+                // 正常退出取消
+            }
+        }, token).SafeFireAndForget("Startup.PowerSaverNoticeDelay");
+    }
+
     private static void OpenAgySyncToolUrl()
     {
         try
@@ -1906,6 +2281,7 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         _isExiting = true;
+        _audioIdleSuspendTimer?.Stop();
 
         // 还没到点的偏移提交：直接落盘（配置里已是最新值），不再广播
         if (_lyricOffsetCommitTimer is { IsEnabled: true } pendingOffset)
@@ -1946,6 +2322,7 @@ public partial class App : Application
         if (_media is not null)
         {
             _media.FreshPlaybackStarted -= OnMediaFreshPlaybackStarted;
+            _media.ActivityChanged -= OnMediaActivityChangedForAudioPulse;
             _media.Stop();
             _media = null;
         }

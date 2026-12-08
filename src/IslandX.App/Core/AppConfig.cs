@@ -463,6 +463,18 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// </summary>
     public uint? PowerSaverRestoreThreshold { get; set; }
 
+    /// <summary>
+    /// 标记是否正由 Shima 通过旧版 powrprof DC 阈值路径（写入 100%）开启了节电模式。
+    /// 若进程在开启期间崩溃或被强制终止，下次启动据此对账以决定是否自动恢复用户原阈值。
+    /// </summary>
+    public bool PowerSaverEnabledByShima { get; set; }
+
+    /// <summary>
+    /// Shima 通过 DC 阈值路径开启节电时实际写入系统的阈值（正常为 100），
+    /// 供下次启动对账核对系统当前值是否仍为 Shima 所写。未开启时为 null。
+    /// </summary>
+    public uint? PowerSaverAppliedThreshold { get; set; }
+
     private readonly Lock _gate = new();
 
     /// <summary>串行化"序列化 + 写盘"：后序列化的一定后落盘，磁盘上永远是最新状态。</summary>
@@ -527,6 +539,20 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         .GetProperties(BindingFlags.Public | BindingFlags.Instance)
         .Where(static p => p.GetCustomAttribute<JsonIgnoreAttribute>() is null)
         .Select(static p => p.Name)
+        .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string> LocalSessionOnlyPropertyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        nameof(HasSeenWelcome),
+        nameof(LastUpdateCheckUtc),
+        nameof(LastLaunchedVersion),
+        nameof(PowerSaverRestoreThreshold),
+        nameof(PowerSaverEnabledByShima),
+        nameof(PowerSaverAppliedThreshold),
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly FrozenSet<string> ImportableJsonPropertyNames = KnownJsonPropertyNames
+        .Where(static name => !LocalSessionOnlyPropertyNames.Contains(name))
         .ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>导入 JSON 配置文件的最大字节数限制（1 MB），防止误选超大文件导致内存飙升。</summary>
@@ -630,9 +656,29 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>立即同步保存。用于一次性的关键路径（开关、重置等）；高频改动请用 <see cref="RequestSave"/>。</summary>
     public void Save()
     {
-        // 这次写入覆盖了所有待写改动，挂起的防抖保存可以作废
-        Interlocked.Exchange(ref _saveDirty, 0);
-        SaveToFile(ResolvePersistencePath());
+        // 测试模式下非只读默认路径写入仍需显式拦截，保持护栏语义；实际落盘统一走 TrySave
+        if (!IsReadOnly)
+            EnsureNotWritingBlockedDefaultPath(ResolvePersistencePath());
+
+        _ = TrySave(out _);
+    }
+
+    /// <summary>
+    /// 尝试立即同步保存配置到磁盘。任何 I/O 失败、只读会话或测试护栏拦截均会记入诊断日志并返回 false，
+    /// 由调用方决定是否回滚内存或向用户反馈（不再静默吞错）。
+    /// </summary>
+    public bool TrySave(out string? error)
+    {
+        var path = ResolvePersistencePath();
+        // 先消费挂起的防抖脏标记；若本次写盘因瞬态 I/O 失败且非只读/非测试拦截，恢复脏标记以便 Flush 重试
+        var hadDirty = Interlocked.Exchange(ref _saveDirty, 0);
+        if (TrySaveToFile(path, normalize: true, out error))
+            return true;
+
+        if (hadDirty != 0 && !IsReadOnly && !IsBlockedDefaultPath(path))
+            Interlocked.CompareExchange(ref _saveDirty, 1, 0);
+
+        return false;
     }
 
     /// <summary>
@@ -682,25 +728,39 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     {
         if (Interlocked.Exchange(ref _saveDirty, 0) == 0) return;
 
+        var path = ResolvePersistencePath();
         // 后台线程不做 Normalize：它会改写字段，可能和 UI 线程正在进行的多字段赋值交错
         // （比如经纬度刚写了一半就被判成"不成对"清空）。加载时总会再规范化一次
-        SaveToFile(ResolvePersistencePath(), normalize: false);
+        if (!TrySaveToFile(path, normalize: false, out _)
+            && !IsReadOnly
+            && !IsBlockedDefaultPath(path))
+        {
+            Interlocked.CompareExchange(ref _saveDirty, 1, 0);
+        }
     }
 
-    internal void SaveToFile(string path) => SaveToFile(path, normalize: true);
-
-    private void SaveToFile(string path, bool normalize)
+    internal void SaveToFile(string path)
     {
+        if (!IsReadOnly)
+            EnsureNotWritingBlockedDefaultPath(path);
+
+        _ = TrySaveToFile(path, normalize: true, out _);
+    }
+
+    private bool TrySaveToFile(string path, bool normalize, out string? error)
+    {
+        error = null;
         if (IsReadOnly)
         {
             LogReadOnlySkip();
-            return;
+            error = Loc.Settings.ConfigReadOnlySaveFailed;
+            return false;
         }
-
-        EnsureNotWritingBlockedDefaultPath(path);
 
         try
         {
+            EnsureNotWritingBlockedDefaultPath(path);
+
             lock (_writeGate)
             {
                 string json;
@@ -713,17 +773,21 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 // 写盘（WriteThrough）放在 _gate 外：UI 线程查询开关时不必等磁盘
                 AtomicFile.WriteText(path, json);
             }
+
+            return true;
         }
         catch (Exception ex)
         {
-            // 磁盘满 / 权限不足 —— 配置丢了不影响本次运行
+            // 磁盘满 / 权限不足 / 测试护栏拦截 —— 记录日志并向上返回失败
+            error = ex.Message;
             Diag.Log($"[config] 保存 config.json 失败: {ex.GetType().Name}: {ex.Message}");
+            return false;
         }
     }
 
-    private static void EnsureNotWritingBlockedDefaultPath(string path)
+    private static bool IsBlockedDefaultPath(string path)
     {
-        if (!BlockDefaultPathWritesForTests) return;
+        if (!BlockDefaultPathWritesForTests) return false;
 
         string normalizedTarget;
         string normalizedDefault;
@@ -738,7 +802,12 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             normalizedDefault = DefaultFilePath;
         }
 
-        if (string.Equals(normalizedTarget, normalizedDefault, StringComparison.OrdinalIgnoreCase))
+        return string.Equals(normalizedTarget, normalizedDefault, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void EnsureNotWritingBlockedDefaultPath(string path)
+    {
+        if (IsBlockedDefaultPath(path))
         {
             throw new InvalidOperationException(
                 $"Blocked write to real user config '{DefaultFilePath}' in test mode. " +
@@ -783,6 +852,14 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         SkippedVersion = NormalizeString(SkippedVersion);
         LastLaunchedVersion = NormalizeString(LastLaunchedVersion);
         if (PowerSaverRestoreThreshold is >= 100) PowerSaverRestoreThreshold = null;
+        if (!PowerSaverEnabledByShima)
+        {
+            PowerSaverAppliedThreshold = null;
+        }
+        else if (PowerSaverAppliedThreshold is not null && PowerSaverAppliedThreshold != 100)
+        {
+            PowerSaverAppliedThreshold = null;
+        }
 
         if (!Enum.IsDefined(LyricTranslation))
         {
@@ -1258,7 +1335,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>
     /// 校验并从 JSON 字符串安全导入配置到当前实例（不会主动写盘；调用方随后调用 <see cref="Save"/> 时
     /// 自动受 <see cref="IsReadOnly"/>、<see cref="PersistencePathOverride"/> 与 <see cref="BlockDefaultPathWritesForTests"/> 保护）。
-    /// 保留本机会话状态（HasSeenWelcome / LastUpdateCheckUtc / LastLaunchedVersion / PowerSaverRestoreThreshold / IsReadOnly / PersistencePathOverride）。
+    /// 保留本机会话状态（HasSeenWelcome / LastUpdateCheckUtc / LastLaunchedVersion / PowerSaverRestoreThreshold / PowerSaverEnabledByShima / PowerSaverAppliedThreshold / IsReadOnly / PersistencePathOverride）。
     /// </summary>
     public bool TryImportFromJson(string? json, out string? error)
     {
@@ -1276,6 +1353,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         }
 
         var hasSaltInJson = false;
+        var presentProps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
             using var doc = JsonDocument.Parse(json, ImportDocumentOptions);
@@ -1290,7 +1368,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             foreach (var prop in doc.RootElement.EnumerateObject())
             {
                 totalProps++;
-                if (KnownJsonPropertyNames.Contains(prop.Name))
+                presentProps.Add(prop.Name);
+                if (ImportableJsonPropertyNames.Contains(prop.Name))
                     recognizedProps++;
                 if (string.Equals(prop.Name, nameof(AgyAccountKeySalt), StringComparison.OrdinalIgnoreCase)
                     && prop.Value.ValueKind == JsonValueKind.String)
@@ -1299,7 +1378,13 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 }
             }
 
-            if (totalProps > 0 && recognizedProps == 0)
+            if (totalProps == 0)
+            {
+                error = Loc.Settings.ImportConfigEmptyObject;
+                return false;
+            }
+
+            if (recognizedProps == 0)
             {
                 error = Loc.Pick("This JSON file does not contain any Shima settings.", "该 JSON 文件不包含任何可识别的 Shima 配置项。");
                 return false;
@@ -1328,11 +1413,12 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             return false;
         }
 
-        imported.Normalize();
-
         lock (_gate)
         {
-            CopyUserSettingsFromLocked(imported, adoptSalt: hasSaltInJson);
+            // 仅覆盖 JSON 中显式出现的已识别字段，避免局部配置导入把缺席字段重置为默认值；
+            // 规范化放在合并之后执行，避免单独更新 Latitude/Longitude 时被未合并的半对坐标误清。
+            CopyUserSettingsFromLocked(imported, adoptSalt: hasSaltInJson, onlyProperties: presentProps, preserveNullSalt: false);
+            Normalize();
         }
 
         return true;
@@ -1418,48 +1504,91 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         return snapshot;
     }
 
-    private void CopyUserSettingsFromLocked(AppConfig source, bool adoptSalt)
+    /// <summary>捕获当前用户设置快照（含盐值，不含本机会话瞬态字段），用于写盘失败时原子回滚。</summary>
+    internal AppConfig CaptureUserSettingsSnapshot()
     {
-        Providers = new Dictionary<string, bool>(source.Providers ?? [], StringComparer.Ordinal);
-        Language = source.Language;
-        MediaEnabled = source.MediaEnabled;
-        AirPodsEnabled = source.AirPodsEnabled;
-        ShelfEnabled = source.ShelfEnabled;
-        ClipboardRetention = source.ClipboardRetention;
-        FilesRetention = source.FilesRetention;
-        ClipboardCustomRetentionMinutes = source.ClipboardCustomRetentionMinutes;
-        FilesCustomRetentionMinutes = source.FilesCustomRetentionMinutes;
-        PulseEnabled = source.PulseEnabled;
-        IgnoreBrowserMedia = source.IgnoreBrowserMedia;
-        BackgroundMusicOrbEnabled = source.BackgroundMusicOrbEnabled;
-        AirPodsEarDetection = source.AirPodsEarDetection;
-        LyricsEnabled = source.LyricsEnabled;
-        WeatherEnabled = source.WeatherEnabled;
-        Latitude = source.Latitude;
-        Longitude = source.Longitude;
-        WeatherRegion = source.WeatherRegion;
-        LyricTranslation = source.LyricTranslation;
-        LyricOffsetMs = source.LyricOffsetMs;
-        DotMode = source.DotMode;
-        MonitorTarget = source.MonitorTarget;
-        TargetMonitorDeviceName = source.TargetMonitorDeviceName;
-        IslandScale = source.IslandScale;
-        FullscreenBehavior = source.FullscreenBehavior;
-        _toolbarOrder = [.. source._toolbarOrder];
-        _toolbarHiddenItems = [.. source._toolbarHiddenItems];
-        _surfaceTheme = source._surfaceTheme;
-        AutoCheckUpdates = source.AutoCheckUpdates;
-        SkippedVersion = source.SkippedVersion;
-        _agyAccountAliases = new Dictionary<string, string>(source._agyAccountAliases, StringComparer.Ordinal);
-        RefreshAgyAliasSnapshot();
-        _hiddenAgyAccountKeys = [.. source._hiddenAgyAccountKeys];
-        RefreshHiddenAgyKeySnapshot();
-        if (adoptSalt && IsValidSalt(source.AgyAccountKeySalt))
+        lock (_gate)
+        {
+            return CreateExportSnapshotLocked();
+        }
+    }
+
+    /// <summary>从先前的快照恢复所有用户设置（用于导入后写盘失败时的内存回滚）。</summary>
+    internal void RestoreUserSettingsSnapshot(AppConfig snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        lock (_gate)
+        {
+            CopyUserSettingsFromLocked(snapshot, adoptSalt: true, onlyProperties: null, preserveNullSalt: true);
+        }
+    }
+
+    private void CopyUserSettingsFromLocked(
+        AppConfig source,
+        bool adoptSalt,
+        IReadOnlySet<string>? onlyProperties = null,
+        bool preserveNullSalt = false)
+    {
+        bool ShouldCopy(string name) => onlyProperties is null || onlyProperties.Contains(name);
+
+        if (ShouldCopy(nameof(Providers)))
+            Providers = new Dictionary<string, bool>(source.Providers ?? [], StringComparer.Ordinal);
+        if (ShouldCopy(nameof(Language))) Language = source.Language;
+        if (ShouldCopy(nameof(MediaEnabled))) MediaEnabled = source.MediaEnabled;
+        if (ShouldCopy(nameof(AirPodsEnabled))) AirPodsEnabled = source.AirPodsEnabled;
+        if (ShouldCopy(nameof(ShelfEnabled))) ShelfEnabled = source.ShelfEnabled;
+        if (ShouldCopy(nameof(ClipboardRetention))) ClipboardRetention = source.ClipboardRetention;
+        if (ShouldCopy(nameof(FilesRetention))) FilesRetention = source.FilesRetention;
+        if (ShouldCopy(nameof(ClipboardCustomRetentionMinutes))) ClipboardCustomRetentionMinutes = source.ClipboardCustomRetentionMinutes;
+        if (ShouldCopy(nameof(FilesCustomRetentionMinutes))) FilesCustomRetentionMinutes = source.FilesCustomRetentionMinutes;
+        if (ShouldCopy(nameof(PulseEnabled))) PulseEnabled = source.PulseEnabled;
+        if (ShouldCopy(nameof(IgnoreBrowserMedia))) IgnoreBrowserMedia = source.IgnoreBrowserMedia;
+        if (ShouldCopy(nameof(BackgroundMusicOrbEnabled))) BackgroundMusicOrbEnabled = source.BackgroundMusicOrbEnabled;
+        if (ShouldCopy(nameof(AirPodsEarDetection))) AirPodsEarDetection = source.AirPodsEarDetection;
+        if (ShouldCopy(nameof(LyricsEnabled))) LyricsEnabled = source.LyricsEnabled;
+        if (ShouldCopy(nameof(WeatherEnabled))) WeatherEnabled = source.WeatherEnabled;
+        if (ShouldCopy(nameof(Latitude))) Latitude = source.Latitude;
+        if (ShouldCopy(nameof(Longitude))) Longitude = source.Longitude;
+        if (ShouldCopy(nameof(WeatherRegion))) WeatherRegion = source.WeatherRegion;
+        if (ShouldCopy(nameof(LyricTranslation))) LyricTranslation = source.LyricTranslation;
+        if (ShouldCopy(nameof(LyricOffsetMs))) LyricOffsetMs = source.LyricOffsetMs;
+        if (ShouldCopy(nameof(DotMode))) DotMode = source.DotMode;
+        if (ShouldCopy(nameof(MonitorTarget))) MonitorTarget = source.MonitorTarget;
+        if (ShouldCopy(nameof(TargetMonitorDeviceName))) TargetMonitorDeviceName = source.TargetMonitorDeviceName;
+        if (ShouldCopy(nameof(IslandScale))) IslandScale = source.IslandScale;
+        if (ShouldCopy(nameof(FullscreenBehavior))) FullscreenBehavior = source.FullscreenBehavior;
+        if (ShouldCopy(nameof(ToolbarOrder))) _toolbarOrder = [.. source._toolbarOrder];
+        if (ShouldCopy(nameof(ToolbarHiddenItems))) _toolbarHiddenItems = [.. source._toolbarHiddenItems];
+        if (ShouldCopy(nameof(SurfaceTheme)) || ShouldCopy(nameof(AdaptiveLightSurface)))
+            _surfaceTheme = source._surfaceTheme;
+        if (ShouldCopy(nameof(AutoCheckUpdates))) AutoCheckUpdates = source.AutoCheckUpdates;
+        if (ShouldCopy(nameof(SkippedVersion))) SkippedVersion = source.SkippedVersion;
+        if (ShouldCopy(nameof(AgyAccountAliases)))
+        {
+            _agyAccountAliases = new Dictionary<string, string>(source._agyAccountAliases, StringComparer.Ordinal);
+            RefreshAgyAliasSnapshot();
+        }
+        if (ShouldCopy(nameof(HiddenAgyAccountKeys)))
+        {
+            _hiddenAgyAccountKeys = [.. source._hiddenAgyAccountKeys];
+            RefreshHiddenAgyKeySnapshot();
+        }
+
+        if (preserveNullSalt)
+        {
             AgyAccountKeySalt = source.AgyAccountKeySalt;
+        }
+        else if (adoptSalt && IsValidSalt(source.AgyAccountKeySalt))
+        {
+            AgyAccountKeySalt = source.AgyAccountKeySalt;
+        }
         else if (!IsValidSalt(AgyAccountKeySalt))
+        {
             AgyAccountKeySalt = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        ExpandHotkey = source.ExpandHotkey;
-        DotHotkey = source.DotHotkey;
+        }
+
+        if (ShouldCopy(nameof(ExpandHotkey))) ExpandHotkey = source.ExpandHotkey;
+        if (ShouldCopy(nameof(DotHotkey))) DotHotkey = source.DotHotkey;
     }
 
     private static string SanitizeToolbarId(string? rawId)
