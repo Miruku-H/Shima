@@ -191,7 +191,7 @@ const enJsonLd = {
       isAccessibleForFree: true,
       inLanguage: ["en", "zh-CN"],
       url: "https://shima.miruku.tech/en/",
-      downloadUrl: "https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe",
+      downloadUrl: "https://shima.miruku.tech/download/latest/Shima.exe",
       codeRepository: "https://github.com/Miruku-H/Shima",
       image: "https://shima.miruku.tech/og-card.png",
       author: {
