@@ -64,7 +64,13 @@ if ([string]::IsNullOrWhiteSpace($localVersion) -or [string]::IsNullOrWhiteSpace
     throw "Invalid site/update.json: missing or invalid version, tag, exeSha256, or exeSize"
 }
 
-Write-Host "[deploy-site] site=$SiteDir project=$ProjectName branch=$Branch version=$localVersion tag=$localTag sig=64B"
+$functionsDir = Join-Path $repoRoot 'functions'
+$mirrorFunction = Join-Path $functionsDir 'download\[[path]].js'
+if (-not (Test-Path -LiteralPath $mirrorFunction -PathType Leaf)) {
+    throw "Missing Cloudflare Pages download proxy function: $mirrorFunction"
+}
+
+Write-Host "[deploy-site] site=$SiteDir functions=$functionsDir project=$ProjectName branch=$Branch version=$localVersion tag=$localTag sig=64B"
 
 $wrangler = Get-Command wrangler -ErrorAction SilentlyContinue
 if (-not $wrangler) {
@@ -72,16 +78,22 @@ if (-not $wrangler) {
 }
 
 if ($DryRun) {
-    Write-Host "[deploy-site] DryRun OK: would run: wrangler pages deploy `"$SiteDir`" --project-name=$ProjectName --branch=$Branch"
+    Write-Host "[deploy-site] DryRun OK: would run (cwd=$repoRoot): wrangler pages deploy `"$SiteDir`" --project-name=$ProjectName --branch=$Branch"
     if (-not $SkipVerify) {
-        Write-Host "[deploy-site] DryRun OK: would verify $VerifyUrl and $VerifyUrl.sig byte-for-byte + Ed25519 signature against local site/update.json(.sig) (version=$localVersion tag=$localTag exeSize=$localSize exeSha256=$localSha)"
+        Write-Host "[deploy-site] DryRun OK: would verify $VerifyUrl, $VerifyUrl.sig, and /download/$localTag/Shima.exe against local site/update.json(.sig) (version=$localVersion tag=$localTag exeSize=$localSize exeSha256=$localSha)"
     }
     exit 0
 }
 
-& $wrangler.Source pages deploy $SiteDir --project-name=$ProjectName --branch=$Branch --commit-dirty=true
-if ($LASTEXITCODE -ne 0) {
-    throw "wrangler pages deploy failed (exit $LASTEXITCODE)"
+Push-Location -LiteralPath $repoRoot
+try {
+    & $wrangler.Source pages deploy $SiteDir --project-name=$ProjectName --branch=$Branch --commit-dirty=true
+    if ($LASTEXITCODE -ne 0) {
+        throw "wrangler pages deploy failed (exit $LASTEXITCODE)"
+    }
+}
+finally {
+    Pop-Location
 }
 
 if ($SkipVerify) {
@@ -204,3 +216,82 @@ if (-not $verified) {
 }
 
 Write-Host "[deploy-site] Verified remote update.json + update.json.sig OK: version=$localVersion tag=$localTag exeSize=$localSize exeSha256=$localSha (Ed25519 verified)"
+
+# Verify /download/<tag>/Shima.exe Pages Function mirror (HEAD size + 16-byte Range MZ header)
+$verifyOrigin = ([Uri]$VerifyUrl).GetLeftPart([UriPartial]::Authority)
+$mirrorVerifyUrl = "$verifyOrigin/download/$localTag/Shima.exe"
+$mirrorVerified = $false
+$mirrorLastError = ''
+$mirrorClient = [System.Net.Http.HttpClient]::new()
+$mirrorClient.Timeout = [TimeSpan]::FromSeconds(20)
+try {
+    for ($attempt = 0; $attempt -le $maxRetries; $attempt++) {
+        if ($attempt -gt 0) {
+            Write-Host "[deploy-site] Waiting ${retryDelaySec}s for download mirror propagation (retry $attempt/$maxRetries)..."
+            Start-Sleep -Seconds $retryDelaySec
+        }
+        try {
+            $headReq = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Head, $mirrorVerifyUrl)
+            $headReq.Headers.TryAddWithoutValidation('Cache-Control', 'no-cache') | Out-Null
+            $headResp = $mirrorClient.SendAsync($headReq).GetAwaiter().GetResult()
+            try {
+                if ([int]$headResp.StatusCode -ne 200) {
+                    $mirrorLastError = "HEAD status $([int]$headResp.StatusCode)"
+                    continue
+                }
+                $mirrorTag = ''
+                if ($headResp.Headers.Contains('X-Shima-Mirror')) {
+                    $mirrorTag = ($headResp.Headers.GetValues('X-Shima-Mirror') | Select-Object -First 1)
+                }
+                if ($mirrorTag -cne 'cf-pages') {
+                    $mirrorLastError = "missing/unexpected X-Shima-Mirror header ('$mirrorTag')"
+                    continue
+                }
+                $headLen = $headResp.Content.Headers.ContentLength
+                if ($null -eq $headLen -or [int64]$headLen -ne $localSize) {
+                    $mirrorLastError = "HEAD Content-Length mismatch (expected $localSize, got $headLen)"
+                    continue
+                }
+            }
+            finally {
+                $headResp.Dispose()
+                $headReq.Dispose()
+            }
+
+            $rangeReq = [System.Net.Http.HttpRequestMessage]::new([System.Net.Http.HttpMethod]::Get, $mirrorVerifyUrl)
+            $rangeReq.Headers.TryAddWithoutValidation('Range', 'bytes=0-15') | Out-Null
+            $rangeReq.Headers.TryAddWithoutValidation('Cache-Control', 'no-cache') | Out-Null
+            $rangeResp = $mirrorClient.SendAsync($rangeReq).GetAwaiter().GetResult()
+            try {
+                if ([int]$rangeResp.StatusCode -ne 206) {
+                    $mirrorLastError = "Range GET status $([int]$rangeResp.StatusCode) (expected 206)"
+                    continue
+                }
+                $chunk = [byte[]]$rangeResp.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
+                if ($chunk.Length -ne 16 -or $chunk[0] -ne 0x4D -or $chunk[1] -ne 0x5A) {
+                    $mirrorLastError = "Range GET payload mismatch (len=$($chunk.Length), magic=0x$($chunk[0].ToString('X2'))$($chunk[1].ToString('X2')))"
+                    continue
+                }
+            }
+            finally {
+                $rangeResp.Dispose()
+                $rangeReq.Dispose()
+            }
+
+            $mirrorVerified = $true
+            break
+        }
+        catch {
+            $mirrorLastError = $_.Exception.Message
+        }
+    }
+}
+finally {
+    $mirrorClient.Dispose()
+}
+
+if (-not $mirrorVerified) {
+    throw "[deploy-site] Remote download mirror verification failed at ${mirrorVerifyUrl}: $mirrorLastError"
+}
+
+Write-Host "[deploy-site] Verified download mirror OK: $mirrorVerifyUrl (HTTP 200 HEAD len=$localSize + HTTP 206 Range 16B MZ + X-Shima-Mirror=cf-pages)"

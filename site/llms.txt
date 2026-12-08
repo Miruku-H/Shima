@@ -12,7 +12,7 @@
 - **Official Website (Chinese)**: https://shima.miruku.tech/
 - **Official Website (English)**: https://shima.miruku.tech/en/
 - **GitHub Repository**: https://github.com/Miruku-H/Shima
-- **Latest Release Download**: https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe
+- **Latest Release Download**: https://shima.miruku.tech/download/latest/Shima.exe (GitHub mirror: https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe)
 - **Release Manifest (JSON)**: https://shima.miruku.tech/update.json
 
 ## Core Features
