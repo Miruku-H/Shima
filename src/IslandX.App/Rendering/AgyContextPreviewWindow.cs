@@ -37,6 +37,9 @@ internal sealed class AgyContextPreviewWindow : Window
 
     private bool _lightSurface;
     private bool _isDisposing;
+    private bool _isHidingAnimation;
+    private bool _caretOnRightEdge;
+    private int _animationGeneration;
 
     internal AgyContextPreviewCard Card => _card;
 
@@ -166,32 +169,40 @@ internal sealed class AgyContextPreviewWindow : Window
         if (_isDisposing) return;
 
         var wasVisible = IsVisible;
+        var wasHiding = _isHidingAnimation;
+        _isHidingAnimation = false;
+        _animationGeneration++;
+        IsHitTestVisible = true;
         _lightSurface = lightSurface;
         _card.Update(task, lightSurface, uiFont);
 
         _card.Measure(new Size(AgyContextPreviewCard.CardWidthDip, 520.0));
         var cardSize = new Size(AgyContextPreviewCard.CardWidthDip, Math.Max(64.0, _card.DesiredSize.Height));
         var placement = ComputePreviewPlacement(popoverScreenDip, rowScreenDip, cardSize, workAreaDip);
+        _caretOnRightEdge = placement.CaretOnRightEdge;
 
         UpdateCaretGeometry(placement, cardSize.Width);
         Left = placement.WindowLeftDip;
         Top = placement.WindowTopDip;
 
-        if (!wasVisible)
+        var canAnimate = animate && !MotionPreferences.IsReducedMotion;
+        if (!wasVisible || wasHiding)
         {
-            var canAnimate = animate && SystemParameters.ClientAreaAnimation;
             _hostGrid.BeginAnimation(OpacityProperty, null);
             _popShift.BeginAnimation(TranslateTransform.XProperty, null);
             _popScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             _popScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
 
+            _hostGrid.RenderTransformOrigin = placement.CaretOnRightEdge ? new Point(1.0, 0.5) : new Point(0.0, 0.5);
             if (canAnimate)
             {
-                _hostGrid.RenderTransformOrigin = placement.CaretOnRightEdge ? new Point(1.0, 0.5) : new Point(0.0, 0.5);
-                _hostGrid.Opacity = 0.0;
-                _popShift.X = placement.CaretOnRightEdge ? 6.0 : -6.0;
-                _popScale.ScaleX = 0.98;
-                _popScale.ScaleY = 0.98;
+                if (!wasVisible)
+                {
+                    _hostGrid.Opacity = 0.0;
+                    _popShift.X = placement.CaretOnRightEdge ? 6.0 : -6.0;
+                    _popScale.ScaleX = 0.96;
+                    _popScale.ScaleY = 0.96;
+                }
             }
             else
             {
@@ -201,16 +212,17 @@ internal sealed class AgyContextPreviewWindow : Window
                 _popScale.ScaleY = 1.0;
             }
 
-            Show();
+            if (!wasVisible) Show();
             WindowInterop.ReassertTopmost(this);
 
             if (canAnimate)
             {
-                var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-                _hostGrid.BeginAnimation(OpacityProperty, new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
-                _popShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(_popShift.X, 0.0, TimeSpan.FromMilliseconds(210)) { EasingFunction = ease });
-                _popScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.98, 1.0, TimeSpan.FromMilliseconds(210)) { EasingFunction = ease });
-                _popScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.98, 1.0, TimeSpan.FromMilliseconds(210)) { EasingFunction = ease });
+                var scaleEase = new BackEase { Amplitude = 0.25, EasingMode = EasingMode.EaseOut };
+                var fadeEase = new CubicEase { EasingMode = EasingMode.EaseOut };
+                _hostGrid.BeginAnimation(OpacityProperty, new DoubleAnimation(_hostGrid.Opacity, 1.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = fadeEase });
+                _popShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(_popShift.X, 0.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = scaleEase });
+                _popScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(_popScale.ScaleX, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = scaleEase });
+                _popScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(_popScale.ScaleY, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = scaleEase });
             }
         }
         else
@@ -219,13 +231,39 @@ internal sealed class AgyContextPreviewWindow : Window
         }
     }
 
-    internal void HidePreview()
+    internal void HidePreview(bool animate = false)
     {
         if (!IsVisible) return;
+
+        var gen = ++_animationGeneration;
         _hostGrid.BeginAnimation(OpacityProperty, null);
         _popShift.BeginAnimation(TranslateTransform.XProperty, null);
         _popScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
         _popScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+
+        if (animate && !MotionPreferences.IsReducedMotion)
+        {
+            _isHidingAnimation = true;
+            IsHitTestVisible = false;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseIn };
+            var targetShiftX = _caretOnRightEdge ? 5.0 : -5.0;
+            var fade = new DoubleAnimation(_hostGrid.Opacity, 0.0, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease };
+            fade.Completed += (_, _) =>
+            {
+                if (gen != _animationGeneration || !_isHidingAnimation) return;
+                _isHidingAnimation = false;
+                _hostGrid.Opacity = 0.0;
+                Hide();
+            };
+            _hostGrid.BeginAnimation(OpacityProperty, fade);
+            _popShift.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(_popShift.X, targetShiftX, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease });
+            _popScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(_popScale.ScaleX, 0.96, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease });
+            _popScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(_popScale.ScaleY, 0.96, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease });
+            return;
+        }
+
+        _isHidingAnimation = false;
+        IsHitTestVisible = true;
         _hostGrid.Opacity = 0.0;
         Hide();
     }

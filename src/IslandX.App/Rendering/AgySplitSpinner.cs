@@ -22,12 +22,24 @@ public sealed class AgySplitSpinner : FrameworkElement
 
     private static readonly Pen TrackPen;
     private static readonly Brush HeadCapBrush;
-    private static readonly Point HeadCapCenter = new(Center, Center - RingRadius);
-    private const double HeadCapRadius = StrokeThickness * 0.5;
     private static readonly (StreamGeometry Geometry, Pen Pen)[] TaperedArcs;
     private static readonly Pen LightTrackPen;
     private static readonly Brush LightHeadCapBrush;
     private static readonly (StreamGeometry Geometry, Pen Pen)[] LightTaperedArcs;
+    private static readonly Pen WarningTrackPen;
+    private static readonly Brush WarningHeadCapBrush;
+    private static readonly (StreamGeometry Geometry, Pen Pen)[] WarningTaperedArcs;
+    private static readonly Pen LightWarningTrackPen;
+    private static readonly Brush LightWarningHeadCapBrush;
+    private static readonly (StreamGeometry Geometry, Pen Pen)[] LightWarningTaperedArcs;
+    private static readonly Pen CriticalTrackPen;
+    private static readonly Brush CriticalHeadCapBrush;
+    private static readonly (StreamGeometry Geometry, Pen Pen)[] CriticalTaperedArcs;
+    private static readonly Pen LightCriticalTrackPen;
+    private static readonly Brush LightCriticalHeadCapBrush;
+    private static readonly (StreamGeometry Geometry, Pen Pen)[] LightCriticalTaperedArcs;
+    private static readonly Point HeadCapCenter = new(Center, Center - RingRadius);
+    private const double HeadCapRadius = StrokeThickness * 0.5;
     private static readonly Typeface CountTypeface = new(
         new FontFamily("Segoe UI, Microsoft YaHei UI"),
         FontStyles.Normal,
@@ -35,7 +47,7 @@ public sealed class AgySplitSpinner : FrameworkElement
         FontStretches.Normal);
     private static readonly Brush CountBrush;
     private static readonly Brush LightCountBrush;
-    private static readonly Dictionary<(bool Light, int DpiKey), ImageSource> CachedRingBitmaps = new();
+    private static readonly Dictionary<(bool Light, Core.AgyContextTone Tone, int DpiKey), ImageSource> CachedRingBitmaps = new();
 
     static AgySplitSpinner()
     {
@@ -52,6 +64,10 @@ public sealed class AgySplitSpinner : FrameworkElement
 
         (TrackPen, HeadCapBrush, CountBrush, TaperedArcs) = BuildPalette(0xFF, 0xFF, 0xFF, arcGeometries);
         (LightTrackPen, LightHeadCapBrush, LightCountBrush, LightTaperedArcs) = BuildPalette(0x1D, 0x1D, 0x1F, arcGeometries);
+        (WarningTrackPen, WarningHeadCapBrush, _, WarningTaperedArcs) = BuildPalette(0xFF, 0xD6, 0x0A, arcGeometries);
+        (LightWarningTrackPen, LightWarningHeadCapBrush, _, LightWarningTaperedArcs) = BuildPalette(0xB2, 0x50, 0x00, arcGeometries);
+        (CriticalTrackPen, CriticalHeadCapBrush, _, CriticalTaperedArcs) = BuildPalette(0xFF, 0x45, 0x3A, arcGeometries);
+        (LightCriticalTrackPen, LightCriticalHeadCapBrush, _, LightCriticalTaperedArcs) = BuildPalette(0xD7, 0x00, 0x15, arcGeometries);
     }
 
     private static (Pen TrackPen, Brush HeadCapBrush, Brush CountBrush, (StreamGeometry Geometry, Pen Pen)[] Arcs) BuildPalette(
@@ -94,6 +110,7 @@ public sealed class AgySplitSpinner : FrameworkElement
     private double _angleDeg;
     private bool _isSpinning;
     private bool _lightSurface;
+    private Core.AgyContextTone _alertTone = Core.AgyContextTone.Unknown;
     private int _runningCount;
     private string _countText = string.Empty;
     private Geometry? _cachedCountGeometry;
@@ -118,6 +135,9 @@ public sealed class AgySplitSpinner : FrameworkElement
 
     /// <summary>当前记录的并发运行会话数（0 或正整数）。</summary>
     public int RunningCount => _runningCount;
+
+    /// <summary>当前圆心数字使用的文字颜色。</summary>
+    public Core.AgyContextTone AlertTone => _alertTone;
 
     /// <summary>圆心当前显示的数字文本（运行数 ≤ 1 为空串，2..99 显示原数字，≥ 100 显示 99+）。</summary>
     public string CountDisplayText => _countText;
@@ -153,6 +173,17 @@ public sealed class AgySplitSpinner : FrameworkElement
         InvalidateVisual();
     }
 
+    /// <summary>切换旋转环上下文告警色调（Normal / Warning 琥珀 / Critical 红，预缓存冻结画刷，零帧分配）。</summary>
+    public void SetAlertTone(Core.AgyContextTone tone)
+    {
+        var normalized = tone is Core.AgyContextTone.Warning or Core.AgyContextTone.Critical
+            ? tone
+            : Core.AgyContextTone.Unknown;
+        if (_alertTone == normalized) return;
+        _alertTone = normalized;
+        InvalidateVisual();
+    }
+
     public void SetSpinning(bool spinning)
     {
         if (_isSpinning == spinning) return;
@@ -175,6 +206,7 @@ public sealed class AgySplitSpinner : FrameworkElement
     {
         _isSpinning = false;
         _angleDeg = 0.0;
+        _alertTone = Core.AgyContextTone.Unknown;
         _runningCount = 0;
         _countText = string.Empty;
         _cachedCountGeometry = null;
@@ -185,12 +217,12 @@ public sealed class AgySplitSpinner : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
-        var trackPen = _lightSurface ? LightTrackPen : TrackPen;
+        var (trackPen, headBrush, arcs) = ResolveActivePalette();
         var countBrush = _lightSurface ? LightCountBrush : CountBrush;
 
         dc.DrawEllipse(null, trackPen, new Point(Center, Center), RingRadius, RingRadius);
 
-        var ringBitmap = EnsureRingBitmap();
+        var ringBitmap = EnsureRingBitmap(headBrush, arcs);
         _rotate.Angle = _angleDeg;
         dc.PushTransform(_rotate);
         if (ringBitmap is not null)
@@ -199,8 +231,6 @@ public sealed class AgySplitSpinner : FrameworkElement
         }
         else
         {
-            var arcs = _lightSurface ? LightTaperedArcs : TaperedArcs;
-            var headBrush = _lightSurface ? LightHeadCapBrush : HeadCapBrush;
             foreach (var (geometry, pen) in arcs)
             {
                 dc.DrawGeometry(null, pen, geometry);
@@ -219,13 +249,24 @@ public sealed class AgySplitSpinner : FrameworkElement
         }
     }
 
-    private ImageSource? EnsureRingBitmap()
+    private (Pen TrackPen, Brush HeadCapBrush, (StreamGeometry Geometry, Pen Pen)[] Arcs) ResolveActivePalette() =>
+        (_lightSurface, _alertTone) switch
+        {
+            (false, Core.AgyContextTone.Critical) => (CriticalTrackPen, CriticalHeadCapBrush, CriticalTaperedArcs),
+            (true, Core.AgyContextTone.Critical) => (LightCriticalTrackPen, LightCriticalHeadCapBrush, LightCriticalTaperedArcs),
+            (false, Core.AgyContextTone.Warning) => (WarningTrackPen, WarningHeadCapBrush, WarningTaperedArcs),
+            (true, Core.AgyContextTone.Warning) => (LightWarningTrackPen, LightWarningHeadCapBrush, LightWarningTaperedArcs),
+            (true, _) => (LightTrackPen, LightHeadCapBrush, LightTaperedArcs),
+            _ => (TrackPen, HeadCapBrush, TaperedArcs),
+        };
+
+    private ImageSource? EnsureRingBitmap(Brush headBrush, (StreamGeometry Geometry, Pen Pen)[] arcs)
     {
         var ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         if (ppd <= 0.0 || !double.IsFinite(ppd)) ppd = 1.0;
 
         var dpiKey = Math.Clamp((int)Math.Round(ppd * 100.0), 50, 400);
-        var cacheKey = (_lightSurface, dpiKey);
+        var cacheKey = (_lightSurface, _alertTone, dpiKey);
         lock (CachedRingBitmaps)
         {
             if (CachedRingBitmaps.TryGetValue(cacheKey, out var cached))
@@ -239,8 +280,6 @@ public sealed class AgySplitSpinner : FrameworkElement
             var visual = new DrawingVisual();
             using (var ctx = visual.RenderOpen())
             {
-                var arcs = _lightSurface ? LightTaperedArcs : TaperedArcs;
-                var headBrush = _lightSurface ? LightHeadCapBrush : HeadCapBrush;
                 foreach (var (geometry, pen) in arcs)
                 {
                     ctx.DrawGeometry(null, pen, geometry);
@@ -259,7 +298,7 @@ public sealed class AgySplitSpinner : FrameworkElement
 
             lock (CachedRingBitmaps)
             {
-                if (CachedRingBitmaps.Count >= 8) CachedRingBitmaps.Clear();
+                if (CachedRingBitmaps.Count >= 24) CachedRingBitmaps.Clear();
                 CachedRingBitmaps[cacheKey] = rtb;
             }
             return rtb;

@@ -778,6 +778,225 @@ internal static class AgyContextProgressTests
                         inPlaceOk && previewOpenOk && samePoolSwitchOk && taskRowFillClipOk && realPreviewShown && yieldedCleanOk && restoredCleanOk && hiddenCleanOk && reopenedPreviewOk && closedCleanOk && warnBannerShown && compactQueued && suppressedOnAgyOk,
                         $"inPlace={inPlaceOk}(rebuilds={win.AgyTaskRowRebuildCount}/{rebuildAfterOpen}), samePool={samePoolSwitchOk}({modelBefore}->{modelAfter}), rowClip={taskRowFillClipOk}({rowClipDesc}), fs={realPreviewShown}/{yieldedCleanOk}/{restoredCleanOk}, hide={hiddenCleanOk}, reopenClose={reopenedPreviewOk}/{closedCleanOk}, warn={warnBannerShown}, q={compactQueued}, dnd={suppressedOnAgyOk}"));
 
+                    // Popover open/close spring animation, mid-close reversal, opacity no-overshoot, idle unhook & ReducedMotion
+                    var prevReducedMotion = MotionPreferences.ReducedMotionOverrideForTest;
+                    try
+                    {
+                        MotionPreferences.ReducedMotionOverrideForTest = false;
+                        win.SetActivityForTest(new IslandActivity
+                        {
+                            Id = "agy-quota:peek",
+                            ProviderId = AgyQuotaProvider.ProviderKey,
+                            Priority = ActivityPriority.High,
+                            Glyph = "\uE9D9",
+                            Title = "Gemini 4 Neon",
+                            Subtitle = "G 7d 2% · 5d 1h",
+                            AccentColor = Color.FromRgb(0x34, 0xC7, 0x59),
+                            WantsMainSlot = true,
+                        }, agyRunningOverride: true, agyRunningCountOverride: 1);
+                        win.RefreshAgyTasksPopoverForTest(tasksV1);
+                        for (var frame = 0; frame < 180 && win.IsRenderHooked; frame++)
+                            win.StepRenderFrameForTest(0.016);
+
+                        win.OpenAgyTasksPopoverForTest(pinnedByClick: false, animate: true, overrideTasks: tasksV1);
+                        var startZeroOk = win.IsAgyTasksPopoverOpen
+                            && win.IsAgyTasksPopoverAnimating
+                            && win.CurrentAgyTasksPopoverProgress <= 0.01
+                            && win.CurrentAgyTasksPopoverScale < 0.90
+                            && win.CurrentAgyTasksPopoverOpacityForTest <= 0.01
+                            && win.IsRenderHooked;
+
+                        var maxScale = win.CurrentAgyTasksPopoverScale;
+                        var maxOpacity = win.CurrentAgyTasksPopoverOpacityForTest;
+                        for (var frame = 0; frame < 140; frame++)
+                        {
+                            win.StepRenderFrameForTest(0.016);
+                            maxScale = Math.Max(maxScale, win.CurrentAgyTasksPopoverScale);
+                            maxOpacity = Math.Max(maxOpacity, win.CurrentAgyTasksPopoverOpacityForTest);
+                            if (!win.IsAgyTasksPopoverAnimating) break;
+                        }
+                        var settledOpenOk = !win.IsAgyTasksPopoverAnimating
+                            && Math.Abs(win.CurrentAgyTasksPopoverScale - 1.0) < 0.02
+                            && Math.Abs(win.CurrentAgyTasksPopoverOpacityForTest - 1.0) < 0.01
+                            && maxScale > 1.001
+                            && maxOpacity <= 1.0 + 1e-6;
+
+                        // Mid-close re-open reversal: continuous interpolation without jumping back to 0
+                        win.CloseAgyTasksPopoverForTest(animate: true);
+                        var closingStateOk = !win.IsAgyTasksPopoverOpen
+                            && win.IsAgyTasksPopoverClosing
+                            && !win.IsAgyTasksPopoverHitTestVisibleForTest;
+                        for (var frame = 0; frame < 4; frame++)
+                            win.StepRenderFrameForTest(0.016);
+                        var midProgress = win.CurrentAgyTasksPopoverProgress;
+                        win.OpenAgyTasksPopoverForTest(pinnedByClick: true, animate: true);
+                        var reverseSmoothOk = win.IsAgyTasksPopoverOpen
+                            && midProgress > 0.10
+                            && midProgress < 0.95
+                            && Math.Abs(win.CurrentAgyTasksPopoverProgress - midProgress) < 0.05;
+                        for (var frame = 0; frame < 140 && win.IsAgyTasksPopoverAnimating; frame++)
+                            win.StepRenderFrameForTest(0.016);
+
+                        // Close animation completes -> collapsed, hit-test disabled, and render loop unhooks when idle
+                        win.CloseAgyTasksPopoverForTest(animate: true);
+                        win.SetAgyRunningForTest(false);
+                        for (var frame = 0; frame < 160 && win.IsRenderHooked; frame++)
+                            win.StepRenderFrameForTest(0.016);
+                        var closedSettledOk = !win.IsAgyTasksPopoverOpen
+                            && !win.IsAgyTasksPopoverClosing
+                            && !win.IsAgyTasksPopoverAnimating
+                            && !win.IsRenderHooked;
+
+                        // Preview window smooth HidePreview + mid-hide ShowForRow cancellation guard
+                        win.OpenAgyTasksPopoverForTest(pinnedByClick: true, animate: false, overrideTasks: tasksV1);
+                        var prevOpenOk = win.OpenAgyContextPreviewWindowForTest(0) && win.IsAgyContextPreviewWindowVisible;
+                        win.HideAgyContextPreviewForTest(animate: true);
+                        var resurrectedOk = win.OpenAgyContextPreviewWindowForTest(0) && win.IsAgyContextPreviewWindowVisible;
+                        var pumpEnd = Environment.TickCount64 + 220;
+                        while (Environment.TickCount64 < pumpEnd)
+                        {
+                            var waitFrame = new System.Windows.Threading.DispatcherFrame();
+                            var dt = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(20) };
+                            dt.Tick += (_, _) => { dt.Stop(); waitFrame.Continue = false; };
+                            dt.Start();
+                            System.Windows.Threading.Dispatcher.PushFrame(waitFrame);
+                        }
+                        var survivedFadeOk = win.IsAgyContextPreviewWindowVisible;
+                        win.SetAgyTasksPopoverOpenForTest(false);
+
+                        // ReducedMotion snaps open & close without animation
+                        MotionPreferences.ReducedMotionOverrideForTest = true;
+                        win.OpenAgyTasksPopoverForTest(pinnedByClick: false, animate: true, overrideTasks: tasksV1);
+                        var reducedOpenOk = !win.IsAgyTasksPopoverAnimating
+                            && Math.Abs(win.CurrentAgyTasksPopoverProgress - 1.0) < 0.001
+                            && Math.Abs(win.CurrentAgyTasksPopoverScale - 1.0) < 0.001;
+                        win.CloseAgyTasksPopoverForTest(animate: true);
+                        var reducedCloseOk = !win.IsAgyTasksPopoverClosing && !win.IsAgyTasksPopoverAnimating;
+
+                        results.Add((
+                            "IslandWindow 任务浮层弹出/收起物理弹簧动画（微过冲、透明度零过冲、途中反向、停稳摘循环与减少动画降级）",
+                            startZeroOk && settledOpenOk && closingStateOk && reverseSmoothOk && closedSettledOk && prevOpenOk && resurrectedOk && survivedFadeOk && reducedOpenOk && reducedCloseOk,
+                            $"start={startZeroOk}, open={settledOpenOk}(maxScale={maxScale:0.000},maxOp={maxOpacity:0.000}), midClose={closingStateOk}/{reverseSmoothOk}(midP={midProgress:0.00}), idle={closedSettledOk}, prev={prevOpenOk}/{resurrectedOk}/{survivedFadeOk}, reduced={reducedOpenOk}/{reducedCloseOk}"));
+                    }
+                    finally
+                    {
+                        MotionPreferences.ReducedMotionOverrideForTest = prevReducedMotion;
+                    }
+
+                    // External context high-usage visibility:
+                    // 1) AGY Pill view does NOT suppress context milestones; clicking banner opens & pins tasks popover;
+                    // 2) While popover is open, context milestones are suppressed (DND);
+                    // 3) Persistent right Split [tinted ring + %] micro-capsule widens cleanly for >=80% warning and >=92%/overflow critical, keeps count, and shrinks back below 80%.
+                    var unitAlertNormal = IslandWindow.EvaluateRunningContextAlert([
+                        new AgyRunningTaskInfo("#T_LOW", "Thinking", TimeSpan.FromSeconds(10), "gemini-2.5-flash",
+                            new AgyContextWindowSnapshot(600_000, 1_000_000, [], baseNow)),
+                    ]);
+                    var unitAlertMulti = IslandWindow.EvaluateRunningContextAlert([
+                        new AgyRunningTaskInfo("#T_WARN", "Tool", TimeSpan.FromSeconds(20), "gemini-2.5-pro",
+                            new AgyContextWindowSnapshot(840_000, 1_000_000, [], baseNow)),
+                        new AgyRunningTaskInfo("#T_CRIT", "Generating", TimeSpan.FromSeconds(5), "claude-opus-4-6",
+                            new AgyContextWindowSnapshot(950_000, 1_000_000, [], baseNow)),
+                    ]);
+                    var unitAlertOverflow = IslandWindow.EvaluateRunningContextAlert([
+                        new AgyRunningTaskInfo("#T_OVER", "Generating", TimeSpan.FromSeconds(5), "claude-opus-4-6",
+                            new AgyContextWindowSnapshot(1_080_000, 1_000_000, [], baseNow)),
+                    ]);
+                    var unitEvalOk = unitAlertNormal.Tone == AgyContextTone.Unknown && unitAlertNormal.Text == ""
+                        && unitAlertMulti.Tone == AgyContextTone.Critical && unitAlertMulti.Text == "95%" && unitAlertMulti.TaskKey == "#T_CRIT"
+                        && unitAlertOverflow.Tone == AgyContextTone.Critical && unitAlertOverflow.Text == "100%+";
+
+                    while (win.IsMilestoneBannerActive)
+                        win.ExpireMilestoneBannerForTest();
+                    for (var frame = 0; frame < 90 && win.IsRenderHooked; frame++)
+                        win.StepRenderFrameForTest(0.016);
+
+                    win.SetActivityForTest(new IslandActivity
+                    {
+                        Id = "agy-quota:peek",
+                        ProviderId = AgyQuotaProvider.ProviderKey,
+                        Priority = ActivityPriority.High,
+                        Glyph = "\uE9D9",
+                        Title = "High",
+                        Subtitle = "G 7d 2% · 5d 1h",
+                        AccentColor = Color.FromRgb(0x34, 0xC7, 0x59),
+                        WantsMainSlot = true,
+                    }, agyRunningOverride: true, agyRunningCountOverride: 2);
+
+                    var warnTasks = new AgyRunningTaskInfo[]
+                    {
+                        new("#EXT_1", "Thinking", TimeSpan.FromSeconds(15), "gemini-2.5-flash",
+                            new AgyContextWindowSnapshot(400_000, 1_000_000, [], baseNow)),
+                        new("#EXT_2", "Tool", TimeSpan.FromSeconds(30), "claude-opus-4-6",
+                            new AgyContextWindowSnapshot(840_000, 1_000_000, [], baseNow)),
+                    };
+                    var critTasks = new AgyRunningTaskInfo[]
+                    {
+                        warnTasks[0],
+                        new("#EXT_2", "Generating", TimeSpan.FromSeconds(45), "claude-opus-4-6",
+                            new AgyContextWindowSnapshot(950_000, 1_000_000, [], baseNow)),
+                    };
+                    var normalTasks = new AgyRunningTaskInfo[]
+                    {
+                        warnTasks[0],
+                        new("#EXT_2", "Thinking", TimeSpan.FromSeconds(60), "claude-opus-4-6",
+                            new AgyContextWindowSnapshot(220_000, 1_000_000, [], baseNow)),
+                    };
+
+                    win.RefreshAgyTasksPopoverForTest(warnTasks);
+                    for (var frame = 0; frame < 180; frame++)
+                    {
+                        win.StepRenderFrameForTest(0.016);
+                        if (!win.IsAgyTasksPopoverAnimating && Math.Abs(win.CurrentSplitWidth - win.AgyContextSplitAlertBubbleWidth) < 0.5)
+                            break;
+                    }
+                    var warnPillOk = win.IsAgyContextSplitAlertActive
+                        && win.AgyContextSplitAlertTone == AgyContextTone.Warning
+                        && win.AgyContextSplitAlertText == "84%"
+                        && win.AgySpinner.AlertTone == AgyContextTone.Warning
+                        && win.AgySpinner.CountDisplayText == "2"
+                        && win.CurrentSplitWidth > 55.0
+                        && win.CurrentAgySplitContextPctOpacityForTest > 0.9
+                        && win.CurrentAgySplitHitTargetWidthForTest > 55.0;
+
+                    // Critical 95% escalation
+                    win.RefreshAgyTasksPopoverForTest(critTasks);
+                    for (var frame = 0; frame < 120; frame++)
+                        win.StepRenderFrameForTest(0.016);
+                    var critPillOk = win.AgyContextSplitAlertTone == AgyContextTone.Critical
+                        && win.AgyContextSplitAlertText == "95%"
+                        && win.AgySpinner.AlertTone == AgyContextTone.Critical;
+
+                    // On AGY Pill view (popover closed), ContextCritical92 milestone MUST show (not suppressed!) and clicking it opens & pins tasks popover
+                    win.TriggerAgyMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.ContextCritical92, "", "", 95, "Opus 4.6"));
+                    var pillNotSuppressedOk = win.IsMilestoneBannerActive && win.MilestoneBannerText.Contains("95%", StringComparison.Ordinal);
+                    for (var frame = 0; frame < 90; frame++)
+                        win.StepRenderFrameForTest(0.016);
+                    var clickOpenedOk = win.ClickMilestoneBannerForTest() && win.IsAgyTasksPopoverOpen;
+
+                    // While popover IS open, triggering another context milestone MUST be suppressed (DND)
+                    var qWhilePop = win.MilestoneBannerQueueCount;
+                    win.TriggerAgyMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.ContextWarning80, "", "", 80, "G4 Neon"));
+                    var dndWhilePopoverOk = !win.IsMilestoneBannerActive && win.MilestoneBannerQueueCount == qWhilePop;
+                    win.SetAgyTasksPopoverOpenForTest(false);
+
+                    // Compaction back to 22% restores normal 32x32 white spinner ball cleanly
+                    win.RefreshAgyTasksPopoverForTest(normalTasks);
+                    for (var frame = 0; frame < 180; frame++)
+                    {
+                        win.StepRenderFrameForTest(0.016);
+                        if (Math.Abs(win.CurrentSplitWidth - 32.0) < 0.3 && win.CurrentAgySplitContextPctOpacityForTest <= 0.001)
+                            break;
+                    }
+                    var compactedRestoreOk = !win.IsAgyContextSplitAlertActive
+                        && win.AgySpinner.AlertTone == AgyContextTone.Unknown
+                        && Math.Abs(win.CurrentSplitWidth - 32.0) < 0.5
+                        && win.CurrentAgySplitContextPctOpacityForTest <= 0.001;
+
+                    results.Add((
+                        "上下文外置可见：AGY 胶囊放行上下文横幅并支持点击直达、浮层免打扰、右侧警示色环与百分比微胶囊自动扩缩",
+                        unitEvalOk && warnPillOk && critPillOk && pillNotSuppressedOk && clickOpenedOk && dndWhilePopoverOk && compactedRestoreOk,
+                        $"unit={unitEvalOk}, warnPill={warnPillOk}(alert={win.IsAgyContextSplitAlertActive},txt={win.AgyContextSplitAlertText},bw={win.AgyContextSplitAlertBubbleWidth:0.#},w={win.CurrentSplitWidth:0.#},hit={win.CurrentAgySplitHitTargetWidthForTest:0.#},spin={win.IsAgySpinnerDisplayed}), crit={critPillOk}(tone={win.AgySpinner.AlertTone}), agyPillBanner={pillNotSuppressedOk}(mb={win.IsMilestoneBannerActive}:{win.MilestoneBannerText}), click={clickOpenedOk}, dndPop={dndWhilePopoverOk}, restore={compactedRestoreOk}"));
+
                     // Re-open real preview window before Close() and verify Close() disposes it cleanly
                     win.SetAgyTasksPopoverOpenForTest(true, tasksV3);
                     var openBeforeClose = win.OpenAgyContextPreviewWindowForTest(0) && win.IsAgyContextPreviewWindowVisible;

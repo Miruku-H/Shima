@@ -179,6 +179,13 @@ public partial class IslandWindow
     private const double AgyTaskSheenPeriodSec = 2.8;
     private const double AgyTaskSheenStaggerSec = 0.5;
     private const int AgyContextPreviewHideDelayMs = 150;
+    private const double AgyTasksPopoverStartScale = 0.86;
+    private const double AgyTasksPopoverDropOffsetPx = 8.0;
+    private const double AgyContextAlertFontSize = 11.0;
+    private const double AgyContextAlertGapPx = 3.0;
+    private const double AgyContextAlertRightPadPx = 10.0;
+    private const double AgyContextAlertMinWidth = 60.0;
+    private const double AgyContextAlertMaxWidth = 86.0;
 
     private static readonly Brush AgyTransparentHitBrush = CreateFrozenBrush(0x01, 0xFF, 0xFF, 0xFF);
     private static readonly Brush AgyContextNormalTubeDarkBrush = CreateFrozenBrush(0x8C, 0xFF, 0xFF, 0xFF);
@@ -192,6 +199,18 @@ public partial class IslandWindow
     private static readonly Brush LightProgressBevelBrush = CreateFrozenVerticalBevelBrush(
         Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF),
         Color.FromArgb(0x0A, 0x00, 0x00, 0x00));
+
+    /// <summary>AGY 任务浮层开合进度弹簧（0 = 收起，1 = 展开；弹出微过冲，透明度严格钳制无闪烁，注册至 _allSprings）。</summary>
+    private readonly SpringValue _agyTasksPopoverProgress = new(0, 320, 24.5) { RestScale = 0.01 };
+    private double _agyTasksPopoverTargetX;
+    private double _agyTasksPopoverTargetY;
+    private double _agyTasksPopoverAnchorX = 124.0;
+
+    private bool _agyContextAlertActive;
+    private AgyContextTone _agyContextAlertTone = AgyContextTone.Unknown;
+    private string _agyContextAlertText = string.Empty;
+    private double _agyContextAlertBubbleWidth = SplitDotSize;
+    private string? _agyContextAlertTaskKey;
 
     private bool _agyTasksPopoverWired;
     private bool _agyTasksPopoverOpen;
@@ -213,13 +232,39 @@ public partial class IslandWindow
     internal bool IsAgyTaskSheenAnimating =>
         _agyTasksPopoverOpen
         && _agyHasTaskProgressFill
-        && SystemParameters.ClientAreaAnimation;
+        && !MotionPreferences.IsReducedMotion;
 
     internal bool IsAgyContextPreviewOpen => _agyContextPreviewTaskKey is not null;
 
     internal bool IsAgyContextPreviewWindowVisible => _agyContextPreviewWindow is { IsVisible: true };
 
     internal bool HasAgyContextPreviewWindow => _agyContextPreviewWindow is not null;
+
+    internal double CurrentAgyTasksPopoverProgress => _agyTasksPopoverProgress.Current;
+
+    internal double CurrentAgyTasksPopoverScale => AgyTasksPopoverScale.ScaleX;
+
+    internal double CurrentAgyTasksPopoverOpacityForTest => AgyTasksPopover.Opacity;
+
+    internal bool IsAgyTasksPopoverHitTestVisibleForTest => AgyTasksPopover.IsHitTestVisible;
+
+    internal bool IsAgyTasksPopoverAnimating => !_agyTasksPopoverProgress.IsAtRest;
+
+    internal bool IsAgyTasksPopoverClosing => !_agyTasksPopoverOpen && AgyTasksPopover.Visibility == Visibility.Visible;
+
+    internal bool IsAgyContextSplitAlertActive => _agyContextAlertActive;
+
+    internal AgyContextTone AgyContextSplitAlertTone => _agyContextAlertTone;
+
+    internal string AgyContextSplitAlertText => _agyContextAlertText;
+
+    internal double AgyContextSplitAlertBubbleWidth => _agyContextAlertBubbleWidth;
+
+    internal double CurrentAgySplitContextPctOpacityForTest => AgySplitContextPctText.Opacity;
+
+    internal Brush CurrentAgySplitContextPctBrushForTest => AgySplitContextPctText.Foreground;
+
+    internal double CurrentAgySplitHitTargetWidthForTest => AgySplitSpinnerHitTarget.Width;
 
     internal int AgyTaskRowRebuildCount { get; private set; }
 
@@ -351,7 +396,7 @@ public partial class IslandWindow
         {
             _agyTasksPopoverCloseTimer?.Stop();
             if (!_agyTasksPopoverOpen && ResolveAgyRunning())
-                OpenAgyTasksPopover(pinnedByClick: false);
+                OpenAgyTasksPopover(pinnedByClick: false, animate: true);
         };
         AgySplitSpinnerHitTarget.MouseLeave += (_, _) =>
         {
@@ -363,9 +408,9 @@ public partial class IslandWindow
         {
             e.Handled = true;
             if (_agyTasksPopoverOpen && _agyTasksPopoverPinnedByClick)
-                CloseAgyTasksPopover();
+                CloseAgyTasksPopover(animate: true);
             else if (ResolveAgyRunning())
-                OpenAgyTasksPopover(pinnedByClick: true);
+                OpenAgyTasksPopover(pinnedByClick: true, animate: true);
         };
 
         AgyTasksPopover.MouseEnter += (_, _) =>
@@ -401,24 +446,44 @@ public partial class IslandWindow
 
     private const string AgyTasksPopoverHeightSource = "agyTasksPopover";
 
-    private void OpenAgyTasksPopover(bool pinnedByClick)
+    private void OpenAgyTasksPopover(bool pinnedByClick, bool animate = true)
     {
         if (_isClosed) return;
         EnsureAgyTasksPopoverWired();
         _agyTasksPopoverCloseTimer?.Stop();
+
+        var wasOpen = _agyTasksPopoverOpen;
+        var wasVisible = AgyTasksPopover.Visibility == Visibility.Visible;
         _agyTasksPopoverOpen = true;
         _agyTasksPopoverPinnedByClick = pinnedByClick;
 
         SyncAgyTasksPopover(forceRebuild: false);
         ApplyAgyTasksPopoverTheme(syncRows: false);
         AgyTasksPopover.Visibility = Visibility.Visible;
-        AgyTasksPopover.Opacity = 1;
         AgyTasksPopover.IsHitTestVisible = true;
         UpdateAgyTasksPopoverPosition(_lastAgySpinnerBubbleCenter);
-        UpdateWindowHeight();
 
-        if (IsAgyTaskSheenAnimating)
+        var shouldAnimate = animate && !MotionPreferences.IsReducedMotion && IsVisible;
+        if (shouldAnimate)
+        {
+            _agyTasksPopoverProgress.Configure(320, 24.5); // ζ≈0.685：弹性浮出（Scale 微过冲，位移下滑，透明度无过冲）
+            if (!wasOpen && !wasVisible)
+            {
+                _agyTasksPopoverProgress.SnapTo(0.0);
+            }
+            _agyTasksPopoverProgress.SetTarget(1.0);
+            ApplyAgyTasksPopoverAnimationVisuals();
+            UpdateWindowHeight();
             HookRender();
+        }
+        else
+        {
+            _agyTasksPopoverProgress.SnapTo(1.0);
+            ApplyAgyTasksPopoverAnimationVisuals();
+            UpdateWindowHeight();
+            if (IsAgyTaskSheenAnimating)
+                HookRender();
+        }
 
         _agyTasksPopoverRefreshTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _agyTasksPopoverRefreshTimer.Stop();
@@ -427,21 +492,70 @@ public partial class IslandWindow
         _agyTasksPopoverRefreshTimer.Start();
     }
 
-    internal void CloseAgyTasksPopover()
+    internal void CloseAgyTasksPopover(bool animate = false)
     {
         _agyTasksPopoverCloseTimer?.Stop();
         _agyTasksPopoverRefreshTimer?.Stop();
-        HideAgyContextPreview();
         _agyHasTaskProgressFill = false;
-        if (!_agyTasksPopoverOpen && AgyTasksPopover.Visibility != Visibility.Visible) return;
+
+        var shouldAnimate = animate && !MotionPreferences.IsReducedMotion && IsVisible;
+        HideAgyContextPreview(animate: shouldAnimate);
+
+        if (!_agyTasksPopoverOpen && AgyTasksPopover.Visibility != Visibility.Visible)
+        {
+            _agyTasksPopoverProgress.SnapTo(0.0);
+            return;
+        }
 
         _agyTasksPopoverOpen = false;
         _agyTasksPopoverPinnedByClick = false;
-        AgyTasksPopover.Opacity = 0;
-        AgyTasksPopover.Visibility = Visibility.Collapsed;
         AgyTasksPopover.IsHitTestVisible = false;
+
+        if (shouldAnimate)
+        {
+            // 干脆无过冲收拢（ζ≈0.87），待动画完全归零后再 Collapsed 并回收窗口高度
+            _agyTasksPopoverProgress.Configure(360, 33.0);
+            _agyTasksPopoverProgress.SetTarget(0.0);
+            ApplyAgyTasksPopoverAnimationVisuals();
+            HookRender();
+            return;
+        }
+
+        _agyTasksPopoverProgress.SnapTo(0.0);
+        AgyTasksPopover.Opacity = 0.0;
+        AgyTasksPopover.Visibility = Visibility.Collapsed;
+        SetUniformScaleIfChanged(AgyTasksPopoverScale, _agyTasksPopoverAnchorX, 0.0, AgyTasksPopoverStartScale);
         RequestMinWindowHeight(AgyTasksPopoverHeightSource, 0.0);
         UpdateWindowHeight();
+    }
+
+    private void ApplyAgyTasksPopoverAnimationVisuals()
+    {
+        if (AgyTasksPopover.Visibility != Visibility.Visible) return;
+
+        var p = _agyTasksPopoverProgress.Current;
+        var scale = AgyTasksPopoverStartScale + ((1.0 - AgyTasksPopoverStartScale) * p);
+        var dropY = (1.0 - p) * AgyTasksPopoverDropOffsetPx;
+        var opacity = Math.Clamp(p * 1.45, 0.0, 1.0);
+
+        SetUniformScaleIfChanged(AgyTasksPopoverScale, _agyTasksPopoverAnchorX, 0.0, scale);
+        SetTranslateIfChanged(AgyTasksPopoverShift, _agyTasksPopoverTargetX, _agyTasksPopoverTargetY - dropY);
+        SetOpacityIfChanged(AgyTasksPopover, opacity);
+    }
+
+    private void MaybeCollapseAgyTasksPopover()
+    {
+        if (_agyTasksPopoverOpen) return;
+        if (!_agyTasksPopoverProgress.IsAtRest || _agyTasksPopoverProgress.Current > 0.005) return;
+
+        if (AgyTasksPopover.Visibility == Visibility.Visible)
+        {
+            AgyTasksPopover.Opacity = 0.0;
+            AgyTasksPopover.Visibility = Visibility.Collapsed;
+            AgyTasksPopover.IsHitTestVisible = false;
+            RequestMinWindowHeight(AgyTasksPopoverHeightSource, 0.0);
+            ScheduleDeferredWindowHeightUpdate();
+        }
     }
 
     private void ScheduleAgyTasksPopoverClose()
@@ -463,7 +577,7 @@ public partial class IslandWindow
         {
             return;
         }
-        CloseAgyTasksPopover();
+        CloseAgyTasksPopover(animate: true);
     }
 
     private void OnAgyTasksPopoverRefreshTick(object? sender, EventArgs e)
@@ -476,7 +590,7 @@ public partial class IslandWindow
 
         if (!ResolveAgyRunning() && _agyRunningTasksOverrideForTest is null)
         {
-            CloseAgyTasksPopover();
+            CloseAgyTasksPopover(animate: true);
             return;
         }
 
@@ -839,7 +953,7 @@ public partial class IslandWindow
         {
             row.HasProgress = true;
             row.TargetProgressFraction = Math.Clamp(checklist.CompletionFraction, 0.0, 1.0);
-            if (snapProgress || !SystemParameters.ClientAreaAnimation)
+            if (snapProgress || MotionPreferences.IsReducedMotion)
                 row.ProgressFraction = row.TargetProgressFraction;
             row.ProgressHost.Visibility = Visibility.Visible;
             ApplyAgyTaskRowProgressWidth(row);
@@ -1010,11 +1124,11 @@ public partial class IslandWindow
         HideAgyContextPreview();
     }
 
-    private void HideAgyContextPreview()
+    private void HideAgyContextPreview(bool animate = false)
     {
         _agyContextPreviewHideTimer?.Stop();
         _agyContextPreviewTaskKey = null;
-        _agyContextPreviewWindow?.HidePreview();
+        _agyContextPreviewWindow?.HidePreview(animate: animate);
     }
 
     private void DisposeAgyContextPreviewWindow()
@@ -1194,11 +1308,126 @@ public partial class IslandWindow
         var targetX = Math.Clamp(centerInWindowX - (popW / 2.0), 8.0, Math.Max(8.0, winW - popW - 8.0));
         var targetY = IslandLayout.Margin.Top + Math.Max(PillHeight, _height.Current) + 8.0;
 
-        AgyTasksPopoverShift.X = targetX;
-        AgyTasksPopoverShift.Y = targetY;
+        _agyTasksPopoverTargetX = targetX;
+        _agyTasksPopoverTargetY = targetY;
+        _agyTasksPopoverAnchorX = Math.Clamp(centerInWindowX - targetX, popW * 0.15, popW * 0.85);
+        ApplyAgyTasksPopoverAnimationVisuals();
 
         RequestMinWindowHeight(AgyTasksPopoverHeightSource, Math.Ceiling(targetY + popH + 12.0));
     }
+
+    internal static (AgyContextTone Tone, string Text, string? TaskKey) EvaluateRunningContextAlert(IReadOnlyList<AgyRunningTaskInfo> tasks)
+    {
+        AgyRunningTaskInfo? hottest = null;
+        var hottestRank = 0;
+        var hottestFrac = -1.0;
+
+        for (var i = 0; i < tasks.Count; i++)
+        {
+            var task = tasks[i];
+            if (task.Context is not { IsValid: true } ctx)
+                continue;
+
+            var tone = ctx.Tone;
+            var rank = tone switch
+            {
+                AgyContextTone.Critical => 2,
+                AgyContextTone.Warning => 1,
+                _ => 0,
+            };
+            if (rank == 0) continue;
+
+            var frac = ctx.UsageFraction;
+            if (rank > hottestRank || (rank == hottestRank && frac > hottestFrac))
+            {
+                hottest = task;
+                hottestRank = rank;
+                hottestFrac = frac;
+            }
+        }
+
+        if (hottest?.Context is not { IsValid: true } hotCtx)
+            return (AgyContextTone.Unknown, string.Empty, null);
+
+        var text = hotCtx.IsOverflow
+            ? "100%+"
+            : $"{Math.Clamp((int)Math.Round(hotCtx.UsageFraction * 100.0, MidpointRounding.AwayFromZero), 80, 100)}%";
+        return (hotCtx.Tone, text, hottest.TaskKey);
+    }
+
+    private bool SyncAgyContextSplitAlertState()
+    {
+        var running = ResolveAgyRunning();
+        var (nextTone, nextText, nextTaskKey) = running
+            ? EvaluateRunningContextAlert(GetLiveAgyRunningTasks())
+            : (AgyContextTone.Unknown, string.Empty, null);
+        var nextActive = nextTone is AgyContextTone.Warning or AgyContextTone.Critical
+            && !string.IsNullOrEmpty(nextText);
+
+        var nextWidth = SplitDotSize;
+        if (nextActive)
+        {
+            var ppd = GetPixelsPerDip();
+            var textW = MeasureText(nextText, AgyContextAlertFontSize, FontWeights.SemiBold, ppd);
+            nextWidth = Math.Clamp(
+                Math.Ceiling(4.0 + AgySplitSpinner.CanvasSize + AgyContextAlertGapPx + textW + AgyContextAlertRightPadPx),
+                AgyContextAlertMinWidth,
+                AgyContextAlertMaxWidth);
+        }
+
+        var changed = nextActive != _agyContextAlertActive
+            || nextTone != _agyContextAlertTone
+            || !string.Equals(nextText, _agyContextAlertText, StringComparison.Ordinal)
+            || Math.Abs(nextWidth - _agyContextAlertBubbleWidth) > 0.5;
+
+        _agyContextAlertActive = nextActive;
+        _agyContextAlertTone = nextTone;
+        _agyContextAlertText = nextText;
+        _agyContextAlertBubbleWidth = nextWidth;
+        _agyContextAlertTaskKey = nextTaskKey;
+
+        AgySplitSpinner.SetAlertTone(nextActive ? nextTone : AgyContextTone.Unknown);
+        if (!string.Equals(AgySplitContextPctText.Text, nextText, StringComparison.Ordinal))
+            AgySplitContextPctText.Text = nextText;
+        ApplyAgyContextAlertTheme();
+
+        return changed;
+    }
+
+    private void ApplyAgyContextAlertTheme()
+    {
+        var t = Math.Clamp(_lightSurface.Current, 0.0, 1.0);
+        AgySplitContextPctText.Foreground = _agyContextAlertTone == AgyContextTone.Critical
+            ? LerpFrozenBrush(Color.FromArgb(0xFF, 0xFF, 0x45, 0x3A), Color.FromArgb(0xFF, 0xD7, 0x00, 0x15), t)
+            : LerpFrozenBrush(Color.FromArgb(0xFF, 0xFF, 0xD6, 0x0A), Color.FromArgb(0xFF, 0xB2, 0x50, 0x00), t);
+    }
+
+    private void OpenAgyTasksPopoverFromContextMilestone()
+    {
+        if (_isClosed) return;
+        if (!ResolveAgyRunning()) return;
+
+        if (ComputeState() == IslandVisualState.Dot)
+            SetDotMode(false);
+        if (ComputeState() != IslandVisualState.Pill) return;
+
+        OpenAgyTasksPopover(pinnedByClick: true, animate: true);
+    }
+
+    internal void OpenAgyTasksPopoverForTest(bool pinnedByClick = true, bool animate = true, IReadOnlyList<AgyRunningTaskInfo>? overrideTasks = null)
+    {
+        if (overrideTasks is not null)
+        {
+            _agyRunningTasksOverrideForTest = overrideTasks;
+            _agyRunningOverride = overrideTasks.Count > 0;
+            _agyRunningCountOverride = overrideTasks.Count;
+            ApplyState(animate: false);
+            ApplyVisuals();
+        }
+        OpenAgyTasksPopover(pinnedByClick, animate);
+    }
+
+    internal void CloseAgyTasksPopoverForTest(bool animate = true) => CloseAgyTasksPopover(animate);
 
     internal void SetAgyTasksPopoverOpenForTest(bool open, IReadOnlyList<AgyRunningTaskInfo>? overrideTasks = null)
     {
@@ -1212,11 +1441,11 @@ public partial class IslandWindow
                 ApplyState(animate: false);
                 ApplyVisuals();
             }
-            OpenAgyTasksPopover(pinnedByClick: true);
+            OpenAgyTasksPopover(pinnedByClick: true, animate: false);
         }
         else
         {
-            CloseAgyTasksPopover();
+            CloseAgyTasksPopover(animate: false);
         }
     }
 
@@ -1225,6 +1454,8 @@ public partial class IslandWindow
         _agyRunningTasksOverrideForTest = updatedTasks;
         if (_agyTasksPopoverOpen)
             SyncAgyTasksPopover(forceRebuild: false);
+        if (ComputeState() == IslandVisualState.Pill)
+            SyncAgySplitSpinnerState();
     }
 
     internal AgyContextPreviewCard? RenderAgyContextPreviewForTest(int rowIndex)
@@ -1239,9 +1470,9 @@ public partial class IslandWindow
         return _agyContextPreviewCardForTest;
     }
 
-    internal void HideAgyContextPreviewForTest()
+    internal void HideAgyContextPreviewForTest(bool animate = false)
     {
-        HideAgyContextPreview();
+        HideAgyContextPreview(animate: animate);
     }
 
     internal string? GetAgyTaskRowModelTextForTest(int rowIndex) =>
@@ -2240,6 +2471,7 @@ public partial class IslandWindow
             AgySplitBannerDot.Background = GetAgyQuotaPoolDotBrush(_agyBannerLastPoolKey);
 
         ApplyAgyTasksPopoverTheme();
+        ApplyAgyContextAlertTheme();
 
         if (rebuildIfVisible && IsAgyQuotaCardVisible)
         {
