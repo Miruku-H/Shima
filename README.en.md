@@ -147,3 +147,11 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
 ## License
 
 [MIT](LICENSE) — upstream core © 2026 fttawa; additions and modifications in this version © 2026 Miruku-H
+
+---
+
+### ☕ Buy me a coffee
+
+If Shima helped you, a small tip via WeChat is always appreciated — entirely optional, everything stays free either way.
+
+<img src="wechat-reward.jpg" width="220" alt="WeChat tip code" />
