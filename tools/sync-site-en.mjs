@@ -186,7 +186,7 @@ const enJsonLd = {
         "Free, MIT open-source, iOS-style fluid Dynamic Island for Windows 10 and Windows 11. Features local Antigravity (agy) AI Agent dual-pool quota monitoring, native AirPods BLE open-case battery popups with in-ear auto-pause/resume and anti-crosstalk, live lyrics, WASAPI spectrum, clipboard history, temporary file shelf, and real-time light/dark adaptation. 100% local, zero telemetry, ~0% idle CPU.",
       applicationCategory: "UtilitiesApplication",
       operatingSystem: "Windows 10 (1809+), Windows 11 (x64)",
-      softwareVersion: "1.2.3",
+      softwareVersion: "1.2.4",
       license: "https://opensource.org/licenses/MIT",
       isAccessibleForFree: true,
       inLanguage: ["en", "zh-CN"],
