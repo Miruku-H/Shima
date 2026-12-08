@@ -799,12 +799,18 @@ internal static class AgyContextProgressTests
                             win.StepRenderFrameForTest(0.016);
 
                         win.OpenAgyTasksPopoverForTest(pinnedByClick: false, animate: true, overrideTasks: tasksV1);
-                        var startZeroOk = win.IsAgyTasksPopoverOpen
-                            && win.IsAgyTasksPopoverAnimating
-                            && win.CurrentAgyTasksPopoverProgress <= 0.01
-                            && win.CurrentAgyTasksPopoverScale < 0.90
-                            && win.CurrentAgyTasksPopoverOpacityForTest <= 0.01
-                            && win.IsRenderHooked;
+                        var startProgress = win.CurrentAgyTasksPopoverProgress;
+                        var startScale = win.CurrentAgyTasksPopoverScale;
+                        var startOpacity = win.CurrentAgyTasksPopoverOpacityForTest;
+                        var startOpen = win.IsAgyTasksPopoverOpen;
+                        var startAnim = win.IsAgyTasksPopoverAnimating;
+                        var startHook = win.IsRenderHooked;
+                        var startZeroOk = startOpen
+                            && startAnim
+                            && startProgress <= 0.01
+                            && startScale < 0.90
+                            && startOpacity <= 0.01
+                            && startHook;
 
                         var maxScale = win.CurrentAgyTasksPopoverScale;
                         var maxOpacity = win.CurrentAgyTasksPopoverOpacityForTest;
@@ -876,7 +882,7 @@ internal static class AgyContextProgressTests
                         results.Add((
                             "IslandWindow 任务浮层弹出/收起物理弹簧动画（微过冲、透明度零过冲、途中反向、停稳摘循环与减少动画降级）",
                             startZeroOk && settledOpenOk && closingStateOk && reverseSmoothOk && closedSettledOk && prevOpenOk && resurrectedOk && survivedFadeOk && reducedOpenOk && reducedCloseOk,
-                            $"start={startZeroOk}, open={settledOpenOk}(maxScale={maxScale:0.000},maxOp={maxOpacity:0.000}), midClose={closingStateOk}/{reverseSmoothOk}(midP={midProgress:0.00}), idle={closedSettledOk}, prev={prevOpenOk}/{resurrectedOk}/{survivedFadeOk}, reduced={reducedOpenOk}/{reducedCloseOk}"));
+                            $"start={startZeroOk}(p={startProgress:0.000}/s={startScale:0.000}/op={startOpacity:0.000}/open={startOpen}/anim={startAnim}/hook={startHook}), open={settledOpenOk}(maxScale={maxScale:0.000},maxOp={maxOpacity:0.000}), midClose={closingStateOk}/{reverseSmoothOk}(midP={midProgress:0.00}), idle={closedSettledOk}, prev={prevOpenOk}/{resurrectedOk}/{survivedFadeOk}, reduced={reducedOpenOk}/{reducedCloseOk}"));
                     }
                     finally
                     {

@@ -459,28 +459,32 @@ public partial class IslandWindow
 
         SyncAgyTasksPopover(forceRebuild: false);
         ApplyAgyTasksPopoverTheme(syncRows: false);
+
+        var shouldAnimate = animate && !MotionPreferences.IsReducedMotion && IsVisible;
+        if (shouldAnimate && !wasOpen && !wasVisible)
+        {
+            _agyTasksPopoverProgress.SnapTo(0.0);
+        }
+
         AgyTasksPopover.Visibility = Visibility.Visible;
         AgyTasksPopover.IsHitTestVisible = true;
         UpdateAgyTasksPopoverPosition(_lastAgySpinnerBubbleCenter);
 
-        var shouldAnimate = animate && !MotionPreferences.IsReducedMotion && IsVisible;
+        // 先按目标高度同步窗口尺寸，再武装 _agyTasksPopoverProgress.SetTarget(1.0)：
+        // 避免在软件渲染或高度变化触发同步 OnRendering 时，弹簧尚未返回就被提前推进首帧。
+        UpdateWindowHeight();
+
         if (shouldAnimate)
         {
             _agyTasksPopoverProgress.Configure(320, 24.5); // ζ≈0.685：弹性浮出（Scale 微过冲，位移下滑，透明度无过冲）
-            if (!wasOpen && !wasVisible)
-            {
-                _agyTasksPopoverProgress.SnapTo(0.0);
-            }
             _agyTasksPopoverProgress.SetTarget(1.0);
             ApplyAgyTasksPopoverAnimationVisuals();
-            UpdateWindowHeight();
             HookRender();
         }
         else
         {
             _agyTasksPopoverProgress.SnapTo(1.0);
             ApplyAgyTasksPopoverAnimationVisuals();
-            UpdateWindowHeight();
             if (IsAgyTaskSheenAnimating)
                 HookRender();
         }

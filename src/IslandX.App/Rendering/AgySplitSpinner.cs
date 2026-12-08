@@ -136,7 +136,7 @@ public sealed class AgySplitSpinner : FrameworkElement
     /// <summary>当前记录的并发运行会话数（0 或正整数）。</summary>
     public int RunningCount => _runningCount;
 
-    /// <summary>当前圆心数字使用的文字颜色。</summary>
+    /// <summary>当前旋转环的上下文告警色调（<see cref="Core.AgyContextTone.Warning"/> / <see cref="Core.AgyContextTone.Critical"/>，其余为常规常态）。</summary>
     public Core.AgyContextTone AlertTone => _alertTone;
 
     /// <summary>圆心当前显示的数字文本（运行数 ≤ 1 为空串，2..99 显示原数字，≥ 100 显示 99+）。</summary>
