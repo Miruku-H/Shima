@@ -1818,6 +1818,8 @@ public static class AgyQuotaTests
                 Check(name, ok, detail);
         }
 
+        AgyContextProgressTests.Run(Check, BaseNow);
+
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
     }

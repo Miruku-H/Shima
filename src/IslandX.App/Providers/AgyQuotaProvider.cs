@@ -31,6 +31,24 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private const double MinDrainDropPercent = 3.0;
     private const double MinDrainRatePercentPerHour = 8.0;
 
+    private const int MaxContextTrackEntries = 64;
+    private const int MaxContextSamplesPerTrack = 16;
+    private const long ContextTrackIdleTtlMs = 30L * 60 * 1000;
+    private const long ContextSampleWindowMs = 15L * 60 * 1000;
+    private const long ContextSampleMinIntervalMs = 30_000L;
+    private const long ContextMinGrowthSpanMs = 30_000L;
+    private const long ContextMinGrowthTokens = 2_000L;
+    private const double ContextMinGrowthRatePerMin = 500.0;
+    private static readonly TimeSpan ContextMaxEtaHorizon = TimeSpan.FromHours(12);
+    private const long ContextCompactionMinSavedTokens = 10_000L;
+    private const double ContextCompactionMinDropRatio = 0.25;
+    private const long ContextCompactionBadgeTtlMs = 10L * 60 * 1000;
+    private const double ContextWarningThreshold = 0.80;
+    private const double ContextWarningResetThreshold = 0.75;
+    private const double ContextCriticalThreshold = 0.92;
+    private const double ContextCriticalResetThreshold = 0.87;
+    private const double ContextOverflowResetThreshold = 0.97;
+
     private static readonly TimeSpan WatcherDebounce = TimeSpan.FromMilliseconds(300);
     private static readonly TimeSpan WalWatcherDebounce = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan PollInterval = TimeSpan.FromSeconds(30);
@@ -43,6 +61,18 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private readonly record struct DrainSample(DateTimeOffset At, double Pct, long? ResetTimeMs);
 
     private sealed record ActiveDropState(double LastPct, int LowestBucket, long? ResetTimeMs, bool WasReset);
+
+    private sealed class ContextTrackState
+    {
+        public List<(long AtMs, long UsedTokens)> Samples { get; } = [];
+        public long LastUsedTokens { get; set; }
+        public long LastMaxTokens { get; set; }
+        public long LastSeenMs { get; set; }
+        public int HighestAlertLevel { get; set; }
+        public long? LastCompactedSavedTokens { get; set; }
+        public long? LastCompactedAtMs { get; set; }
+        public bool BaselineSeeded { get; set; }
+    }
 
     private static readonly Color ToneOkColor = Color.FromRgb(0x34, 0xC7, 0x59);
     private static readonly Color ToneWarningColor = Color.FromRgb(0xFF, 0xD6, 0x0A);
@@ -78,6 +108,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private readonly Dictionary<(string AccountKey, string PoolKey), List<DrainSample>> _drainHistory = [];
     private readonly Dictionary<(string AccountKey, string PoolKey), bool> _altFiveHourReadyState = [];
     private readonly Dictionary<(string AccountKey, string PoolKey), ActiveDropState> _activePoolDropState = [];
+    private readonly Dictionary<string, ContextTrackState> _contextTracks = new(StringComparer.Ordinal);
     private IReadOnlyList<AgyAccountQuota> _lastKnownAccounts = [];
     private Func<string, string?>? _aliasResolver;
     private Func<string, bool>? _hiddenAccountFilter;
@@ -622,6 +653,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             _drainHistory.Clear();
             _altFiveHourReadyState.Clear();
             _activePoolDropState.Clear();
+            _contextTracks.Clear();
             _lastKnownAccounts = [];
             _runningDebounce.Reset();
             _currentSnapshot = null;
@@ -1066,11 +1098,61 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             new("demo-conv-3", "Claude Opus 5.5 (High)", "Opus 5.5 · High", "3p", "generating"),
         };
 
+        var demoCtx1 = new AgyContextWindowSnapshot(
+            UsedTokens: 172_381,
+            MaxContextTokens: 1_000_000,
+            Categories:
+            [
+                new(AgyContextCategoryKind.ChatMessages, false, 147_000),
+                new(AgyContextCategoryKind.SystemPrompt, true, 8_000),
+                new(AgyContextCategoryKind.Tools, true, 7_200),
+                new(AgyContextCategoryKind.McpTools, true, 5_400),
+                new(AgyContextCategoryKind.Skills, true, 4_600),
+                new(AgyContextCategoryKind.Rules, true, 181),
+            ],
+            SampledAtMs: nowMs);
+
+        var demoCtx2 = new AgyContextWindowSnapshot(
+            UsedTokens: 822_000,
+            MaxContextTokens: 1_000_000,
+            Categories:
+            [
+                new(AgyContextCategoryKind.ChatMessages, false, 780_000),
+                new(AgyContextCategoryKind.SystemPrompt, true, 16_000),
+                new(AgyContextCategoryKind.Tools, true, 12_000),
+                new(AgyContextCategoryKind.McpTools, true, 8_000),
+                new(AgyContextCategoryKind.Skills, true, 6_000),
+            ],
+            SampledAtMs: nowMs,
+            TokensPerMinute: 4_200,
+            EstimatedTimeToFull: TimeSpan.FromMinutes(42));
+
+        var demoCtx3 = new AgyContextWindowSnapshot(
+            UsedTokens: 932_000,
+            MaxContextTokens: 1_000_000,
+            Categories:
+            [
+                new(AgyContextCategoryKind.ChatMessages, false, 895_000),
+                new(AgyContextCategoryKind.SystemPrompt, true, 14_000),
+                new(AgyContextCategoryKind.Tools, true, 11_000),
+                new(AgyContextCategoryKind.McpTools, true, 7_000),
+                new(AgyContextCategoryKind.Skills, true, 5_000),
+            ],
+            SampledAtMs: nowMs,
+            TokensPerMinute: 6_800,
+            EstimatedTimeToFull: TimeSpan.FromMinutes(10));
+
         var runningTasks = new AgyRunningTaskInfo[]
         {
-            new("#1A2B3C", "Generating", TimeSpan.FromSeconds(48), "G4 Neon · XHigh"),
-            new("#2B3C4D", "Tool", TimeSpan.FromSeconds(19), "G4 Neon · XHigh"),
-            new("#3C4D5E", "Thinking", TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(5), "Opus 5.5 · High"),
+            new("#1A2B3C", "Generating", TimeSpan.FromSeconds(48), "G4 Neon · XHigh",
+                Context: demoCtx1,
+                Checklist: new AgyTaskChecklistProgress(3, 1, 1, 0, 0, 5, 18)),
+            new("#2B3C4D", "Tool", TimeSpan.FromSeconds(19), "G4 Neon · XHigh",
+                Context: demoCtx2,
+                Checklist: new AgyTaskChecklistProgress(2, 1, 1, 0, 0, 4, 12)),
+            new("#3C4D5E", "Thinking", TimeSpan.FromMinutes(2) + TimeSpan.FromSeconds(5), "Opus 5.5 · High",
+                Context: demoCtx3,
+                Checklist: null),
         };
 
         var topModels = new AgyModelUsage[]
@@ -1114,8 +1196,13 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         lock (_stateGate)
         {
             var enriched = EnrichSnapshotLocked(snapshot, nowMs);
+            var enrichedTasks = EnrichRunningTasksContextLocked(enriched.RunningTasks, nowMs, out var contextMilestones);
+            if (!ReferenceEquals(enrichedTasks, enriched.RunningTasks))
+                enriched = enriched with { RunningTasks = enrichedTasks };
             _currentSnapshot = enriched;
             activity = EvaluateNotificationsLocked(enriched, nowMs, out milestones);
+            if (contextMilestones.Count > 0)
+                milestones.AddRange(contextMilestones);
         }
 
         if (!_disposed && milestones.Count > 0)
@@ -1626,6 +1713,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         var shouldLog = false;
         bool debouncedRunning;
         bool debouncedChanged;
+        List<AgyMilestoneEvent>? contextMilestones = null;
 
         lock (_stateGate)
         {
@@ -1635,7 +1723,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             var prevRunning = prevSnapshot?.Running ?? [];
             var prevTasks = prevSnapshot?.RunningTasks ?? [];
             var newRunning = probe.RunningConversations;
-            var newTasks = probe.RunningTasks;
+            var newTasks = EnrichRunningTasksContextLocked(probe.RunningTasks, nowMs, out contextMilestones);
             var runningChanged = !RunningListsEqual(prevRunning, newRunning)
                 || !RunningTaskSignaturesEqual(prevTasks, newTasks);
             var anyStopped = HasStoppedConversation(prevRunning, newRunning);
@@ -1754,6 +1842,11 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 SnapshotChanged?.Invoke(snapshotToEmit);
             if (shouldEmitActivity)
                 ActivityChanged?.Invoke(activityToEmit);
+            if (contextMilestones is { Count: > 0 })
+            {
+                foreach (var milestone in contextMilestones)
+                    MilestoneTriggered?.Invoke(milestone);
+            }
         }
 
         if (shouldTriggerFullRefresh && !_disposed)
@@ -1865,6 +1958,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             }
 
             var enrichedRaw = EnrichSnapshotLocked(snapshot, nowMs);
+            var enrichedTasks = EnrichRunningTasksContextLocked(enrichedRaw.RunningTasks, nowMs, out var contextMilestones);
+            if (!ReferenceEquals(enrichedTasks, enrichedRaw.RunningTasks))
+                enrichedRaw = enrichedRaw with { RunningTasks = enrichedTasks };
             _rawSnapshot = enrichedRaw;
             snapshot = ApplyAliasesLocked(enrichedRaw);
             _currentSnapshot = snapshot;
@@ -1872,6 +1968,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             var rawRunning = snapshot.Running.Count > 0 || snapshot.RunningTasks.Count > 0;
             (debouncedRunning, _, stopTimerDelayMs) = _runningDebounce.Update(rawRunning, nowMs);
             var notification = EvaluateNotificationsLocked(snapshot, nowMs, out milestones);
+            if (contextMilestones.Count > 0)
+                milestones.AddRange(contextMilestones);
 
             if (notification is not null)
             {
@@ -2626,12 +2724,316 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         {
             if (!string.Equals(a[i].TaskKey, b[i].TaskKey, StringComparison.Ordinal)
                 || !string.Equals(a[i].Phase, b[i].Phase, StringComparison.Ordinal)
-                || !string.Equals(a[i].ModelName, b[i].ModelName, StringComparison.Ordinal))
+                || !string.Equals(a[i].ModelName, b[i].ModelName, StringComparison.Ordinal)
+                || !ContextSnapshotsEquivalent(a[i].Context, b[i].Context)
+                || !ChecklistProgressEqual(a[i].Checklist, b[i].Checklist))
             {
                 return false;
             }
         }
         return true;
+    }
+
+    internal static bool ContextSnapshotsEquivalent(AgyContextWindowSnapshot? a, AgyContextWindowSnapshot? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        if (a.UsedTokens != b.UsedTokens
+            || a.MaxContextTokens != b.MaxContextTokens
+            || a.Categories.Count != b.Categories.Count
+            || a.LastCompactedSavedTokens != b.LastCompactedSavedTokens
+            || a.LastCompactedAtMs != b.LastCompactedAtMs)
+        {
+            return false;
+        }
+
+        // TryDecodeContextWindowStats emits unique Kinds in deterministic (Tokens DESC, Kind ASC) order,
+        // and UI renders categories in list order, so sequential structured comparison is exact and zero-alloc.
+        for (var i = 0; i < a.Categories.Count; i++)
+        {
+            var ca = a.Categories[i];
+            var cb = b.Categories[i];
+            if (ca.Kind != cb.Kind
+                || ca.Tokens != cb.Tokens
+                || ca.IsInstructionsAndTools != cb.IsInstructionsAndTools)
+            {
+                return false;
+            }
+        }
+
+        var etaA = a.EstimatedTimeToFull is { } ea ? (int)Math.Ceiling(ea.TotalMinutes) : -1;
+        var etaB = b.EstimatedTimeToFull is { } eb ? (int)Math.Ceiling(eb.TotalMinutes) : -1;
+        return etaA == etaB;
+    }
+
+    private static bool ChecklistProgressEqual(AgyTaskChecklistProgress? a, AgyTaskChecklistProgress? b)
+    {
+        if (ReferenceEquals(a, b)) return true;
+        if (a is null || b is null) return false;
+        return a.Done == b.Done
+            && a.InProgress == b.InProgress
+            && a.Pending == b.Pending
+            && a.Skipped == b.Skipped
+            && a.Failed == b.Failed
+            && a.Total == b.Total
+            && a.SourceStepIdx == b.SourceStepIdx;
+    }
+
+    /// <summary>
+    /// Computes context window growth rate (tokens/min) and estimated time until full
+    /// from monotonic per-conversation token observations. Returns <c>(null, null)</c> unless
+    /// at least 30s elapsed with >= 2K net growth and >= 500 tok/min rate within a 12h horizon.
+    /// </summary>
+    internal static (double? TokensPerMinute, TimeSpan? TimeToFull) ComputeContextGrowthEstimate(
+        IReadOnlyList<(long AtMs, long UsedTokens)> samples,
+        long maxContextTokens)
+    {
+        if (samples is null || samples.Count < 2 || maxContextTokens <= 0)
+            return (null, null);
+
+        var first = samples[0];
+        var last = samples[^1];
+        var spanMs = last.AtMs - first.AtMs;
+        if (spanMs < ContextMinGrowthSpanMs)
+            return (null, null);
+
+        var deltaTokens = last.UsedTokens - first.UsedTokens;
+        if (deltaTokens < ContextMinGrowthTokens)
+            return (null, null);
+
+        var ratePerMin = deltaTokens / (spanMs / 60_000.0);
+        if (!double.IsFinite(ratePerMin) || ratePerMin < ContextMinGrowthRatePerMin)
+            return (null, null);
+
+        var freeTokens = maxContextTokens - last.UsedTokens;
+        if (freeTokens <= 0)
+            return (ratePerMin, null);
+
+        var etaMinutes = freeTokens / ratePerMin;
+        if (!double.IsFinite(etaMinutes) || etaMinutes <= 0.0)
+            return (ratePerMin, null);
+
+        var maxEtaSeconds = ContextMaxEtaHorizon.TotalSeconds;
+        var etaSeconds = etaMinutes * 60.0;
+        if (!double.IsFinite(etaSeconds) || etaSeconds <= 0.0 || etaSeconds > maxEtaSeconds)
+            return (ratePerMin, null);
+
+        var roundedSeconds = Math.Max(1.0, Math.Round(etaSeconds));
+        if (roundedSeconds > maxEtaSeconds)
+            return (ratePerMin, null);
+
+        return (ratePerMin, TimeSpan.FromSeconds(roundedSeconds));
+    }
+
+    private IReadOnlyList<AgyRunningTaskInfo> EnrichRunningTasksContextLocked(
+        IReadOnlyList<AgyRunningTaskInfo> tasks,
+        long nowMs,
+        out List<AgyMilestoneEvent> contextMilestones)
+    {
+        contextMilestones = [];
+        PruneStaleContextTracksLocked(nowMs);
+
+        if (tasks.Count == 0)
+            return tasks;
+
+        AgyRunningTaskInfo[]? updated = null;
+        for (var i = 0; i < tasks.Count; i++)
+        {
+            var task = tasks[i];
+            if (task.Context is not { IsValid: true } ctx)
+                continue;
+
+            var key = string.IsNullOrEmpty(task.TaskKey) ? $"idx:{i}" : task.TaskKey;
+            if (!_contextTracks.TryGetValue(key, out var track))
+            {
+                track = new ContextTrackState();
+                _contextTracks[key] = track;
+            }
+
+            var sampleMs = ctx.SampledAtMs > 0 ? ctx.SampledAtMs : nowMs;
+            var currFrac = ctx.UsageFraction;
+            var currLevel = ClassifyContextAlertLevel(ctx);
+
+            if (!track.BaselineSeeded)
+            {
+                track.BaselineSeeded = true;
+                track.LastUsedTokens = ctx.UsedTokens;
+                track.LastMaxTokens = ctx.MaxContextTokens;
+                track.LastSeenMs = nowMs;
+                track.HighestAlertLevel = currLevel;
+                track.Samples.Add((sampleMs, ctx.UsedTokens));
+            }
+            else
+            {
+                track.LastSeenMs = nowMs;
+                var prevUsed = track.LastUsedTokens;
+                var prevMax = track.LastMaxTokens;
+                var saved = prevUsed - ctx.UsedTokens;
+                var compacted = prevUsed > 0
+                    && ctx.MaxContextTokens >= prevMax
+                    && saved >= ContextCompactionMinSavedTokens
+                    && saved >= (long)(prevUsed * ContextCompactionMinDropRatio);
+
+                if (compacted)
+                {
+                    track.Samples.Clear();
+                    track.Samples.Add((sampleMs, ctx.UsedTokens));
+                    track.HighestAlertLevel = currLevel;
+                    track.LastCompactedSavedTokens = saved;
+                    track.LastCompactedAtMs = nowMs;
+
+                    var postPct = Math.Clamp((int)Math.Round(currFrac * 100.0, MidpointRounding.AwayFromZero), 0, 100);
+                    contextMilestones.Add(new AgyMilestoneEvent(
+                        Kind: AgyMilestoneKind.ContextCompacted,
+                        AccountLabel: string.Empty,
+                        PoolLabel: string.Empty,
+                        Percent: postPct,
+                        ActiveModel: task.ModelName,
+                        SavedTokens: saved));
+                }
+                else
+                {
+                    if (currLevel > track.HighestAlertLevel)
+                    {
+                        var dispPct = (int)Math.Round(currFrac * 100.0, MidpointRounding.AwayFromZero);
+                        var kind = currLevel switch
+                        {
+                            >= 3 => AgyMilestoneKind.ContextOverflow,
+                            2 => AgyMilestoneKind.ContextCritical92,
+                            _ => AgyMilestoneKind.ContextWarning80,
+                        };
+                        contextMilestones.Add(new AgyMilestoneEvent(
+                            Kind: kind,
+                            AccountLabel: string.Empty,
+                            PoolLabel: string.Empty,
+                            Percent: dispPct,
+                            ActiveModel: task.ModelName));
+                        track.HighestAlertLevel = currLevel;
+                    }
+                    else
+                    {
+                        // Hysteresis reset so fluctuations near 80% / 92% / 100% never double-fire.
+                        if (track.HighestAlertLevel >= 3 && currFrac < ContextOverflowResetThreshold)
+                            track.HighestAlertLevel = currLevel >= 2 ? 2 : currFrac < ContextCriticalResetThreshold ? (currFrac < ContextWarningResetThreshold ? 0 : 1) : 2;
+                        else if (track.HighestAlertLevel == 2 && currFrac < ContextCriticalResetThreshold)
+                            track.HighestAlertLevel = currFrac < ContextWarningResetThreshold ? 0 : 1;
+                        else if (track.HighestAlertLevel == 1 && currFrac < ContextWarningResetThreshold)
+                            track.HighestAlertLevel = 0;
+                    }
+
+                    RecordContextSample(track, sampleMs, ctx.UsedTokens);
+                }
+
+                track.LastUsedTokens = ctx.UsedTokens;
+                track.LastMaxTokens = ctx.MaxContextTokens;
+            }
+
+            var (ratePerMin, eta) = ComputeContextGrowthEstimate(track.Samples, ctx.MaxContextTokens);
+
+            // Clear stale compaction badge after TTL or once conversation climbs back into warning/critical.
+            long? activeCompactSaved = null;
+            long? activeCompactAt = null;
+            if (track.LastCompactedSavedTokens is { } compactSaved
+                && track.LastCompactedAtMs is { } compactAt
+                && currLevel == 0
+                && (nowMs - compactAt) >= 0
+                && (nowMs - compactAt) <= ContextCompactionBadgeTtlMs)
+            {
+                activeCompactSaved = compactSaved;
+                activeCompactAt = compactAt;
+            }
+
+            var enrichedCtx = ctx with
+            {
+                TokensPerMinute = ratePerMin ?? ctx.TokensPerMinute,
+                EstimatedTimeToFull = eta ?? ctx.EstimatedTimeToFull,
+                LastCompactedSavedTokens = activeCompactSaved ?? ctx.LastCompactedSavedTokens,
+                LastCompactedAtMs = activeCompactAt ?? ctx.LastCompactedAtMs,
+            };
+
+            if (!ReferenceEquals(enrichedCtx, ctx))
+            {
+                updated ??= [.. tasks];
+                updated[i] = task with { Context = enrichedCtx };
+            }
+        }
+
+        return updated ?? tasks;
+    }
+
+    private static int ClassifyContextAlertLevel(AgyContextWindowSnapshot ctx)
+    {
+        if (ctx.IsOverflow) return 3;
+        if (ctx.UsageFraction >= ContextCriticalThreshold) return 2;
+        if (ctx.UsageFraction >= ContextWarningThreshold) return 1;
+        return 0;
+    }
+
+    private static void RecordContextSample(ContextTrackState track, long sampleMs, long usedTokens)
+    {
+        if (track.Samples.Count == 0)
+        {
+            track.Samples.Add((sampleMs, usedTokens));
+            return;
+        }
+
+        var prev = track.Samples[^1];
+        if (sampleMs < prev.AtMs)
+        {
+            track.Samples.Clear();
+            track.Samples.Add((sampleMs, usedTokens));
+            return;
+        }
+
+        if (sampleMs == prev.AtMs)
+        {
+            track.Samples[^1] = (sampleMs, usedTokens);
+        }
+        else if (usedTokens != prev.UsedTokens || (sampleMs - prev.AtMs) >= ContextSampleMinIntervalMs)
+        {
+            track.Samples.Add((sampleMs, usedTokens));
+        }
+
+        var cutoff = sampleMs - ContextSampleWindowMs;
+        while (track.Samples.Count > 2 && (track.Samples[0].AtMs < cutoff || track.Samples.Count > MaxContextSamplesPerTrack))
+            track.Samples.RemoveAt(0);
+    }
+
+    private void PruneStaleContextTracksLocked(long nowMs)
+    {
+        if (_contextTracks.Count == 0) return;
+
+        List<string>? expired = null;
+        foreach (var kv in _contextTracks)
+        {
+            if ((nowMs - kv.Value.LastSeenMs) > ContextTrackIdleTtlMs)
+            {
+                expired ??= [];
+                expired.Add(kv.Key);
+            }
+        }
+
+        if (expired is not null)
+        {
+            foreach (var key in expired)
+                _contextTracks.Remove(key);
+        }
+
+        while (_contextTracks.Count > MaxContextTrackEntries)
+        {
+            string? oldestKey = null;
+            var oldestMs = long.MaxValue;
+            foreach (var kv in _contextTracks)
+            {
+                if (kv.Value.LastSeenMs < oldestMs)
+                {
+                    oldestMs = kv.Value.LastSeenMs;
+                    oldestKey = kv.Key;
+                }
+            }
+            if (oldestKey is null) break;
+            _contextTracks.Remove(oldestKey);
+        }
     }
 
     private static bool HasStoppedConversation(
