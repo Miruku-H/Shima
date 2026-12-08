@@ -28,3 +28,8 @@
 *.exe  binary
 *.dll  binary
 *.zip  binary
+
+# 已签名的更新清单及其 64B 裸签名必须按字节原样检出，禁用 CRLF 转换
+# 否则 Windows CI 检出后行尾变为 CRLF 会直接破坏 Ed25519 验签
+site/update.json -text
+*.sig            binary
