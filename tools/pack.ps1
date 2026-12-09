@@ -15,6 +15,9 @@
 .PARAMETER Compress
     压缩单文件。体积 189MB → 78MB，常驻内存 182MB → 341MB。
 
+.PARAMETER Arch
+    目标架构：x64（默认）或 arm64。arm64 产出 Windows on ARM 原生单文件，其余开关不变。
+
 .PARAMETER Output
     输出目录，默认 dist（位于仓库根目录下）。该目录每次打包前会被整个删除，因此会拒绝
     盘符根、仓库根及其上级、用户目录及其上级；仓库 dist\ / artifacts\ 之外的已存在非空目录，
@@ -47,6 +50,10 @@
 [CmdletBinding()]
 param(
     [switch]$Compress,
+    # 目标架构。x64 为默认（历史产物）；arm64 产出骁龙等 ARM64 设备的原生单文件。
+    # 托管代码本身与架构无关，这里只决定 apphost 与 WPF 原生 DLL 用哪一套。
+    [ValidateSet('x64', 'arm64')]
+    [string]$Arch = 'x64',
     [string]$Output = 'dist',
     [switch]$Deploy,
     [string]$DeployPath = '',
@@ -287,10 +294,10 @@ $props = @(
     # 也不做 PublishReadyToRun：实测体积 +17MB、内存 +120MB、启动反而慢 0.2s，三项全输。
 )
 
-Write-Host "打包中（$(if ($Compress) { '压缩，小体积' } else { '不压缩，低内存' })，SDK: $dotnetExe）…" -ForegroundColor Cyan
+Write-Host "打包中（win-$Arch，$(if ($Compress) { '压缩，小体积' } else { '不压缩，低内存' })，SDK: $dotnetExe）…" -ForegroundColor Cyan
 
 $sw = [Diagnostics.Stopwatch]::StartNew()
-& $dotnetExe publish $project -c Release -r win-x64 -o $outDir --nologo @props
+& $dotnetExe publish $project -c Release -r "win-$Arch" -o $outDir --nologo @props
 if ($LASTEXITCODE -ne 0) { throw "打包失败（退出码 $LASTEXITCODE）" }
 
 # 仓库 dist\ / artifacts\ 之外的自定义输出目录写一个标记文件，下次打包才敢清理它。
