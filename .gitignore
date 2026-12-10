@@ -79,3 +79,6 @@ Desktop.ini
 *.user
 *.suo
 *.userosscache
+
+# Cloudflare Wrangler 本地缓存
+.wrangler/
