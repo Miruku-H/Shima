@@ -82,3 +82,6 @@ Desktop.ini
 
 # Cloudflare Wrangler 本地缓存
 .wrangler/
+
+# 本地 AI 交接文档（含本机路径，不入库）
+docs/HANDOFF-*.txt
