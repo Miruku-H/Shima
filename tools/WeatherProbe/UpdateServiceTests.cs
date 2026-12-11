@@ -61,6 +61,104 @@ internal static class UpdateServiceTests
             }
         }
 
+        // 0. 多架构：清单按 RID 选产物、PE Machine 校验，绝不跨架构覆盖
+        RunCase("多架构: x64 读顶层 / ARM64 只读 artifacts / 缺 ARM64 产物不给下载 / PE Machine 校验", () =>
+        {
+            var x64Hash = new string('a', 64);
+            var armHash = new string('b', 64);
+            var manifest = $$"""
+            {
+              "version": "2.0.0",
+              "exeSha256": "{{x64Hash}}",
+              "exeSize": 100,
+              "urls": ["https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima.exe"],
+              "artifacts": {
+                "win-arm64": {
+                  "exeSha256": "{{armHash}}",
+                  "exeSize": 200,
+                  "urls": ["https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima-arm64.exe"]
+                }
+              }
+            }
+            """;
+
+            var x64 = UpdateService.ParseManifestJson(manifest, UpdateService.RidX64);
+            if (x64 is null || x64.ExeSha256 != x64Hash || x64.Urls.Count != 1 || !x64.Urls[0].EndsWith("/Shima.exe", StringComparison.Ordinal))
+                return (false, "x64 must read top-level fields");
+
+            var arm = UpdateService.ParseManifestJson(manifest, UpdateService.RidArm64);
+            if (arm is null || arm.ExeSha256 != armHash || arm.ExeSize != 200 || arm.Urls.Count != 1 || !arm.Urls[0].EndsWith("/Shima-arm64.exe", StringComparison.Ordinal))
+                return (false, "arm64 must read artifacts[win-arm64]");
+
+            // 老清单（只有顶层 x64 字段）：ARM64 客户端拿不到任何下载地址，只能走手动下载
+            var legacy = $$"""
+            { "version": "2.0.0", "exeSha256": "{{x64Hash}}", "exeSize": 100,
+              "urls": ["https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima.exe"] }
+            """;
+            var armLegacy = UpdateService.ParseManifestJson(legacy, UpdateService.RidArm64);
+            if (armLegacy is null) return (false, "legacy manifest must still parse on arm64 (version info)");
+            if (armLegacy.Urls.Count != 0 || armLegacy.ExeSha256 is not null || armLegacy.CanDirectInstall)
+                return (false, "arm64 must never be handed the x64 artifact");
+
+            // GitHub Release 回落与 SHA256SUMS：按架构认文件名
+            var gh = """
+            { "tag_name": "v2.0.0", "assets": [
+              { "name": "Shima.exe", "size": 100, "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima.exe" },
+              { "name": "Shima-arm64.exe", "size": 200, "browser_download_url": "https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima-arm64.exe" } ] }
+            """;
+            var ghArm = UpdateService.ParseGithubReleaseJson(gh, UpdateService.RidArm64, out _);
+            var ghX64 = UpdateService.ParseGithubReleaseJson(gh, UpdateService.RidX64, out _);
+            if (ghArm is null || ghArm.Urls.Count != 1 || !ghArm.Urls[0].EndsWith("/Shima-arm64.exe", StringComparison.Ordinal))
+                return (false, "github fallback arm64 asset selection failed");
+            if (ghX64 is null || ghX64.Urls.Count != 1 || !ghX64.Urls[0].EndsWith("/Shima.exe", StringComparison.Ordinal))
+                return (false, "github fallback x64 asset selection failed");
+
+            var sums = $"{x64Hash}  Shima.exe\n{armHash} *Shima-arm64.exe\n";
+            if (UpdateService.ParseSha256Sums(sums, UpdateService.RidArm64).ExeSha256 != armHash
+                || UpdateService.ParseSha256Sums(sums, UpdateService.RidX64).ExeSha256 != x64Hash)
+                return (false, "SHA256SUMS per-arch lookup failed");
+
+            // PE Machine：构造最小 PE 头
+            static byte[] FakePe(ushort machine)
+            {
+                var b = new byte[0x100];
+                b[0] = (byte)'M'; b[1] = (byte)'Z';
+                BitConverter.GetBytes(0x80).CopyTo(b, 0x3C);
+                b[0x80] = (byte)'P'; b[0x81] = (byte)'E';
+                BitConverter.GetBytes(machine).CopyTo(b, 0x84);
+                return b;
+            }
+
+            var dir = Path.Combine(Path.GetTempPath(), "shima-pe-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            try
+            {
+                var x64Exe = Path.Combine(dir, "x64.exe");
+                var armExe = Path.Combine(dir, "arm.exe");
+                var mzOnly = Path.Combine(dir, "mz.exe");
+                File.WriteAllBytes(x64Exe, FakePe(UpdateService.PeMachineAmd64));
+                File.WriteAllBytes(armExe, FakePe(UpdateService.PeMachineArm64));
+                File.WriteAllBytes(mzOnly, [(byte)'M', (byte)'Z', 0, 0]);
+
+                if (!UpdateService.IsExecutableForRid(x64Exe, UpdateService.RidX64)) return (false, "x64 exe rejected on x64");
+                if (!UpdateService.IsExecutableForRid(armExe, UpdateService.RidArm64)) return (false, "arm64 exe rejected on arm64");
+                if (UpdateService.IsExecutableForRid(x64Exe, UpdateService.RidArm64)) return (false, "x64 exe accepted on arm64");
+                if (UpdateService.IsExecutableForRid(armExe, UpdateService.RidX64)) return (false, "arm64 exe accepted on x64");
+                if (UpdateService.IsExecutableForRid(mzOnly, UpdateService.RidX64)) return (false, "bare MZ must be rejected");
+
+                // 真产物：测试进程自身的 exe 必须通过本机架构校验
+                var self = Environment.ProcessPath;
+                if (self is not null && !UpdateService.IsExecutableForRid(self, UpdateService.CurrentArtifactRid))
+                    return (false, "own process exe failed native PE machine check");
+            }
+            finally
+            {
+                try { Directory.Delete(dir, recursive: true); } catch { }
+            }
+
+            return (true, "");
+        });
+
         // 1. SemVer 解析与比较
         RunCase("SemVer: 标准版本、v 前缀、预发布优先级、build 元数据与非法格式拦截", () =>
         {
@@ -1944,6 +2042,13 @@ internal static class UpdateServiceTests
         rng.NextBytes(bytes);
         bytes[0] = (byte)'M';
         bytes[1] = (byte)'Z';
+        // 最小 PE 头：e_lfanew → "PE\0\0" + 本机架构的 Machine，过 IsExecutableForRid
+        if (size >= 0x100)
+        {
+            BitConverter.GetBytes(0x80).CopyTo(bytes, 0x3C);
+            bytes[0x80] = (byte)'P'; bytes[0x81] = (byte)'E'; bytes[0x82] = 0; bytes[0x83] = 0;
+            BitConverter.GetBytes(UpdateService.ExpectedPeMachine(UpdateService.CurrentArtifactRid)).CopyTo(bytes, 0x84);
+        }
         return bytes;
     }
 

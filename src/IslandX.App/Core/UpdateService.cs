@@ -583,7 +583,7 @@ public sealed partial class UpdateService : IDisposable
                             continue;
                         }
 
-                        if (!HasPeHeader(downloadPath))
+                        if (!IsExecutableForRid(downloadPath, CurrentArtifactRid))
                         {
                             TryDeleteFileQuietly(downloadPath);
                             lastErrorCode = "invalid_executable";
@@ -1647,7 +1647,14 @@ public sealed partial class UpdateService : IDisposable
         return true;
     }
 
-    public static UpdateInfo? ParseManifestJson(string? json)
+    public static UpdateInfo? ParseManifestJson(string? json) => ParseManifestJson(json, CurrentArtifactRid);
+
+    /// <summary>
+    /// 按目标架构解析清单。x64 读顶层字段（老客户端只认这些，保持不变）；
+    /// 其他架构只读 <c>artifacts["&lt;rid&gt;"]</c>，缺失时不给下载地址 ——
+    /// 宁可退回"去发布页手动下载"，也绝不把 x64 产物交给 ARM64 客户端。
+    /// </summary>
+    internal static UpdateInfo? ParseManifestJson(string? json, string rid)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
 
@@ -1680,13 +1687,23 @@ public sealed partial class UpdateService : IDisposable
             var notesZh = ReadString(root, "notesZh")?.Trim() ?? string.Empty;
             var notesEn = ReadString(root, "notesEn")?.Trim() ?? string.Empty;
 
-            var exeSha = TryNormalizeSha256(ReadString(root, "exeSha256"), out var normExe) ? normExe : null;
-            var brSha = TryNormalizeSha256(ReadString(root, "brSha256"), out var normBr) ? normBr : null;
-            var exeSize = Math.Max(0L, ReadInt64(root, "exeSize"));
-            var brSize = Math.Max(0L, ReadInt64(root, "brSize"));
+            var artifact = root;
+            var hasArtifact = true;
+            if (!string.Equals(rid, RidX64, StringComparison.OrdinalIgnoreCase))
+            {
+                hasArtifact = root.TryGetProperty("artifacts", out var artifacts)
+                    && artifacts.ValueKind == JsonValueKind.Object
+                    && artifacts.TryGetProperty(rid, out artifact)
+                    && artifact.ValueKind == JsonValueKind.Object;
+            }
+
+            var exeSha = hasArtifact && TryNormalizeSha256(ReadString(artifact, "exeSha256"), out var normExe) ? normExe : null;
+            var brSha = hasArtifact && TryNormalizeSha256(ReadString(artifact, "brSha256"), out var normBr) ? normBr : null;
+            var exeSize = hasArtifact ? Math.Max(0L, ReadInt64(artifact, "exeSize")) : 0L;
+            var brSize = hasArtifact ? Math.Max(0L, ReadInt64(artifact, "brSize")) : 0L;
 
             var trustedUrls = new List<string>();
-            if (root.TryGetProperty("urls", out var urlsProp) && urlsProp.ValueKind == JsonValueKind.Array)
+            if (hasArtifact && artifact.TryGetProperty("urls", out var urlsProp) && urlsProp.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in urlsProp.EnumerateArray())
                 {
@@ -1720,7 +1737,12 @@ public sealed partial class UpdateService : IDisposable
     }
 
     public static UpdateInfo? ParseGithubReleaseJson(string? json, out string? sha256SumsAssetUrl)
+        => ParseGithubReleaseJson(json, CurrentArtifactRid, out sha256SumsAssetUrl);
+
+    internal static UpdateInfo? ParseGithubReleaseJson(string? json, string rid, out string? sha256SumsAssetUrl)
     {
+        var exeName = ExeAssetName(rid);
+        var brName = exeName + ".br";
         sha256SumsAssetUrl = null;
         if (string.IsNullOrWhiteSpace(json)) return null;
 
@@ -1773,13 +1795,13 @@ public sealed partial class UpdateService : IDisposable
                     var size = Math.Max(0L, ReadInt64(asset, "size"));
                     var digest = TryNormalizeSha256(ReadString(asset, "digest"), out var normDigest) ? normDigest : null;
 
-                    if (string.Equals(name, "Shima.exe.br", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(name, brName, StringComparison.OrdinalIgnoreCase))
                     {
                         brUrl = dlUrl;
                         brSize = size;
                         brSha ??= digest;
                     }
-                    else if (string.Equals(name, "Shima.exe", StringComparison.OrdinalIgnoreCase))
+                    else if (string.Equals(name, exeName, StringComparison.OrdinalIgnoreCase))
                     {
                         exeUrl = dlUrl;
                         exeSize = size;
@@ -1817,7 +1839,11 @@ public sealed partial class UpdateService : IDisposable
     }
 
     internal static (string? ExeSha256, string? BrSha256) ParseSha256Sums(string? content)
+        => ParseSha256Sums(content, CurrentArtifactRid);
+
+    internal static (string? ExeSha256, string? BrSha256) ParseSha256Sums(string? content, string rid)
     {
+        var exeName = ExeAssetName(rid);
         if (string.IsNullOrWhiteSpace(content)) return (null, null);
 
         string? exeSha = null;
@@ -1834,9 +1860,9 @@ public sealed partial class UpdateService : IDisposable
             if (!TryNormalizeSha256(line[..64], out var hash)) continue;
 
             var fileName = line[64..].Trim().TrimStart('*');
-            if (string.Equals(fileName, "Shima.exe", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(fileName, exeName, StringComparison.OrdinalIgnoreCase))
                 exeSha = hash;
-            else if (string.Equals(fileName, "Shima.exe.br", StringComparison.OrdinalIgnoreCase))
+            else if (string.Equals(fileName, exeName + ".br", StringComparison.OrdinalIgnoreCase))
                 brSha = hash;
         }
 
@@ -1941,7 +1967,7 @@ public sealed partial class UpdateService : IDisposable
             return (false, "decompress_failed", ex.GetType().Name);
         }
 
-        if (!HasPeHeader(outExePath))
+        if (!IsExecutableForRid(outExePath, CurrentArtifactRid))
             return (false, "invalid_executable", "Decompressed file is not a valid Windows executable.");
 
         return (true, null, null);
@@ -2473,13 +2499,56 @@ public sealed partial class UpdateService : IDisposable
     private static bool IsDotnetHostExe(string path)
         => string.Equals(Path.GetFileName(path), "dotnet.exe", StringComparison.OrdinalIgnoreCase);
 
-    private static bool HasPeHeader(string filePath)
+    // ── 多架构产物 ──────────────────────────────────────────────
+    // x64 沿用历史文件名 Shima.exe 与清单顶层字段（老客户端只认这些）；
+    // ARM64 产物叫 Shima-arm64.exe，清单里放在 artifacts["win-arm64"]，同在 Ed25519 签名覆盖内。
+
+    internal const string RidX64 = "win-x64";
+    internal const string RidArm64 = "win-arm64";
+
+    internal const ushort PeMachineAmd64 = 0x8664;
+    internal const ushort PeMachineArm64 = 0xAA64;
+
+    /// <summary>当前进程的产物架构。x64 转译运行的 x64 进程报 X64，正好对应它该拿的产物。</summary>
+    internal static string CurrentArtifactRid
+        => System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture
+            == System.Runtime.InteropServices.Architecture.Arm64 ? RidArm64 : RidX64;
+
+    internal static string ExeAssetName(string rid)
+        => string.Equals(rid, RidArm64, StringComparison.OrdinalIgnoreCase) ? "Shima-arm64.exe" : "Shima.exe";
+
+    internal static ushort ExpectedPeMachine(string rid)
+        => string.Equals(rid, RidArm64, StringComparison.OrdinalIgnoreCase) ? PeMachineArm64 : PeMachineAmd64;
+
+    /// <summary>读 PE 头的 Machine 字段：MZ → e_lfanew(0x3C) → "PE\0\0" → Machine。</summary>
+    internal static bool TryReadPeMachine(Stream stream, out ushort machine)
+    {
+        machine = 0;
+        Span<byte> buf = stackalloc byte[64];
+        if (stream.ReadAtLeast(buf, 64, throwOnEndOfStream: false) < 64) return false;
+        if (buf[0] != (byte)'M' || buf[1] != (byte)'Z') return false;
+
+        var peOffset = BitConverter.ToInt32(buf[0x3C..]);
+        if (peOffset < 64 || peOffset > 4096) return false;
+
+        stream.Position = peOffset;
+        Span<byte> pe = stackalloc byte[6];
+        if (stream.ReadAtLeast(pe, 6, throwOnEndOfStream: false) < 6) return false;
+        if (pe[0] != (byte)'P' || pe[1] != (byte)'E' || pe[2] != 0 || pe[3] != 0) return false;
+
+        machine = BitConverter.ToUInt16(pe[4..]);
+        return true;
+    }
+
+    /// <summary>
+    /// 下载/解压后的 exe 必须是本机架构：只看 MZ 的话，x64 包会被当成合法更新覆盖到 ARM64 客户端（或反之）。
+    /// </summary>
+    internal static bool IsExecutableForRid(string filePath, string rid)
     {
         try
         {
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
-            if (fs.Length < 2) return false;
-            return fs.ReadByte() == (byte)'M' && fs.ReadByte() == (byte)'Z';
+            return TryReadPeMachine(fs, out var machine) && machine == ExpectedPeMachine(rid);
         }
         catch
         {

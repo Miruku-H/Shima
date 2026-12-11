@@ -42,3 +42,8 @@ jobs:
 
       - name: Run AirPodsProbe tests
         run: dotnet run --project tools/AirPodsProbe/AirPodsProbe.csproj -c Release --no-build
+
+      # Windows on ARM 原生构建：托管代码与架构无关，这里只验证 win-arm64 的 apphost /
+      # WPF 原生依赖能解析、主程序 0 警告 0 错误编过（x64 runner 上交叉编译，不运行）
+      - name: Cross-compile win-arm64 (Release)
+        run: dotnet build src/IslandX.App/IslandX.App.csproj -c Release -r win-arm64 --nologo -warnaserror
