@@ -662,7 +662,11 @@ internal static class UpdateServiceTests
                     preserveAutoStart: true,
                     maxBackups: 3,
                     hashTargetOverrideForTest: null,
-                    launchCallbackOverride: (_, a) => { relaunchArgs = a; return true; },
+                    launchCallbackOverride: (_, a) =>
+                    {
+                        relaunchArgs = a;
+                        return UpdateService.ConfirmUpdateStartup(a);
+                    },
                     fromVersion: "1.0.2",
                     failureMarkerPathOverride: markerPath);
 
@@ -1070,6 +1074,106 @@ internal static class UpdateServiceTests
             return (true, "ok");
         });
 
+        RunCase("U01: 就绪前退出或超时且已退出才回滚，无法确认退出时保留目标和备份", () =>
+        {
+            var dir = CreateTempDir("shima-upd-startup");
+            try
+            {
+                var target = Path.Combine(dir, "Shima.exe");
+                var stage = Path.Combine(dir, "stage.exe");
+                var marker = Path.Combine(dir, "failure.json");
+                File.WriteAllText(stage, "new");
+                foreach (var scenario in new[] { "early-exit", "timeout", "still-running", "unknown", "fallback-exit" })
+                {
+                    File.WriteAllText(target, "old");
+                    var launches = new List<string[]>();
+                    var stopCount = 0;
+                    var hasExited = scenario is "early-exit" or "fallback-exit";
+                    var rollbackObserved = false;
+                    var probe = new UpdateService.StartupProbe(
+                        () => scenario == "unknown" ? throw new InvalidOperationException() : hasExited,
+                        () =>
+                        {
+                            stopCount++;
+                            hasExited = scenario == "timeout";
+                            return hasExited;
+                        }, TimeoutMs: 10);
+                    var (ok, backup, error) = UpdateService.ApplyUpdateCore(
+                        stage, target, UpdateService.ComputeFileSha256(stage), oldPid: null,
+                        preserveAutoStart: true, maxBackups: 0,
+                        launchCallbackOverride: (exe, args) =>
+                        {
+                            launches.Add(args);
+                            if (File.ReadAllText(exe) == "old")
+                            {
+                                rollbackObserved = hasExited && File.Exists(marker) && args is ["--autostart"];
+                                return true;
+                            }
+                            return scenario != "fallback-exit" || launches.Count > 1;
+                        }, failureMarkerPathOverride: marker, startupProbeOverrideForTest: probe);
+
+                    var expected = scenario switch
+                    {
+                        "early-exit" or "fallback-exit" => "startup_exited_rolled_back",
+                        "timeout" => "startup_timeout_rolled_back",
+                        _ => "startup_unconfirmed",
+                    };
+                    var notice = UpdateService.ConsumeUpdateFailureNotice(marker);
+                    if (ok || error != expected || notice?.ErrorCode != expected || string.IsNullOrWhiteSpace(notice.Detail)
+                        || !File.Exists(backup) || File.ReadAllText(backup) != "old")
+                        return (false, $"{scenario} result={ok}/{error} notice={notice} backup={backup}");
+                    if (rollbackObserved != hasExited || File.ReadAllText(target) != (hasExited ? "old" : "new")
+                        || launches.Count != (scenario == "fallback-exit" ? 3 : hasExited ? 2 : 1)
+                        || stopCount != (scenario is "timeout" or "still-running" ? 1 : 0))
+                        return (false, $"{scenario} launched={launches.Count} rollback={rollbackObserved} stopped={stopCount}");
+                    if (UpdateService.ConfirmUpdateStartup(launches[0]))
+                        return (false, "late confirmation unexpectedly accepted");
+                }
+                return (true, "ok");
+            }
+            finally { TryDeleteDir(dir); }
+        });
+
+        RunCase("U01: 慢启动确认前保留标记和备份，确认后再清理，无参数及错误令牌不能确认", () =>
+        {
+            var dir = CreateTempDir("shima-upd-slow-start");
+            try
+            {
+                var target = Path.Combine(dir, "Shima.exe");
+                var stage = Path.Combine(dir, "stage.exe");
+                var marker = Path.Combine(dir, "failure.json");
+                File.WriteAllText(stage, "new");
+                File.WriteAllText(target, "old");
+                UpdateService.RecordUpdateFailure("stale", "previous", marker);
+                if (UpdateService.ConfirmUpdateStartup([])
+                    || UpdateService.ConfirmUpdateStartup(["--update-ready", "invalid"]))
+                    return (false, "accepted invalid startup arguments");
+
+                var stopped = false;
+                Task<bool>? ack = null;
+                var (ok, backup, error) = UpdateService.ApplyUpdateCore(
+                    stage, target, null, oldPid: null, maxBackups: 0,
+                    launchCallbackOverride: (_, args) =>
+                    {
+                        ack = Task.Run(async () =>
+                        {
+                            await Task.Delay(120).ConfigureAwait(false);
+                            return File.Exists(marker) && Directory.GetFiles(dir, "*.backup-*").Length == 1
+                                && !UpdateService.ConfirmUpdateStartup(["--update-ready", Guid.NewGuid().ToString("N")])
+                                && UpdateService.ConfirmUpdateStartup(args);
+                        });
+                        return true;
+                    },
+                    failureMarkerPathOverride: marker,
+                    startupProbeOverrideForTest: new(() => false, () => stopped = true, TimeoutMs: 3000));
+                if (ack is null || !ack.GetAwaiter().GetResult() || stopped || !ok || error is not null
+                    || File.Exists(marker) || File.Exists(backup) || File.ReadAllText(target) != "new")
+                    return (false, $"startup={ok}/{error}, stopped={stopped}, stale={File.Exists(marker)}");
+                return (true, "ok");
+            }
+            finally { TryDeleteDir(dir); }
+        });
+
         // 13. T3-a: relaunch_failed 时仍兜底重拉新版目标 exe，持久化故障原因供下一次启动读取并保持错误码
         RunCase("ApplyUpdateCore (T3): relaunch_failed 时兜底重拉目标新版 exe、记录故障原因并保持错误码", () =>
         {
@@ -1108,7 +1212,7 @@ internal static class UpdateServiceTests
                         var markerReady = File.Exists(markerPath);
                         var isNew = File.Exists(exe) && File.ReadAllBytes(exe).AsSpan().SequenceEqual(newBytes);
                         invocations.Add((exe, args, markerReady, isNew));
-                        return invocations.Count >= 2;
+                        return invocations.Count >= 2 && UpdateService.ConfirmUpdateStartup(args);
                     },
                     fromVersion: "1.2.3",
                     replaceTargetOverrideForTest: null,
@@ -1190,7 +1294,7 @@ internal static class UpdateServiceTests
 
                 if (ok2 || err2 != "relaunch_failed" || allFailAttempts.Count != 3)
                     return (false, $"all-fail fallback rollback mismatch: ok={ok2}, err={err2}, count={allFailAttempts.Count}");
-                if (!allFailAttempts[1].IsNew || allFailAttempts[1].Args.Length != 0
+                if (!allFailAttempts[1].IsNew || allFailAttempts[1].Args is not ["--update-ready", _]
                     || !allFailAttempts[2].IsOld || allFailAttempts[2].Args.Length != 0)
                 {
                     return (false, $"expected 2nd attempt on new exe and 3rd attempt on rolled-back old exe, got 2ndNew={allFailAttempts[1].IsNew}, 3rdOld={allFailAttempts[2].IsOld}");
@@ -1451,8 +1555,8 @@ internal static class UpdateServiceTests
 
                 if (!attempts[0].IsNew || !Array.Exists(attempts[0].Args, a => a == "--just-updated"))
                     return (false, "1st attempt must target new exe with --just-updated");
-                if (!attempts[1].IsNew || attempts[1].Args.Length != 1 || attempts[1].Args[0] != "--autostart")
-                    return (false, $"2nd attempt should target new exe with --autostart only: {string.Join(' ', attempts[1].Args)}");
+                if (!attempts[1].IsNew || attempts[1].Args is not ["--autostart", "--update-ready", _])
+                    return (false, $"2nd attempt should target new exe with --autostart and startup handshake: {string.Join(' ', attempts[1].Args)}");
                 if (!attempts[2].IsOld || attempts[2].Args.Length != 1 || attempts[2].Args[0] != "--autostart")
                     return (false, $"3rd attempt must target rolled-back old exe with --autostart: isOld={attempts[2].IsOld}");
                 if (attempts[2].MarkerDetail?.Contains("rolled back", StringComparison.OrdinalIgnoreCase) != true)

@@ -1000,7 +1000,7 @@ public partial class App : Application
         var hasPreviewEnv = UpdateService.TryCreatePreviewUpdateFromEnvironment() is not null;
         if (config.AutoCheckUpdates || hasPreviewEnv)
         {
-            ScheduleDeferredUpdateCheck(hasPreviewEnv ? PreviewUpdateCheckDelayMs : AutoUpdateCheckDelayMs);
+            ScheduleDeferredUpdateCheck(hasPreviewEnv ? PreviewUpdateCheckDelayMs : AutoUpdateCheckDelayMs, hasPreviewEnv);
         }
 
         // 启动早期后台清扫过期（>7 天）且不属于当前进程的更新暂存文件，不阻塞首帧
@@ -1024,6 +1024,7 @@ public partial class App : Application
             return;
 
         _benchWritten = true;
+        if (!_isExiting) UpdateService.ConfirmUpdateStartup(Environment.GetCommandLineArgs());
         var benchPath = Environment.GetEnvironmentVariable("ISLANDX_STARTUP_BENCH_FILE");
         if (string.IsNullOrWhiteSpace(benchPath)) return;
 
@@ -2075,7 +2076,7 @@ public partial class App : Application
         });
     }
 
-    private void ScheduleDeferredUpdateCheck(int delayMs)
+    private void ScheduleDeferredUpdateCheck(int delayMs, bool preview = false)
     {
         var token = _shutdownCts.Token;
         _ = Task.Run(async () =>
@@ -2086,11 +2087,12 @@ public partial class App : Application
                 if (_isExiting || token.IsCancellationRequested || _updateService is not { } svc)
                     return;
 
+                if (!preview && _config?.AutoCheckUpdates != true) return;
                 var snap = await svc.CheckForUpdatesAsync(force: false, token).ConfigureAwait(false);
                 if (_isExiting || token.IsCancellationRequested)
                     return;
 
-                if (snap.HasUpdate && snap.AvailableUpdate is { } info)
+                if ((preview || _config?.AutoCheckUpdates == true) && snap.HasUpdate && snap.AvailableUpdate is { } info)
                 {
                     _ = Dispatcher.BeginInvoke(() =>
                     {
@@ -2115,11 +2117,7 @@ public partial class App : Application
         ActivityScheduler scheduler,
         IslandWindow island)
     {
-        if (_justUpdatedLaunch)
-        {
-            UpdateService.ClearUpdateFailureNotice();
-            return;
-        }
+        if (_justUpdatedLaunch) return;
 
         if (UpdateService.ConsumeUpdateFailureNotice() is not { } failureNotice)
             return;

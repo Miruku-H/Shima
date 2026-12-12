@@ -200,8 +200,11 @@ public sealed partial class UpdateService : IDisposable
         "shima.miruku.tech",
     };
 
-    private static readonly TimeSpan ManifestTimeout = TimeSpan.FromSeconds(10);
-    private static readonly TimeSpan DownloadTimeout = TimeSpan.FromMinutes(15);
+    // 总时限涵盖各镜像、重定向、签名及响应正文。单次传输停滞时提前让其他线路接手。
+    internal TimeSpan ManifestTimeout { get; init; } = TimeSpan.FromSeconds(10);
+    internal TimeSpan DownloadTimeout { get; init; } = TimeSpan.FromMinutes(15);
+    internal TimeSpan ManifestIdleTimeout { get; init; } = TimeSpan.FromSeconds(5);
+    internal TimeSpan DownloadIdleTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
     private readonly AppConfig _config;
     private readonly Action _requestShutdown;
@@ -502,9 +505,17 @@ public sealed partial class UpdateService : IDisposable
             string? lastErrorCode = null;
             string? lastErrorDetail = null;
 
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+            deadline.CancelAfter(DownloadTimeout);
             foreach (var (url, isBrotli) in candidates)
             {
                 token.ThrowIfCancellationRequested();
+                if (deadline.IsCancellationRequested)
+                {
+                    lastErrorCode = "network";
+                    lastErrorDetail = "Update download timed out.";
+                    break;
+                }
 
                 var expectedDownloadSize = isBrotli ? info.BrSize : info.ExeSize;
                 PublishSnapshot(snap with
@@ -539,7 +550,8 @@ public sealed partial class UpdateService : IDisposable
                                 Progress = progress,
                             });
                         },
-                        token).ConfigureAwait(false);
+                        deadline.Token).ConfigureAwait(false);
+                    token.ThrowIfCancellationRequested();
 
                     if (!dlOk || dlSha256 is null)
                     {
@@ -600,7 +612,10 @@ public sealed partial class UpdateService : IDisposable
                     TryDeleteFileQuietly(downloadPath);
                     if (!string.Equals(candidateExePath, downloadPath, StringComparison.OrdinalIgnoreCase))
                         TryDeleteFileQuietly(candidateExePath);
-                    throw;
+                    if (token.IsCancellationRequested) throw;
+                    lastErrorCode = "network";
+                    lastErrorDetail = "Update download timed out.";
+                    break;
                 }
                 catch (Exception ex)
                 {
@@ -612,6 +627,7 @@ public sealed partial class UpdateService : IDisposable
                 }
             }
 
+            token.ThrowIfCancellationRequested();
             if (stagedExePath is null)
             {
                 return PublishSnapshot(snap with
@@ -825,7 +841,13 @@ public sealed partial class UpdateService : IDisposable
             return true;
         }
 
-        // 2. --cleanup-update <stagedExe>（不中止正常启动，后台安全清理）
+        // 新助手等待就绪时暂存 exe 仍在使用，确认后再开始清理重试。旧助手沿用原时机。
+        if (!args.Contains(StartupReadyArg)) QueueUpdateCleanup(args);
+        return false;
+    }
+
+    private static void QueueUpdateCleanup(string[] args)
+    {
         for (var i = 0; i < args.Length; i++)
         {
             if (!string.Equals(args[i], "--cleanup-update", StringComparison.OrdinalIgnoreCase))
@@ -844,10 +866,8 @@ public sealed partial class UpdateService : IDisposable
                 }
             }
 
-            return false;
+            return;
         }
-
-        return false;
     }
 
     /// <summary>检测本次启动是否由自动更新刚替换重启（<c>--just-updated [fromVer]</c>）。</summary>
@@ -880,7 +900,8 @@ public sealed partial class UpdateService : IDisposable
         Func<string, string[], bool>? launchCallbackOverride = null,
         string? fromVersion = null,
         Action<string, string>? replaceTargetOverrideForTest = null,
-        string? failureMarkerPathOverride = null)
+        string? failureMarkerPathOverride = null,
+        StartupProbe? startupProbeOverrideForTest = null)
     {
         if (string.IsNullOrWhiteSpace(stagedExePath) || !File.Exists(stagedExePath))
             return (false, null, "staged_missing");
@@ -994,58 +1015,58 @@ public sealed partial class UpdateService : IDisposable
                 relaunchArgs.Add(SanitizeVersionToken(fromVersion));
             if (preserveAutoStart) relaunchArgs.Add("--autostart");
 
-            var launched = TryInvokeLaunch(fullTarget, [.. relaunchArgs], launchCallbackOverride);
-
-            if (!launched)
+            // 自此以后只能根据启动结果明确回滚。不能让轮转备份等异常覆盖仍在运行的程序。
+            targetTouched = false;
+            var startup = LaunchAndWaitForStartup(fullTarget, [.. relaunchArgs], fallback: false,
+                launchCallbackOverride, startupProbeOverrideForTest);
+            string[] fallbackArgs = preserveAutoStart ? ["--autostart"] : [];
+            if (startup == StartupResult.LaunchFailed)
             {
-                const string errorCode = "relaunch_failed";
-                Diag.Log($"[update-apply] 新版 exe 首次重拉失败 ({errorCode})，落盘故障标记并尝试兜底重拉: {fullTarget}");
-                // 先写故障标记再拉起子进程，防止子进程抢先启动读取时磁盘尚未落盘
-                RecordUpdateFailure(
-                    errorCode,
-                    detail: "Primary relaunch after update replacement failed.",
-                    markerPathOverride: failureMarkerPathOverride);
+                // 保持原来的兜底行为和故障提示，但精简参数启动的新版也必须确认就绪。
+                RecordUpdateFailure("relaunch_failed", "Primary relaunch after update replacement failed.", failureMarkerPathOverride);
+                startup = LaunchAndWaitForStartup(fullTarget, fallbackArgs, fallback: true,
+                    launchCallbackOverride, startupProbeOverrideForTest);
+                if (startup == StartupResult.Ready)
+                    return (false, backupPath, "relaunch_failed");
+            }
 
-                // 旧进程已退出，若不尝试精简参数重拉，用户桌面将完全没有运行中的应用
-                string[] fallbackArgs = preserveAutoStart ? ["--autostart"] : [];
-                var fallbackLaunched = TryFallbackRelaunch(fullTarget, fallbackArgs, launchCallbackOverride);
-                Diag.Log($"[update-apply] {errorCode} 兜底重拉目标 exe: {(fallbackLaunched ? "成功" : "失败")} ({fullTarget})");
-
-                if (!fallbackLaunched)
+            if (startup != StartupResult.Ready)
+            {
+                if (startup is StartupResult.StillRunning or StartupResult.Unknown)
                 {
-                    // 新版首次与兜底重拉均失败时不能把不可启动的新版留在原地：先回滚旧版再尝试重拉旧版
-                    if (backupPath is not null && File.Exists(backupPath))
-                    {
-                        var rolledBack = RollbackFromBackup(backupPath, fullTarget);
-                        Diag.Log($"[update-apply] {errorCode} 兜底重拉新版亦失败，回滚旧版{(rolledBack ? "成功" : "失败")}: {fullTarget}");
-                        RecordUpdateFailure(
-                            errorCode,
-                            detail: rolledBack
-                                ? "Primary and fallback relaunch of updated executable failed; rolled back to previous version."
-                                : "Primary and fallback relaunch of updated executable failed; rollback to previous version also failed.",
-                            markerPathOverride: failureMarkerPathOverride);
-
-                        if (rolledBack)
-                        {
-                            var rollbackLaunched = TryFallbackRelaunch(fullTarget, fallbackArgs, launchCallbackOverride);
-                            Diag.Log($"[update-apply] {errorCode} 回滚后重拉旧版目标 exe: {(rollbackLaunched ? "成功" : "失败")} ({fullTarget})");
-                        }
-                    }
-                    else
-                    {
-                        Diag.Log($"[update-apply] {errorCode} 兜底重拉新版亦失败，且无可用备份可供回滚 ({fullTarget})");
-                        RecordUpdateFailure(
-                            errorCode,
-                            detail: "Primary and fallback relaunch of updated executable failed; no backup available for rollback.",
-                            markerPathOverride: failureMarkerPathOverride);
-                    }
+                    const string unconfirmed = "startup_unconfirmed";
+                    RecordUpdateFailure(unconfirmed,
+                        "Cannot confirm that the new instance exited. The backup has been kept and the executable was left unchanged.",
+                        failureMarkerPathOverride);
+                    Diag.Log($"[update-apply] 无法确认新版已退出，保留备份并跳过回滚 ({startup})");
+                    return (false, backupPath, unconfirmed);
                 }
 
-                return (false, backupPath, errorCode);
+                var rolledBack = RollbackFromBackup(backupPath, fullTarget);
+                var (code, reason) = startup switch
+                {
+                    StartupResult.Exited => ("startup_exited", "Updated app exited before completing startup."),
+                    StartupResult.TimedOut => ("startup_timeout", "Updated app did not finish starting in time and was stopped."),
+                    _ => ("relaunch_failed", "Primary and fallback relaunch of updated executable failed."),
+                };
+                if (rolledBack && startup != StartupResult.LaunchFailed) code += "_rolled_back";
+                var detail = rolledBack
+                    ? $"{reason} Automatically rolled back to previous version."
+                    : $"{reason} Could not restore the previous version.";
+                RecordUpdateFailure(code, detail, failureMarkerPathOverride);
+                Diag.Log($"[update-apply] {code} {detail}");
+                if (rolledBack)
+                {
+                    // 旧版无需支持启动确认协议。重拉前先持久化失败原因，供旧版启动后读取。
+                    var rollbackLaunched = TryFallbackRelaunch(fullTarget, fallbackArgs, launchCallbackOverride);
+                    Diag.Log($"[update-apply] {code} 回滚后重拉旧版目标 exe: {(rollbackLaunched ? "成功" : "失败")} ({fullTarget})");
+                }
+                return (false, backupPath, code);
             }
 
             // 6. 新版成功启动后再轮转旧备份（最多保留 maxBackups 份），避免失败回滚前过早删除可用旧版
-            PruneBackups(fullTarget, maxBackups);
+            try { PruneBackups(fullTarget, maxBackups); }
+            catch (Exception ex) { Diag.Log($"[update-apply] 轮转备份失败: {ex.GetType().Name}"); }
             ClearUpdateFailureNotice(failureMarkerPathOverride);
             return (true, backupPath, null);
         }
@@ -1442,7 +1463,8 @@ public sealed partial class UpdateService : IDisposable
             subtitle = Loc.App.UpdateRelaunchFailedSubtitle(notice.ErrorCode);
         }
         else if (notice.ErrorCode.StartsWith("replace_failed_rolled_back", StringComparison.OrdinalIgnoreCase)
-                 || notice.ErrorCode.Equals("target_hash_mismatch_rolled_back", StringComparison.OrdinalIgnoreCase))
+                 || notice.ErrorCode.Equals("target_hash_mismatch_rolled_back", StringComparison.OrdinalIgnoreCase)
+                 || notice.ErrorCode is "startup_exited_rolled_back" or "startup_timeout_rolled_back")
         {
             title = Loc.App.UpdateRolledBackTitle;
             subtitle = Loc.App.UpdateRolledBackSubtitle(notice.ErrorCode);
@@ -2004,8 +2026,12 @@ public sealed partial class UpdateService : IDisposable
             }
         }
 
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(ManifestTimeout);
         foreach (var manifestUrl in manifestUrls)
         {
+            ct.ThrowIfCancellationRequested();
+            if (deadline.IsCancellationRequested) break;
             byte[]? manifestBytes;
             try
             {
@@ -2013,7 +2039,7 @@ public sealed partial class UpdateService : IDisposable
                     manifestUrl,
                     acceptHeader: "application/json, text/plain, */*",
                     maxBytes: MaxManifestBytes,
-                    ct).ConfigureAwait(false);
+                    deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -2040,7 +2066,7 @@ public sealed partial class UpdateService : IDisposable
                     sigUrl,
                     acceptHeader: "application/octet-stream, */*",
                     maxBytes: ManifestSignatureLength,
-                    ct).ConfigureAwait(false);
+                    deadline.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -2059,6 +2085,7 @@ public sealed partial class UpdateService : IDisposable
                 continue;
             }
 
+            ct.ThrowIfCancellationRequested();
             if (sigBytes is null)
             {
                 Diag.Log($"[update] 更新清单签名缺失 ({sigUrl})");
@@ -2092,6 +2119,7 @@ public sealed partial class UpdateService : IDisposable
             RecordError("invalid_manifest", "Signed manifest JSON is invalid.");
         }
 
+        ct.ThrowIfCancellationRequested();
         return (null, bestErrCode ?? "network", bestErrDetail ?? "Failed to verify update manifest.");
     }
 
@@ -2110,7 +2138,7 @@ public sealed partial class UpdateService : IDisposable
 
         if (_customHandler is not null)
         {
-            var client = _customHttp ??= CreateCustomClient(ManifestTimeout);
+            var client = _customHttp ??= CreateCustomClient(Timeout.InfiniteTimeSpan);
             return await SendAndReadBytesAsync(client, uri, acceptHeader, maxBytes, ct).ConfigureAwait(false);
         }
 
@@ -2145,7 +2173,40 @@ public sealed partial class UpdateService : IDisposable
         }
     }
 
-    private static async Task<byte[]> SendAndReadBytesAsync(
+    // ResponseHeadersRead 在收到响应头后结束 HttpClient.Timeout 的保护。还要处理忽略
+    // CancellationToken 的流：停止等待并释放操作锁，迟到的响应仅释放，绝不再写文件或发布进度。
+    private static async Task<T> AwaitNetworkAsync<T>(Task<T> pending, CancellationToken token)
+    {
+        try
+        {
+            return await pending.WaitAsync(token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            _ = DiscardLateResultAsync(pending);
+            throw;
+        }
+
+        static async Task DiscardLateResultAsync(Task<T> task)
+        {
+            try
+            {
+                if (await task.ConfigureAwait(false) is IDisposable resource) resource.Dispose();
+            }
+            catch { } // 已取消的网络操作可能延后报错。
+        }
+    }
+
+    private static ValueTask<int> ReadChunkAsync(Stream stream, Memory<byte> buffer,
+        CancellationTokenSource idle, TimeSpan timeout)
+    {
+        idle.Token.ThrowIfCancellationRequested();
+        idle.CancelAfter(timeout);
+        var read = stream.ReadAsync(buffer, idle.Token);
+        return read.IsCompletedSuccessfully ? read : new(AwaitNetworkAsync(read.AsTask(), idle.Token));
+    }
+
+    private async Task<byte[]> SendAndReadBytesAsync(
         HttpClient client,
         Uri uri,
         string acceptHeader,
@@ -2156,24 +2217,32 @@ public sealed partial class UpdateService : IDisposable
         req.Headers.TryAddWithoutValidation("User-Agent", FastHttp.UserAgent);
         req.Headers.TryAddWithoutValidation("Accept", acceptHeader);
 
-        using var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        idle.CancelAfter(ManifestIdleTimeout);
+        using var resp = await AwaitNetworkAsync(
+            client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, idle.Token), idle.Token).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw new HttpRequestException($"HTTP {(int)resp.StatusCode}", null, resp.StatusCode);
 
         if (resp.Content.Headers.ContentLength is { } contentLen && contentLen > maxBytes)
             throw new InvalidDataException("Response too large.");
 
-        await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+        idle.CancelAfter(ManifestIdleTimeout);
+        await using var stream = await AwaitNetworkAsync(
+            resp.Content.ReadAsStreamAsync(idle.Token), idle.Token).ConfigureAwait(false);
         using var ms = new MemoryStream();
         var buffer = new byte[8192];
         int read;
-        while ((read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+        while ((read = await ReadChunkAsync(stream, buffer, idle, ManifestIdleTimeout).ConfigureAwait(false)) > 0)
         {
             if (ms.Length + read > maxBytes)
                 throw new InvalidDataException("Response exceeded limit.");
             ms.Write(buffer, 0, read);
         }
 
+        idle.Token.ThrowIfCancellationRequested();
+        if (resp.Content.Headers.ContentLength is { } expected && ms.Length != expected)
+            throw new InvalidDataException("Incomplete response body.");
         return ms.ToArray();
     }
 
@@ -2189,7 +2258,7 @@ public sealed partial class UpdateService : IDisposable
 
         if (_customHandler is not null)
         {
-            var client = _customHttp ??= CreateCustomClient(DownloadTimeout);
+            var client = _customHttp ??= CreateCustomClient(Timeout.InfiniteTimeSpan);
             return await DownloadWithValidatedRedirectsAsync(client, initialUri, destPath, fallbackTotalBytes, onProgress, ct)
                 .ConfigureAwait(false);
         }
@@ -2216,7 +2285,7 @@ public sealed partial class UpdateService : IDisposable
         return retry;
     }
 
-    private static async Task<(bool Ok, string? Sha256, string? ErrorCode, string? ErrorDetail)> DownloadWithValidatedRedirectsAsync(
+    private async Task<(bool Ok, string? Sha256, string? ErrorCode, string? ErrorDetail)> DownloadWithValidatedRedirectsAsync(
         HttpClient client,
         Uri initialUri,
         string destPath,
@@ -2226,6 +2295,7 @@ public sealed partial class UpdateService : IDisposable
     {
         var currentUri = initialUri;
         HttpResponseMessage? resp = null;
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
 
         try
         {
@@ -2237,7 +2307,10 @@ public sealed partial class UpdateService : IDisposable
                 using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
                 req.Headers.TryAddWithoutValidation("User-Agent", FastHttp.UserAgent);
 
-                resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                idle.Token.ThrowIfCancellationRequested();
+                idle.CancelAfter(DownloadIdleTimeout);
+                resp = await AwaitNetworkAsync(
+                    client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, idle.Token), idle.Token).ConfigureAwait(false);
 
                 if (IsRedirectStatus(resp.StatusCode) && resp.Headers.Location is { } loc)
                 {
@@ -2270,7 +2343,9 @@ public sealed partial class UpdateService : IDisposable
 
             var totalBytes = contentLength is > 0 ? contentLength.Value : fallbackTotalBytes;
 
-            await using var netStream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+            idle.CancelAfter(DownloadIdleTimeout);
+            await using var netStream = await AwaitNetworkAsync(
+                resp.Content.ReadAsStreamAsync(idle.Token), idle.Token).ConfigureAwait(false);
             await using var fileStream = new FileStream(destPath, FileMode.Create, FileAccess.Write, FileShare.None, DownloadBufferSize, useAsync: true);
             using var hasher = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
 
@@ -2281,7 +2356,7 @@ public sealed partial class UpdateService : IDisposable
             long lastReportMs = 0;
 
             int read;
-            while ((read = await netStream.ReadAsync(buffer, ct).ConfigureAwait(false)) > 0)
+            while ((read = await ReadChunkAsync(netStream, buffer, idle, DownloadIdleTimeout).ConfigureAwait(false)) > 0)
             {
                 received += read;
                 if (received > MaxDownloadBytes)
@@ -2300,15 +2375,22 @@ public sealed partial class UpdateService : IDisposable
                 }
             }
 
+            idle.Token.ThrowIfCancellationRequested();
+            if (contentLength is { } expected && received != expected)
+                return (false, null, "network", "Incomplete download.");
             await fileStream.FlushAsync(ct).ConfigureAwait(false);
             onProgress(received, totalBytes > 0 ? Math.Max(totalBytes, received) : received);
 
             var hex = Convert.ToHexString(hasher.GetHashAndReset()).ToLowerInvariant();
             return (true, hex, null, null);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, null, "network", "Update download stalled.");
         }
         catch (Exception ex)
         {
@@ -2335,7 +2417,7 @@ public sealed partial class UpdateService : IDisposable
     private HttpClient CreateCustomClient(TimeSpan timeout)
         => new(_customHandler!, disposeHandler: false) { Timeout = timeout };
 
-    private static HttpClient CreateBinaryDownloadClient(bool bypassProxy)
+    private HttpClient CreateBinaryDownloadClient(bool bypassProxy)
     {
         var handler = new SocketsHttpHandler
         {
@@ -2637,6 +2719,12 @@ public sealed partial class UpdateService : IDisposable
 
     private static bool LaunchProcessWithArgs(string exePath, string[] args)
     {
+        using var process = StartProcessWithArgs(exePath, args);
+        return process is not null;
+    }
+
+    private static Process? StartProcessWithArgs(string exePath, string[] args)
+    {
         try
         {
             var psi = new ProcessStartInfo(exePath)
@@ -2647,12 +2735,12 @@ public sealed partial class UpdateService : IDisposable
             foreach (var arg in args)
                 psi.ArgumentList.Add(arg);
 
-            return Process.Start(psi) is not null;
+            return Process.Start(psi);
         }
         catch (Exception ex)
         {
             Diag.Log($"[update-apply] 启动目标进程失败 ({exePath}): {ex.GetType().Name}: {ex.Message}");
-            return false;
+            return null;
         }
     }
 
