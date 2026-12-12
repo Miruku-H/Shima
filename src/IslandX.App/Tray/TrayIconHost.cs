@@ -1,5 +1,4 @@
 using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using Microsoft.Win32;
 using IslandX.Core;
@@ -31,7 +30,6 @@ public sealed class TrayIconHost : IDisposable
     private System.Windows.Threading.DispatcherTimer? _popupReleaseTimer;
     private bool _releasingStalePopup;
 
-    private IntPtr _iconHandle;
     private int _iconSizePx;
     private long _lastDeactivatedCloseTick;
     private bool _disposed;
@@ -43,7 +41,7 @@ public sealed class TrayIconHost : IDisposable
         try
         {
             _iconSizePx = GetTraySmallIconSize();
-            _trayIcon = CreateIcon(_iconSizePx, out _iconHandle);
+            _trayIcon = CreateIcon(_iconSizePx);
             _notifyIcon = new WinForms.NotifyIcon
             {
                 Icon = _trayIcon,
@@ -255,46 +253,21 @@ public sealed class TrayIconHost : IDisposable
         if (size == _iconSizePx) return;
 
         var oldIcon = _trayIcon;
-        var oldHandle = _iconHandle;
 
-        _trayIcon = CreateIcon(size, out _iconHandle);
+        _trayIcon = CreateIcon(size);
         _iconSizePx = size;
         _notifyIcon.Icon = _trayIcon;
 
         oldIcon?.Dispose();
-        if (oldHandle != IntPtr.Zero)
-            NativeMethods.DestroyIcon(oldHandle);
     }
 
-    /// <summary>
-    /// 画一个和岛体同形的托盘图标：深色胶囊 + 一点高光。
-    /// 不用外部 .ico 资源，省掉一个构建产物，也保证与岛体外观一致。
-    /// 几何按 32 单位设计，再按实际像素尺寸等比缩放绘制。
-    /// </summary>
-    private static Icon CreateIcon(int sizePx, out IntPtr handle)
+    // The embedded ICO contains a native frame for each common tray DPI.
+    private static Icon CreateIcon(int sizePx)
     {
-        using var bitmap = new Bitmap(sizePx, sizePx);
-        using (var g = Graphics.FromImage(bitmap))
-        {
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            g.ScaleTransform(sizePx / 32f, sizePx / 32f);
-
-            using var path = new GraphicsPath();
-            var rect = new Rectangle(3, 10, 26, 12);
-            path.AddArc(rect.X, rect.Y, rect.Height, rect.Height, 90, 180);
-            path.AddArc(rect.Right - rect.Height, rect.Y, rect.Height, rect.Height, 270, 180);
-            path.CloseFigure();
-
-            using var body = new SolidBrush(Color.FromArgb(235, 12, 12, 14));
-            g.FillPath(body, path);
-
-            using var dot = new SolidBrush(Color.FromArgb(220, 235, 240, 255));
-            g.FillEllipse(dot, 8, 14, 4, 4);
-        }
-
-        handle = bitmap.GetHicon();
-        return Icon.FromHandle(handle);
+        using var stream = typeof(TrayIconHost).Assembly.GetManifestResourceStream("Shima.AppIcon")
+            ?? throw new InvalidOperationException("Shima icon resource missing.");
+        using var icon = new Icon(stream, sizePx, sizePx);
+        return (Icon)icon.Clone();
     }
 
     public void Dispose()
@@ -328,11 +301,5 @@ public sealed class TrayIconHost : IDisposable
         _trayIcon?.Dispose();
         _trayIcon = null;
 
-        // GetHicon 拿到的句柄要显式销毁，Icon.Dispose 不管它
-        if (_iconHandle != IntPtr.Zero)
-        {
-            NativeMethods.DestroyIcon(_iconHandle);
-            _iconHandle = IntPtr.Zero;
-        }
     }
 }
