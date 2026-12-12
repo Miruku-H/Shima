@@ -268,12 +268,6 @@ function Assert-SafeOutputDir {
 
 Assert-SafeOutputDir -Dir $outDir -RepoRoot $root -MarkerName $packMarkerName
 
-if ($Deploy) {
-    # 运行中的实例会锁住 exe；只在部署时才停掉它，单纯打包不碰正在运行的程序
-    Get-Process -Name IslandX -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 500
-}
-
 if (Test-Path -LiteralPath $outDir) {
     try {
         Remove-Item -LiteralPath $outDir -Recurse -Force -ErrorAction Stop
@@ -330,8 +324,21 @@ if ($Deploy) {
         New-Item -ItemType Directory -Path $deployDir -Force | Out-Null
     }
 
-    Get-Process -Name IslandX -ErrorAction SilentlyContinue | Stop-Process -Force
-    Start-Sleep -Milliseconds 300
+    # Never interrupt an unrelated instance. The application can flush and release
+    # its state only on normal exit. If a tray host has no main HWND, leave it alone.
+    $targetName = [IO.Path]::GetFileNameWithoutExtension($fullDeployPath)
+    $srcHash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash
+    if ($exe.Length -le 0 -or $files.Count -ne 1) { throw '部署前需要有效的单文件产物。' }
+    $running = @(Get-Process -ErrorAction Stop | Where-Object {
+        $_.ProcessName -eq $targetName -and $_.Path -and
+        [string]::Equals([IO.Path]::GetFullPath($_.Path), $fullDeployPath, [StringComparison]::OrdinalIgnoreCase)
+    })
+    foreach ($instance in $running) {
+        if ($instance.HasExited) { continue }
+        if (-not $instance.CloseMainWindow() -or -not $instance.WaitForExit(8000)) {
+            throw '目标实例仍在运行，请从托盘退出后重新部署。尚未覆盖程序。'
+        }
+    }
 
     $backupCreated = $null
     if (-not [string]::Equals($exe.FullName, $fullDeployPath, [StringComparison]::OrdinalIgnoreCase)) {
@@ -347,10 +354,22 @@ if ($Deploy) {
             $backupCreated = $backupPath
         }
 
-        Copy-Item -LiteralPath $exe.FullName -Destination $fullDeployPath -Force -ErrorAction Stop
+        $stagedPath = "$fullDeployPath.install-$([Guid]::NewGuid().ToString('N'))"
+        try {
+            Copy-Item -LiteralPath $exe.FullName -Destination $stagedPath -ErrorAction Stop
+            if ((Get-FileHash -LiteralPath $stagedPath -Algorithm SHA256).Hash -ne $srcHash) {
+                throw '暂存文件校验失败，未覆盖原文件。'
+            }
+            if (Test-Path -LiteralPath $fullDeployPath -PathType Leaf) {
+                [IO.File]::Replace($stagedPath, $fullDeployPath, [NullString]::Value)
+            } else {
+                [IO.File]::Move($stagedPath, $fullDeployPath)
+            }
+        } finally {
+            if (Test-Path -LiteralPath $stagedPath -PathType Leaf) { Remove-Item -LiteralPath $stagedPath -Force }
+        }
     }
 
-    $srcHash = (Get-FileHash -LiteralPath $exe.FullName -Algorithm SHA256).Hash
     $dstHash = (Get-FileHash -LiteralPath $fullDeployPath -Algorithm SHA256).Hash
     if ($srcHash -ne $dstHash) {
         throw "部署校验失败：SHA-256 不匹配（源=$srcHash，目标=$dstHash）"
