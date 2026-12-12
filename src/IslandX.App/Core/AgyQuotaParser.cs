@@ -82,8 +82,14 @@ public static class AgyQuotaParser
     /// </summary>
     public static AgyQuotaSnapshot ParseFromMultipleFiles(
         IReadOnlyList<(string QuotaSamplesPath, string? TimelinePath)> sources,
-        long nowMs)
+        long nowMs) => ParseFromMultipleFiles(sources, nowMs, out _);
+
+    internal static AgyQuotaSnapshot ParseFromMultipleFiles(
+        IReadOnlyList<(string QuotaSamplesPath, string? TimelinePath)> sources,
+        long nowMs,
+        out bool incomplete)
     {
+        incomplete = false;
         if (sources is null || sources.Count == 0)
             return CreateEmptySnapshot(nowMs);
 
@@ -96,7 +102,10 @@ public static class AgyQuotaParser
 
             var quotaJson = TryReadSharedUtf8(samplesPath);
             if (string.IsNullOrWhiteSpace(quotaJson))
+            {
+                incomplete = true;
                 continue;
+            }
 
             var timelineJson = string.IsNullOrWhiteSpace(timelinePath)
                 ? null
@@ -107,10 +116,9 @@ public static class AgyQuotaParser
         if (payloads.Count == 0)
             return CreateEmptySnapshot(nowMs);
 
-        if (payloads.Count == 1)
-            return ParseQuotaSamples(payloads[0].QuotaJson, payloads[0].TimelineJson, nowMs);
-
-        return ParseMergedQuotaSamples(payloads, nowMs);
+        var snapshot = ParseMergedQuotaSamples(payloads, nowMs, out var parseFailed);
+        incomplete |= parseFailed;
+        return snapshot;
     }
 
     public static AgyQuotaSnapshot ParseQuotaSamples(string quotaJson, string? timelineJson, long nowMs)
@@ -119,7 +127,7 @@ public static class AgyQuotaParser
             return CreateEmptySnapshot(nowMs);
 
         var timeline = ParseTimeline(timelineJson);
-        var entries = ParseRawEntries(quotaJson, sourcePriority: 0);
+        var entries = ParseRawEntries(quotaJson, 0, out _);
         if (entries.Count == 0)
             return CreateEmptySnapshot(nowMs);
 
@@ -128,8 +136,14 @@ public static class AgyQuotaParser
 
     internal static AgyQuotaSnapshot ParseMergedQuotaSamples(
         IReadOnlyList<(string QuotaJson, string? TimelineJson, int Priority)> sources,
-        long nowMs)
+        long nowMs) => ParseMergedQuotaSamples(sources, nowMs, out _);
+
+    private static AgyQuotaSnapshot ParseMergedQuotaSamples(
+        IReadOnlyList<(string QuotaJson, string? TimelineJson, int Priority)> sources,
+        long nowMs,
+        out bool incomplete)
     {
+        incomplete = false;
         if (sources is null || sources.Count == 0)
             return CreateEmptySnapshot(nowMs);
 
@@ -142,7 +156,8 @@ public static class AgyQuotaParser
         for (var i = 0; i < sources.Count; i++)
         {
             var (quotaJson, timelineJson, priority) = sources[i];
-            var parsed = ParseRawEntries(quotaJson, sourcePriority: priority);
+            var parsed = ParseRawEntries(quotaJson, priority, out var validArray);
+            incomplete |= !validArray;
             if (parsed.Count == 0)
                 continue;
 
@@ -461,8 +476,9 @@ public static class AgyQuotaParser
         }
     }
 
-    private static List<RawSampleEntry> ParseRawEntries(string quotaJson, int sourcePriority = 0)
+    private static List<RawSampleEntry> ParseRawEntries(string quotaJson, int sourcePriority, out bool validArray)
     {
+        validArray = false;
         var list = new List<RawSampleEntry>();
         var byteLen = Encoding.UTF8.GetByteCount(quotaJson);
 
@@ -485,6 +501,8 @@ public static class AgyQuotaParser
                 return list;
             }
 
+            // A complete empty array intentionally clears the quota view.
+            validArray = true;
             var entryIndex = 0;
             foreach (var item in doc.RootElement.EnumerateArray())
             {

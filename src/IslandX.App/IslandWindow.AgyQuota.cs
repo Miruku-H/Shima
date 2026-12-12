@@ -2008,7 +2008,7 @@ public partial class IslandWindow
         {
             baseSyncText = Loc.Island.AgyNotSynced;
         }
-        else if (isStandby)
+        else if (isStandby || viewedAccount?.IsCachedStandby == true)
         {
             var sampleMs = viewedAccount?.LastSampleAtMs;
             baseSyncText = sampleMs is { } ts && ts > 0

@@ -1398,6 +1398,119 @@ public static class AgyQuotaTests
             }
         }
 
+        RunCase("两个账号共享重置时间时，低额度和回满各自只提醒一次", () =>
+        {
+            var dir = Path.Combine(Path.GetTempPath(), $"islandx-alerts-{Guid.NewGuid():N}");
+            using var provider = new AgyQuotaProvider(dir, dir, () => BaseNow, () => false);
+            var now = BaseNow;
+            string? Transition(string account, double fraction, long reset)
+            {
+                var json = System.Text.Json.JsonSerializer.Serialize(new[]
+                {
+                    new { id = account + "::gemini-5h", lastAt = now, resetTimeMs = reset, fraction }
+                });
+                var snap = AgyQuotaParser.ParseQuotaSamples(json, null, now);
+                var id = provider.EvaluateTransitionForTest(snap, now)?.Id;
+                now += 1000;
+                return id;
+            }
+            var reset = BaseNow + HourMs;
+            bool Alerts(string account, bool expected)
+            {
+                var seed = Transition(account, 0.50, reset);
+                var low = Transition(account, 0.08, reset);
+                var zero = Transition(account, 0.0, reset);
+                var full = Transition(account, 1.0, reset + 5 * HourMs);
+                return seed is null && zero is null
+                    && (expected
+                        ? low?.StartsWith("agy-quota:critical:", StringComparison.Ordinal) == true
+                            && full?.StartsWith("agy-quota:refilled:", StringComparison.Ordinal) == true
+                        : low is null && full is null);
+            }
+            var a = Alerts("A", true);
+            var b = Alerts("B", true);
+            var repeat = Alerts("A", false);
+            return (a && b && repeat, $"first={a}, second={b}, repeat={repeat}");
+        });
+
+        RunCase("额度停用不读账号，清空别名、隐藏与恢复后同步时间和缓存标记正确", () =>
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"islandx-accounts-{Guid.NewGuid():N}"));
+            try
+            {
+                File.WriteAllText(Path.Combine(dir.FullName, "quota-samples.json"), $$"""
+                    [
+                      {"id":"A::gemini-5h","resetTimeMs":{{BaseNow + HourMs}},"lastAt":{{BaseNow}},"fraction":0.72},
+                      {"id":"B::gemini-5h","resetTimeMs":{{BaseNow + HourMs}},"lastAt":{{BaseNow - 2 * HourMs}},"fraction":0.10}
+                    ]
+                    """);
+                using var provider = new AgyQuotaProvider(dir.FullName, dir.FullName, () => BaseNow, () => false);
+                var cold = provider.GetSettingsAccountItems().Count == 0 && provider.GetAccountAliasList().Count == 0;
+                string? alias = "First";
+                provider.SetAliasResolver(_ => alias);
+                var initial = provider.RefreshNowForTest();
+                var active = initial.Accounts.Single(a => a.IsActive);
+                alias = null;
+                provider.NotifyAliasesChanged();
+                var cleared = active.Alias == "First" && provider.CurrentSnapshot!.Accounts.All(a => a.Alias is null)
+                    && provider.GetSettingsAccountItems().All(a => string.IsNullOrEmpty(a.Alias))
+                    && provider.GetAccountAliasList().All(a => string.IsNullOrEmpty(a.Alias));
+                provider.SetHiddenAccountFilter(key => key == active.AccountKey);
+                var promoted = provider.CurrentSnapshot!;
+                var cached = promoted.Accounts.Single() is { IsActive: true, IsCachedStandby: true }
+                    && promoted.LastQuotaSyncMs == BaseNow - 2 * HourMs;
+                provider.SetHiddenAccountFilter(_ => true);
+                var hidden = provider.CurrentSnapshot is { HasQuotaData: false, LastQuotaSyncMs: null, Accounts.Count: 0 }
+                    && provider.GetSettingsAccountItems().Count == 2;
+                provider.SetHiddenAccountFilter(null);
+                var restored = provider.CurrentSnapshot!.LastQuotaSyncMs == BaseNow
+                    && provider.CurrentSnapshot.Accounts.Single(a => a.IsActive).IsCachedStandby == false;
+                provider.Stop();
+                var publishes = 0;
+                provider.SnapshotChanged += _ => publishes++;
+                provider.SetAliasResolver(_ => "New");
+                provider.SetHiddenAccountFilter(_ => false);
+                provider.NotifyAliasesChanged();
+                provider.NotifyHiddenAccountsChanged();
+                var stopped = publishes == 0 && provider.CurrentSnapshot is null
+                    && provider.GetSettingsAccountItems().Count == 0 && provider.GetAccountAliasList().Count == 0;
+                return (cold && cleared && cached && hidden && restored && stopped,
+                    $"cold={cold}, cleared={cleared}, cached={cached}, hidden={hidden}, restored={restored}, stopped={stopped}");
+            }
+            finally { dir.Delete(recursive: true); }
+        });
+
+        RunCase("写入中保留最近成功的额度，连续失败有上限，空数组和删除立即清空", () =>
+        {
+            var dir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"islandx-partial-{Guid.NewGuid():N}"));
+            try
+            {
+                var now = BaseNow;
+                var file = Path.Combine(dir.FullName, "quota-samples.json");
+                using var provider = new AgyQuotaProvider(dir.FullName, dir.FullName, () => now, () => false);
+                AgyQuotaSnapshot Refresh(string json)
+                {
+                    now += 1000;
+                    File.WriteAllText(file, json);
+                    return provider.RefreshNowForTest();
+                }
+                string Sample() => $$"""[{"id":"A::gemini-5h","resetTimeMs":{{BaseNow + HourMs}},"lastAt":{{now}},"fraction":0.72}]""";
+                var first = Refresh(Sample());
+                var partial = Refresh("[{");
+                var recovered = Refresh(Sample());
+                var retained = first.HasQuotaData && partial.HasQuotaData && first.LastQuotaSyncMs == partial.LastQuotaSyncMs
+                    && recovered.LastQuotaSyncMs > first.LastQuotaSyncMs;
+                var expires = Refresh("").HasQuotaData && Refresh("[{").HasQuotaData && !Refresh("[{").HasQuotaData;
+                var cleared = Refresh(Sample()).HasQuotaData && !Refresh("[]").HasQuotaData;
+                var beforeDelete = Refresh(Sample());
+                File.Delete(file);
+                var deleted = beforeDelete.HasQuotaData && !provider.RefreshNowForTest().HasQuotaData;
+                return (retained && expires && cleared && deleted,
+                    $"retained={retained}, expires={expires}, cleared={cleared}, deleted={deleted}");
+            }
+            finally { dir.Delete(recursive: true); }
+        });
+
         // ---- 14d. 单条目异常隔离 + 截断 JSON 容错 ----
         RunCase("单条目畸形 JSON 隔离容错：坏条目被跳过而合法条目正常解析，截断 JSON 安全回落空快照", () =>
         {
@@ -1887,7 +2000,7 @@ public static class AgyQuotaTests
             }
         });
 
-        // ---- 14l. 覆盖索引快探（idx_steps_status + step_type）+ 模型缓存复用 + ReadUsage 增量读取等价性 ----
+        // ---- 14l. 覆盖索引快探（idx_steps_status + step_type）+ 模型重读 + ReadUsage 增量读取等价性 ----
         RunCase("14l. 覆盖索引快探与增量 ReadUsage 读写等价性验证", () =>
         {
             var optDir = Path.Combine(Path.GetTempPath(), $"islandx-agy-opt-{Guid.NewGuid():N}");
@@ -1945,7 +2058,7 @@ public static class AgyQuotaTests
                     var freshReader = new AgyUsageReader(() => true);
                     var freshSummary = freshReader.ReadUsage(optDir, nowMs + 2_000L, () => true);
 
-                    // 验证同代重读（cacheGenIdx 命中）也能返回模型名
+                    // 验证同代重读能返回最新模型名
                     var fastCached = AgyUsageReader.ReadFastProbeState(dbPath);
                     var fastReuseOk = fastCached.LastStepStatus == 8 && fastCached.LatestModelName == "Claude Opus 5.5 (High)";
 

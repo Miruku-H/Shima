@@ -177,7 +177,11 @@ public sealed record AgyAccountQuota(
     long? LastSampleAtMs,
     string AccountKey = "",
     string? Alias = null,
-    TimeSpan? FiveHourEstimatedDepletion = null);
+    TimeSpan? FiveHourEstimatedDepletion = null)
+{
+    // A hidden active account can promote a cached standby to the default card.
+    public bool IsCachedStandby { get; init; }
+}
 
 /// <summary>
 /// Privacy-safe account descriptor for Settings UI account management (aliases, quota summary, remove/restore).

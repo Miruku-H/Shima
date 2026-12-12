@@ -27,6 +27,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private const long ResetTimerHorizonMs = 6L * 60 * 60 * 1000;
     private const long ResetTimerGraceMs = 1_000L;
     private const int MaxAliasChars = 6;
+    private const int MaxRetainedQuotaReads = 2;
     private const int MaxDrainSamplesPerPool = 32;
     private const double MinDrainDropPercent = 3.0;
     private const double MinDrainRatePercentPerHour = 8.0;
@@ -82,7 +83,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private readonly string[] _pluginDataDirs;
     private readonly string _conversationsDir;
     private readonly Func<long> _clockMs;
-    private readonly AgyUsageReader _usageReader;
+    private readonly Func<bool>? _isHostProcessAlive;
+    // Each run owns its reader. Dropping it on Stop also invalidates in-flight work and its caches.
+    private AgyUsageReader _usageReader;
+    private int _incompleteQuotaReads;
 
     private readonly Lock _stateGate = new();
     private readonly Timer _pollTimer;
@@ -104,13 +108,12 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private bool _emittedRunningActivity;
     private long _transientToastUntilMs;
     private readonly Dictionary<string, AgyPoolWindow> _lastWindowByBucket = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<(string BucketId, long ResetTimeMs)> _alertedCriticalCycles = [];
-    private readonly HashSet<(string BucketId, long ResetTimeMs)> _alertedRefillCycles = [];
+    private readonly HashSet<(string? AccountKey, string BucketId, long ResetTimeMs)> _alertedCriticalCycles = [];
+    private readonly HashSet<(string? AccountKey, string BucketId, long ResetTimeMs)> _alertedRefillCycles = [];
     private readonly Dictionary<(string AccountKey, string PoolKey), List<DrainSample>> _drainHistory = [];
     private readonly Dictionary<(string AccountKey, string PoolKey), bool> _altFiveHourReadyState = [];
     private readonly Dictionary<(string AccountKey, string PoolKey), ActiveDropState> _activePoolDropState = [];
     private readonly Dictionary<string, ContextTrackState> _contextTracks = new(StringComparer.Ordinal);
-    private IReadOnlyList<AgyAccountQuota> _lastKnownAccounts = [];
     private Func<string, string?>? _aliasResolver;
     private Func<string, bool>? _hiddenAccountFilter;
 
@@ -198,11 +201,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             {
                 updated = ApplyAliasesLocked(source);
                 _currentSnapshot = updated;
-                _lastKnownAccounts = updated.Accounts;
             }
         }
 
-        if (!_disposed && updated is not null)
+        if (!_disposed && updated is not null && ReferenceEquals(updated, CurrentSnapshot))
             SnapshotChanged?.Invoke(updated);
     }
 
@@ -222,11 +224,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             {
                 updated = ApplyAliasesLocked(source);
                 _currentSnapshot = updated;
-                _lastKnownAccounts = updated.Accounts;
             }
         }
 
-        if (!_disposed && updated is not null)
+        if (!_disposed && updated is not null && ReferenceEquals(updated, CurrentSnapshot))
             SnapshotChanged?.Invoke(updated);
     }
 
@@ -243,11 +244,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             {
                 updated = ApplyAliasesLocked(source);
                 _currentSnapshot = updated;
-                _lastKnownAccounts = updated.Accounts;
             }
         }
 
-        if (!_disposed && updated is not null)
+        if (!_disposed && updated is not null && ReferenceEquals(updated, CurrentSnapshot))
             SnapshotChanged?.Invoke(updated);
     }
 
@@ -267,26 +267,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         Func<string, bool>? hiddenFilter;
         lock (_stateGate)
         {
-            accounts = _currentSnapshot?.Accounts ?? _lastKnownAccounts;
+            accounts = _currentSnapshot?.Accounts ?? [];
             resolver = _aliasResolver;
             hiddenFilter = _hiddenAccountFilter;
-        }
-
-        if (accounts.Count == 0)
-        {
-            var hasRaw = false;
-            lock (_stateGate) hasRaw = _rawSnapshot is { Accounts.Count: > 0 };
-            if (!hasRaw)
-            {
-                try
-                {
-                    accounts = ReadBestQuotaSnapshot(_clockMs()).Accounts;
-                }
-                catch
-                {
-                    accounts = [];
-                }
-            }
         }
 
         if (accounts.Count == 0)
@@ -297,7 +280,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         {
             if (string.IsNullOrEmpty(acct.AccountKey)) continue;
             if (hiddenFilter?.Invoke(acct.AccountKey) == true) continue;
-            var alias = SanitizeAlias(resolver?.Invoke(acct.AccountKey) ?? acct.Alias);
+            var alias = SanitizeAlias(resolver is null ? acct.Alias : resolver(acct.AccountKey));
             list.Add((acct.AccountKey, acct.Index, alias));
         }
         return list;
@@ -316,22 +299,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         Func<string, bool>? hiddenFilter;
         lock (_stateGate)
         {
-            rawAccounts = _rawSnapshot?.Accounts ?? _currentSnapshot?.Accounts ?? _lastKnownAccounts;
+            rawAccounts = _rawSnapshot?.Accounts ?? _currentSnapshot?.Accounts ?? [];
             visibleAccounts = _currentSnapshot?.Accounts ?? [];
             resolver = _aliasResolver;
             hiddenFilter = _hiddenAccountFilter;
-        }
-
-        if (rawAccounts.Count == 0)
-        {
-            try
-            {
-                rawAccounts = ReadBestQuotaSnapshot(_clockMs()).Accounts;
-            }
-            catch
-            {
-                rawAccounts = [];
-            }
         }
 
         if (rawAccounts.Count == 0)
@@ -352,7 +323,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         {
             if (string.IsNullOrEmpty(acct.AccountKey)) continue;
             var isHidden = hiddenFilter?.Invoke(acct.AccountKey) == true;
-            var alias = SanitizeAlias(resolver?.Invoke(acct.AccountKey) ?? acct.Alias);
+            var alias = SanitizeAlias(resolver is null ? acct.Alias : resolver(acct.AccountKey));
             var isActive = !isHidden && (visibleActiveKey is not null
                 ? string.Equals(acct.AccountKey, visibleActiveKey, StringComparison.Ordinal)
                 : acct.IsActive);
@@ -410,8 +381,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             resolver = _aliasResolver;
         }
 
-        var raw = !string.IsNullOrEmpty(account.AccountKey)
-            ? resolver?.Invoke(account.AccountKey) ?? account.Alias
+        var raw = resolver is not null && !string.IsNullOrEmpty(account.AccountKey)
+            ? resolver(account.AccountKey)
             : account.Alias;
         var clean = SanitizeAlias(raw);
         return !string.IsNullOrEmpty(clean) ? clean : Loc.Island.AgyAccountShort(account.Index);
@@ -589,6 +560,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         _watchers = new FileSystemWatcher?[_pluginDataDirs.Length];
         _conversationsDir = conversationsDir;
         _clockMs = clockMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        _isHostProcessAlive = isHostProcessAlive;
         _usageReader = new AgyUsageReader(isHostProcessAlive);
 
         _pollTimer = new Timer(_ => OnPollTimer(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -655,7 +627,12 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             _altFiveHourReadyState.Clear();
             _activePoolDropState.Clear();
             _contextTracks.Clear();
-            _lastKnownAccounts = [];
+            _alertedCriticalCycles.Clear();
+            _alertedRefillCycles.Clear();
+            _rawSnapshot = null;
+            _incompleteQuotaReads = 0;
+            _lastFastProbeCommitTicks = 0;
+            _usageReader = new AgyUsageReader(_isHostProcessAlive);
             _runningDebounce.Reset();
             _currentSnapshot = null;
             shouldNotifyStopped = !_disposed && (wasRunning || hadSnapshot);
@@ -724,7 +701,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             }
         }
 
-        if (!_disposed)
+        if (!_disposed && ReferenceEquals(snapshot, CurrentSnapshot))
         {
             SnapshotChanged?.Invoke(snapshot);
             if (shouldEmitActivity)
@@ -1202,6 +1179,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             var enrichedTasks = EnrichRunningTasksContextLocked(enriched.RunningTasks, nowMs, out var contextMilestones);
             if (!ReferenceEquals(enrichedTasks, enriched.RunningTasks))
                 enriched = enriched with { RunningTasks = enrichedTasks };
+            _rawSnapshot = enriched;
+            enriched = ApplyAliasesLocked(enriched);
             _currentSnapshot = enriched;
             activity = EvaluateNotificationsLocked(enriched, nowMs, out milestones);
             if (contextMilestones.Count > 0)
@@ -1698,14 +1677,16 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     {
         var nowMs = _clockMs();
         string? knownActiveModel;
+        AgyUsageReader reader;
         lock (_stateGate)
         {
             if (_disposed || (requireStarted && !_started))
                 return new AgyFastProbeResult([], 0, 0, 0, 0, false);
+            reader = _usageReader;
             knownActiveModel = _currentSnapshot?.ActiveModelName;
         }
 
-        var probe = _usageReader.ProbeRunningConversations(
+        var probe = reader.ProbeRunningConversations(
             _conversationsDir,
             nowMs,
             fallbackModelName: knownActiveModel,
@@ -1726,7 +1707,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
         lock (_stateGate)
         {
-            if (_disposed || (requireStarted && !_started)) return probe;
+            if (_disposed || reader != _usageReader || (requireStarted && !_started)) return probe;
 
             var prevSnapshot = _currentSnapshot;
             var prevRunning = prevSnapshot?.Running ?? [];
@@ -1782,6 +1763,18 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                     _currentSnapshot = effectiveSnapshot;
                 }
 
+                // Settings changes reapply the raw quota view, including the latest task state.
+                if (_rawSnapshot is { } raw && effectiveSnapshot is not null)
+                {
+                    _rawSnapshot = raw with
+                    {
+                        Running = effectiveSnapshot.Running,
+                        RunningTasks = effectiveSnapshot.RunningTasks,
+                        BuiltAtMs = effectiveSnapshot.BuiltAtMs,
+                        ActiveModelName = effectiveSnapshot.ActiveModelName,
+                        ActiveModelShortName = effectiveSnapshot.ActiveModelShortName,
+                    };
+                }
                 shouldEmitSnapshot = effectiveSnapshot is not null;
                 snapshotToEmit = effectiveSnapshot;
                 shouldLog = true;
@@ -1827,7 +1820,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             }
         }
 
-        if (shouldArmStopTimer && !_disposed)
+        if (shouldArmStopTimer && IsCurrentRun(reader))
         {
             try
             {
@@ -1845,7 +1838,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 + $"wals={probe.ActiveWalFiles} probed={probe.ProbedDatabases} hit={probe.CacheHits} ms={probe.ElapsedMs}");
         }
 
-        if (!_disposed)
+        if (IsCurrentRun(reader))
         {
             if (shouldEmitSnapshot)
                 SnapshotChanged?.Invoke(snapshotToEmit);
@@ -1858,7 +1851,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             }
         }
 
-        if (shouldTriggerFullRefresh && !_disposed)
+        if (shouldTriggerFullRefresh && IsCurrentRun(reader))
         {
             RequestRefresh();
         }
@@ -1905,11 +1898,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     /// 按优先级读取并合并所有本地额度目录（优先 shima-quota-sync，次选 agy-powertools）：
     /// 同账号按规范哈希去重并以最新采样为准（同刻优先靠前目录），同时保留仅存于历史源的备号。
     /// </summary>
-    private AgyQuotaSnapshot ReadBestQuotaSnapshot(long nowMs)
+    private AgyQuotaSnapshot ReadBestQuotaSnapshot(long nowMs, out bool incomplete)
     {
-        if (_pluginDataDirs.Length == 0)
-            return AgyQuotaParser.CreateEmptySnapshot(nowMs);
-
         var sources = new List<(string QuotaSamplesPath, string? TimelinePath)>(_pluginDataDirs.Length);
         for (var i = 0; i < _pluginDataDirs.Length; i++)
         {
@@ -1923,19 +1913,28 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             sources.Add((samplesPath, timelinePath));
         }
 
-        if (sources.Count == 0)
-            return AgyQuotaParser.CreateEmptySnapshot(nowMs);
+        return AgyQuotaParser.ParseFromMultipleFiles(sources, nowMs, out incomplete);
+    }
 
-        return AgyQuotaParser.ParseFromMultipleFiles(sources, nowMs);
+    private bool IsCurrentRun(AgyUsageReader reader)
+    {
+        lock (_stateGate) return !_disposed && reader == _usageReader;
     }
 
     private AgyQuotaSnapshot ExecuteSingleRefresh(bool requireStarted = false)
     {
         var refreshStartTicks = Stopwatch.GetTimestamp();
         var nowMs = _clockMs();
-        var quotaSnapshot = ReadBestQuotaSnapshot(nowMs);
-        var usageSummary = _usageReader.ReadUsage(_conversationsDir, nowMs);
-        var snapshot = AgyQuotaParser.MergeUsage(quotaSnapshot, usageSummary, nowMs);
+        AgyUsageReader reader;
+        lock (_stateGate)
+        {
+            if (_disposed || (requireStarted && !_started)) return AgyQuotaParser.CreateEmptySnapshot(nowMs);
+            reader = _usageReader;
+        }
+        var quotaSnapshot = ReadBestQuotaSnapshot(nowMs, out var incompleteQuota);
+        if (!IsCurrentRun(reader)) return AgyQuotaParser.CreateEmptySnapshot(nowMs);
+        var usageSummary = reader.ReadUsage(_conversationsDir, nowMs);
+        AgyQuotaSnapshot snapshot;
 
         IslandActivity? activityToEmit = null;
         var shouldEmitActivity = false;
@@ -1948,8 +1947,17 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
         lock (_stateGate)
         {
-            if (_disposed || (requireStarted && !_started)) return snapshot;
+            if (_disposed || reader != _usageReader || (requireStarted && !_started))
+                return AgyQuotaParser.CreateEmptySnapshot(nowMs);
 
+            // A writer may have truncated the file before replacing its JSON. Keep the last
+            // sample timestamp and refresh local tasks, but do not record another quota sample.
+            _incompleteQuotaReads = incompleteQuota
+                ? Math.Min(_incompleteQuotaReads + 1, MaxRetainedQuotaReads + 1)
+                : 0;
+            var retainQuota = incompleteQuota && !quotaSnapshot.HasQuotaData && _incompleteQuotaReads <= MaxRetainedQuotaReads
+                && _rawSnapshot is { HasQuotaData: true };
+            snapshot = AgyQuotaParser.MergeUsage(retainQuota ? _rawSnapshot! : quotaSnapshot, usageSummary, nowMs);
             if (_lastFastProbeCommitTicks > refreshStartTicks && _currentSnapshot is { } newer)
             {
                 var concrete = FindFirstConcreteRunningModel(newer.Running);
@@ -1966,17 +1974,17 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 };
             }
 
-            var enrichedRaw = EnrichSnapshotLocked(snapshot, nowMs);
+            var enrichedRaw = retainQuota ? snapshot : EnrichSnapshotLocked(snapshot, nowMs);
             var enrichedTasks = EnrichRunningTasksContextLocked(enrichedRaw.RunningTasks, nowMs, out var contextMilestones);
             if (!ReferenceEquals(enrichedTasks, enrichedRaw.RunningTasks))
                 enrichedRaw = enrichedRaw with { RunningTasks = enrichedTasks };
             _rawSnapshot = enrichedRaw;
             snapshot = ApplyAliasesLocked(enrichedRaw);
             _currentSnapshot = snapshot;
-            _lastKnownAccounts = snapshot.Accounts;
             var rawRunning = snapshot.Running.Count > 0 || snapshot.RunningTasks.Count > 0;
             (debouncedRunning, _, stopTimerDelayMs) = _runningDebounce.Update(rawRunning, nowMs);
-            var notification = EvaluateNotificationsLocked(snapshot, nowMs, out milestones);
+            milestones = [];
+            var notification = retainQuota ? null : EvaluateNotificationsLocked(snapshot, nowMs, out milestones);
             if (contextMilestones.Count > 0)
                 milestones.AddRange(contextMilestones);
 
@@ -2022,7 +2030,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             }
         }
 
-        if (shouldArmTimers && !_disposed)
+        if (shouldArmTimers && IsCurrentRun(reader))
         {
             try
             {
@@ -2057,10 +2065,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             + $"running={snapshot.Running.Count} isRun={debouncedRunning} tone={snapshot.OverallTone} "
             + $"dbScan={usageSummary.ScannedDatabases} dbHit={usageSummary.CacheHits} ms={usageSummary.ElapsedMs}");
 
-        if (!_disposed)
+        if (IsCurrentRun(reader))
         {
             SnapshotChanged?.Invoke(snapshot);
-            if (shouldEmitActivity)
+            if (shouldEmitActivity && IsCurrentRun(reader))
                 ActivityChanged?.Invoke(activityToEmit);
             foreach (var milestone in milestones)
                 MilestoneTriggered?.Invoke(milestone);
@@ -2095,12 +2103,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 : [];
 
             var acctEta = PickAccountDepletionEta(acctPools, acct.IsActive ? preferredPoolKey : null);
-            var sanitizedAlias = ResolveAliasOnlyLocked(acct.AccountKey, acct.Alias);
 
             enrichedAccounts[i] = acct with
             {
                 Pools = acctPools,
-                Alias = string.IsNullOrEmpty(sanitizedAlias) ? null : sanitizedAlias,
                 FiveHourEstimatedDepletion = acctEta,
             };
 
@@ -2113,8 +2119,6 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             : EnrichPoolsWithDepletionLocked(snapshot.Pools, activeTrackKey, nowMs, recordSamples: true);
 
         var topEta = PickAccountDepletionEta(topPools, preferredPoolKey);
-        if (enrichedAccounts.Length > 0)
-            _lastKnownAccounts = enrichedAccounts;
 
         return snapshot with
         {
@@ -2165,6 +2169,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 LowestPoolShortName = null,
                 OverallTone = AgyQuotaTone.Unknown,
                 HasQuotaData = false,
+                LastQuotaSyncMs = null,
                 Accounts = [],
                 FiveHourEstimatedDepletion = null,
             };
@@ -2184,7 +2189,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 }
             }
 
-            visible[bestIdx] = visible[bestIdx] with { IsActive = true };
+            visible[bestIdx] = visible[bestIdx] with { IsActive = true, IsCachedStandby = true };
             var chosen = visible[bestIdx];
             var (lowestWindow, lowestName, tone) = SummarizePoolsForSnapshot(chosen.Pools);
             return snapshot with
@@ -2194,6 +2199,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 LowestPoolShortName = lowestName,
                 OverallTone = tone,
                 HasQuotaData = chosen.Pools.Count > 0,
+                LastQuotaSyncMs = chosen.LastSampleAtMs,
                 Accounts = visible,
                 FiveHourEstimatedDepletion = chosen.FiveHourEstimatedDepletion,
             };
@@ -2231,8 +2237,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     private string ResolveAliasOnlyLocked(string accountKey, string? existingAlias)
     {
-        var raw = !string.IsNullOrEmpty(accountKey)
-            ? _aliasResolver?.Invoke(accountKey) ?? existingAlias
+        var raw = _aliasResolver is not null && !string.IsNullOrEmpty(accountKey)
+            ? _aliasResolver(accountKey)
             : existingAlias;
         return SanitizeAlias(raw);
     }
@@ -2398,6 +2404,11 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         var isBaselineOrSwitch = !_baselineEstablished || switchedAccount;
         EvaluateMilestonesLocked(snapshot, activeAccount, nowMs, isBaselineOrSwitch, milestones);
 
+        // The account key stays internal. Two accounts may share both bucket and reset time.
+        _lastActiveAccountKey = activeAccountKey;
+        var expiredBefore = nowMs - (long)TimeSpan.FromDays(7).TotalMilliseconds;
+        _alertedCriticalCycles.RemoveWhere(x => x.ResetTimeMs > 0 && x.ResetTimeMs < expiredBefore);
+        _alertedRefillCycles.RemoveWhere(x => x.ResetTimeMs > 0 && x.ResetTimeMs < expiredBefore);
         if (isBaselineOrSwitch)
         {
             _lastWindowByBucket.Clear();
@@ -2406,12 +2417,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 SeedBaselineWindowLocked(pool.Window5h);
                 SeedBaselineWindowLocked(pool.WindowWeekly);
             }
-            _lastActiveAccountKey = activeAccountKey;
             _baselineEstablished = true;
             return null;
         }
-
-        _lastActiveAccountKey ??= activeAccountKey;
 
         (AgyPoolGroup Pool, AgyPoolWindow Window, long ResetKey)? refillHit = null;
         (AgyPoolGroup Pool, AgyPoolWindow Window)? criticalHit = null;
@@ -2585,9 +2593,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         if (window is null) return;
         _lastWindowByBucket[window.BucketId] = window;
         if (window.EffectiveFraction <= 0.0)
-            _alertedCriticalCycles.Add((window.BucketId, window.ResetTimeMs ?? 0));
+            _alertedCriticalCycles.Add((_lastActiveAccountKey, window.BucketId, window.ResetTimeMs ?? 0));
         if (window.WindowKind == "5h" && (window.IsReset || window.EffectiveFraction >= RefillCompleteThreshold) && window.ResetTimeMs is { } rt && rt > 0)
-            _alertedRefillCycles.Add((window.BucketId, rt));
+            _alertedRefillCycles.Add((_lastActiveAccountKey, window.BucketId, rt));
     }
 
     private void EvaluateWindowTransitionLocked(
@@ -2620,7 +2628,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 && curr.ResetTimeMs is null
                 && curr.EffectiveFraction >= RefillCompleteThreshold;
 
-            if ((clockReset || newCycleRefilled || untouchedFullRefilled) && _alertedRefillCycles.Add((curr.BucketId, prevReset)))
+            if ((clockReset || newCycleRefilled || untouchedFullRefilled) && _alertedRefillCycles.Add((_lastActiveAccountKey, curr.BucketId, prevReset)))
             {
                 refillHit ??= (pool, curr, prevReset);
             }
@@ -2631,7 +2639,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         var hitZero = prev.EffectiveFraction > 0.0 && curr.EffectiveFraction <= 0.0;
         if (crossedCritical || hitZero)
         {
-            var cycleKey = (curr.BucketId, curr.ResetTimeMs ?? 0);
+            var cycleKey = (_lastActiveAccountKey, curr.BucketId, curr.ResetTimeMs ?? 0);
             if (_alertedCriticalCycles.Add(cycleKey))
             {
                 if (criticalHit is null
