@@ -123,7 +123,7 @@
         window.__shimaBootT0 = (window.performance && performance.now) ? performance.now() : Date.now();
         var pl = document.createElement("link");
         pl.rel = "preload"; pl.as = "image"; pl.fetchPriority = "high";
-        pl.href = n ? "/shima-hero-night.jpg" : "/shima-hero-day.jpg";
+        pl.href = n ? "/shima-hero-night.jpg?v=131" : "/shima-hero-day.jpg?v=131";
         document.head.appendChild(pl);
       })();
     </script>
@@ -1415,8 +1415,8 @@
             <div class="x-scr" id="scr">
               <div class="x-scr__in" id="scr-in">
                 <div class="x-wall" id="hero-wall">
-                  <img class="x-scr__wall x-scr__day" src="/shima-hero-day.jpg" alt="泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" id="hero-img" fetchpriority="high" />
-                  <img class="x-scr__wall x-scr__night" src="/shima-hero-night.jpg" alt="" aria-hidden="true" loading="lazy" decoding="async" id="hero-img-night" />
+                  <img class="x-scr__wall x-scr__day" src="/shima-hero-day.jpg?v=131" alt="海岛上的双塔教堂，白昼映在清澈浅滩，夜晚银河横过海面" id="hero-img" fetchpriority="high" />
+                  <img class="x-scr__wall x-scr__night" src="/shima-hero-night.jpg?v=131" alt="" aria-hidden="true" loading="lazy" decoding="async" id="hero-img-night" />
                   <span class="x-wall__glow" aria-hidden="true"></span>
                   <span class="x-wall__sps" aria-hidden="true">
                     <i style="--x:48.2%;--y:68.4%;--d:0s;--s:1"></i>
@@ -1915,8 +1915,8 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
         var stEl = $("#statement-text");
         ZH.statement = stEl.textContent;
         /* __ZH_INIT_END__ */
-        var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — 开源 Windows 灵动岛 · Antigravity (AGY) 额度与 AirPods 弹窗", alt: "泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞" },
-                  en: { date: "Wed, Dec 2", copied: "Copied", title: "Shima 島 — Open-Source Dynamic Island for Windows · Antigravity (AGY) Quota & AirPods", alt: "A Gothic cathedral on a small island in a lagoon: at golden hour by day, under a starry sky with a violet black hole by night" } };
+        var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — 开源 Windows 灵动岛 · Antigravity (AGY) 额度与 AirPods 弹窗", alt: "海岛上的双塔教堂，白昼映在清澈浅滩，夜晚银河横过海面" },
+                  en: { date: "Wed, Dec 2", copied: "Copied", title: "Shima 島 — Open-Source Dynamic Island for Windows · Antigravity (AGY) Quota & AirPods", alt: "A twin-spired island cathedral above sunlit shallows by day and beneath the Milky Way at night" } };
 
         function splitWords() {
           var txt = lang === "zh" ? ZH.statement : EN.statement;

@@ -274,8 +274,8 @@ enHtml = mustReplace(
 // 6. Localize static image alt texts and sim-agy button
 const altPairs = [
   [
-    'alt="泻湖小岛上的一座哥特式大教堂：白天沐浴在金色斜阳中，夜晚在星空下，天边悬着一个紫色黑洞"',
-    'alt="A Gothic cathedral on a small island in a lagoon: at golden hour by day, under a starry sky with a violet black hole by night"',
+    'alt="海岛上的双塔教堂，白昼映在清澈浅滩，夜晚银河横过海面"',
+    'alt="A twin-spired island cathedral above sunlit shallows by day and beneath the Milky Way at night"',
   ],
   ['alt="深色音乐岛：播放控制与频谱"', 'alt="Dark music island with playback controls and WASAPI spectrum"'],
   ['alt="浅色音乐岛：播放控制与频谱"', 'alt="Light music island with playback controls and WASAPI spectrum"'],
