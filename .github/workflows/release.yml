@@ -1,6 +1,6 @@
 name: Shima Release
 
-# 推送 v* 标签即发布；也可手动指定已存在的标签重跑（会覆盖该 Release 的附件）
+# 生成待离线签名的发布草稿。已公开版本保持不变。
 on:
   push:
     tags: [ 'v*' ]
@@ -167,8 +167,7 @@ jobs:
           [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'notes.md'), $utf8NoBom)
 
       # 安全说明：Ed25519 私钥绝不存入 GitHub Secrets 或在 CI 中自动签名。
-      # CI 产出的 dist/update.json 需在发布后由维护者离线使用 `tools/sign-update.mjs` 签名生成
-      # `update.json.sig`（64 字节裸二进制签名），并与同步后的 `update.json` 一并上传至 GitHub Release 附件及官网 `site/`。
+      # 离线验证程序哈希、配对签名和清单后再公开草稿。
       - name: Generate update.json
         shell: pwsh
         run: |
@@ -246,9 +245,7 @@ jobs:
           }
           Write-Host "Verified dist/update.json: version=$($parsed.version) tag=$($parsed.tag) exeSize=$($parsed.exeSize) exeSha256=$($parsed.exeSha256)"
 
-      # 注：此处仅上传未签名 dist/update.json；发布后请离线运行 `node tools/sign-update.mjs --sign ...`
-      # 生成 `update.json.sig`，并与最终版 `update.json` 一并上传至 GitHub Release 附件（客户端强校验 `.sig`）。
-      - name: Create or update GitHub release
+      - name: Create or refresh unsigned release draft
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -256,16 +253,17 @@ jobs:
           $tag = $env:RELEASE_TAG
           $notes = Join-Path $env:RUNNER_TEMP 'notes.md'
           $assets = @('dist/Shima.exe', 'dist/SHA256SUMS.txt', 'dist/update.json')
-          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          $existing = gh release view $tag --repo $env:GITHUB_REPOSITORY --json isDraft,assets 2>$null
           if ($LASTEXITCODE -eq 0) {
+            $release = $existing | ConvertFrom-Json
+            if (-not $release.isDraft) { throw '该版本已公开，拒绝覆盖发布物。' }
+            if ($release.assets.name -contains 'update.json.sig') { throw '草稿已签名，拒绝覆盖配对清单。' }
             gh release edit $tag --repo $env:GITHUB_REPOSITORY --title "Shima $tag" --notes-file $notes
             if ($LASTEXITCODE -ne 0) { throw "gh release edit 失败" }
-            # 清理旧命名的附件（v1.0.1 首发时曾叫 IslandX.exe）
-            try { gh release delete-asset $tag IslandX.exe --repo $env:GITHUB_REPOSITORY --yes 2>$null } catch { }
-            $global:LASTEXITCODE = 0
             gh release upload $tag @assets --repo $env:GITHUB_REPOSITORY --clobber
             if ($LASTEXITCODE -ne 0) { throw "gh release upload 失败" }
           } else {
-            gh release create $tag @assets --repo $env:GITHUB_REPOSITORY --title "Shima $tag" --notes-file $notes --verify-tag
+            gh release create $tag @assets --draft --repo $env:GITHUB_REPOSITORY --title "Shima $tag" --notes-file $notes --verify-tag
             if ($LASTEXITCODE -ne 0) { throw "gh release create 失败" }
           }
+          Write-Host 'Draft only. Follow docs/RELEASING.md to verify the signed assets before publishing.'
