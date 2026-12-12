@@ -979,6 +979,225 @@ public static class ShelfTests
             }
         });
 
+        RunCase("S03 图片历史保留透明度，自复制允许透明度变化", () =>
+        {
+            var dir = CreateTempDir("alpha");
+            try
+            {
+                using var store = new ShelfStore(dir);
+                var opaque = CreateSolidBitmap(1, 1, 0, 0, 0, 255, PixelFormats.Bgra32, 96);
+                var padded = CreateSolidBitmap(1, 1, 0, 0, 0, 17, PixelFormats.Bgr32, 120);
+                var transparent = CreateSolidBitmap(1, 1, 0, 0, 0, 0, PixelFormats.Bgra32, 96);
+                var half = CreateSolidBitmap(1, 1, 0, 0, 0, 128, PixelFormats.Bgra32, 96);
+                store.AddImage(opaque);
+                store.AddImage(padded);
+                store.AddImage(transparent);
+                store.AddImage(half);
+
+                var historyOk = store.ClipboardCount == 3
+                    && store.Clipboard.All(e => e.ImagePngBytes is { Length: > 0 })
+                    && store.Clipboard.Select(e => ShelfStore.ComputeImageFingerprint(e.Image))
+                        .SequenceEqual(new[] { half, transparent, opaque }.Select(i => ShelfStore.ComputeImageFingerprint(i)));
+                store.MarkSelfCopy(store.Clipboard[0]);
+                var echoOk = !store.TryAddImage(padded) && !store.TryAddImage(opaque);
+                Check("S03 历史保留透明和半透明 PNG，Bgr32 填充字节不影响回声过滤",
+                    historyOk && echoOk, $"Count={store.ClipboardCount}, History={historyOk}, Echo={echoOk}");
+            }
+            finally { CleanupTempDir(dir); }
+        });
+
+        RunCase("S10 首次读取被锁，恢复后合并增量并保存", () =>
+        {
+            var dir = CreateTempDir("cold-lock");
+            try
+            {
+                var folder = Directory.CreateDirectory(Path.Combine(dir, "folder")).FullName;
+                using (var original = new ShelfStore(dir))
+                {
+                    original.AddText("original");
+                    original.AddText("repeat");
+                    original.AddFiles([folder]);
+                    original.AddClipboardFiles([folder]);
+                    original.Flush();
+                }
+
+                using var store = new ShelfStore(dir);
+                var bytes = File.ReadAllBytes(store.DataPath);
+                using (File.Open(store.DataPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    store.Load();
+                    store.AddText("repeat");
+                    store.AddText("pending");
+                    store.Flush();
+                    Check("S10 首次锁读期间拒绝清空，保留内存增量",
+                        !store.TryClearClipboard() && store.ClipboardCount == 2, "锁读期间误删增量");
+                }
+                // 允许重读但仍不允许替换，第二次 Flush 须重试原快照，不能重复加密。
+                using (File.Open(store.DataPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    store.Flush();
+                    Check("S10 首次落盘失败不改原文件，不误判损坏",
+                        File.ReadAllBytes(store.DataPath).SequenceEqual(bytes) && store.GetCorruptBackupSizeBytes() == 0,
+                        "读取失败破坏原文件");
+                }
+                store.Flush();
+                using var reopened = new ShelfStore(dir);
+                reopened.Load();
+                Check("S10 解锁重启后合并两页历史、去重并保留顺序",
+                    reopened.Clipboard.Select(e => e.Text).SequenceEqual(new[] { "pending", "repeat", folder, "original" })
+                    && reopened.Files.Single().Text == folder,
+                    $"Clip={reopened.ClipboardCount}, Files={reopened.FilesCount}");
+            }
+            finally { CleanupTempDir(dir); }
+        });
+
+        RunCase("S10 冷启动锁解除后直接清空单页", () =>
+        {
+            var dir = CreateTempDir("cold-clear");
+            try
+            {
+                using var original = new ShelfStore(dir);
+                original.AddText("old");
+                original.AddFiles([dir]);
+                original.Flush();
+                using var store = new ShelfStore(dir);
+                using (File.Open(original.DataPath, FileMode.Open, FileAccess.Read, FileShare.None))
+                    store.Load();
+                store.AddText("new");
+                var cleared = store.TryClearClipboard();
+                store.Flush();
+                using var reopened = new ShelfStore(dir);
+                reopened.Load();
+                Check("S10 解锁后清空剪贴板不丢文件引用，不回写已清空的增量",
+                    cleared && reopened.ClipboardCount == 0 && reopened.Files.Single().Text == dir,
+                    $"Cleared={cleared}, Clip={reopened.ClipboardCount}, Files={reopened.FilesCount}");
+            }
+            finally { CleanupTempDir(dir); }
+        });
+
+        RunCase("S11 被占用的受管副本可跨重启重试，外部源文件保留", () =>
+        {
+            var dir = CreateTempDir("managed");
+            var outside = CreateTempDir("source");
+            try
+            {
+                using var store = new ShelfStore(dir);
+                var held = Path.Combine(Directory.CreateDirectory(store.TempDir).FullName, "held.bin");
+                var free = Path.Combine(Directory.CreateDirectory(Path.Combine(dir, "Staging")).FullName, "free.bin");
+                var source = Path.Combine(outside, "source.bin");
+                foreach (var path in new[] { held, free, source }) File.WriteAllText(path, "sentinel");
+                store.AddFiles([held, free], isTemporary: false);
+                store.AddFiles([source], isTemporary: true);
+                store.AddText("keep");
+                store.Flush();
+                using (File.Open(held, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    var failed = !store.TryClearFiles() && !store.TryClearFiles();
+                    Check("S11 仅余被占用的副本，重复清空仍报告失败",
+                        failed && store.LastClearFailureCount == 1 && store.Files.Single().Text == held
+                            && !File.Exists(free) && File.Exists(held) && File.Exists(source),
+                        $"Failed={failed}, Files={store.FilesCount}, Failures={store.LastClearFailureCount}");
+                }
+                using var retry = new ShelfStore(dir);
+                retry.Load();
+                Check("S11 解锁后重启重试，保留另一页及伪标临时的外部源文件",
+                    retry.Files.Single().Text == held && retry.TryClearFiles() && retry.LastClearFailureCount == 0
+                        && retry.FilesCount == 0 && !File.Exists(held) && retry.Clipboard.Single().Text == "keep"
+                        && File.ReadAllText(source) == "sentinel",
+                    $"Held={File.Exists(held)}, Source={File.Exists(source)}");
+            }
+            finally
+            {
+                CleanupTempDir(dir);
+                CleanupTempDir(outside);
+            }
+        });
+
+        RunCase("S11 图片拖出副本与跨页共享路径", () =>
+        {
+            var dir = CreateTempDir("drag-lock");
+            try
+            {
+                using var store = new ShelfStore(dir);
+                store.AddImage(CreateSolidBitmap(1, 1, 0, 0, 0, 128, PixelFormats.Bgra32, 96));
+                var image = store.Clipboard.Single();
+                var path = store.PrepareImageForDrag(image)!;
+                store.AddFiles([path]);
+                var shared = store.TryClearFiles() && File.Exists(path);
+                using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Check("S11 清空共享引用不删除另一页副本，图片被锁时保留路径",
+                        shared && !store.TryClearAll() && store.LastClearFailureCount == 1
+                            && store.Clipboard.Single().DragTempPath == path, $"Shared={shared}");
+                }
+                Check("S11 重试删除拖出图片", store.TryClearClipboard() && !File.Exists(path), "副本仍在");
+            }
+            finally { CleanupTempDir(dir); }
+        });
+
+        RunCase("S12 损坏备份占用、分类清空和重试", () =>
+        {
+            var dir = CreateTempDir("corrupt-backups");
+            try
+            {
+                using var store = new ShelfStore(dir);
+                File.WriteAllText(store.DataPath, "{");
+                store.Load();
+                var first = store.DataPath + ".corrupt";
+                var second = store.DataPath + ".20261212010203123.corrupt";
+                var third = store.DataPath + ".20261212010203123." + Guid.NewGuid().ToString("N") + ".corrupt";
+                var unrelated = store.DataPath + ".unrelated.corrupt";
+                File.WriteAllBytes(second, new byte[30]);
+                File.WriteAllBytes(third, new byte[40]);
+                File.WriteAllBytes(unrelated, new byte[50]);
+                Check("S12 按准确名称统计多份损坏备份",
+                    store.GetCorruptBackupSizeBytes() == 71 && store.GetStorageSizeBytes() == 72,
+                    $"Backups={store.GetCorruptBackupSizeBytes()}, Total={store.GetStorageSizeBytes()}");
+                store.AddText("clear-first");
+                store.AddFiles([dir]);
+                var kept = store.TryClearClipboard() && store.GetCorruptBackupSizeBytes() == 71;
+                using (File.Open(second, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    Check("S12 保留另一页时不删备份，两页清空后报告锁定备份",
+                        kept && !store.TryClearFiles() && store.LastClearFailureCount == 1
+                            && !File.Exists(first) && !File.Exists(third) && File.Exists(second),
+                        $"Kept={kept}, Failures={store.LastClearFailureCount}");
+                }
+                Check("S12 空列表可重试，已有无关文件不受影响",
+                    store.TryClearFiles() && !File.Exists(second) && store.GetCorruptBackupSizeBytes() == 0
+                        && store.TryClearAll() && File.Exists(unrelated), "重试失败或误删");
+                File.WriteAllBytes(first, new byte[10]);
+                Check("S12 全部清空直接删除损坏备份",
+                    store.TryClearAll() && !File.Exists(first) && File.Exists(unrelated), "全部清空未清除备份");
+            }
+            finally { CleanupTempDir(dir); }
+        });
+
+        RunCase("S17 文件夹、移动后的路径与普通文件详情", () =>
+        {
+            var dir = CreateTempDir("folder-detail");
+            try
+            {
+                using var store = new ShelfStore(dir);
+                var folder = Directory.CreateDirectory(Path.Combine(dir, "folder")).FullName;
+                var file = Path.Combine(folder, "held.bin");
+                File.WriteAllBytes(file, new byte[1024]);
+                store.AddFiles([file, folder]);
+                var entry = store.Files[0];
+                bool detailsOk;
+                using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    detailsOk = entry.Detail == $"{Loc.Pick("Folder", "文件夹")} · {entry.LocalAt:HH:mm}"
+                        && store.Files[1].Detail.StartsWith("1 KB", StringComparison.Ordinal);
+                }
+                Directory.Move(folder, Path.Combine(dir, "moved"));
+                Check("S17 文件夹显示类型与时间，移走后提示缺失，普通文件显示大小",
+                    detailsOk && entry.Detail == Loc.Island.ShelfFileMissing,
+                    $"Details={detailsOk}, Missing={entry.Detail == Loc.Island.ShelfFileMissing}");
+            }
+            finally { CleanupTempDir(dir); }
+        });
+
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
     }
