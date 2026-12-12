@@ -32,7 +32,7 @@ Shima brings an **iOS-style fluid Dynamic Island** to the top center of your Win
 - **Fluid form** — G3 continuous-curvature corners (squircle), 200fps staggered spring morphing, rolling-digit clock, seamless marquee; detaches rendering at rest (~0% CPU)
 - **Light / dark adaptive** — senses the brightness behind the top of the screen in real time: black island on light backgrounds, white island on dark ones
 - **Music & lyrics** — playback controls, click & drag seek on the progress bar, opt-in line-by-line lyrics with translation (off by default for privacy), WASAPI 6-band spectrum animation
-- **Productivity** — DPAPI-encrypted clipboard history (left-click to paste back, right-click to copy, drag out to drop), temporary file shelf (auto-clears after 5 hours)
+- **Productivity** — DPAPI-encrypted clipboard history (left-click to paste back, right-click to copy, drag out to drop), temporary file shelf (defaults to 5 hours, configurable)
 - **System awareness** — separate camera / microphone / location privacy dots, one-click power saver, USB and network event toasts, multi-monitor placement & island scaling
 - **Reliable** — single instance with cross-process wake-up, atomic config persistence, configurable fullscreen game yield
 
@@ -113,6 +113,7 @@ dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --self
 |---|---|
 | Hover | The capsule breathes — a subtle scale-up |
 | Left-click | Expand / collapse the detail card |
+| Expand the clock | See seconds, date, current UTC offset and system time zone. Shima uses Windows time zone settings without location access. |
 | Right-click | Bottom view toolbar: switch between music / weather / clock / battery / AGY / clipboard / file shelf |
 | Drag a file in | Opens the file shelf to stash it; drag out to drop it anywhere |
 | `Ctrl+Alt+I` | Toggle expand / collapse globally (customizable) |
