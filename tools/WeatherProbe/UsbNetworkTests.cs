@@ -214,6 +214,46 @@ public static class UsbNetworkTests
             CountOf(usbEvents) == 3,
             $"count={CountOf(usbEvents)}");
 
+        // D05 / D06：慢查询完成时，E: 已换盘，F: 留在原批次，重复广播的 G: 只需查询一次。
+        using (var entered = new ManualResetEventSlim())
+        using (var release = new ManualResetEventSlim())
+        {
+            long time = 0;
+            var probes = 0;
+            var changes = new System.Collections.Concurrent.ConcurrentQueue<IslandActivity>();
+            using var storage = new UsbDeviceProvider(() => time, drives =>
+            {
+                if (Interlocked.Increment(ref probes) == 1)
+                {
+                    entered.Set();
+                    release.Wait(5000);
+                    return "old aggregate";
+                }
+                return "fresh";
+            });
+            storage.ActivityChanged += a => { if (a is not null) changes.Enqueue(a); };
+            storage.StartAsync().GetAwaiter().GetResult();
+            var pending = storage.ProcessDriveChange(["E:", "F:"], true);
+            var blocked = entered.Wait(2000);
+            time = 400;
+            storage.ProcessDriveChange(["E:"], false).GetAwaiter().GetResult();
+            time = 750;
+            var replug = storage.ProcessDriveChange(["E:", "F:", "G:"], true);
+            var duplicate = storage.ProcessDriveChange(["G:"], true);
+            var finished = Task.WaitAll([replug, duplicate], 2500);
+            release.Set();
+            finished &= pending.Wait(2500);
+            var messages = changes.ToArray();
+            Check("慢盘拔出后不再发旧盘详情，仍在场的其他分区正常提示",
+                blocked && finished && messages.Length == 3 && messages[2].Id == "usb:in:F:"
+                && messages.All(a => a.Subtitle != "old aggregate"),
+                string.Join(",", messages.Select(a => a.Id)));
+            Check("750ms 重插与重叠广播按盘符去重",
+                messages.Length == 3 && messages[0].Id == "usb:out:E:" && messages[1].Id == "usb:in:E:, G:"
+                && messages[1].Subtitle == "fresh" && probes == 2,
+                $"probes={probes}");
+        }
+
         // ===== 4. NetworkStatusProvider.BuildTransitionActivity =====
 
         Check("Network Unknown -> Online 启动静默返回 null",
@@ -424,6 +464,39 @@ public static class UsbNetworkTests
         Check("NetworkStatusProvider Stop 后忽略通知",
             CountOf(netEvents) == 3,
             $"count={CountOf(netEvents)}");
+
+        // D07：旧离线采样必须同时丢弃事件和基线写入。
+        using (var slowEntered = new ManualResetEventSlim())
+        using (var slowRelease = new ManualResetEventSlim())
+        using (var newResult = new ManualResetEventSlim())
+        {
+            int calls = 0;
+            var changes = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            using var race = new NetworkStatusProvider(() =>
+            {
+                switch (Interlocked.Increment(ref calls))
+                {
+                    case 1: return (NetworkConnectivityState.Online, "Wi-Fi");
+                    case 2:
+                        slowEntered.Set();
+                        slowRelease.Wait(5000);
+                        return (NetworkConnectivityState.Offline, null);
+                    default: return (NetworkConnectivityState.Online, "Ethernet");
+                }
+            }, debounceMs: 10);
+            race.ActivityChanged += a => { changes.Enqueue(a!.Id); newResult.Set(); };
+            race.StartAsync().GetAwaiter().GetResult();
+            var slow = Task.Run(race.EvaluateConnectivityForTest);
+            var blocked = slowEntered.Wait(2000);
+            race.NotifyNetworkChangeForTest();
+            var published = newResult.Wait(2500);
+            slowRelease.Set();
+            var finished = slow.Wait(2500);
+            race.EvaluateConnectivityForTest();
+            Check("切换网卡后迟到的断网结果不会覆盖新状态或触发虚假重连",
+                blocked && published && finished && changes.SequenceEqual(["network:switched"]),
+                string.Join(",", changes));
+        }
 
         // 实机只读连通性探测（不输出真实 SSID/网络名，仅验证不抛异常且状态有效）
         var probeOk = false;

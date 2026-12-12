@@ -48,6 +48,7 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
     private bool _winrtSubscribed;
     private bool _netChangeSubscribed;
     private long _generation;
+    private long _probeSequence;
 
     public string Id => ProviderKey;
 
@@ -70,7 +71,7 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
 
     public async Task StartAsync()
     {
-        long generation;
+        long generation, initialSequence;
         lock (_gate)
         {
             if (_disposed || _started) return;
@@ -78,6 +79,7 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
             _lastState = NetworkConnectivityState.Unknown;
             _lastNetworkName = null;
             generation = ++_generation;
+            initialSequence = ++_probeSequence;
         }
 
         // 启动静默规则：在后台线程先采样初始连通状态并记住，不发出任何通知
@@ -95,10 +97,13 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
         {
             if (_disposed || !_started || _generation != generation) return;
 
-            _lastState = initial.State;
-            _lastNetworkName = initial.State == NetworkConnectivityState.Online
-                ? NormalizeNetworkName(initial.NetworkName)
-                : null;
+            if (initialSequence == _probeSequence)
+            {
+                _lastState = initial.State;
+                _lastNetworkName = initial.State == NetworkConnectivityState.Online
+                    ? NormalizeNetworkName(initial.NetworkName)
+                    : null;
+            }
 
             if (_subscribeSystemEvents)
             {
@@ -318,6 +323,7 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
 
         _started = false;
         _generation++;
+        _probeSequence++;
         _lastState = NetworkConnectivityState.Unknown;
         _lastNetworkName = null;
 
@@ -351,32 +357,23 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
         {
             if (!_started || _disposed) return;
 
-            var generation = _generation;
-            if (_debounceTimer is null)
-            {
-                _debounceTimer = new Timer(
-                    _ => EvaluateConnectivity(generation),
-                    null,
-                    _debounceMs,
-                    Timeout.Infinite);
-            }
-            else
-            {
-                try
-                {
-                    _debounceTimer.Change(_debounceMs, Timeout.Infinite);
-                }
-                catch (ObjectDisposedException)
-                {
-                    _debounceTimer = null;
-                }
-            }
+            // 通知入队即让先前采样过期，包括已经排入线程池、尚未开始的计时器回调。
+            var sequence = ++_probeSequence;
+            _debounceTimer?.Dispose();
+            _debounceTimer = new Timer(_ => EvaluateConnectivity(sequence), null, _debounceMs, Timeout.Infinite);
         }
     }
 
-    private void EvaluateConnectivity(long expectedGeneration)
+    internal void EvaluateConnectivityForTest()
     {
-        if (Volatile.Read(ref _generation) != expectedGeneration) return;
+        long sequence;
+        lock (_gate) sequence = ++_probeSequence;
+        EvaluateConnectivity(sequence);
+    }
+
+    private void EvaluateConnectivity(long sequence)
+    {
+        if (Volatile.Read(ref _probeSequence) != sequence) return;
 
         (NetworkConnectivityState State, string? NetworkName) snapshot;
         try
@@ -388,10 +385,9 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
             return;
         }
 
-        IslandActivity? activity;
         lock (_gate)
         {
-            if (!_started || _disposed || _generation != expectedGeneration) return;
+            if (!_started || _disposed || _probeSequence != sequence) return;
 
             var previous = _lastState;
             var previousName = _lastNetworkName;
@@ -407,12 +403,8 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
                 _lastNetworkName = null;
             }
 
-            activity = BuildTransitionActivity(previous, snapshot.State, previousName, currentName);
-        }
-
-        if (activity is not null)
-        {
-            ActivityChanged?.Invoke(activity);
+            var activity = BuildTransitionActivity(previous, snapshot.State, previousName, currentName);
+            if (activity is not null) ActivityChanged?.Invoke(activity);
         }
     }
 }

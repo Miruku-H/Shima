@@ -35,7 +35,7 @@ public sealed class UsbDeviceProvider : IIslandProvider, IDisposable
     private readonly Lock _gate = new();
     private readonly Func<long> _clockMs;
     private readonly Func<IReadOnlyList<string>, string?> _driveDetailProbe;
-    private readonly Dictionary<(string DrivesKey, bool IsArrival), long> _recentEvents = [];
+    private readonly Dictionary<string, (bool IsArrival, long TimeMs, long Generation)> _recentEvents = [];
 
     private volatile bool _started;
     private volatile bool _disposed;
@@ -143,52 +143,55 @@ public sealed class UsbDeviceProvider : IIslandProvider, IDisposable
         var drives = ParseDriveLetters(unitMask);
         if (drives.Count == 0) return;
 
-        var drivesKey = FormatDriveKey(drives);
-        long generation;
+        _ = ProcessDriveChange(drives, isArrival);
+    }
 
+    internal Task ProcessDriveChange(IReadOnlyList<string> drives, bool isArrival)
+    {
+        long generation;
+        List<string> changed = new(drives.Count);
         lock (_gate)
         {
-            if (!_started || _disposed) return;
+            if (!_started || _disposed) return Task.CompletedTask;
 
+            // 一条广播可能覆盖多个分区。只合并同一盘符连续的同向事件。
             var nowMs = _clockMs();
-            var dedupKey = (drivesKey, isArrival);
-            if (_recentEvents.TryGetValue(dedupKey, out var lastMs)
-                && nowMs - lastMs >= 0
-                && nowMs - lastMs < DedupWindowMs)
+            generation = ++_generation;
+            foreach (var drive in drives)
             {
-                return;
+                if (_recentEvents.TryGetValue(drive, out var last)
+                    && last.IsArrival == isArrival
+                    && nowMs - last.TimeMs is >= 0 and < DedupWindowMs)
+                    continue;
+
+                _recentEvents[drive] = (isArrival, nowMs, generation);
+                changed.Add(drive);
             }
 
-            _recentEvents[dedupKey] = nowMs;
-            PruneRecentLocked(nowMs);
-            generation = _generation;
+            if (changed.Count == 0) return Task.CompletedTask;
+            if (!isArrival)
+            {
+                ActivityChanged?.Invoke(BuildUsbActivity(changed, isArrival: false, detail: null));
+                return Task.CompletedTask;
+            }
         }
 
-        if (!isArrival)
+        // 慢盘查询在锁外后台执行，拔出或同盘符换盘时旧查询立即失效。
+        return Task.Run(() =>
         {
-            // 弹出/拔出事件中盘符已卸载，直接构造活动，不碰磁盘 I/O
-            ActivityChanged?.Invoke(BuildUsbActivity(drives, isArrival: false, detail: null));
-            return;
-        }
+            string? detail;
+            try { detail = _driveDetailProbe(changed); }
+            catch { detail = null; }
 
-        // 接入事件的卷标与可用空间查询卸载到后台线程，避免阻塞 UI 线程 WndProc
-        _ = Task.Run(() =>
-        {
-            string? detail = null;
-            try
+            lock (_gate)
             {
-                detail = _driveDetailProbe(drives);
+                if (!_started || _disposed) return;
+                var current = changed.Where(drive =>
+                    _recentEvents.TryGetValue(drive, out var last) && last.Generation == generation).ToArray();
+                if (current.Length == 0) return;
+                // 部分盘符已离开时原合计容量失效，仍报告剩余盘符。
+                ActivityChanged?.Invoke(BuildUsbActivity(current, true, current.Length == changed.Count ? detail : null));
             }
-            catch
-            {
-                // BitLocker 锁定、未格式化或瞬间拔出的驱动器静默回落到默认文案
-                detail = null;
-            }
-
-            if (!_started || _disposed || Volatile.Read(ref _generation) != generation)
-                return;
-
-            ActivityChanged?.Invoke(BuildUsbActivity(drives, isArrival: true, detail));
         });
     }
 
@@ -351,24 +354,6 @@ public sealed class UsbDeviceProvider : IIslandProvider, IDisposable
 
     private static string FormatDriveKey(IReadOnlyList<string> drives)
         => drives.Count > 0 ? string.Join(", ", drives) : "USB";
-
-    private void PruneRecentLocked(long nowMs)
-    {
-        if (_recentEvents.Count <= 32) return;
-
-        List<(string, bool)>? expired = null;
-        foreach (var (key, ts) in _recentEvents)
-        {
-            if (nowMs - ts >= DedupWindowMs || nowMs < ts)
-            {
-                expired ??= [];
-                expired.Add(key);
-            }
-        }
-
-        if (expired is null) return;
-        foreach (var key in expired) _recentEvents.Remove(key);
-    }
 
     [StructLayout(LayoutKind.Sequential)]
     internal struct DEV_BROADCAST_HDR
