@@ -166,6 +166,12 @@ internal sealed class SingleInstanceGuard : IDisposable
     public void StartListening(Action onWakeRequested)
     {
         ArgumentNullException.ThrowIfNull(onWakeRequested);
+        StartListeningForAcceptance(() => { onWakeRequested(); return true; });
+    }
+
+    internal void StartListeningForAcceptance(Func<bool> onWakeRequested)
+    {
+        ArgumentNullException.ThrowIfNull(onWakeRequested);
 
         lock (_gate)
         {
@@ -197,11 +203,12 @@ internal sealed class SingleInstanceGuard : IDisposable
 
                     try
                     {
-                        ((Action)state!).Invoke();
+                        if (!((Func<bool>)state!).Invoke()) return;
                     }
                     catch (Exception ex)
                     {
                         Diag.Log($"[single-instance] 唤醒回调异常: {ex.Message}");
+                        return;
                     }
 
                     // 回调已投递且实例尚未进入 Dispose 时才发回 ACK，防止退出过程中误让新实例提前退出

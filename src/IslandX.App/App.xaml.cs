@@ -134,13 +134,14 @@ public partial class App : Application
                 return;
             }
 
-            _singleInstance.StartListening(() =>
+            _singleInstance.StartListeningForAcceptance(() =>
             {
-                if (_isExiting) return;
-                Dispatcher.BeginInvoke(() =>
+                if (_isExiting || Dispatcher.HasShutdownStarted) return false;
+                return Dispatcher.Invoke(() =>
                 {
-                    if (_isExiting) return;
-                    _island?.RevealFromActivation();
+                    if (_isExiting || Dispatcher.HasShutdownStarted || _island is null) return false;
+                    _island.RevealFromActivation();
+                    return true;
                 });
             });
 

@@ -56,7 +56,9 @@ public sealed class ActivityScheduler : IDisposable
     {
         ArgumentNullException.ThrowIfNull(provider);
 
-        Action<IslandActivity?> handler = activity => OnProviderActivity(provider.Id, activity);
+        Action<IslandActivity?>? handler = null;
+        handler = activity => UpdateActivity(provider.Id, activity, unpinIfMatched: false,
+            sender: provider, subscription: handler);
         lock (_current)
         {
             if (_stopped || _subscriptions.ContainsKey(provider)) return;
@@ -65,6 +67,12 @@ public sealed class ActivityScheduler : IDisposable
         }
 
         provider.ActivityChanged += handler;
+        // Registration may have raced Unregister or shutdown while invoking the event accessor.
+        lock (_current)
+        {
+            if (_subscriptions.TryGetValue(provider, out var live) && ReferenceEquals(live, handler)) return;
+        }
+        provider.ActivityChanged -= handler;
     }
 
     /// <summary>
@@ -209,14 +217,14 @@ public sealed class ActivityScheduler : IDisposable
     /// </summary>
     public void Clear(string providerId) => UpdateActivity(providerId, null, unpinIfMatched: true);
 
-    private void OnProviderActivity(string providerId, IslandActivity? activity)
-        => UpdateActivity(providerId, activity, unpinIfMatched: false);
+
 
     /// <summary>自动撤下计时器到期。<paramref name="generation"/> 不是当前代号时作废。</summary>
     private void OnDismissTimer(string providerId, long generation)
         => UpdateActivity(providerId, null, unpinIfMatched: false, dismissGeneration: generation);
 
-    private void UpdateActivity(string providerId, IslandActivity? activity, bool unpinIfMatched, long? dismissGeneration = null)
+    private void UpdateActivity(string providerId, IslandActivity? activity, bool unpinIfMatched, long? dismissGeneration = null,
+        IIslandProvider? sender = null, Action<IslandActivity?>? subscription = null)
     {
         // 只在**明显等了**才记。媒体开着歌词每 110ms 推一次，
         // 每次都记会把日志刷成噪音，而锁竞争恰恰是卡死最经典的诱因 ——
@@ -228,6 +236,8 @@ public sealed class ActivityScheduler : IDisposable
         {
             if (_stopped) return;
 
+            if (sender is not null && (!_subscriptions.TryGetValue(sender, out var live)
+                || !ReferenceEquals(live, subscription))) return;
             if (wait.ElapsedMilliseconds >= 40)
                 Diag.Log($"sched: {providerId} 等 _current 锁 {wait.ElapsedMilliseconds}ms");
 

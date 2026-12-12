@@ -15,6 +15,7 @@ internal static class ArchV2Tests
         public event Action<IslandActivity?>? ActivityChanged;
         public Task StartAsync() => Task.CompletedTask;
         public void Stop() { }
+        public Action<IslandActivity?> Capture() => ActivityChanged!;
         public void Emit(IslandActivity? activity) => ActivityChanged?.Invoke(activity);
     }
 
@@ -169,6 +170,76 @@ internal static class ArchV2Tests
                 AssertTrue(emptyBridge.AdaptiveLightSurface, "ApplyAdaptiveLightSurface 未生效");
                 AssertTrue(emptyBridge.AgyAccountAliases.Count == 1 && emptyBridge.AgyAccountAliases[0].Alias == "Main", "AgyAccountAliases 读取异常");
                 AssertTrue(updatedAlias == "k1:Work", $"ApplyAgyAccountAlias 异常: {updatedAlias}");
+            });
+
+            RunCase("Unregistered activity cannot overwrite a replacement, including a re-registered object", () =>
+            {
+                using var sched = new ActivityScheduler();
+                var old = new StubProvider("media");
+                var next = new StubProvider("media");
+                sched.Register(old);
+                var late = old.Capture();
+                sched.Unregister(old);
+                sched.Register(next);
+                var fresh = new IslandActivity { Id = "new", ProviderId = "media", Title = "new" };
+                next.Emit(fresh);
+                late(fresh with { Title = "old" });
+                AssertTrue(sched.Peek()?.Title == "new", "old event overwrote new");
+                sched.Unregister(next);
+                sched.Register(old);
+                old.Emit(fresh);
+                late(null);
+                AssertTrue(sched.Peek()?.Title == "new", "late clear after re-register");
+            });
+
+            RunCase("Rain severity and remaining time follow the first wet episode", () =>
+            {
+                var t = new DateTime(2026, 12, 12, 10, 0, 0);
+                PrecipSlot[] rain = [new(t, 0.2, 80), new(t.AddMinutes(15), 0, 0), new(t.AddMinutes(30), 2.3, 10)];
+                var r = Weather.Read(rain, t.AddMinutes(14));
+                AssertTrue(r.RainingNow && r.Duration.TotalMinutes == 1 && r.EpisodePeakMm == 0.2 && r.PeakMm == 2.3, "different rain episode or stale duration");
+                AssertTrue(!Weather.Read(rain, t.AddMinutes(-1)).RainingNow, "future slot");
+            });
+
+            RunCase("Changing one retention never converts the other unlimited mode to 5 hours", () =>
+            {
+                var tmp = Directory.CreateTempSubdirectory("Shima-retention-");
+                try
+                {
+                    var t = DateTime.UtcNow;
+                    using var store = new ShelfStore(tmp.FullName, () => t);
+                    var cfg = new AppConfig { ClipboardRetention = ClipboardRetentionMode.Never,
+                        FilesRetention = FilesRetentionMode.ClearOnExit };
+                    IslandX.App.ApplyRetention(cfg, store);
+                    store.AddText("sample");
+                    store.AddFiles([Path.Combine(tmp.FullName, "example.txt")]);
+                    t = t.AddHours(6);
+                    cfg.FilesRetention = FilesRetentionMode.TwelveHours;
+                    IslandX.App.ApplyRetention(cfg, store);
+                    cfg.FilesRetention = FilesRetentionMode.ClearOnExit;
+                    cfg.ClipboardRetention = ClipboardRetentionMode.Custom;
+                    cfg.ClipboardCustomRetentionMinutes = 720;
+                    IslandX.App.ApplyRetention(cfg, store);
+                    AssertTrue(store.ClipboardCount == 1 && store.FilesCount == 1, "unrelated history removed");
+                }
+                finally { tmp.Delete(recursive: true); }
+            });
+
+            RunCase("A rejected wake must allow takeover during shutdown", () =>
+            {
+                var key = "Shima-Wake-" + Guid.NewGuid().ToString("N");
+                using var first = SingleInstanceGuard.AcquireOrSignal(key, key + "-event");
+                using var requested = new ManualResetEventSlim();
+                first.StartListeningForAcceptance(() => { requested.Set(); return false; });
+                var second = Task.Run(() =>
+                {
+                    using var next = SingleInstanceGuard.AcquireOrSignal(key, key + "-event", 1500);
+                    return next.IsPrimaryInstance;
+                });
+                AssertTrue(requested.Wait(3000), "wake not delivered");
+                Thread.Sleep(50);
+                first.Dispose();
+                AssertTrue(second.Wait(3000) && second.Result, "request incorrectly acknowledged");
             });
 
             // 5. ActivityScheduler.Unregister
