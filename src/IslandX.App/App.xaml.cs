@@ -13,6 +13,7 @@ public partial class App : Application
 {
     static App()
     {
+        ShortcutIdentity.SetForProcess();
         Settings.SettingsWindow.EnsureHighFrameRateTimelines();
     }
 

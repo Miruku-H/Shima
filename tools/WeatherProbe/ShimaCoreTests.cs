@@ -61,6 +61,8 @@ internal static class ShimaCoreTests
                 var dest = Path.Combine(tmp.FullName, "Shima.lnk");
                 var exe = Environment.ProcessPath!;
                 StartMenu.Write(old, exe);
+                if (ShortcutIdentity.Read(StartMenu.Load(old)) != "Miruku.Shima")
+                    return (false, "new shortcut has no Shima AppUserModelID");
                 var before = File.ReadAllBytes(old);
                 var ignored = !StartMenu.MigrateLegacyLink(tmp.FullName, exe + ".other");
                 var migrated = StartMenu.MigrateLegacyLink(tmp.FullName, exe);
@@ -68,6 +70,57 @@ internal static class ShimaCoreTests
                 StartMenu.Write(old, exe);
                 var conflict = !StartMenu.MigrateLegacyLink(tmp.FullName, exe) && File.Exists(old);
                 return (ignored && migrated && same && conflict, $"rename={migrated}, preserved={same}, conflict={conflict}");
+            }
+            finally { tmp.Delete(recursive: true); }
+        });
+
+        RunCase("Start menu: upgrade existing Shima.lnk in place and preserve launch settings", () =>
+        {
+            var tmp = Directory.CreateTempSubdirectory("ShimaLink-");
+            try
+            {
+                var path = Path.Combine(tmp.FullName, "Shima.lnk");
+                var exe = Environment.ProcessPath!;
+                const string arguments = "--profile \"demo folder\"";
+                var original = (StartMenu.IShellLinkW)new StartMenu.ShellLink();
+                original.SetPath(exe);
+                original.SetDescription("IslandX");
+                original.SetArguments(arguments);
+                original.SetWorkingDirectory(tmp.FullName);
+                original.SetShowCmd(7);
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)original).Save(path, true);
+
+                var before = File.ReadAllBytes(path);
+                if (StartMenu.MigrateLegacyLink(tmp.FullName, exe + ".other") ||
+                    !File.ReadAllBytes(path).AsSpan().SequenceEqual(before))
+                    return (false, "changed another app's shortcut");
+                if (!StartMenu.MigrateLegacyLink(tmp.FullName, exe))
+                    return (false, "skipped existing Shima link");
+
+                var updated = StartMenu.Load(path);
+                if (ShortcutIdentity.Read(updated) != "Miruku.Shima")
+                    return (false, "wrong AppUserModelID");
+                var buffer = new char[1024];
+                updated.GetIconLocation(buffer, buffer.Length, out var iconIndex);
+                if (iconIndex != 0 || !string.Equals(new string(buffer).TrimEnd('\0'), exe, StringComparison.OrdinalIgnoreCase))
+                    return (false, "migrated shortcut must use this executable's updated icon");
+                Array.Clear(buffer);
+                updated.GetArguments(buffer, buffer.Length);
+                if (new string(buffer).TrimEnd('\0') != arguments)
+                    return (false, "arguments lost");
+                Array.Clear(buffer);
+                updated.GetWorkingDirectory(buffer, buffer.Length);
+                updated.GetShowCmd(out var showCmd);
+                if (new string(buffer).TrimEnd('\0') != tmp.FullName || showCmd != 7)
+                    return (false, "working directory or window preference lost");
+                Array.Clear(buffer);
+                updated.GetDescription(buffer, buffer.Length);
+                if (new string(buffer).TrimEnd('\0') != "Shima")
+                    return (false, "old description retained");
+                var saved = File.ReadAllBytes(path);
+                var unchanged = !StartMenu.MigrateLegacyLink(tmp.FullName, exe) &&
+                    File.ReadAllBytes(path).AsSpan().SequenceEqual(saved);
+                return (unchanged, "rewrote migrated shortcut");
             }
             finally { tmp.Delete(recursive: true); }
         });

@@ -24,9 +24,19 @@ public static class StartMenu
     private static string LinkPath => Path.Combine(Programs, LinkName);
     private static string LegacyPath => Path.Combine(Programs, LegacyName);
 
-    private static bool PointsHere(string file, string exe)
-        => File.Exists(file) && ReadTarget(file) is { Length: > 0 } target &&
-           string.Equals(Path.GetFullPath(target), Path.GetFullPath(exe), StringComparison.OrdinalIgnoreCase);
+    private static IShellLinkW? FindOurLink(string file, string exe, bool writable = false)
+    {
+        if (!File.Exists(file) || File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
+            return null;
+
+        var link = Load(file, writable);
+        var target = ReadTarget(link);
+        return Path.IsPathFullyQualified(target) &&
+               string.Equals(Path.GetFullPath(target), Path.GetFullPath(exe), StringComparison.OrdinalIgnoreCase)
+            ? link : null;
+    }
+
+    private static bool PointsHere(string file, string exe) => FindOurLink(file, exe) != null;
 
     public static bool IsRegistered
     {
@@ -48,7 +58,15 @@ public static class StartMenu
         try
         {
             if (!string.IsNullOrEmpty(Programs) && Environment.ProcessPath is { } exe)
-                MigrateLegacyLink(Programs, exe);
+            {
+                var changed = MigrateLegacyLink(Programs, exe);
+                if (changed || PointsHere(LinkPath, exe))
+                {
+                    // Windows can keep a cached icon after a same-path, in-place update.
+                    ShortcutIdentity.RefreshShellItem(exe);
+                    ShortcutIdentity.RefreshShellItem(LinkPath);
+                }
+            }
         }
         catch (Exception ex) { Diag.Log($"[start-menu] migration: {ex.GetType().Name}"); }
     }
@@ -57,8 +75,18 @@ public static class StartMenu
     {
         var old = Path.Combine(programs, LegacyName);
         var current = Path.Combine(programs, LinkName);
-        if (File.Exists(current) || !PointsHere(old, exe)) return false;
-        File.Move(old, current);
+        var renamed = !File.Exists(current) && PointsHere(old, exe);
+        if (renamed) File.Move(old, current);
+
+        // 早期 Shima.lnk 已改名但未写 AppID。只在原对象上补写，保留参数、图标与工作目录。
+        var link = FindOurLink(current, exe, writable: true);
+        if (link == null) return renamed;
+        var iconBuffer = new char[1024];
+        link.GetIconLocation(iconBuffer, iconBuffer.Length, out _);
+        var followsTarget = string.IsNullOrWhiteSpace(new string(iconBuffer).TrimEnd('\0'));
+        if (!followsTarget && ShortcutIdentity.Read(link) == ShortcutIdentity.AppId) return renamed;
+        if (followsTarget) link.SetIconLocation(exe, 0);
+        Save(link, current);
         return true;
     }
 
@@ -74,11 +102,9 @@ public static class StartMenu
                 return true;
             }
             if (!File.Exists(exe)) return false;
-            MigrateLegacyLink();
-            if (File.Exists(LinkPath) && !PointsHere(LinkPath, exe) &&
-                ReadTarget(LinkPath) is { Length: > 0 } existing && File.Exists(existing)) return false;
-            Write(LinkPath, exe);
-            return PointsHere(LinkPath, exe);
+            MigrateLegacyLink(Programs, exe);
+            if (!File.Exists(LinkPath)) Write(LinkPath, exe);
+            return FindOurLink(LinkPath, exe) is { } link && ShortcutIdentity.Read(link) == ShortcutIdentity.AppId;
         }
         catch { return false; }
     }
@@ -94,7 +120,7 @@ public static class StartMenu
         var link = (IShellLinkW)new ShellLink();
 
         link.SetPath(targetExe);
-        link.SetDescription("Shima");
+        link.SetIconLocation(targetExe, 0);
 
         // 工作目录设成 exe 所在目录：程序自己不依赖它，
         // 但从开始菜单启动时若不设，工作目录会是 system32，
@@ -102,14 +128,25 @@ public static class StartMenu
         var dir = Path.GetDirectoryName(targetExe);
         if (!string.IsNullOrEmpty(dir)) link.SetWorkingDirectory(dir);
 
-        ((IPersistFile)link).Save(linkPath, fRemember: true);
+        Save(link, linkPath);
     }
 
-    private static string ReadTarget(string linkPath)
+    private static void Save(IShellLinkW link, string path)
+    {
+        link.SetDescription("Shima");
+        ShortcutIdentity.Write(link);
+        ((IPersistFile)link).Save(path, fRemember: true);
+    }
+
+    internal static IShellLinkW Load(string linkPath, bool writable = false)
     {
         var link = (IShellLinkW)new ShellLink();
-        ((IPersistFile)link).Load(linkPath, STGM_READ);
+        ((IPersistFile)link).Load(linkPath, writable ? STGM_READWRITE : STGM_READ);
+        return link;
+    }
 
+    private static string ReadTarget(IShellLinkW link)
+    {
         var buffer = new char[MAX_PATH];
         link.GetPath(buffer, buffer.Length, IntPtr.Zero, SLGP_RAWPATH);
 
@@ -119,10 +156,11 @@ public static class StartMenu
 
     private const int MAX_PATH = 260;
     private const uint STGM_READ = 0;
+    private const uint STGM_READWRITE = 2;
     private const uint SLGP_RAWPATH = 4;
 
     [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
-    private class ShellLink { }
+    internal class ShellLink { }
 
     /// <summary>
     /// ⚠ 方法的**声明顺序就是 vtable 顺序**，一个都不能少、不能换位 ——
@@ -131,7 +169,7 @@ public static class StartMenu
     [ComImport,
      InterfaceType(ComInterfaceType.InterfaceIsIUnknown),
      Guid("000214F9-0000-0000-C000-000000000046")]
-    private interface IShellLinkW
+    internal interface IShellLinkW
     {
         void GetPath([Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] char[] pszFile,
             int cch, IntPtr pfd, uint fFlags);
