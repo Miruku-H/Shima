@@ -554,58 +554,18 @@ public partial class App : Application
             SetMedia = SetMedia,
             SetAirPodsEnabled = SetAirPodsEnabled,
             SetShelfEnabled = SetShelfEnabled,
-            SetClipboardRetention = mode =>
+            SetClipboardRetention = mode => ChangeRetention(config, c => c.ClipboardRetention = mode),
+            SetFilesRetention = mode => ChangeRetention(config, c => c.FilesRetention = mode),
+            SetClipboardCustomRetentionMinutes = minutes => ChangeRetention(config, c =>
             {
-                if (_config is not null)
-                {
-                    _config.ClipboardRetention = mode;
-                    _config.Save();
-                }
-                _shelf?.SetRetention(
-                    AppConfig.GetClipboardRetentionTtl(mode, _config?.ClipboardCustomRetentionMinutes ?? AppConfig.DefaultCustomRetentionMinutes),
-                    _config?.EffectiveFilesRetentionTtl ?? AppConfig.GetFilesRetentionTtl(FilesRetentionMode.FiveHours));
-                _bridge?.NotifyChanged();
-            },
-            SetFilesRetention = mode =>
+                c.ClipboardCustomRetentionMinutes = AppConfig.ClampCustomRetentionMinutes(minutes);
+                c.ClipboardRetention = ClipboardRetentionMode.Custom;
+            }),
+            SetFilesCustomRetentionMinutes = minutes => ChangeRetention(config, c =>
             {
-                if (_config is not null)
-                {
-                    _config.FilesRetention = mode;
-                    _config.Save();
-                }
-                _shelf?.SetRetention(
-                    _config?.EffectiveClipboardRetentionTtl ?? AppConfig.GetClipboardRetentionTtl(ClipboardRetentionMode.FiveHours),
-                    AppConfig.GetFilesRetentionTtl(mode, _config?.FilesCustomRetentionMinutes ?? AppConfig.DefaultCustomRetentionMinutes));
-                _bridge?.NotifyChanged();
-            },
-            SetClipboardCustomRetentionMinutes = minutes =>
-            {
-                var clamped = AppConfig.ClampCustomRetentionMinutes(minutes);
-                if (_config is not null)
-                {
-                    _config.ClipboardCustomRetentionMinutes = clamped;
-                    _config.ClipboardRetention = ClipboardRetentionMode.Custom;
-                    _config.Save();
-                }
-                _shelf?.SetRetention(
-                    TimeSpan.FromMinutes(clamped),
-                    _config?.EffectiveFilesRetentionTtl ?? AppConfig.GetFilesRetentionTtl(FilesRetentionMode.FiveHours));
-                _bridge?.NotifyChanged();
-            },
-            SetFilesCustomRetentionMinutes = minutes =>
-            {
-                var clamped = AppConfig.ClampCustomRetentionMinutes(minutes);
-                if (_config is not null)
-                {
-                    _config.FilesCustomRetentionMinutes = clamped;
-                    _config.FilesRetention = FilesRetentionMode.Custom;
-                    _config.Save();
-                }
-                _shelf?.SetRetention(
-                    _config?.EffectiveClipboardRetentionTtl ?? AppConfig.GetClipboardRetentionTtl(ClipboardRetentionMode.FiveHours),
-                    TimeSpan.FromMinutes(clamped));
-                _bridge?.NotifyChanged();
-            },
+                c.FilesCustomRetentionMinutes = AppConfig.ClampCustomRetentionMinutes(minutes);
+                c.FilesRetention = FilesRetentionMode.Custom;
+            }),
             SetLanguage = SetLanguage,
             IsProviderEnabled = IsEffectiveProviderEnabled,
             SetProviderEnabled = SetProviderEnabled,
@@ -1313,6 +1273,17 @@ public partial class App : Application
         }
 
         SyncEarDetection();
+        _bridge?.NotifyChanged();
+    }
+
+    internal static void ApplyRetention(AppConfig config, ShelfStore? shelf)
+        => shelf?.SetRetention(config.EffectiveClipboardRetentionTtl, config.EffectiveFilesRetentionTtl);
+
+    private void ChangeRetention(AppConfig config, Action<AppConfig> change)
+    {
+        // A null duration is intentional for unlimited / until-exit retention.
+        change(config);
+        if (config.TrySave(out _)) ApplyRetention(config, _shelf);
         _bridge?.NotifyChanged();
     }
 
