@@ -2,14 +2,16 @@
 
 本文件记录 **Shima**（基于开源项目 [fttawa/IslandX](https://github.com/fttawa/IslandX) MIT 版本演进）的主要新增能力、界面迭代与工程改进。
 
-## v1.3.0 — 2026-12-12
+## v1.3.1 — 2026-12-12
 
 展开时钟即可查看秒数、本地日期、UTC 偏移与时区城市。Shima 使用 Windows 的时区设置，无需定位。音乐与歌词页现在可以分别调节扬声器和耳机的歌词偏移，切换输出设备时自动切换。
 
 ### 桌面交互
 
+- 设置页切换时直接合成前后两页，标题、导航与内容分层滑动。滚轮滚动采用平滑位移，主页预览可切换官网同款昼夜景色。支持系统减少动画选项。
+
 - 音量控件从电池卡移到音乐卡。点击喇叭切换静音，拖动滑条或滚动鼠标调节系统音量，旁边显示百分比。仍可切换输出设备。
-- 更新为落日海湾图标。开始菜单将指向当前程序的旧版 IslandX 快捷方式迁移为 Shima。
+- 更新为落日海湾图标。开始菜单将指向当前程序的旧版 IslandX 快捷方式迁移为 Shima，并统一 Windows 应用标识。
 
 - 时钟支持夏令时以及半小时、45 分钟偏移。修复小幅回拨后重复报时的问题。
 - 拖动进度条时切歌会取消这次跳转。改进同名歌曲的歌词、译文、封面和播放历史匹配。
@@ -17,6 +19,8 @@
 - 改进多屏全屏避让、跟随光标、隐藏时的渲染开销、读屏操作和系统减少动画支持。
 
 ### 数据与系统
+
+- 退出 Antigravity 后停止显示运行指示和上下文浮窗，保留手动查看本地额度的入口。
 
 - 剪贴板和文件中转站的保留时间互不影响。自动粘贴前会检查目标窗口和内容。修复历史文件被占用时覆盖旧记录的问题，清理失败可以重试。
 - 设置保存失败时给出提示。新增分享副本导出，省略位置、显示器与账号信息。
@@ -30,7 +34,7 @@
 - [新版官网](https://shima.miruku.tech/) 保留昼夜过渡和灵动岛动画，支持手动切换演示、调整示例音量和查看本地时区。
 - 本次提供 Windows x64 单文件程序。源码构建支持 Windows ARM64，更新程序会检查架构。
 
-<!-- notesEn: Volume controls now live in the music card. Drag the slider, use the wheel or mute the active output. Look for Shima and its new sunset icon in the Start menu. The expanded clock now shows seconds, date, UTC offset and the local time zone without requesting location access. Set separate lyric offsets for headphones and speakers. AirPods resume playback only in the original session. This release improves media seeking, clipboard and file retention, AGY account and context updates, multi-monitor behavior, power plan recovery and accessibility. Settings can be exported as a shareable copy. Updates verify signed manifests and wait for the new app to start. Try the live clock, music controls and day-to-night transitions on the bilingual website. This release includes a Windows x64 executable. Native ARM64 builds are available from source. -->
+<!-- notesEn: Context pop-ups now close when Antigravity exits. Settings now use layered page transitions, smoother scrolling and an interactive day/night preview. The Windows app and Start menu use the same Shima identity. Volume controls now live in the music card. Drag the slider, use the wheel or mute the active output. Look for Shima and its new sunset icon in the Start menu. The expanded clock now shows seconds, date, UTC offset and the local time zone without requesting location access. Set separate lyric offsets for headphones and speakers. AirPods resume playback only in the original session. This release improves media seeking, clipboard and file retention, AGY account and context updates, multi-monitor behavior, power plan recovery and accessibility. Settings can be exported as a shareable copy. Updates verify signed manifests and wait for the new app to start. Try the live clock, music controls and day-to-night transitions on the bilingual website. This release includes a Windows x64 executable. Native ARM64 builds are available from source. -->
 
 ## v1.2.4 — 2026-12-08
 
