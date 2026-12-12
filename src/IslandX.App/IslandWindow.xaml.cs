@@ -6762,7 +6762,9 @@ public partial class IslandWindow : Window
         var item = new SideBannerItem(
             Kind: SideBannerKind.DownloadComplete,
             OwnerProviderId: string.Empty,
-            Text: Loc.Island.SideDownloadCompleted(ev.FileName),
+            Text: ev.IsDirectFile
+                ? (Loc.IsZh ? $"下载目录新增文件 · {ev.FileName}" : $"New file in Downloads · {ev.FileName}")
+                : Loc.Island.SideDownloadCompleted(ev.FileName),
             Glyph: "\uE896",
             UseDot: false,
             DarkAccent: Color.FromArgb(0xFF, 0x34, 0xC7, 0x59),

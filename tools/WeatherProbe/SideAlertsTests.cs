@@ -85,72 +85,105 @@ internal static class SideAlertsTests
             }
         });
 
-        RunCase("3. DownloadCompletionFilter 过滤浏览器临时文件/自身备份并防 2.5s 重复触发", () =>
+        RunCase("3. 仅下载临时文件转正可立即提示，过滤目录、普通改名和 2.5 秒内的重复事件", () =>
         {
+            using var temp = new TempDownloads();
             var now = new DateTime(2026, 12, 2, 12, 0, 0, DateTimeKind.Utc);
             var filter = new SideAlertsProvider.DownloadCompletionFilter(() => now);
+            foreach (var name in new[] { "report.pdf.crdownload", "video.mp4.part", "IslandX.exe.backup-20261202-120000", "desktop.ini" })
+            {
+                var ignored = Path.Combine(temp.Root, name);
+                File.WriteAllText(ignored, "partial");
+                if (filter.TryAcceptCreated(ignored, out _)) return (false, $"误报临时文件 {name}");
+            }
 
-            var ignoreCr = !filter.TryAcceptCreated(@"C:\Temp\report.pdf.crdownload", out _);
-            var ignorePart = !filter.TryAcceptCreated(@"C:\Temp\video.mp4.part", out _);
-            var ignoreSelf = !filter.TryAcceptCreated(@"C:\Temp\IslandX.exe.backup-20261202-120000", out _);
-            var ignoreIni = !filter.TryAcceptCreated(@"C:\Temp\desktop.ini", out _);
-
-            var acceptRename = filter.TryAcceptRename(@"C:\Temp\notes.zip.crdownload", @"C:\Temp\notes.zip", out var ev1)
-                && ev1.FileName == "notes.zip";
-
-            // 1 秒内同路径重复通知被吸收
-            now = now.AddSeconds(1.0);
-            var dedupWithinWindow = !filter.TryAcceptCreated(@"C:\Temp\notes.zip", out _);
-
-            // 超过 2.5s 后允许再次触发
-            now = now.AddSeconds(2.0);
-            var allowAfterWindow = filter.TryAcceptCreated(@"C:\Temp\notes.zip", out _);
-
-            var ok = ignoreCr && ignorePart && ignoreSelf && ignoreIni
-                && acceptRename && dedupWithinWindow && allowAfterWindow;
-            return (ok, $"ign=({ignoreCr},{ignorePart},{ignoreSelf},{ignoreIni}), ren={acceptRename}, dedup={dedupWithinWindow}, after={allowAfterWindow}");
+            var path = Path.Combine(temp.Root, "notes.zip");
+            var part = path + ".CRDOWNLOAD";
+            var directory = Directory.CreateDirectory(Path.Combine(temp.Root, "folder")).FullName;
+            var invalid = !filter.TryAcceptCreated(path, out _) && !filter.TryAcceptRename(part, path, out _)
+                && !filter.TryAcceptCreated(directory, out _) && !filter.TryAcceptRename(part, directory, out _);
+            File.WriteAllText(part, "payload");
+            File.Move(part, path);
+            var manual = !filter.TryAcceptRename(path + ".txt", path, out _)
+                && !filter.TryAcceptRename(path + ".tmp", path, out _);
+            var renamed = filter.TryAcceptRename(part, path, out var ev1)
+                && ev1 is { FileName: "notes.zip", IsDirectFile: false };
+            now = now.AddMilliseconds(2499);
+            var dedup = !filter.TryAcceptCreated(path, out _);
+            now = now.AddMilliseconds(1);
+            var after = filter.TryAcceptCreated(path, out var ev2) && ev2.IsDirectFile;
+            return (invalid && manual && renamed && dedup && after,
+                $"invalid={invalid}, manual={manual}, ren={renamed}, dedup={dedup}, after={after}");
         });
 
-        RunCase("4. 真实 FileSystemWatcher 端到端捕获 .crdownload -> 正式文件重命名（0 轮询）", () =>
+        RunCase("4. FileSystemWatcher 捕获浏览器转正，直写文件等到大小稳定且写入句柄释放", () =>
         {
-            var tmpDir = Path.Combine(Path.GetTempPath(), $"islandx-dltest-{Guid.NewGuid():N}");
-            Directory.CreateDirectory(tmpDir);
-            try
+            using var temp = new TempDownloads();
+            using var done = new AutoResetEvent(false);
+            DownloadCompletedEvent? captured = null;
+            using var provider = new SideAlertsProvider(null, temp.Root, null, enableNativeHooks: false);
+            provider.DownloadCompleted += ev =>
             {
-                using var done = new ManualResetEventSlim(false);
-                DownloadCompletedEvent? captured = null;
+                captured = ev;
+                done.Set();
+            };
+            provider.StartAsync().GetAwaiter().GetResult();
+            var finalPath = Path.Combine(temp.Root, "archive.tar.gz");
+            TempDownloads.CompleteBrowserDownload(finalPath);
+            var browser = done.WaitOne(3000) && captured is { FileName: "archive.tar.gz", IsDirectFile: false };
 
-                using var provider = new SideAlertsProvider(
-                    powerProvider: null,
-                    downloadsDirOverride: tmpDir,
-                    clock: null,
-                    enableNativeHooks: false);
-
-                provider.DownloadCompleted += ev =>
-                {
-                    captured = ev;
-                    done.Set();
-                };
-
-                provider.StartAsync().GetAwaiter().GetResult();
-
-                var partPath = Path.Combine(tmpDir, "archive.tar.gz.crdownload");
-                var finalPath = Path.Combine(tmpDir, "archive.tar.gz");
-                File.WriteAllText(partPath, "payload");
-                Thread.Sleep(80);
-                var ignoredPart = !done.IsSet;
-
-                File.Move(partPath, finalPath);
-                var fired = done.Wait(TimeSpan.FromSeconds(3));
-                provider.Stop();
-
-                var ok = ignoredPart && fired && captured is { FileName: "archive.tar.gz" };
-                return (ok, $"ignoredPart={ignoredPart}, fired={fired}, file={captured?.FileName ?? "null"}");
-            }
-            finally
+            var directPath = Path.Combine(temp.Root, "copy.bin");
+            var filter = new SideAlertsProvider.DownloadCompletionFilter();
+            bool locked, silent;
+            using (var writer = new FileStream(directPath, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite))
             {
-                try { Directory.Delete(tmpDir, recursive: true); } catch { }
+                // 预分配后长度不再变化，且允许别人读。写入未结束时仍不能报告完成。
+                writer.SetLength(4 * 1024 * 1024);
+                locked = !filter.TryAcceptCreated(directPath, out _, out var busy) && busy;
+                silent = !done.WaitOne(1100);
+                writer.WriteByte(1);
             }
+            var direct = done.WaitOne(5000) && captured is { FileName: "copy.bin", IsDirectFile: true };
+            return (browser && locked && silent && direct,
+                $"browser={browser}, locked={locked}, silent={silent}, direct={direct}");
+        });
+
+        RunCase("4a. 已知文件夹优先于旧下载目录，迁移时取消旧目录待定事件，目标暂时离线后可重绑", () =>
+        {
+            using var temp = new TempDownloads();
+            var old = Directory.CreateDirectory(Path.Combine(temp.Root, "Downloads")).FullName;
+            var moved = Directory.CreateDirectory(Path.Combine(temp.Root, "Moved")).FullName;
+            var location = old;
+            var overrideWins = SideAlertsProvider.ResolveDownloadsDirectory(old, () => moved) == old;
+            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            var fallback = SideAlertsProvider.ResolveDownloadsDirectory(null, () => null)
+                == (string.IsNullOrWhiteSpace(profile) ? null : Path.Combine(profile, "Downloads"));
+            using var done = new AutoResetEvent(false);
+            var files = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            using var provider = new SideAlertsProvider(null, null, null, enableNativeHooks: false,
+                native: null, downloadsResolver: () => location);
+            provider.DownloadCompleted += ev => { files.Enqueue(ev.FileName); done.Set(); };
+            provider.StartAsync().GetAwaiter().GetResult();
+            TempDownloads.CompleteBrowserDownload(Path.Combine(old, "before.zip"));
+            var before = done.WaitOne(3000);
+            File.WriteAllText(Path.Combine(old, "pending.bin"), "pending");
+            location = moved;
+            provider.RefreshDownloadsWatcher();
+            TempDownloads.CompleteBrowserDownload(Path.Combine(old, "ignored.zip"));
+            TempDownloads.CompleteBrowserDownload(Path.Combine(moved, "after.zip"));
+            var rebound = done.WaitOne(3000) && !done.WaitOne(1000);
+            Directory.Delete(old, recursive: true);
+            location = Path.Combine(temp.Root, "Reconnected");
+            provider.RefreshDownloadsWatcher();
+            TempDownloads.CompleteBrowserDownload(Path.Combine(moved, "stale.zip"));
+            Directory.CreateDirectory(location);
+            provider.RefreshDownloadsWatcher();
+            TempDownloads.CompleteBrowserDownload(Path.Combine(location, "online.zip"));
+            var online = done.WaitOne(3000);
+            provider.Stop();
+            var expected = files.SequenceEqual(new[] { "before.zip", "after.zip", "online.zip" });
+            return (overrideWins && fallback && before && rebound && online && expected,
+                $"override={overrideWins}, fallback={fallback}, before={before}, rebound={rebound}, online={online}, files={string.Join(",", files)}");
         });
 
         RunCase("5. STA UI：快捷侧边弹窗（就地替换 / 可点击下载 / 电池页免打扰 / 隐私让路 / 双语 / 0 CPU 收起）", () =>
@@ -268,6 +301,19 @@ internal static class SideAlertsTests
 
         Console.WriteLine($"  {passed} 项通过，{failed} 项失败");
         return (passed, failed);
+    }
+
+    private sealed class TempDownloads : IDisposable
+    {
+        public string Root { get; } = Directory.CreateTempSubdirectory("islandx-dltest-").FullName;
+
+        public static void CompleteBrowserDownload(string path)
+        {
+            File.WriteAllText(path + ".crdownload", "payload");
+            File.Move(path + ".crdownload", path);
+        }
+
+        public void Dispose() => Directory.Delete(Root, recursive: true);
     }
 
     private static (bool Ok, string Detail) RunSta(Func<(bool Ok, string Detail)> body)

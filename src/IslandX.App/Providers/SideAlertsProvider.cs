@@ -12,7 +12,7 @@ namespace IslandX.Providers;
 /// <summary>
 /// 浏览器下载完成轻提示记录。
 /// </summary>
-public sealed record DownloadCompletedEvent(string FullPath, string FileName);
+public sealed record DownloadCompletedEvent(string FullPath, string FileName, bool IsDirectFile = false);
 
 /// <summary>
 /// 右侧快捷状态轻提示源（零第三方依赖、全事件驱动、闲时 0% CPU）：
@@ -83,6 +83,11 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
     // #7 Downloads 目录 FileSystemWatcher
     private FileSystemWatcher? _downloadsWatcher;
+    private readonly Func<string?>? _downloadsResolver;
+    private Microsoft.Win32.RegistryKey? _downloadsKey;
+    private AutoResetEvent? _downloadsSignal;
+    private RegisteredWaitHandle? _downloadsWait;
+    private System.Threading.Timer? _downloadsRetry;
 
     // #8 省电模式状态回执
     private Action<PowerSaverState>? _powerSaverHandler;
@@ -111,10 +116,12 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         bool enableNativeHooks,
         ISideAlertsNative? native,
         Dispatcher? hookDispatcherOverride = null,
-        bool enableMicWatcher = true)
+        bool enableMicWatcher = true,
+        Func<string?>? downloadsResolver = null)
     {
         _powerProvider = powerProvider;
         _downloadsDirOverride = downloadsDirOverride;
+        _downloadsResolver = downloadsResolver;
         _clock = clock ?? (() => DateTime.UtcNow);
         _enableNativeHooks = enableNativeHooks;
         _enableMicWatcher = enableMicWatcher;
@@ -171,6 +178,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                     saver.StateChanged += _powerSaverHandler;
                 }
 
+                WatchDownloadsLocationLocked();
                 StartDownloadsWatcherLocked();
 
                 if (_enableNativeHooks)
@@ -242,6 +250,14 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         var powerSaverHandler = _powerSaverHandler;
         _powerSaverHandler = null;
 
+        _downloadsWait?.Unregister(null);
+        _downloadsWait = null;
+        _downloadsKey?.Dispose();
+        _downloadsKey = null;
+        _downloadsSignal?.Dispose();
+        _downloadsSignal = null;
+        _downloadsRetry?.Dispose();
+        _downloadsRetry = null;
         var downloadsWatcher = _downloadsWatcher;
         _downloadsWatcher = null;
 
@@ -784,29 +800,92 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
     // ================= #7 Downloads 目录下载完成监听 =================
 
-    private void StartDownloadsWatcherLocked()
+    // 目录迁移时即使原目录仍存在也要切换。先注册变更通知，再解析当前路径，避免漏掉并发写入。
+    private void WatchDownloadsLocationLocked()
     {
+        if (!string.IsNullOrWhiteSpace(_downloadsDirOverride) || _downloadsResolver is not null) return;
         try
         {
-            var dir = ResolveDownloadsDirectory(_downloadsDirOverride);
-            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir))
-                return;
-
-            var watcher = new FileSystemWatcher(dir)
+            _downloadsKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+                @"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
+            if (_downloadsKey is null) return;
+            _downloadsSignal = new AutoResetEvent(false);
+            if (!ArmDownloadsLocationLocked()) return;
+            _downloadsWait = ThreadPool.RegisterWaitForSingleObject(_downloadsSignal, (state, _) =>
             {
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.CreationTime,
+                lock (_gate)
+                {
+                    if (!_active || !ReferenceEquals(state, _downloadsSignal)) return;
+                    ArmDownloadsLocationLocked();
+                }
+                RefreshDownloadsWatcher();
+            }, _downloadsSignal, Timeout.Infinite, executeOnlyOnce: false);
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[side-alerts] Downloads location listener unavailable: {ex.GetType().Name}");
+        }
+    }
+
+    private bool ArmDownloadsLocationLocked()
+    {
+        const uint threadAgnostic = 0x10000000;
+        return PrivacyRegistryInterop.RegNotifyChangeKeyValue(_downloadsKey!.Handle, false,
+            PrivacyRegistryInterop.REG_NOTIFY_CHANGE_LAST_SET | threadAgnostic,
+            _downloadsSignal!.SafeWaitHandle, true) == 0;
+    }
+
+    internal void RefreshDownloadsWatcher(FileSystemWatcher? failedWatcher = null)
+    {
+        FileSystemWatcher? previous;
+        lock (_gate)
+        {
+            if (!_active || _disposed) return;
+            previous = _downloadsWatcher;
+            if (failedWatcher is not null && !ReferenceEquals(previous, failedWatcher)) return;
+            if (failedWatcher is null && previous is not null &&
+                string.Equals(previous.Path, ResolveDownloadsDirectory(_downloadsDirOverride, _downloadsResolver),
+                    StringComparison.OrdinalIgnoreCase)) return;
+
+            _downloadsWatcher = null;
+            StartDownloadsWatcherLocked();
+        }
+        DisposeDownloadsWatcher(previous);
+    }
+
+    private void StartDownloadsWatcherLocked()
+    {
+        _downloadsRetry?.Dispose();
+        _downloadsRetry = null;
+        FileSystemWatcher? watcher = null;
+        try
+        {
+            var dir = ResolveDownloadsDirectory(_downloadsDirOverride, _downloadsResolver);
+            if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return;
+
+            watcher = new FileSystemWatcher(dir)
+            {
+                NotifyFilter = NotifyFilters.FileName,
                 IncludeSubdirectories = false,
                 InternalBufferSize = 16 * 1024,
             };
             watcher.Renamed += OnDownloadsRenamed;
             watcher.Created += OnDownloadsCreated;
             watcher.Error += OnDownloadsWatcherError;
-            watcher.EnableRaisingEvents = true;
             _downloadsWatcher = watcher;
+            watcher.EnableRaisingEvents = true;
         }
         catch (Exception ex)
         {
+            _downloadsWatcher = null;
+            DisposeDownloadsWatcher(watcher);
             Diag.Log($"[side-alerts] Downloads watcher start failed: {ex.GetType().Name}");
+        }
+        finally
+        {
+            // 迁移过程中目标可能尚未可用，恢复监听后停止重试。
+            if (_downloadsWatcher is null && string.IsNullOrWhiteSpace(_downloadsDirOverride))
+                _downloadsRetry = new System.Threading.Timer(_ => RefreshDownloadsWatcher(), null, 15000, Timeout.Infinite);
         }
     }
 
@@ -826,12 +905,15 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         }
     }
 
+    private bool IsCurrentWatcher(object sender) =>
+        _active && !_disposed && ReferenceEquals(sender, Volatile.Read(ref _downloadsWatcher));
+
     private void OnDownloadsRenamed(object sender, RenamedEventArgs e)
     {
-        if (!_active || _disposed) return;
+        if (!IsCurrentWatcher(sender)) return;
         try
         {
-            if (_downloadFilter.TryAcceptRename(e.OldFullPath, e.FullPath, out var ev))
+            if (_downloadFilter.TryAcceptRename(e.OldFullPath, e.FullPath, out var ev) && IsCurrentWatcher(sender))
                 SafeInvoke(DownloadCompleted, ev, nameof(DownloadCompleted));
         }
         catch (Exception ex)
@@ -842,11 +924,30 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
     private void OnDownloadsCreated(object sender, FileSystemEventArgs e)
     {
-        if (!_active || _disposed) return;
+        if (!IsCurrentWatcher(sender) || DownloadCompletionFilter.IsIgnoredOrTempFileName(e.Name)) return;
+        _ = CheckCreatedFileAsync(sender, e.FullPath);
+    }
+
+    private async Task CheckCreatedFileAsync(object sender, string path)
+    {
         try
         {
-            if (_downloadFilter.TryAcceptCreated(e.FullPath, out var ev))
-                SafeInvoke(DownloadCompleted, ev, nameof(DownloadCompleted));
+            // 只对该次新增文件做有限复查。写入者仍持有句柄时即使预分配了全部空间也不能提示。
+            var file = new FileInfo(path);
+            for (int attempt = 0; attempt < 180 && IsCurrentWatcher(sender); attempt++)
+            {
+                file.Refresh();
+                if (!file.Exists) return;
+                var before = (file.Length, file.LastWriteTimeUtc);
+                await Task.Delay(attempt < 10 ? 750 : 3000).ConfigureAwait(false);
+                if (!IsCurrentWatcher(sender)) return;
+                file.Refresh();
+                if (!file.Exists) return;
+                if (before != (file.Length, file.LastWriteTimeUtc)) continue;
+                if (_downloadFilter.TryAcceptCreated(path, out var ev, out var busy) && IsCurrentWatcher(sender))
+                    SafeInvoke(DownloadCompleted, ev, nameof(DownloadCompleted));
+                if (!busy) return;
+            }
         }
         catch (Exception ex)
         {
@@ -857,28 +958,44 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
     private void OnDownloadsWatcherError(object sender, ErrorEventArgs e)
     {
         Diag.Log($"[side-alerts] Downloads watcher error: {e.GetException()?.GetType().Name ?? "unknown"}");
+        if (sender is FileSystemWatcher watcher)
+            _ = Task.Run(() => RefreshDownloadsWatcher(watcher));
     }
 
-    internal static string? ResolveDownloadsDirectory(string? overrideDir = null)
+    internal static string? ResolveDownloadsDirectory(string? overrideDir = null, Func<string?>? knownFolder = null)
     {
-        if (!string.IsNullOrWhiteSpace(overrideDir))
-            return overrideDir;
-
+        if (!string.IsNullOrWhiteSpace(overrideDir)) return overrideDir;
         try
         {
-            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            if (!string.IsNullOrWhiteSpace(profile))
-            {
-                var candidate = Path.Combine(profile, "Downloads");
-                if (Directory.Exists(candidate)) return candidate;
-            }
+            var resolved = (knownFolder ?? GetKnownDownloadsFolder)();
+            if (!string.IsNullOrWhiteSpace(resolved)) return resolved;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.Log($"[side-alerts] Downloads location unavailable: {ex.GetType().Name}");
         }
-
-        return null;
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        return string.IsNullOrWhiteSpace(profile) ? null : Path.Combine(profile, "Downloads");
     }
+
+    private static string? GetKnownDownloadsFolder()
+    {
+        var id = new Guid("374DE290-123F-4565-9164-39C4925E467B");
+        const uint dontVerify = 0x4000; // 不因重定向磁盘暂时离线而退回旧目录
+        IntPtr path = IntPtr.Zero;
+        try
+        {
+            return SHGetKnownFolderPath(in id, dontVerify, IntPtr.Zero, out path) == 0
+                ? Marshal.PtrToStringUni(path) : null;
+        }
+        finally
+        {
+            Marshal.FreeCoTaskMem(path);
+        }
+    }
+
+    [DllImport("shell32.dll", ExactSpelling = true)]
+    private static extern int SHGetKnownFolderPath(in Guid id, uint flags, IntPtr token, out IntPtr path);
 
     /// <summary>在 Windows 资源管理器中选中并定位已下载文件（不存在时静默返回 false）。</summary>
     public static bool RevealInExplorer(string? fullPath)
@@ -1073,26 +1190,38 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             var newName = Path.GetFileName(newFullPath);
             if (IsIgnoredOrTempFileName(newName)) return false;
 
-            // 仅在由临时扩展名转正，或目标文件看起来是新落地的正式文件时触发
-            _ = oldFullPath;
-            return TryCommit(newFullPath, newName, out ev);
+            // 通用 .tmp 并不能证明是下载，普通手工改名、目录和已删除的文件也不提示。
+            var oldExt = Path.GetExtension(oldFullPath);
+            if (string.IsNullOrEmpty(oldExt) || oldExt.Equals(".tmp", StringComparison.OrdinalIgnoreCase)
+                || !TempExtensions.Contains(oldExt, StringComparer.OrdinalIgnoreCase) || !File.Exists(newFullPath))
+                return false;
+            return TryCommit(newFullPath, newName, false, out ev);
         }
 
         public bool TryAcceptCreated(string? fullPath, out DownloadCompletedEvent ev)
+            => TryAcceptCreated(fullPath, out ev, out _);
+
+        public bool TryAcceptCreated(string? fullPath, out DownloadCompletedEvent ev, out bool busy)
         {
             ev = default!;
+            busy = false;
             if (string.IsNullOrWhiteSpace(fullPath)) return false;
-
             var name = Path.GetFileName(fullPath);
-            if (IsIgnoredOrTempFileName(name)) return false;
-
-            // 目录创建不是文件下载（仅在路径实际存在为目录时过滤；单元测试可用虚拟路径）
-            if (Directory.Exists(fullPath)) return false;
-
-            return TryCommit(fullPath, name, out ev);
+            if (IsIgnoredOrTempFileName(name) || !File.Exists(fullPath)) return false;
+            try
+            {
+                using var file = File.Open(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                return TryCommit(fullPath, name, true, out ev);
+            }
+            catch (IOException)
+            {
+                busy = true;
+                return false;
+            }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
-        private bool TryCommit(string fullPath, string fileName, out DownloadCompletedEvent ev)
+        private bool TryCommit(string fullPath, string fileName, bool direct, out DownloadCompletedEvent ev)
         {
             var now = _clock();
             lock (_lock)
@@ -1112,7 +1241,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 _recent[fullPath] = now;
             }
 
-            ev = new DownloadCompletedEvent(fullPath, fileName);
+            ev = new DownloadCompletedEvent(fullPath, fileName, direct);
             return true;
         }
     }
