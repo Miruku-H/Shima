@@ -413,6 +413,7 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
     /// </summary>
     public void InvalidateLocation()
     {
+        CancellationTokenSource? stale = null;
         bool shouldRefresh;
         lock (_stateGate)
         {
@@ -438,12 +439,27 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
             try { if (File.Exists(AlertsCachePath)) File.Delete(AlertsCachePath); } catch { }
 
             shouldRefresh = !_disposed && _running;
+            if (shouldRefresh)
+            {
+                stale = _cts;
+                _cts = new CancellationTokenSource();
+                _isFetching = false;
+                // Mark this location's requests invalid before any old result can take the lock.
+                if (stale is not null) _ = CancelLocationAsync(stale);
+            }
         }
 
         if (shouldRefresh)
         {
             try { _timer.Change(TimeSpan.Zero, RefreshEvery); } catch (ObjectDisposedException) { }
         }
+    }
+
+    private static async Task CancelLocationAsync(CancellationTokenSource stale)
+    {
+        try { await stale.CancelAsync().ConfigureAwait(false); }
+        catch (Exception ex) { Diag.Log($"[weather] cancel location: {ex.GetType().Name}"); }
+        finally { stale.Dispose(); }
     }
 
     /// <summary>主动触发一次后台天气刷新（仅在 Provider 已启动时生效）。</summary>
@@ -519,7 +535,7 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
             if (ct.IsCancellationRequested) return;
             lock (_stateGate)
             {
-                if (_disposed || !_running) return;
+                if (_disposed || !_running || ct.IsCancellationRequested) return;
                 _isFetching = true;
             }
 
@@ -585,7 +601,7 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
         {
             lock (_stateGate)
             {
-                _isFetching = false;
+                if (acquired && !ct.IsCancellationRequested) _isFetching = false;
             }
             if (acquired)
             {

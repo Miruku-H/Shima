@@ -54,6 +54,7 @@ public sealed record RainOutlook
 
     /// <summary>窗口内的峰值降水量（mm / 15 分钟）。</summary>
     public double PeakMm { get; init; }
+    public double? EpisodePeakMm { get; init; }
 
     /// <summary>柱状图数据，已按 <see cref="ChartCeilingMm"/> 归一化到 0–1。</summary>
     public double[] Bars { get; init; } = [];
@@ -127,7 +128,7 @@ public static class Weather
 
         // 第一格就是"此刻所在的时段"。它是否算在下雨，决定了后面是
         // "还有多久开始下"还是"还要下多久"，两句话的语气完全不同。
-        var rainingNow = IsWet(window[0]);
+        var rainingNow = window[0].Time <= now && IsWet(window[0]);
 
         var firstWet = -1;
         for (var i = 0; i < window.Length; i++)
@@ -152,7 +153,12 @@ public static class Weather
         // 从第一格湿的往后数连续几格。中间断一格就当这场雨结束：
         // 15 分钟的间歇在体感上就是"停了"，把前后接成一场会报出虚高的时长
         var end = firstWet;
-        while (end + 1 < window.Length && IsWet(window[end + 1])) end++;
+        while (end + 1 < window.Length && IsWet(window[end + 1])
+            && window[end + 1].Time <= window[end].Time + slotSpan) end++;
+        double episodePeak = window[firstWet].Millimeters;
+        for (var i = firstWet + 1; i <= end; i++)
+            episodePeak = Math.Max(episodePeak, window[i].Millimeters);
+        var remaining = window[end].Time + slotSpan - (rainingNow ? now : window[firstWet].Time);
 
         // 起始时刻用**格子自己的时间戳**，不是 firstWet × 格长：
         // 第一格的起点通常落在当前时刻之前（格子对齐到 :00/:15/:30/:45），
@@ -164,7 +170,8 @@ public static class Weather
         {
             RainingNow = rainingNow,
             StartsIn = startsIn,
-            Duration = slotSpan * (end - firstWet + 1),
+            Duration = remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero,
+            EpisodePeakMm = episodePeak,
             DurationIsFloor = end == window.Length - 1,
             PeakMm = peak,
             Bars = bars,
@@ -409,7 +416,7 @@ public static class Weather
     {
         if (Loc.IsZh)
         {
-            var zhLevel = outlook.PeakMm switch
+            var zhLevel = (outlook.EpisodePeakMm ?? outlook.PeakMm) switch
             {
                 >= 1.5 => "大雨",
                 >= 0.6 => "中雨",
@@ -436,7 +443,7 @@ public static class Weather
             return (zhTitle, zhLasts);
         }
 
-        var level = outlook.PeakMm switch
+        var level = (outlook.EpisodePeakMm ?? outlook.PeakMm) switch
         {
             >= 1.5 => "Heavy rain",
             >= 0.6 => "Moderate rain",
