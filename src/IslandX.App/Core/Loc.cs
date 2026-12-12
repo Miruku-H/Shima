@@ -211,6 +211,10 @@ public static class Loc
         public static string ResetAllConfirm => Pick("Confirm reset", "确认重置");
         public static string ResetAllCancel => Pick("Cancel", "取消");
         public static string ResetAllDone => Pick("All settings restored", "已恢复全部默认");
+        public static string ResetFailed => Pick("Reset failed. Try again.", "重置失败，请重试");
+        public static string SaveFailed => Pick("Changes not saved", "改动未保存");
+        public static string SaveReadOnly => Pick("Read-only. Not saved.", "配置只读，未保存");
+        public static string RetrySave => Pick("Retry save", "重试保存");
 
         // Page 1: 通用与外观
         public static string SectionAppearance => Pick("Appearance", "外观");
@@ -611,8 +615,10 @@ public static class Loc
         // 本地数据隐私管理与 JSON 配置导入导出
         public static string SectionDataPrivacy => Pick("Local Data & Config", "本地数据与配置");
         public static string DataPrivacyHint => Pick(
-            "All data stays on this PC. Clear local caches or back up your settings as JSON.",
-            "所有数据仅保存在本机，可随时清理本地缓存或以 JSON 备份配置。");
+            "Clearing both clipboard and file history removes their shared damaged backups. Clearing recent media also removes its damaged backups.",
+            "剪贴板和文件板都清空后，会删除两者共用的损坏备份。清空最近播放也会删除其损坏备份。");
+        public static string LocalDataLoading => Pick("Calculating…", "正在统计…");
+        public static string LocalDataUnavailable => Pick("Could not calculate local storage. Reopen this page to retry.", "暂时无法统计占用，请重新打开此页重试。");
         public static string LocalDataSizeLabel => Pick("Local data footprint", "本地数据占用");
         public static string LocalDataSizeSummary(string totalSize, int clipCount, int fileCount, int recentCount) => Pick(
             $"{totalSize} · {clipCount} clips · {fileCount} files · {recentCount} recent",
@@ -623,7 +629,7 @@ public static class Loc
         public static string ClearFilesDone => Pick("File shelf cleared", "已清空文件中转站");
         public static string ClearRecentMediaButton => Pick("Clear recent media", "清空最近播放");
         public static string ClearRecentMediaDone => Pick("Recent media history cleared", "已清空最近播放记录");
-        public static string ClearDataFailed => Pick("Could not save cleared state — file may be in use. Please retry.", "未能保存清空状态（文件可能被占用），请重试。");
+        public static string ClearDataFailed => Pick("Some files could not be cleared. Close apps using them and try again.", "清理未完成，请关闭占用文件的程序后重试。");
         public static string ConfigReadOnlySaveFailed => Pick(
             "Configuration is in read-only mode and cannot be written to disk.",
             "当前配置处于只读会话，无法写入磁盘。");
@@ -646,11 +652,13 @@ public static class Loc
         public static string ClearConfirmButton => Pick("Confirm", "确认清空");
         public static string ConfigTransferLabel => Pick("Configuration backup", "配置备份与恢复");
         public static string ConfigTransferHint => Pick(
-            "Export or import settings as a clean JSON file (config.json).",
-            "将当前设置导出为 JSON 文件，或从备份文件安全恢复。");
-        public static string ExportConfigButton => Pick("Export JSON", "导出 JSON");
+            "Full backups may contain coordinates, region, display ID, AGY aliases and hidden accounts. Export a sharing copy to omit these fields.",
+            "完整备份可能包含坐标、地区、显示器标识、AGY 账号别名和隐藏项。分享前请导出不含这些信息的分享副本。");
+        public static string ExportConfigButton => Pick("Full backup", "导出完整备份");
+        public static string ExportShareableButton => Pick("Export for sharing", "导出分享副本");
+        public static string ExportShareableDialogTitle => Pick("Save a sharing copy of Shima settings", "保存 Shima 配置分享副本");
         public static string ImportConfigButton => Pick("Import JSON", "导入 JSON");
-        public static string ExportConfigDialogTitle => Pick("Export Shima configuration", "导出 Shima 配置");
+        public static string ExportConfigDialogTitle => Pick("Save full backup including location and account preferences", "保存完整备份（含位置与账号偏好）");
         public static string ImportConfigDialogTitle => Pick("Import Shima configuration", "导入 Shima 配置");
         public static string ConfigJsonFileFilter => Pick("JSON configuration (*.json)|*.json", "JSON 配置文件 (*.json)|*.json");
         public static string ExportConfigDone(string fileName) => Pick(

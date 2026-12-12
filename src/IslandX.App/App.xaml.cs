@@ -823,8 +823,8 @@ public partial class App : Application
             ExportConfig = ExportConfigToFile,
             ImportConfig = ImportConfigFromFile,
 
-            ResetSection = ResetSettingsSection,
-            ResetAll = ResetAllSettings,
+            TryResetSection = ResetSettingsSection,
+            TryResetAll = ResetAllSettings,
 
             GetAgyQuotaConnected = () => _agyQuota?.CurrentSnapshot?.HasQuotaData == true,
             OpenAgySyncToolUrl = OpenAgySyncToolUrl,
@@ -2012,26 +2012,28 @@ public partial class App : Application
             : null;
     }
 
-    private void ResetSettingsSection(SettingsSection section)
-    {
-        if (_config is not { } config) return;
+    internal static bool TryResetSettingsCore(AppConfig config, SettingsSection? section)
+        => config.TryCommitEdit(() =>
+        {
+            if (section is { } page) config.ResetSection(page);
+            else config.ResetAll();
+        });
 
-        config.ResetSection(section);
-        _ = config.TrySave(out _);
+    private bool ResetSettingsSection(SettingsSection section)
+    {
+        if (_config is not { } config || !TryResetSettingsCore(config, section)) return false;
 
         ApplySectionLive(section);
         if (section == SettingsSection.General)
             _updateService?.ClearSkippedVersion();
         RebuildToolbarViews();
         _bridge?.NotifyChanged();
+        return true;
     }
 
-    private void ResetAllSettings()
+    private bool ResetAllSettings()
     {
-        if (_config is not { } config) return;
-
-        config.ResetAll();
-        _ = config.TrySave(out _);
+        if (_config is not { } config || !TryResetSettingsCore(config, null)) return false;
 
         ApplySectionLive(SettingsSection.General);
         _updateService?.ClearSkippedVersion();
@@ -2043,6 +2045,7 @@ public partial class App : Application
         RebuildToolbarViews();
         _agyQuota?.NotifyAliasesChanged();
         _bridge?.NotifyChanged();
+        return true;
     }
 
     /// <summary>

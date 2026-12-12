@@ -247,6 +247,59 @@ public static class UiSmokeTests
             try
             {
                 EnsureWpfApplication();
+                {
+                    var tmp = Directory.CreateTempSubdirectory("Shima-Settings-");
+                    var file = Path.Combine(tmp.FullName, "settings.json");
+                    var cfg = new AppConfig { PersistencePathOverride = file, SurfaceTheme = SurfaceThemeMode.Dark };
+                    cfg.Save();
+                    var bridge = CreateSampleBridge(cfg, false, false, false);
+                    bridge.TryResetSection = section => App.TryResetSettingsCore(cfg, section);
+                    bridge.TryResetAll = () => App.TryResetSettingsCore(cfg, null);
+                    var previous = MotionPreferences.ReducedMotionOverrideForTest;
+                    MotionPreferences.ReducedMotionOverrideForTest = true;
+                    var win = new SettingsWindow(bridge);
+                    try
+                    {
+                        win.SelectTabForTest(0);
+                        using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
+                        {
+                            win.ResetPageButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                            results.Add(("Locked page reset rolls back and shows an error",
+                                cfg.SurfaceTheme == SurfaceThemeMode.Dark && win.ResetPageFeedbackText.Text == Loc.Settings.ResetFailed,
+                                win.ResetPageFeedbackText.Text));
+                            cfg.Save();
+                            results.Add(("Ordinary write failure is visible and retryable",
+                                cfg.LastSaveError is not null && win.RetrySaveButton.Visibility == Visibility.Visible, "no retry"));
+                        }
+                        win.RetrySaveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        results.Add(("A successful retry clears the save warning", cfg.LastSaveError is null &&
+                            win.RetrySaveButton.Visibility == Visibility.Collapsed, "stale warning"));
+                        var radio = win.GetSegmentButtonsForTest(win.ThemeSegRoot).First(x => x.IsChecked != true);
+                        var peer = new System.Windows.Automation.Peers.RadioButtonAutomationPeer(radio);
+                        ((System.Windows.Automation.Provider.ISelectionItemProvider)peer.GetPattern(
+                            System.Windows.Automation.Peers.PatternInterface.SelectionItem)).Select();
+                        results.Add(("UI Automation selection is committed once with reduced motion",
+                            cfg.SurfaceTheme != SurfaceThemeMode.Dark && AppConfig.LoadFromFile(file).SurfaceTheme == cfg.SurfaceTheme &&
+                            !win.IsPageSwapTransitionActive, "selection not committed"));
+                        cfg.Latitude = 12.25; cfg.Longitude = 56; cfg.WeatherRegion = "Example";
+                        cfg.TargetMonitorDeviceName = "ExampleDisplay";
+                        var copy = Path.Combine(tmp.FullName, "share.json");
+                        var exported = cfg.TryExportShareableToFile(copy, out var error);
+                        using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(copy));
+                        string[] omitted = ["Latitude", "Longitude", "WeatherRegion", "TargetMonitorDeviceName",
+                            "AgyAccountKeySalt", "AgyAccountAliases", "HiddenAgyAccountKeys"];
+                        results.Add(("Shared settings omit location, monitor and account data",
+                            exported && omitted.All(k => !json.RootElement.TryGetProperty(k, out _)) &&
+                            json.RootElement.TryGetProperty("SurfaceTheme", out _), error ?? "unexpected field"));
+                    }
+                    finally
+                    {
+                        MotionPreferences.ReducedMotionOverrideForTest = previous;
+                        win.Close();
+                        cfg.Flush();
+                        tmp.Delete(recursive: true);
+                    }
+                }
 
                 // (a) TrayMenuWindow 正常态 vs 极简态 + 图标零重复
                 {

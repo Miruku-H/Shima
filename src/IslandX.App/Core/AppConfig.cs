@@ -497,6 +497,33 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     private readonly Lock _saveTimerGate = new();
     private Timer? _saveTimer;
     private int _saveDirty;
+    [JsonIgnore] public string? LastSaveError { get; private set; }
+    public event Action? SaveStatusChanged;
+
+    private void SetSaveError(string? error)
+    {
+        if (LastSaveError == error) return;
+        LastSaveError = error;
+        try { SaveStatusChanged?.Invoke(); }
+        catch (Exception ex) { Diag.Log($"[config] save indicator: {ex.GetType().Name}"); }
+    }
+
+    // Transaction failures must not be replayed as ordinary deferred writes.
+    internal bool TryCommitEdit(Action edit)
+    {
+        lock (_writeGate)
+        {
+            var snapshot = CaptureUserSettingsSnapshot();
+            edit();
+            if (TrySaveToFile(ResolvePersistencePath(), normalize: true, out _))
+            {
+                SetSaveError(null);
+                return true;
+            }
+            RestoreUserSettingsSnapshot(snapshot);
+            return false;
+        }
+    }
     private bool _flushed;
     private bool _readOnlyLogged;
 
@@ -683,13 +710,15 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     {
         var path = ResolvePersistencePath();
         // 先消费挂起的防抖脏标记；若本次写盘因瞬态 I/O 失败且非只读/非测试拦截，恢复脏标记以便 Flush 重试
-        var hadDirty = Interlocked.Exchange(ref _saveDirty, 0);
+        Interlocked.Exchange(ref _saveDirty, 0);
         if (TrySaveToFile(path, normalize: true, out error))
+        {
+            SetSaveError(null);
             return true;
-
-        if (hadDirty != 0 && !IsReadOnly && !IsBlockedDefaultPath(path))
+        }
+        SetSaveError(error);
+        if (!IsReadOnly && !IsBlockedDefaultPath(path))
             Interlocked.CompareExchange(ref _saveDirty, 1, 0);
-
         return false;
     }
 
@@ -702,6 +731,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         if (IsReadOnly)
         {
             LogReadOnlySkip();
+            SetSaveError(Loc.Settings.ConfigReadOnlySaveFailed);
             return;
         }
 
@@ -743,8 +773,9 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         var path = ResolvePersistencePath();
         // 后台线程不做 Normalize：它会改写字段，可能和 UI 线程正在进行的多字段赋值交错
         // （比如经纬度刚写了一半就被判成"不成对"清空）。加载时总会再规范化一次
-        if (!TrySaveToFile(path, normalize: false, out _)
-            && !IsReadOnly
+        var saved = TrySaveToFile(path, normalize: false, out var error);
+        SetSaveError(error);
+        if (!saved && !IsReadOnly
             && !IsBlockedDefaultPath(path))
         {
             Interlocked.CompareExchange(ref _saveDirty, 1, 0);
@@ -1321,6 +1352,12 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// 始终遵循 <see cref="BlockDefaultPathWritesForTests"/>：测试模式下禁止覆盖真实用户默认路径。
     /// </summary>
     public bool TryExportToFile(string destinationPath, out string? error)
+        => TryExportToFile(destinationPath, shareable: false, out error);
+
+    public bool TryExportShareableToFile(string destinationPath, out string? error)
+        => TryExportToFile(destinationPath, shareable: true, out error);
+
+    private bool TryExportToFile(string destinationPath, bool shareable, out string? error)
     {
         error = null;
         if (string.IsNullOrWhiteSpace(destinationPath))
@@ -1335,6 +1372,16 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         try
         {
             var json = ExportToJson();
+            if (shareable)
+            {
+                var settings = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
+                foreach (var key in LocalSessionOnlyPropertyNames) settings.Remove(key);
+                foreach (var key in new[] { nameof(Latitude), nameof(Longitude), nameof(WeatherRegion),
+                    nameof(TargetMonitorDeviceName), nameof(MonitorTarget), nameof(AgyAccountAliases),
+                    nameof(HiddenAgyAccountKeys), nameof(AgyAccountKeySalt), nameof(Providers) })
+                    settings.Remove(key);
+                json = settings.ToJsonString(Options);
+            }
             AtomicFile.WriteText(trimmedPath, json);
             return true;
         }

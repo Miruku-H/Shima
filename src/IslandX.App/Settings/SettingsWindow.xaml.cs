@@ -89,7 +89,8 @@ public partial class SettingsWindow : Window
     private bool _syncingToolbar;
     private bool _syncingFromBridge;
     private bool _switchingTab;
-    private bool _showingResetAllFeedback;
+    private bool? _resetAllSucceeded;
+    private bool _resetPageSucceeded;
     private bool _isClosed;
     private bool _isFullScreen;
     private Rect? _restoreBounds;
@@ -156,6 +157,7 @@ public partial class SettingsWindow : Window
         if (Application.Current?.TryFindResource("IconFont") is null)
             Resources["IconFont"] = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
 
+        UpdatePopupAnimation();
         InitializeComponent();
 
         _navButtons = [NavGeneral, NavModules, NavMusic, NavWeather, NavHotkeys, NavAbout];
@@ -202,6 +204,7 @@ public partial class SettingsWindow : Window
         _currentUpdateSnapshot = _bridge.UpdateSnapshot;
         _bridge.SubscribeHotkeyFired(_hotkeyFiredHandler);
         Loc.Changed += _languageChangedHandler;
+        _bridge.Config.SaveStatusChanged += OnSaveStatusChanged;
 
         WireUp();
 
@@ -213,6 +216,8 @@ public partial class SettingsWindow : Window
         _loading = false;
         UpdateShape(Width, Height);
 
+        DataPrivacyCard.IsVisibleChanged += (_, _) => SetLocalDataVisible(DataPrivacyCard.IsVisible);
+        SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
         Loaded += OnLoaded;
         Closing += OnClosing;
         Closed += OnClosed;
@@ -266,6 +271,8 @@ public partial class SettingsWindow : Window
             throw new ArgumentOutOfRangeException(nameof(index));
 
         SwitchToTab(index, animate: false);
+        // 离屏布局不触发 IsVisibleChanged，按测试实际渲染的页模拟同一可见性通知。
+        if (!IsLoaded) SetLocalDataVisible(index == TabAbout);
         UpdateShape();
 
         if (!IsLoaded)
@@ -320,7 +327,6 @@ public partial class SettingsWindow : Window
         }
         else if (index == TabAbout)
         {
-            SyncLocalDataUsage();
             if (!IsLoaded)
             {
                 var size = new Size(Width, Height);
@@ -383,6 +389,7 @@ public partial class SettingsWindow : Window
         try
         {
             CommitPendingInput();
+            _bridge.Config.Flush();
         }
         catch (Exception ex)
         {
@@ -403,9 +410,8 @@ public partial class SettingsWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         _isClosed = true;
-        StopSmoothScroll();
-        EndPageTransition();
-        StopTransitionRender();
+        SystemParameters.StaticPropertyChanged -= OnSystemParametersChanged;
+        FinishMotion();
         _closeCts.Cancel();
         _closeCts.Dispose();
         _testTimeout.Stop();
@@ -418,6 +424,7 @@ public partial class SettingsWindow : Window
         _bridge.Changed -= _bridgeChangedHandler;
         _bridge.UpdateSnapshotChanged -= _updateSnapshotChangedHandler;
         Loc.Changed -= _languageChangedHandler;
+        _bridge.Config.SaveStatusChanged -= OnSaveStatusChanged;
         _http?.Dispose();
         _http = null;
     }
@@ -589,7 +596,7 @@ public partial class SettingsWindow : Window
 
         var prevIndex = _activeTab;
         var changed = prevIndex != index;
-        var shouldSwapAnimate = animate && changed;
+        var shouldSwapAnimate = animate && changed && !MotionPreferences.IsReducedMotion;
 
         var hasSnapshot = false;
         if (shouldSwapAnimate)
@@ -678,10 +685,6 @@ public partial class SettingsWindow : Window
         else if (index == TabMusic)
         {
             _lyricSeg?.Select(_bridge.Config.LyricTranslation, animate: false, Dispatcher, () => _isClosed);
-        }
-        else if (index == TabAbout)
-        {
-            SyncLocalDataUsage();
         }
 
         if (animate && IsLoaded)
@@ -884,6 +887,12 @@ public partial class SettingsWindow : Window
 
     private void StepTransitionSprings(double dt)
     {
+        if (MotionPreferences.IsReducedMotion)
+        {
+            FinishMotion();
+            return;
+        }
+
         var navMoving = !_navPillY.IsAtRest;
         if (navMoving)
         {
@@ -967,7 +976,6 @@ public partial class SettingsWindow : Window
         SyncUpdateCard(_bridge.UpdateSnapshot);
         BuildProviderList();
         SyncToolbarLayout(forceRebuild: true);
-        SyncLocalDataUsage();
         UpdateDependentStates();
     }
 
@@ -1096,7 +1104,6 @@ public partial class SettingsWindow : Window
             SyncAgySyncRow();
             SyncUpdateCard(_bridge.UpdateSnapshot);
             SyncToolbarLayout();
-            SyncLocalDataUsage();
             UpdateDependentStates();
             SyncCustomRetentionControls(forceText: forceFields);
         }
@@ -1140,13 +1147,13 @@ public partial class SettingsWindow : Window
         ResetAllButtonText.Text = Loc.Settings.ResetAllButton;
         ResetAllConfirmButton.Content = Loc.Settings.ResetAllConfirm;
         ResetAllCancelButton.Content = Loc.Settings.ResetAllCancel;
-        FooterLiveText.Text = _showingResetAllFeedback
-            ? Loc.Settings.ResetAllDone
-            : Loc.Settings.FooterLiveBadge;
+        RetrySaveButton.Content = Loc.Settings.RetrySave;
+        AutomationProperties.SetName(RetrySaveButton, Loc.Settings.RetrySave);
+        UpdateSaveFeedback();
         ResetPageButtonText.Text = Loc.Settings.ResetPageButton;
         if (ResetPageFeedbackText.Visibility == Visibility.Visible)
         {
-            ResetPageFeedbackText.Text = Loc.Settings.ResetPageDone;
+            ResetPageFeedbackText.Text = _resetPageSucceeded ? Loc.Settings.ResetPageDone : Loc.Settings.ResetFailed;
         }
         UpdateFullScreenButtonState();
         CloseButton.ToolTip = Loc.Settings.CloseTooltipWithKey;
@@ -1311,9 +1318,10 @@ public partial class SettingsWindow : Window
         OpenConfigFolderButton.Content = Loc.Settings.OpenFolderButton;
         OpenConfigFolderButton.ToolTip = Loc.Settings.OpenFolderTooltip;
         ExportConfigButton.Content = Loc.Settings.ExportConfigButton;
+        ExportShareableButton.Content = Loc.Settings.ExportShareableButton;
         ImportConfigButton.Content = Loc.Settings.ImportConfigButton;
         UpdateClearButtonsVisuals();
-        SyncLocalDataUsage();
+        RenderLocalDataUsage();
         if (DataClearFeedbackText.Visibility == Visibility.Visible)
         {
             if (_lastClearFailed)
@@ -1473,6 +1481,8 @@ public partial class SettingsWindow : Window
         AutomationProperties.SetHelpText(OpenConfigFolderButton, Loc.Settings.OpenFolderTooltip);
         AutomationProperties.SetName(ExportConfigButton, Loc.Settings.ExportConfigButton);
         AutomationProperties.SetHelpText(ExportConfigButton, Loc.Settings.ConfigTransferHint);
+        AutomationProperties.SetName(ExportShareableButton, Loc.Settings.ExportShareableButton);
+        AutomationProperties.SetHelpText(ExportShareableButton, Loc.Settings.ConfigTransferHint);
         AutomationProperties.SetName(ImportConfigButton, Loc.Settings.ImportConfigButton);
         AutomationProperties.SetHelpText(ImportConfigButton, Loc.Settings.ConfigTransferHint);
         AutomationProperties.SetName(AboutUpstreamButton, Loc.Settings.AboutLinkUpstream);
@@ -2623,7 +2633,8 @@ public partial class SettingsWindow : Window
         ClearFilesButton.Click += (_, _) => HandleClearDataClick(ClearDataTarget.Files);
         ClearRecentMediaButton.Click += (_, _) => HandleClearDataClick(ClearDataTarget.RecentMedia);
         OpenConfigFolderButton.Click += (_, _) => _bridge.OpenConfigFolder();
-        ExportConfigButton.Click += (_, _) => HandleExportConfigClick();
+        ExportConfigButton.Click += (_, _) => HandleExportConfigClick(shareable: false);
+        ExportShareableButton.Click += (_, _) => HandleExportConfigClick(shareable: true);
         ImportConfigButton.Click += (_, _) => HandleImportConfigClick();
 
         Button[] aboutLinks = [AboutUpstreamButton, AboutMyRepoButton, AboutWebsiteButton, AboutLicenseButton];
@@ -2637,6 +2648,11 @@ public partial class SettingsWindow : Window
         }
 
         // 重置与窗口通用动作
+        RetrySaveButton.Click += (_, _) =>
+        {
+            _bridge.Config.TrySave(out _);
+            UpdateSaveFeedback();
+        };
         ResetPageButton.Click += (_, _) => HandleResetCurrentPage();
         ResetAllButton.Click += (_, _) => ShowResetAllConfirm(show: true);
         ResetAllCancelButton.Click += (_, _) => ShowResetAllConfirm(show: false);
@@ -2708,7 +2724,7 @@ public partial class SettingsWindow : Window
             _testTimeout.Stop();
         }
 
-        _bridge.ApplyResetSection(section);
+        _resetPageSucceeded = _bridge.ApplyResetSection(section);
 
         if (Loc.Current != _bridge.Config.Language)
             Loc.SetLanguage(_bridge.Config.Language);
@@ -2720,8 +2736,9 @@ public partial class SettingsWindow : Window
         ApplyLocalization(animateSegments: false);
         SnapSwitchesInTab(_activeTab);
 
-        ResetPageFeedbackText.Text = Loc.Settings.ResetPageDone;
-        ResetPageFeedbackText.Visibility = Visibility.Visible;
+        Status(ResetPageFeedbackText,
+            _resetPageSucceeded ? Loc.Settings.ResetPageDone : Loc.Settings.ResetFailed,
+            ok: _resetPageSucceeded);
         _resetPageFeedbackTimer.Stop();
         _resetPageFeedbackTimer.Start();
     }
@@ -2782,7 +2799,9 @@ public partial class SettingsWindow : Window
         ResetPendingClearConfirm();
         ShowResetAllConfirm(show: false);
 
-        _bridge.ApplyResetAll();
+        _resetPageFeedbackTimer.Stop();
+        ResetPageFeedbackText.Visibility = Visibility.Collapsed;
+        var succeeded = _bridge.ApplyResetAll();
 
         if (Loc.Current != _bridge.Config.Language)
             Loc.SetLanguage(_bridge.Config.Language);
@@ -2791,10 +2810,8 @@ public partial class SettingsWindow : Window
         ApplyLocalization(animateSegments: false);
         SnapSwitchesInTab(_activeTab);
 
-        _showingResetAllFeedback = true;
-        FooterLiveDot.Background = FeedbackOkBrush;
-        FooterLiveText.Foreground = FeedbackOkBrush;
-        FooterLiveText.Text = Loc.Settings.ResetAllDone;
+        _resetAllSucceeded = succeeded;
+        UpdateSaveFeedback();
         _resetAllFeedbackTimer.Stop();
         _resetAllFeedbackTimer.Start();
     }
@@ -2802,10 +2819,33 @@ public partial class SettingsWindow : Window
     private void ClearResetAllFeedback()
     {
         _resetAllFeedbackTimer.Stop();
-        _showingResetAllFeedback = false;
-        FooterLiveDot.Background = FooterIdleDotBrush;
-        FooterLiveText.Foreground = FooterIdleTextBrush;
-        FooterLiveText.Text = Loc.Settings.FooterLiveBadge;
+        _resetAllSucceeded = null;
+        UpdateSaveFeedback();
+    }
+
+    private void OnSaveStatusChanged()
+    {
+        if (_isClosed || Dispatcher.HasShutdownStarted) return;
+        if (!Dispatcher.CheckAccess())
+        {
+            Dispatcher.BeginInvoke(OnSaveStatusChanged);
+            return;
+        }
+        ClearResetAllFeedback();
+    }
+
+    private void UpdateSaveFeedback()
+    {
+        var failed = _bridge.LastSaveError is not null;
+        var readOnly = _bridge.Config.IsReadOnly;
+        RetrySaveButton.Visibility = failed && !readOnly ? Visibility.Visible : Visibility.Collapsed;
+        var showError = failed || _resetAllSucceeded == false;
+        FooterLiveDot.Background = showError ? BadBrush : _resetAllSucceeded == true ? FeedbackOkBrush : FooterIdleDotBrush;
+        FooterLiveText.Foreground = showError ? BadBrush : _resetAllSucceeded == true ? FeedbackOkBrush : FooterIdleTextBrush;
+        FooterLiveText.Text = _resetAllSucceeded == false ? Loc.Settings.ResetFailed
+            : failed ? (readOnly ? Loc.Settings.SaveReadOnly : Loc.Settings.SaveFailed)
+            : _resetAllSucceeded == true ? Loc.Settings.ResetAllDone
+            : Loc.Settings.FooterLiveBadge;
     }
 
     private static void OpenExternalUrl(string url)
@@ -2835,6 +2875,11 @@ public partial class SettingsWindow : Window
     /// </summary>
     private void AnimateSwitchKnob(CheckBox box, bool turnedOn)
     {
+        if (MotionPreferences.IsReducedMotion)
+        {
+            SnapSwitch(box);
+            return;
+        }
         if (!IsLoaded) return;
         box.ApplyTemplate();
         if (box.Template?.FindName("Knob", box) is not Border knob) return;
@@ -3247,7 +3292,7 @@ public partial class SettingsWindow : Window
 
     private void OnContentScrollPreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
-        if (_isClosed || e.Delta == 0) return;
+        if (_isClosed || e.Delta == 0 || MotionPreferences.IsReducedMotion) return;
         var maxScroll = ContentScroll.ScrollableHeight;
         if (maxScroll <= 0.5) return;
 
@@ -3265,8 +3310,9 @@ public partial class SettingsWindow : Window
 
     private void OnSmoothScrollRendering(object? sender, EventArgs e)
     {
-        if (_isClosed)
+        if (_isClosed || MotionPreferences.IsReducedMotion)
         {
+            if (!_isClosed) ContentScroll.ScrollToVerticalOffset(_scrollTargetOffset);
             StopSmoothScroll();
             return;
         }
@@ -3562,6 +3608,9 @@ public partial class SettingsWindow : Window
                     cell.Style = cellStyle;
                 AutomationProperties.SetName(cell, label);
 
+                // UI Automation 的 SelectionItem.Select 只触发 Checked，不触发 Click。
+                // 程序同步先更新 Current，同值不会回写。保留 Click 兼容直接路由点击。
+                cell.Checked += (_, _) => CommitSelection(capturedIndex);
                 cell.Click += (_, _) => ActivateIndex(capturedIndex);
                 cell.ActivateAction = () => ActivateIndex(capturedIndex);
                 cell.NavigateStepAction = delta => NavigateFrom(capturedIndex, delta);
@@ -3578,9 +3627,12 @@ public partial class SettingsWindow : Window
         private void ActivateIndex(int index)
         {
             if (index < 0 || index >= _options.Length) return;
+            _cells[index].IsChecked = true;
+        }
+
+        private void CommitSelection(int index)
+        {
             var picked = _options[index];
-            if (_cells[index].IsChecked != true)
-                _cells[index].IsChecked = true;
             if (EqualityComparer<T>.Default.Equals(Current, picked)) return;
 
             Select(picked, animate: _root.IsLoaded, _root.Dispatcher, () => false);
@@ -3644,7 +3696,7 @@ public partial class SettingsWindow : Window
                 DispatcherPriority.Loaded,
                 () =>
                 {
-                    if (!isClosed()) Apply(index, animate);
+                    if (!isClosed() && EqualityComparer<T>.Default.Equals(Current, value)) Apply(index, animate);
                 });
         }
 
@@ -3707,7 +3759,7 @@ public partial class SettingsWindow : Window
 
             _indicator.Height = cell.ActualHeight;
 
-            if (!animate)
+            if (!animate || MotionPreferences.IsReducedMotion)
             {
                 _indicator.BeginAnimation(WidthProperty, null);
                 _shift.BeginAnimation(TranslateTransform.XProperty, null);
@@ -3866,7 +3918,9 @@ public partial class SettingsWindow : Window
 
         try
         {
-            var here = await GeoLocation.TryResolveAsync(null, null);
+            var initial = (LatBox.Text, LonBox.Text, RegionBox.Text);
+            var here = await GeoLocation.TryResolveAsync(null, null, ct);
+            if (initial != (LatBox.Text, LonBox.Text, RegionBox.Text)) return;
             if (_isClosed || ct.IsCancellationRequested) return;
 
             if (here is not { } coord)
@@ -3886,7 +3940,9 @@ public partial class SettingsWindow : Window
 
             if (_isClosed || ct.IsCancellationRequested) return;
             _http ??= FastHttp.CreateClient(TimeSpan.FromSeconds(12));
+            var expected = (LatBox.Text, LonBox.Text, RegionBox.Text);
             var region = await GeoLocation.TryResolveRegionAsync(_http, rounded, ct);
+            if (expected != (LatBox.Text, LonBox.Text, RegionBox.Text)) return;
             if (_isClosed || ct.IsCancellationRequested) return;
 
             if (region is { } r)
@@ -4147,7 +4203,7 @@ public partial class SettingsWindow : Window
 
         NavActivePillShift.BeginAnimation(TranslateTransform.YProperty, null);
 
-        if (!animate)
+        if (!animate || MotionPreferences.IsReducedMotion)
         {
             _navPillY.SnapTo(targetY);
             ApplyNavPillVisuals();
@@ -4161,8 +4217,107 @@ public partial class SettingsWindow : Window
         HookTransitionRender();
     }
 
-    private void PlayWindowEntranceAnimation()
+    // 模板保留悬停和按下时的配色。位移和缩放统一走系统动效偏好。
+    public static readonly DependencyProperty ButtonMotionProperty = DependencyProperty.RegisterAttached(
+        "ButtonMotion", typeof(double), typeof(SettingsWindow), new PropertyMetadata(0d, OnButtonMotionChanged));
+
+    public static void SetButtonMotion(DependencyObject target, double value) => target.SetValue(ButtonMotionProperty, value);
+    public static double GetButtonMotion(DependencyObject target) => (double)target.GetValue(ButtonMotionProperty);
+
+    private readonly HashSet<Border> _movingButtons = [];
+
+    private static void OnButtonMotionChanged(DependencyObject sender, DependencyPropertyChangedEventArgs e)
     {
+        if (sender is not Border border || GetWindow(border) is not SettingsWindow owner
+            || owner._isClosed || MotionPreferences.IsReducedMotion) return;
+
+        var value = (double)e.NewValue;
+        if (value == 0 && !owner._movingButtons.Contains(border)) return;
+        owner._movingButtons.Add(border);
+        var scale = border.RenderTransform is ScaleTransform;
+        var animation = new DoubleAnimation
+        {
+            To = scale && value == 0 ? 1 : value,
+            Duration = TimeSpan.FromMilliseconds(scale && value != 0 ? 80 : 150),
+            EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+        };
+        if (value == 0)
+        {
+            animation.Completed += (_, _) =>
+            {
+                if (GetButtonMotion(border) == 0) owner._movingButtons.Remove(border);
+            };
+        }
+
+        if (border.RenderTransform.IsFrozen)
+            border.RenderTransform = border.RenderTransform.Clone();
+        if (border.RenderTransform is ScaleTransform sc)
+        {
+            sc.BeginAnimation(ScaleTransform.ScaleXProperty, animation);
+            sc.BeginAnimation(ScaleTransform.ScaleYProperty, animation);
+        }
+        else if (border.RenderTransform is TranslateTransform slide)
+        {
+            slide.BeginAnimation(TranslateTransform.YProperty, animation);
+        }
+    }
+
+    private void UpdatePopupAnimation() =>
+        Resources["SettingsPopupAnimation"] = MotionPreferences.IsReducedMotion
+            ? System.Windows.Controls.Primitives.PopupAnimation.None
+            : System.Windows.Controls.Primitives.PopupAnimation.Slide;
+
+    private void OnSystemParametersChanged(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(SystemParameters.ClientAreaAnimation) or nameof(SystemParameters.UIEffects) or null or "")
+        {
+            if (Dispatcher.CheckAccess()) ApplyMotionPreference();
+            else if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(ApplyMotionPreference);
+        }
+    }
+
+    internal void ApplyMotionPreference()
+    {
+        if (_isClosed) return;
+        UpdatePopupAnimation();
+        if (MotionPreferences.IsReducedMotion) FinishMotion();
+    }
+
+    private void FinishMotion()
+    {
+        foreach (var button in _movingButtons)
+            button.RenderTransform = button.RenderTransform is ScaleTransform ? new ScaleTransform() : new TranslateTransform();
+        _movingButtons.Clear();
+        if (_smoothScrollHooked && !_isClosed) ContentScroll.ScrollToVerticalOffset(_scrollTargetOffset);
+        StopSmoothScroll();
+        EndPageTransition();
+        PositionNavActivePill(_activeTab, animate: false);
+        RootGrid.BeginAnimation(OpacityProperty, null);
+        foreach (var scale in new[] { WindowScale, SidebarMiniIslandScale, PreviewMiniIslandScale })
+        {
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        }
+        SyncLivePreviewIsland(animate: false);
+        _langSeg?.ApplyCurrent(animate: false);
+        _themeSeg?.ApplyCurrent(animate: false);
+        _monitorTargetSeg?.ApplyCurrent(animate: false);
+        _islandScaleSeg?.ApplyCurrent(animate: false);
+        _fullscreenSeg?.ApplyCurrent(animate: false);
+        _clipRetSeg?.ApplyCurrent(animate: false);
+        _filesRetSeg?.ApplyCurrent(animate: false);
+        _lyricSeg?.ApplyCurrent(animate: false);
+        SnapSwitchesInTab(_activeTab);
+    }
+
+    internal void PlayWindowEntranceAnimation()
+    {
+        if (_isClosed) return;
+        if (MotionPreferences.IsReducedMotion)
+        {
+            FinishMotion();
+            return;
+        }
         var fade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(165))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
@@ -4230,7 +4385,7 @@ public partial class SettingsWindow : Window
         PreviewMiniIsland.CornerRadius = new CornerRadius(targetH * 0.5);
         PreviewMiniContent.Visibility = dotMode ? Visibility.Collapsed : Visibility.Visible;
 
-        if (!animate || !IsLoaded)
+        if (!animate || !IsLoaded || MotionPreferences.IsReducedMotion)
         {
             PreviewMiniIsland.BeginAnimation(WidthProperty, null);
             PreviewMiniIsland.BeginAnimation(HeightProperty, null);
@@ -4247,7 +4402,7 @@ public partial class SettingsWindow : Window
 
     private void PlayLivePreviewPulse()
     {
-        if (!IsLoaded) return;
+        if (!IsLoaded || MotionPreferences.IsReducedMotion) return;
         var pulse = new DoubleAnimationUsingKeyFrames();
         pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1.06, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(120)))
         {
@@ -4640,15 +4795,84 @@ public partial class SettingsWindow : Window
 
     // ================= 本地数据隐私管理与 JSON 配置导入导出 =================
 
-    internal void RefreshLocalDataUsageForTest() => SyncLocalDataUsage();
+    private int _localDataVersion;
+    private bool _localDataVisible;
+    private bool _localDataBusy;
+    private bool _localDataUnavailable;
+    private LocalDataUsageSnapshot? _localUsage;
 
-    internal ConfigTransferResult ExportConfigToPathForTest(string path) => ExportConfigToPath(path);
+    internal void RefreshLocalDataUsageForTest() => SyncLocalDataUsage();
+    internal bool LocalDataBusyForTest => _localDataBusy;
+
+    internal ConfigTransferResult ExportConfigToPathForTest(string path, bool shareable = false)
+        => ExportConfigToPath(path, shareable);
 
     internal ConfigTransferResult ImportConfigFromPathForTest(string path) => ImportConfigFromPath(path);
 
+    private void SetLocalDataVisible(bool visible)
+    {
+        if (_isClosed || _localDataVisible == visible) return;
+        _localDataVisible = visible;
+        if (visible) SyncLocalDataUsage();
+        else _localDataVersion++;
+    }
+
     private void SyncLocalDataUsage()
     {
-        var usage = _bridge.LocalDataUsage;
+        if (_isClosed || !_localDataVisible) return;
+        _localDataVersion++;
+        _localUsage = null;
+        _localDataUnavailable = false;
+        RenderLocalDataUsage();
+        if (!_localDataBusy) StartLocalDataQuery();
+    }
+
+    private void StartLocalDataQuery()
+    {
+        _localDataBusy = true;
+        var version = _localDataVersion;
+        var getUsage = _bridge.GetLocalDataUsage;
+        var ct = _closeCts.Token;
+        _ = Task.Run(() =>
+        {
+            if (ct.IsCancellationRequested) return;
+            LocalDataUsageSnapshot? usage = null;
+            try
+            {
+                usage = getUsage?.Invoke() ?? LocalDataUsageSnapshot.Empty;
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[settings] 本地数据统计失败: {ex.GetType().Name}");
+            }
+
+            if (ct.IsCancellationRequested || Dispatcher.HasShutdownStarted) return;
+            Dispatcher.BeginInvoke(() =>
+            {
+                _localDataBusy = false;
+                if (_isClosed || !_localDataVisible) return;
+                // 清空、切出再切回等期间的所有刷新合并为一次。过期结果不能覆盖新状态。
+                if (version != _localDataVersion)
+                {
+                    StartLocalDataQuery();
+                    return;
+                }
+
+                _localUsage = usage;
+                _localDataUnavailable = usage is null;
+                RenderLocalDataUsage();
+            });
+        });
+    }
+
+    private void RenderLocalDataUsage()
+    {
+        if (_localUsage is not { } usage)
+        {
+            LocalDataSummaryText.Text = _localDataUnavailable ? Loc.Settings.LocalDataUnavailable : Loc.Settings.LocalDataLoading;
+            return;
+        }
+
         LocalDataSummaryText.Text = Loc.Settings.LocalDataSizeSummary(
             Loc.Settings.FormatByteSize(usage.TotalBytes),
             usage.ClipboardCount,
@@ -4743,16 +4967,16 @@ public partial class SettingsWindow : Window
         _ => Loc.Settings.ClearRecentMediaDone,
     };
 
-    private void HandleExportConfigClick()
+    private void HandleExportConfigClick(bool shareable)
     {
         if (_loading) return;
 
         var dialog = new Microsoft.Win32.SaveFileDialog
         {
-            Title = Loc.Settings.ExportConfigDialogTitle,
+            Title = shareable ? Loc.Settings.ExportShareableDialogTitle : Loc.Settings.ExportConfigDialogTitle,
             Filter = Loc.Settings.ConfigJsonFileFilter,
             DefaultExt = ".json",
-            FileName = "shima-config.json",
+            FileName = shareable ? "shima-settings-share.json" : "shima-config.json",
             AddExtension = true,
             OverwritePrompt = true,
         };
@@ -4760,7 +4984,7 @@ public partial class SettingsWindow : Window
         if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FileName))
             return;
 
-        ExportConfigToPath(dialog.FileName);
+        ExportConfigToPath(dialog.FileName, shareable);
     }
 
     private void HandleImportConfigClick()
@@ -4782,9 +5006,9 @@ public partial class SettingsWindow : Window
         ImportConfigFromPath(dialog.FileName);
     }
 
-    private ConfigTransferResult ExportConfigToPath(string path)
+    private ConfigTransferResult ExportConfigToPath(string path, bool shareable)
     {
-        var result = _bridge.ApplyExportConfig(path);
+        var result = shareable ? _bridge.ApplyExportShareableConfig(path) : _bridge.ApplyExportConfig(path);
         if (result.Success)
         {
             var fileName = System.IO.Path.GetFileName(path);
@@ -4816,7 +5040,6 @@ public partial class SettingsWindow : Window
             SyncFromBridgeCore(forceFields: true);
             ApplyLocalization(animateSegments: false);
             SnapSwitchesInTab(_activeTab);
-            SyncLocalDataUsage();
 
             if (hasWarning)
             {

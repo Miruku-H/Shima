@@ -59,17 +59,12 @@ public sealed class SettingsBridge
     public required AppConfig Config { get; init; }
 
     /// <summary>最近一次配置落盘失败时的错误信息（写盘成功后清空）。</summary>
-    public string? LastSaveError { get; private set; }
+    public string? LastSaveError => Config.LastSaveError;
 
     private bool TrySaveConfig(string operationName)
     {
-        if (Config.TrySave(out var error))
-        {
-            LastSaveError = null;
-            return true;
-        }
+        if (Config.TrySave(out var error)) return true;
 
-        LastSaveError = error;
         Diag.Log($"[settings-bridge] {operationName} 保存配置失败: {error}");
         return false;
     }
@@ -163,8 +158,24 @@ public sealed class SettingsBridge
 
     public Action<SettingsSection>? ResetSection { get; set; }
     public Action? ResetAll { get; set; }
-    public void ApplyResetSection(SettingsSection section) => ResetSection?.Invoke(section);
-    public void ApplyResetAll() => ResetAll?.Invoke();
+    public Func<SettingsSection, bool>? TryResetSection { get; set; }
+    public Func<bool>? TryResetAll { get; set; }
+
+    public bool ApplyResetSection(SettingsSection section)
+    {
+        if (TryResetSection is { } reset) return reset(section);
+        if (ResetSection is not { } legacy) return false;
+        legacy(section);
+        return LastSaveError is null;
+    }
+
+    public bool ApplyResetAll()
+    {
+        if (TryResetAll is { } reset) return reset();
+        if (ResetAll is not { } legacy) return false;
+        legacy();
+        return LastSaveError is null;
+    }
 
     // ===== 多显示器、岛体缩放与全屏避让 =====
 
@@ -276,6 +287,7 @@ public sealed class SettingsBridge
 
     // ===== 本地数据隐私管理与 JSON 配置导入导出 =====
 
+    /// <summary>由设置窗口在后台线程读取。委托不可访问 Dispatcher 控件。</summary>
     public Func<LocalDataUsageSnapshot>? GetLocalDataUsage { get; set; }
     public LocalDataUsageSnapshot LocalDataUsage => GetLocalDataUsage?.Invoke() ?? LocalDataUsageSnapshot.Empty;
 
@@ -344,6 +356,12 @@ public sealed class SettingsBridge
             ? ConfigTransferResult.Ok
             : ConfigTransferResult.Fail(error);
     }
+
+    // 分享副本必须走脱敏导出，绝不回退到完整备份委托。
+    public ConfigTransferResult ApplyExportShareableConfig(string destinationPath) =>
+        Config.TryExportShareableToFile(destinationPath, out var error)
+            ? ConfigTransferResult.Ok
+            : ConfigTransferResult.Fail(error);
 
     public Func<string, ConfigTransferResult>? ImportConfig { get; set; }
     public ConfigTransferResult ApplyImportConfig(string sourcePath)
