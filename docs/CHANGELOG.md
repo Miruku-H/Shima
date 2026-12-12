@@ -2,6 +2,13 @@
 
 本文件记录 **Shima**（基于开源项目 [fttawa/IslandX](https://github.com/fttawa/IslandX) MIT 版本演进）的主要新增能力、界面迭代与工程改进。
 
+## v1.3.2 — 2026-12-12
+
+- 恢复灵动岛深浅主题切换时较柔和的渐变。切换窗口后仍会快速判断背景明暗，颜色确定后再平滑过渡。开启系统减少动画时继续采用快速切换。
+- 隔离本地自检使用的岛体和上下文预览窗口，避免开发期间的模拟卡片盖住正在使用的桌面。
+
+<!-- notesEn: Restored the gentler transition between light and dark island surfaces while keeping fast background detection and reduced-motion support. Developer self-tests now keep sample island and context preview windows off the visible desktop. -->
+
 ## v1.3.1 — 2026-12-12
 
 展开时钟即可查看秒数、本地日期、UTC 偏移与时区城市。Shima 使用 Windows 的时区设置，无需定位。音乐与歌词页现在可以分别调节扬声器和耳机的歌词偏移，切换输出设备时自动切换。
