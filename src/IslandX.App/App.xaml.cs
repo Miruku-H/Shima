@@ -449,11 +449,7 @@ public partial class App : Application
         }
 
         // AirPods 入耳检测：摘下自动暂停、60 秒内重戴自动恢复（挂在第二阶段，不影响首帧）
-        var earDetection = new AirPodsEarDetectionProvider(
-            airPods,
-            isPlaying: () => _media?.IsCurrentlyPlaying ?? false,
-            pauseAsync: () => _media?.PauseAsync() ?? Task.FromResult(false),
-            playAsync: () => _media?.PlayAsync() ?? Task.FromResult(false))
+        var earDetection = new AirPodsEarDetectionProvider(airPods, mediaProvider: () => _media, audioDevice: audioDevice)
         {
             Enabled = config.MediaEnabled && config.AirPodsEnabled && config.AirPodsEarDetection,
         };

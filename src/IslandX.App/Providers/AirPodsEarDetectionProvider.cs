@@ -13,6 +13,12 @@ internal enum EarDetectionAction
     Resume = 2,
 }
 
+internal sealed record EarMediaTarget(
+    bool IsPlaying,
+    Func<bool> IsCurrent,
+    Func<CancellationToken, Task<bool>> PauseAsync,
+    Func<CancellationToken, Task<bool>> PlayAsync);
+
 /// <summary>
 /// AirPods / Beats 入耳检测自动暂停与自动恢复 Provider。
 ///
@@ -30,35 +36,41 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
     private static readonly TimeSpan ResumeToastDwell = TimeSpan.FromSeconds(2.0);
 
     private readonly AirPodsService _airPods;
-    private readonly Func<bool> _isPlaying;
-    private readonly Func<Task<bool>> _pauseAsync;
-    private readonly Func<Task<bool>> _playAsync;
+    private readonly Func<EarMediaTarget?> _captureTarget;
+    private readonly AudioDeviceService? _audioDevice;
     private readonly Func<DateTime> _clock;
+    private readonly TimeSpan _commandTimeout;
     private readonly Lock _gate = new();
 
     private bool _enabled = true;
     private bool _started;
     private bool _disposed;
-
     private int? _lastWornCount;
-    private bool _pausedByAirPods;
-    private DateTime _pausedAtUtc = DateTime.MinValue;
-    private long _actionGeneration;
-    private int _pendingPauseCount;
+    private long _sourceGeneration;
+    private string? _outputId;
 
-    private Task _actionChain = Task.CompletedTask;
+    // 摘下时记录意图。只有同一次暂停成功，才能消费戴回意图。
+    private DateTime? _removedAtUtc;
+    private EarMediaTarget? _target;
+    private bool _pausing;
+    private bool _reworn;
+    private CancellationTokenSource? _command;
+    private Task _pendingAction = Task.CompletedTask;
 
     public string Id => "airpods-ear";
 
     public event Action<IslandActivity?>? ActivityChanged;
 
     public AirPodsEarDetectionProvider(AirPodsService airPods, MediaSessionProvider media)
-        : this(
-            airPods,
-            () => media.IsCurrentlyPlaying,
-            media.PauseAsync,
-            media.PlayAsync,
-            clock: null)
+        : this(airPods, () => media, audioDevice: null)
+    {
+    }
+
+    internal AirPodsEarDetectionProvider(
+        AirPodsService airPods,
+        Func<MediaSessionProvider?> mediaProvider,
+        AudioDeviceService? audioDevice)
+        : this(airPods, () => mediaProvider()?.CaptureEarTarget(mediaProvider), audioDevice, null, null)
     {
     }
 
@@ -67,13 +79,27 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
         Func<bool> isPlaying,
         Func<Task<bool>> pauseAsync,
         Func<Task<bool>> playAsync,
-        Func<DateTime>? clock = null)
+        Func<DateTime>? clock = null,
+        Func<object?>? mediaIdentity = null,
+        AudioDeviceService? audioDevice = null,
+        TimeSpan? commandTimeout = null)
+        : this(airPods, () =>
+        {
+            var captured = mediaIdentity?.Invoke();
+            return new EarMediaTarget(isPlaying(), () => Equals(captured, mediaIdentity?.Invoke()),
+                _ => pauseAsync(), _ => playAsync());
+        }, audioDevice, clock, commandTimeout)
+    {
+    }
+
+    private AirPodsEarDetectionProvider(AirPodsService airPods, Func<EarMediaTarget?> captureTarget,
+        AudioDeviceService? audioDevice, Func<DateTime>? clock, TimeSpan? commandTimeout)
     {
         _airPods = airPods;
-        _isPlaying = isPlaying;
-        _pauseAsync = pauseAsync;
-        _playAsync = playAsync;
+        _captureTarget = captureTarget;
+        _audioDevice = audioDevice;
         _clock = clock ?? (() => DateTime.UtcNow);
+        _commandTimeout = commandTimeout ?? TimeSpan.FromSeconds(3);
     }
 
     public bool Enabled
@@ -111,11 +137,15 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
             if (_disposed || _started) return Task.CompletedTask;
             _started = true;
             ResetStateLocked();
-            SeedFromCurrentStatusLocked();
             _airPods.StatusChanged += OnAirPodsStatusChanged;
             _airPods.Disconnected += OnAirPodsDisconnected;
+            if (_audioDevice is not null)
+            {
+                _audioDevice.OutputChanged += OnOutputChanged;
+                _outputId = _audioDevice.CurrentOutput.CurrentId;
+            }
+            SeedFromCurrentStatusLocked();
         }
-
         return Task.CompletedTask;
     }
 
@@ -127,254 +157,199 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
             _started = false;
             _airPods.StatusChanged -= OnAirPodsStatusChanged;
             _airPods.Disconnected -= OnAirPodsDisconnected;
+            if (_audioDevice is not null) _audioDevice.OutputChanged -= OnOutputChanged;
             ResetStateLocked();
         }
     }
 
     public void Dispose()
     {
-        lock (_gate)
-        {
-            if (_disposed) return;
-            _disposed = true;
-            if (_started)
-            {
-                _started = false;
-                _airPods.StatusChanged -= OnAirPodsStatusChanged;
-                _airPods.Disconnected -= OnAirPodsDisconnected;
-            }
-            ResetStateLocked();
-        }
+        lock (_gate) _disposed = true;
+        Stop();
     }
 
     internal Task WaitPendingActionsAsync()
     {
-        lock (_gate) return _actionChain;
+        lock (_gate) return _pendingAction;
     }
 
-    /// <summary>
-    /// 纯状态机推进入口（供实时回调与单元测试共用）。
-    /// </summary>
     internal EarDetectionAction ProcessStatus(AirPodsStatus status, bool mediaIsPlaying, DateTime nowUtc)
     {
-        lock (_gate)
-        {
-            return ProcessStatusLocked(status, mediaIsPlaying, nowUtc, out _);
-        }
+        lock (_gate) return ProcessStatusLocked(status, mediaIsPlaying, nowUtc);
     }
 
     private void OnAirPodsStatusChanged(AirPodsStatus status)
     {
-        bool mediaIsPlaying;
-        try
-        {
-            mediaIsPlaying = _isPlaying();
-        }
-        catch
-        {
-            mediaIsPlaying = false;
-        }
-
-        var now = _clock();
         lock (_gate)
         {
-            if (_disposed || !_started) return;
-            var action = ProcessStatusLocked(status, mediaIsPlaying, now, out var actionAtUtc);
-            if (action != EarDetectionAction.None)
+            if (_disposed || !_started || !_enabled) return;
+            // 事件在服务锁外派发，丢掉落后于更新快照的回调。
+            if (_airPods.CurrentStatus is { } current && current != status) return;
+            EarMediaTarget? captured;
+            try { captured = _captureTarget(); }
+            catch { captured = null; }
+
+            if (captured is null || (_target is not null && !_target.IsCurrent()))
+                CancelAttemptLocked();
+
+            var action = ProcessStatusLocked(status, captured?.IsPlaying == true, _clock());
+            if (action == EarDetectionAction.Pause)
             {
-                var actionGeneration = ++_actionGeneration;
-                if (action == EarDetectionAction.Pause)
-                    _pendingPauseCount++;
-                EnqueueMediaActionLocked(action, actionGeneration, actionAtUtc, status.DeviceName);
+                _target = captured;
+                _pausing = true;
+            }
+            if (action != EarDetectionAction.None && _target is { } target)
+            {
+                _pendingAction = ExecuteAsync(target, action);
             }
         }
+    }
+
+    private void OnAudioOutputChangedLocked(string? outputId)
+    {
+        if (string.Equals(_outputId, outputId, StringComparison.OrdinalIgnoreCase)) return;
+        _outputId = outputId;
+        CancelAttemptLocked();
+    }
+
+    private void OnOutputChanged(AudioOutputState output)
+    {
+        lock (_gate) OnAudioOutputChangedLocked(output.CurrentId);
     }
 
     private void OnAirPodsDisconnected()
     {
-        lock (_gate)
-        {
-            ResetStateLocked();
-        }
+        lock (_gate) ResetStateLocked();
     }
 
-    private EarDetectionAction ProcessStatusLocked(
-        AirPodsStatus status,
-        bool mediaIsPlaying,
-        DateTime nowUtc,
-        out DateTime actionAtUtc)
+    private EarDetectionAction ProcessStatusLocked(AirPodsStatus status, bool mediaIsPlaying, DateTime nowUtc)
     {
-        actionAtUtc = nowUtc;
-
-        if (!_enabled || !status.IsConnected)
-        {
-            return EarDetectionAction.None;
-        }
-
-        // 未连本机经典蓝牙时（例如耳机正连着 iPhone）重置佩戴基线，绝不操控电脑媒体
-        if (!status.IsOsBluetoothConnected)
+        if (!_enabled || !status.IsConnected || !status.IsOsBluetoothConnected ||
+            status.HasNearbyBleConflict || !status.HasEarDetection)
         {
             ResetStateLocked();
-            return EarDetectionAction.None;
-        }
-
-        // 近场检测到多副同型号 AirPods 广播冲突（Windows 无 Apple IRK 无法区分物理归属）时，
-        // 立刻静默撤防并清空基线，杜绝教室/宿舍等多人场景被旁人耳机误停或误恢复音乐
-        if (status.HasNearbyBleConflict)
-        {
-            ResetStateLocked();
-            return EarDetectionAction.None;
-        }
-
-        // 仅含系统蓝牙占位快照、尚未收到真实 BLE 入耳位时直接跳过
-        if (!status.HasEarDetection)
-        {
             return EarDetectionAction.None;
         }
 
         int wornCount = status.InEarCount;
-
-        // 首次收到有效入耳读数时只建立基线，不触发暂停或恢复
-        if (_lastWornCount is null)
+        if (_lastWornCount is null || status.EarSourceGeneration != _sourceGeneration)
         {
+            CancelAttemptLocked();
+            _sourceGeneration = status.EarSourceGeneration;
             _lastWornCount = wornCount;
             return EarDetectionAction.None;
         }
 
-        // 若暂停后超过 2 秒保护窗媒体已重新在播（且无在途暂停），说明用户手动点了播放，撤销自动恢复挂单
-        if (_pausedByAirPods && mediaIsPlaying && _pendingPauseCount == 0 && (nowUtc - _pausedAtUtc) > ManualResumeGrace)
-        {
-            _pausedByAirPods = false;
-        }
+        if (_removedAtUtc is { } removed &&
+            (nowUtc < removed || nowUtc - removed > AutoResumeWindow ||
+             (!_pausing && mediaIsPlaying && nowUtc - removed > ManualResumeGrace)))
+            CancelAttemptLocked();
 
         int prev = _lastWornCount.Value;
         _lastWornCount = wornCount;
-
-        // 摘下任意一只耳机：双耳 2→1 / 2→0 或单耳 1→0
         if (wornCount < prev)
         {
-            if (mediaIsPlaying)
-            {
-                _pausedByAirPods = true;
-                _pausedAtUtc = nowUtc;
-                actionAtUtc = nowUtc;
-                return EarDetectionAction.Pause;
-            }
-
-            return EarDetectionAction.None;
+            _reworn = false;
+            if (!mediaIsPlaying || _pausing) return EarDetectionAction.None;
+            CancelAttemptLocked();
+            _removedAtUtc = nowUtc;
+            return EarDetectionAction.Pause;
         }
 
-        // 重新戴回任意一只耳机（iOS 原生体验：0→1 / 1→2 / 0→2）：
-        // 仅当此前由本功能自动暂停且在 60 秒窗口内；若前序暂停仍在队列/执行中（_pendingPauseCount > 0），
-        // 同步放行恢复动作以抵消快摘快戴竞态，绝不出现戴回后反而被旧暂停停住的情况。
-        if (wornCount > prev && _pausedByAirPods)
+        if (wornCount > prev && _removedAtUtc.HasValue)
         {
-            bool withinWindow = (nowUtc - _pausedAtUtc) <= AutoResumeWindow;
-            _pausedByAirPods = false;
-
-            if (withinWindow && (!mediaIsPlaying || _pendingPauseCount > 0))
+            if (_pausing)
             {
-                actionAtUtc = nowUtc;
-                return EarDetectionAction.Resume;
+                _reworn = true;
+                return EarDetectionAction.None;
             }
+            _removedAtUtc = null;
+            if (!mediaIsPlaying) return EarDetectionAction.Resume;
+            CancelAttemptLocked();
         }
 
         return EarDetectionAction.None;
     }
 
-    private void EnqueueMediaActionLocked(EarDetectionAction action, long actionGeneration, DateTime actionAtUtc, string deviceName)
+    private async Task ExecuteAsync(EarMediaTarget target, EarDetectionAction action)
     {
-        _actionChain = _actionChain.ContinueWith(
-            _ => ExecuteMediaActionAsync(action, actionGeneration, actionAtUtc, deviceName),
-            CancellationToken.None,
-            TaskContinuationOptions.None,
-            TaskScheduler.Default).Unwrap();
-    }
-
-    private async Task ExecuteMediaActionAsync(EarDetectionAction action, long actionGeneration, DateTime actionAtUtc, string deviceName)
-    {
-        bool pauseCountAccounted = false;
-        try
+        while (true)
         {
-            bool isStale;
+            CancellationTokenSource command;
             lock (_gate)
             {
-                isStale = _disposed || !_started || !_enabled || actionGeneration != _actionGeneration;
-                if (isStale && action == EarDetectionAction.Pause)
+                if (!IsActiveLocked(target)) return;
+                _command = command = new CancellationTokenSource(_commandTimeout);
+            }
+
+            bool succeeded = false;
+            try
+            {
+                var token = command.Token;
+                // WinRT 调用本身及返回的异步操作均可能卡住，超时后脱离本次任务。
+                var operation = Task.Run(async () =>
                 {
-                    if (_pendingPauseCount > 0) _pendingPauseCount--;
-                    pauseCountAccounted = true;
+                    lock (_gate)
+                    {
+                        if (token.IsCancellationRequested || !IsActiveLocked(target)) return false;
+                    }
+                    return action == EarDetectionAction.Pause
+                        ? await target.PauseAsync(token).ConfigureAwait(false)
+                        : await target.PlayAsync(token).ConfigureAwait(false);
+                }, token);
+                succeeded = await operation.WaitAsync(token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                Diag.Log($"[AirPodsEar] 执行媒体控制失败 ({action}): {ex.Message}");
+            }
+            finally
+            {
+                lock (_gate)
+                {
+                    if (ReferenceEquals(_command, command)) _command = null;
+                    if (command.IsCancellationRequested) succeeded = false;
+                    command.Dispose();
                 }
             }
-            if (isStale) return;
 
-            if (action == EarDetectionAction.Pause)
+            lock (_gate)
             {
-                bool paused;
-                try
+                if (!ReferenceEquals(_target, target)) return;
+                if (!succeeded || (action == EarDetectionAction.Pause && !IsActiveLocked(target)))
                 {
-                    paused = await _pauseAsync().ConfigureAwait(false);
-                }
-                finally
-                {
-                    lock (_gate)
-                    {
-                        if (_pendingPauseCount > 0) _pendingPauseCount--;
-                        pauseCountAccounted = true;
-                    }
-                }
-
-                if (!paused)
-                {
-                    lock (_gate)
-                    {
-                        if (_pausedByAirPods && _pausedAtUtc == actionAtUtc)
-                        {
-                            _pausedByAirPods = false;
-                        }
-                    }
+                    CancelAttemptLocked();
                     return;
                 }
-
-                bool supersededAfterPause;
-                lock (_gate)
+                if (action == EarDetectionAction.Pause)
                 {
-                    supersededAfterPause = actionGeneration != _actionGeneration;
+                    _pausing = false;
+                    if (_reworn)
+                    {
+                        _removedAtUtc = null;
+                        action = EarDetectionAction.Resume;
+                        continue;
+                    }
                 }
-                if (supersededAfterPause) return;
-
-                Diag.Log($"[AirPodsEar] 检测到摘下耳机 ({deviceName})，已自动暂停媒体。");
-                EmitFeedback(paused: true);
-            }
-            else if (action == EarDetectionAction.Resume)
-            {
-                bool resumed = await _playAsync().ConfigureAwait(false);
-                if (!resumed) return;
-
-                Diag.Log($"[AirPodsEar] 检测到重新佩戴耳机 ({deviceName})，已自动恢复播放。");
-                EmitFeedback(paused: false);
-            }
-        }
-        catch (Exception ex)
-        {
-            if (action == EarDetectionAction.Pause && !pauseCountAccounted)
-            {
-                lock (_gate)
+                else
                 {
-                    if (_pendingPauseCount > 0) _pendingPauseCount--;
+                    _target = null;
                 }
             }
-            Diag.Log($"[AirPodsEar] 执行媒体控制失败 ({action}): {ex.Message}");
+            EmitFeedback(action == EarDetectionAction.Pause);
+            return;
         }
     }
+
+    private bool IsActiveLocked(EarMediaTarget target) =>
+        !_disposed && _started && _enabled && ReferenceEquals(_target, target)
+        && target.IsCurrent()
+        && (_audioDevice is null || string.Equals(_outputId, _audioDevice.CurrentOutput.CurrentId, StringComparison.OrdinalIgnoreCase))
+        && (_removedAtUtc is not { } removed || _clock() - removed <= AutoResumeWindow);
 
     private void EmitFeedback(bool paused)
     {
-        lock (_gate)
-        {
-            if (_disposed || !_started || !_enabled) return;
-        }
-
         var activity = paused
             ? new IslandActivity
             {
@@ -404,18 +379,28 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
 
     private void SeedFromCurrentStatusLocked()
     {
-        var current = _airPods.CurrentStatus;
-        if (current is { IsConnected: true, HasEarDetection: true, IsOsBluetoothConnected: true, HasNearbyBleConflict: false })
+        if (_airPods.CurrentStatus is { IsConnected: true, HasEarDetection: true,
+            IsOsBluetoothConnected: true, HasNearbyBleConflict: false } current)
         {
+            _sourceGeneration = current.EarSourceGeneration;
             _lastWornCount = current.InEarCount;
         }
+    }
+
+    private void CancelAttemptLocked()
+    {
+        if (_command is { } command) _ = command.CancelAsync();
+        _command = null;
+        _removedAtUtc = null;
+        _target = null;
+        _pausing = false;
+        _reworn = false;
+        _pendingAction = Task.CompletedTask;
     }
 
     private void ResetStateLocked()
     {
         _lastWornCount = null;
-        _pausedByAirPods = false;
-        _pausedAtUtc = DateTime.MinValue;
-        _actionGeneration++;
+        CancelAttemptLocked();
     }
 }

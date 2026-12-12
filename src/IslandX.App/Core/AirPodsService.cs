@@ -78,6 +78,7 @@ public sealed class AirPodsService : IDisposable
 
     // 活跃蓝牙会话地址锁定、主副耳无缝接力与交错对手冲突跟踪
     private ulong? _activeBluetoothAddress;
+    private long _earSourceGeneration;
     private DateTime _lastActiveAddressUtc = DateTime.MinValue;
     private short _activeLastRssi = short.MinValue;
     private bool? _activeLastFlipped;
@@ -114,6 +115,11 @@ public sealed class AirPodsService : IDisposable
     private bool _isConnected;
     private System.Threading.Timer? _livenessTimer;
     private static readonly TimeSpan DisconnectTimeout = TimeSpan.FromSeconds(15);
+    internal static readonly TimeSpan BatterySampleLifetime = TimeSpan.FromMinutes(5);
+    private DateTime _lastBleSampleUtc;
+    private DateTime _leftSampleUtc;
+    private DateTime _rightSampleUtc;
+    private DateTime _caseSampleUtc;
 
     // BLE Watcher 意外停止（蓝牙关闭 / 适配器重置 / 睡眠唤醒）后的退避自动重启
     private static readonly TimeSpan[] WatcherRestartBackoff =
@@ -509,6 +515,7 @@ public sealed class AirPodsService : IDisposable
     {
         DateTime now = state is DateTime dt ? dt : DateTime.UtcNow;
         Action? onDisconnected = null;
+        AirPodsStatus? expired = null;
         lock (_lock)
         {
             if (_disposed) return;
@@ -527,9 +534,53 @@ public sealed class AirPodsService : IDisposable
                 onDisconnected = Disconnected;
                 Diag.Log("[AirPods] 设备超时未收到广播，判定为已断开。");
             }
+            else if (_isConnected && _connectedBtMacs.Count > 0)
+            {
+                expired = ExpireSamplesLocked(now);
+            }
         }
 
         SafeInvoke(onDisconnected, nameof(Disconnected));
+        if (expired is not null)
+            SafeInvoke(StatusChanged, expired, nameof(StatusChanged));
+    }
+
+    // 经典蓝牙在线只证明耳机仍连接。每个电量通道独立过期，系统连接心跳不能续期。
+    private AirPodsStatus? ExpireSamplesLocked(DateTime now)
+    {
+        if (_currentStatus is not { } current) return null;
+        bool silent = _lastBleSampleUtc != default && now - _lastBleSampleUtc >= BatterySampleLifetime;
+        bool left = silent || (_leftSampleUtc != default && now - _leftSampleUtc >= BatterySampleLifetime);
+        bool right = silent || (_rightSampleUtc != default && now - _rightSampleUtc >= BatterySampleLifetime);
+        bool box = silent || (_caseSampleUtc != default && now - _caseSampleUtc >= BatterySampleLifetime);
+        if (!left && !right && !box) return null;
+
+        if (left) { _stableLeftPct = _candidateLeftPct = null; _leftSampleUtc = default; }
+        if (right) { _stableRightPct = _candidateRightPct = null; _rightSampleUtc = default; }
+        if (box) { _stableCasePct = _candidateCasePct = null; _caseSampleUtc = default; }
+        if (silent)
+        {
+            ResetAddressTrackingLocked();
+            ResetDebounceState();
+            _earSourceGeneration++;
+        }
+
+        var updated = current with
+        {
+            LeftPct = left ? null : current.LeftPct,
+            RightPct = right ? null : current.RightPct,
+            CasePct = box ? null : current.CasePct,
+            LeftCharging = !left && current.LeftCharging,
+            RightCharging = !right && current.RightCharging,
+            CaseCharging = !box && current.CaseCharging,
+            IsLidOpen = !box && current.IsLidOpen,
+            HasEarDetection = !silent && current.HasEarDetection,
+            LeftInEar = !silent && current.LeftInEar,
+            RightInEar = !silent && current.RightInEar,
+            EarSourceGeneration = _earSourceGeneration,
+        };
+        if (updated == current) return null;
+        return _currentStatus = updated;
     }
 
     private void OnAdvertisementReceived(BluetoothLEAdvertisementWatcher sender, BluetoothLEAdvertisementReceivedEventArgs args)
@@ -636,6 +687,7 @@ public sealed class AirPodsService : IDisposable
             bool handoffFirstLeftForceOut = false;
             bool handoffFirstRightForceOut = false;
             bool preemptedWeakLock = false;
+            bool addressChanged = bluetoothAddress.HasValue && bluetoothAddress != _activeBluetoothAddress;
 
             if (bluetoothAddress.HasValue)
             {
@@ -770,7 +822,7 @@ public sealed class AirPodsService : IDisposable
                                 _lastActiveAddressUtc = now;
                                 _activeLastRssi = rssi;
                                 hasNearbyConflict = HasCompetingRivalLocked();
-                                Diag.Log($"[AirPods] 主耳切换/RPA 轮换无缝接力至 {addr:X12} (silence={activeSilence.TotalSeconds:0.0}s, rssi={rssi}dBm)");
+                                Diag.Log($"[AirPods] 主耳切换/RPA 轮换 (silence={activeSilence.TotalSeconds:0.0}s, rssi={rssi}dBm)");
                             }
                             else
                             {
@@ -803,11 +855,13 @@ public sealed class AirPodsService : IDisposable
                 bool prevWasPlaceholder = prev is { LeftPct: null, RightPct: null, CasePct: null };
                 bool modelChanged = prev != null && !prevWasPlaceholder && status.ModelName != prev.ModelName;
 
-                // 若硬件型号改变或刚从弱信号对手抢占回本机主耳，重置防抖平滑状态与开盖计数器
-                if (modelChanged || preemptedWeakLock)
+                // 接替前后即便型号、佩戴数、电量完全相同，也必须通知消费者更换基线。
+                if (modelChanged || addressChanged ||
+                    (_lastBleSampleUtc != default && now - _lastBleSampleUtc >= BatterySampleLifetime))
                 {
                     ResetDebounceState();
-                    _lastLidCounter = -1;
+                    _earSourceGeneration++;
+                    if (modelChanged || preemptedWeakLock) _lastLidCounter = -1;
                     if (modelChanged && bluetoothAddress.HasValue)
                     {
                         ClearHandoffCandidateLocked();
@@ -832,6 +886,11 @@ public sealed class AirPodsService : IDisposable
                     status.CasePct, status.CaseCharging,
                     ref _stableCasePct, ref _nullCountCase,
                     ref _prevCaseCharging, ref _candidateCasePct);
+
+                _lastBleSampleUtc = now;
+                if (status.LeftPct.HasValue && status.LeftPct == smoothedLeft) _leftSampleUtc = now;
+                if (status.RightPct.HasValue && status.RightPct == smoothedRight) _rightSampleUtc = now;
+                if (status.CasePct.HasValue && status.CasePct == smoothedCase) _caseSampleUtc = now;
 
                 // 主耳切换无缝接力时，先补喂被缓冲的第 1 帧再喂当前帧，使 2 帧防抖立即确认摘耳/重戴
                 if (replayHandoffFirstFrame)
@@ -884,7 +943,9 @@ public sealed class AirPodsService : IDisposable
                     IsLidOpen = smoothedCase.HasValue,
                     LeftInEar = smoothedLeftInEar,
                     RightInEar = smoothedRightInEar,
-                    HasEarDetection = status.HasEarDetection,
+                    // 强信号首帧仅供显示，下一帧确认该地址后再建立控制基线。
+                    HasEarDetection = status.HasEarDetection && !preemptedWeakLock,
+                    EarSourceGeneration = _earSourceGeneration,
                     IsOsBluetoothConnected = hasOsBtConnection,
                     HasNearbyBleConflict = hasNearbyConflict
                 };
@@ -1274,6 +1335,7 @@ public sealed class AirPodsService : IDisposable
 
     private void ResetDebounceState()
     {
+        _lastBleSampleUtc = _leftSampleUtc = _rightSampleUtc = _caseSampleUtc = default;
         _stableLeftPct = null;
         _stableRightPct = null;
         _stableCasePct = null;

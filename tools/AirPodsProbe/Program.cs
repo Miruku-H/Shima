@@ -67,6 +67,8 @@ internal static class Program
         TestCrossModelRejectionAndSameModelConflictDisarm();
         TestStrictOsBtAntiCrosstalkAndPrimaryHandoffAndRaceSafety();
         TestAllModelIconsCoverageAndGeometryIntegrity();
+        TestAddressChangesAndBatteryExpiry();
+        TestEarCommandLifecycleAsync().GetAwaiter().GetResult();
 
         Console.WriteLine();
         Console.WriteLine("-------------------------------------------------");
@@ -1087,7 +1089,7 @@ internal static class Program
                 "Post-PnP strictly rejects AirPods 4 (ANC) while accepting own AirPods (3rd Gen) as User AirPods");
         }
 
-        // 3. 摘下主耳触发 Left->Right 主副耳切换与新 BLE RPA 地址：必须无缝接力暂停，绝不 45s 锁死或误撤防；戴回换新 RPA 自动恢复
+        // 3. 主副耳切换后新地址继续更新显示，但不能跨地址比较佩戴数或复用待恢复的播放会话。
         {
             var t = now;
             bool playing = true;
@@ -1128,25 +1130,40 @@ internal static class Program
             bool promotedOut = svc.ProcessAdvertisementAtForTest(addrRightHandoff, AppleBleParser.AppleCompanyId, pRightOnlyRightPrimary, -60, t, overrideHasPaired: true);
             ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
 
-            Assert(promotedOut && !everSawConflict && svc.CurrentStatus is { InEarCount: 1, LeftInEar: false, RightInEar: true } && pauses == 1 && !playing,
-                "Primary-bud handoff (Left->Right RPA change) promotes cleanly in ~1.4s without conflict and auto-pauses music");
+            Assert(promotedOut && !everSawConflict && svc.CurrentStatus is { InEarCount: 1, LeftInEar: false, RightInEar: true }
+                && pauses == 0 && plays == 0 && playing,
+                "Primary-bud handoff (Left->Right) updates the display and silently seeds the new address");
 
-            // 10 秒后重新戴回左耳，主耳切回左耳新 RPA (flip=false, B5=0x2B) -> 无缝接力并自动恢复播放
+            // 在同一地址摘下最后一只，确认本次暂停有效；10 秒后双耳戴回却切换地址，取消自动恢复。
+            var pNeitherRightPrimary = MakeModelAirPodsPacket(0x2013, 0x00, 0xA9, 0x0F);
+            for (int i = 0; i < 2; i++)
+            {
+                t = t.AddMilliseconds(200);
+                svc.ProcessAdvertisementAtForTest(addrRightHandoff, AppleBleParser.AppleCompanyId, pNeitherRightPrimary, -60, t, overrideHasPaired: true);
+            }
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            Assert(svc.CurrentStatus is { InEarCount: 0 } && pauses == 1 && !playing,
+                "Removing the last bud on the same address still pauses playback");
+
             t = t.AddSeconds(10);
             svc.ProcessAdvertisementAtForTest(addrRewearRpa, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
             t = t.AddMilliseconds(700);
             bool promotedIn = svc.ProcessAdvertisementAtForTest(addrRewearRpa, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
             ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
 
-            Assert(promotedIn && !everSawConflict && svc.CurrentStatus is { InEarCount: 2 } && plays == 1 && playing,
-                "Re-wear primary handoff (Right->Left new RPA) promotes cleanly and auto-resumes music");
+            Assert(promotedIn && !everSawConflict && svc.CurrentStatus is { InEarCount: 2 }
+                && pauses == 1 && plays == 0 && !playing,
+                "Re-wearing on another RPA cannot consume an earlier address's pending resume");
 
-            // 4. 佩戴期间 15 分钟定期 RPA 轮换（不切主耳、不摘耳）：旧地址静默 4.5s 后新 RPA 无缝接力，不误撤防，后续摘耳立即生效
+            // 4. 手动重新播放，然后同状态 RPA 轮换也要更新基线，后续同址摘耳立即生效。
+            playing = true;
+            var previousGeneration = svc.CurrentStatus?.EarSourceGeneration;
             t = t.AddSeconds(4.5);
             bool rotated = svc.ProcessAdvertisementAtForTest(addrTimedRotation, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
             ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
-            Assert(rotated && !everSawConflict && svc.CurrentStatus is { InEarCount: 2, HasNearbyBleConflict: false },
-                "Periodic RPA rotation seamlessly hands off after 4s silence without flagging conflict");
+            Assert(rotated && !everSawConflict && svc.CurrentStatus is { InEarCount: 2, HasNearbyBleConflict: false } rotatedStatus
+                && rotatedStatus.EarSourceGeneration != previousGeneration && pauses == 1 && plays == 0 && playing,
+                "An identical snapshot on a rotated address silently establishes a new baseline");
 
             // 5. bothInCase (0x04) 在满电未充电时 1 帧即判定摘下暂停
             t = t.AddSeconds(2);
@@ -1256,6 +1273,170 @@ internal static class Program
 
             Assert(pauseCalls == 1 && playCalls == 1 && playing,
                 "Quick remove-and-rewear while PauseAsync is in-flight reliably ends in Playing state");
+        }
+    }
+
+    private static void TestAddressChangesAndBatteryExpiry()
+    {
+        Console.WriteLine("[20] Testing same-model preemption and per-channel battery expiry...");
+        using var service = new AirPodsService();
+        var now = new DateTime(2026, 12, 8, 10, 0, 0, DateTimeKind.Utc);
+        int pauses = 0, plays = 0;
+        using var ear = new AirPodsEarDetectionProvider(service, () => true,
+            () => { pauses++; return Task.FromResult(true); },
+            () => { plays++; return Task.FromResult(true); }, () => now);
+        ear.StartAsync().GetAwaiter().GetResult();
+        service.SimulateSystemBluetoothEventForTest("Bluetooth#Bluetooth020000000000-020000000033",
+            "Test AirPods", isPaired: true, isConnected: true, isEnumerationComplete: true,
+            resolvedModelName: "AirPods (3rd Gen)");
+
+        bool Feed(ulong address, short rssi, byte state, byte battery, byte box) =>
+            service.ProcessAdvertisementAtForTest(address, AppleBleParser.AppleCompanyId,
+                MakeModelAirPodsPacket(0x2013, state, battery, box), rssi, now, overrideHasPaired: true);
+
+        const ulong a = 0x020000000041UL, b = 0x020000000042UL;
+        bool seeded = Feed(a, -70, 0x2A, 0x66, 0x0F);
+        Assert(seeded && service.CurrentStatus is { InEarCount: 2, LeftPct: 65, HasEarDetection: true },
+            "Weak same-model address starts with two buds worn");
+        now = now.AddMilliseconds(100);
+        bool first = Feed(b, -48, 0x28, 0x22, 0x48);
+        Assert(first && service.CurrentStatus is { LeftPct: 25, HasEarDetection: false },
+            "Stronger address is display-only on its first packet");
+        now = now.AddMilliseconds(200);
+        bool confirmed = Feed(b, -48, 0x28, 0x22, 0x48);
+        ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+        Assert(confirmed && service.CurrentStatus is { InEarCount: 1, HasEarDetection: true, HasNearbyBleConflict: false }
+            && pauses == 0 && plays == 0, "Two stronger single-bud packets never pause the previous address's session");
+
+        var expires = now + AirPodsService.BatterySampleLifetime;
+        now = expires.AddSeconds(-1);
+        Feed(b, -48, 0x28, 0x2F, 0x0F);
+        service.CheckLiveness(now);
+        Assert(service.CurrentStatus is { LeftPct: 25, RightPct: 25, CasePct: 85 },
+            "The single missing-packet filter retains unexpired samples");
+        now = expires;
+        service.CheckLiveness(now);
+        Assert(service.CurrentStatus is { LeftPct: null, RightPct: 25, CasePct: null, CaseCharging: false,
+            IsLidOpen: false, IsOsBluetoothConnected: true, HasEarDetection: true },
+            "A fresh right sample cannot renew a stale left bud or case");
+
+        now = now.AddHours(1);
+        int changes = 0;
+        service.StatusChanged += _ => changes++;
+        service.CheckLiveness(now);
+        service.CheckLiveness(now.AddSeconds(1));
+        Assert(changes == 1 && service.CurrentStatus is { IsConnected: true, IsOsBluetoothConnected: true,
+            HasBudBattery: false, CasePct: null, AnyCharging: false, HasEarDetection: false, InEarCount: 0 },
+            "BLE silence publishes unknown readings once without disconnecting classic Bluetooth");
+        now = now.AddSeconds(2);
+        bool refreshed = Feed(b, -48, 0x24, 0x99, 0x47);
+        ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+        Assert(refreshed && service.CurrentStatus is { LeftPct: 95, RightPct: 95, CasePct: 75,
+            IsLidOpen: true, CaseCharging: true, HasEarDetection: true } && pauses == 0 && plays == 0,
+            "Reopening after silence restores current readings and starts a fresh ear baseline");
+    }
+
+    private static async Task TestEarCommandLifecycleAsync()
+    {
+        Console.WriteLine("[21] Testing pause ownership, rapid re-wear and cancellation...");
+        var deadline = TimeSpan.FromSeconds(5);
+        var both = MakeAirPodsPacket(0x2A, 0x88, 0x0F);
+        var single = MakeAirPodsPacket(0x28, 0x88, 0x0F);
+        foreach (var scenario in new[] { "same", "session", "track", "output", "expired", "manual pause",
+                     "failed", "threw", "timeout", "restart", "disable" })
+        {
+            var now = new DateTime(2026, 12, 8, 11, 0, 0, DateTimeKind.Utc);
+            var identity = (Session: "A", Track: "1");
+            var playing = scenario != "manual pause";
+            int pauses = 0, plays = 0;
+            var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var release = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var initial = new AudioOutputState("buds", "Test buds", true, true, "desk", "Test desk", false);
+            var changed = new AudioOutputState("desk", "Test desk", false, true, "buds", "Test buds", true);
+            using var output = new AudioDeviceService(() => (true, changed.CurrentName, changed), initial);
+            using var service = new AirPodsService();
+            using var ear = new AirPodsEarDetectionProvider(service, () => playing,
+                pauseAsync: () =>
+                {
+                    if (Interlocked.Increment(ref pauses) == 1)
+                    {
+                        started.TrySetResult();
+                        return release.Task;
+                    }
+                    playing = false;
+                    return Task.FromResult(true);
+                },
+                playAsync: () => { Interlocked.Increment(ref plays); playing = true; return Task.FromResult(true); },
+                clock: () => now, mediaIdentity: () => identity, audioDevice: output,
+                commandTimeout: scenario == "timeout" ? TimeSpan.FromMilliseconds(300) : TimeSpan.FromSeconds(10));
+
+            void Wear(byte[] packet)
+            {
+                service.InjectAdvertisement(AppleBleParser.AppleCompanyId, packet, -55);
+                service.InjectAdvertisement(AppleBleParser.AppleCompanyId, packet, -55);
+            }
+
+            await ear.StartAsync();
+            service.SimulateSystemBluetoothEventForTest("Bluetooth#Bluetooth020000000000-020000000034",
+                "Test AirPods Pro 2", isPaired: true, isConnected: true, isEnumerationComplete: true,
+                resolvedModelName: "AirPods Pro 2");
+            Wear(both);
+            Wear(single);
+            var first = ear.WaitPendingActionsAsync();
+            if (scenario == "manual pause")
+            {
+                await first.WaitAsync(deadline);
+                Wear(both);
+                await ear.WaitPendingActionsAsync().WaitAsync(deadline);
+                Assert(pauses == 0 && plays == 0, "A manually paused track stays paused across removal and re-wear");
+                continue;
+            }
+
+            try
+            {
+                await started.Task.WaitAsync(deadline);
+                if (scenario is "restart" or "disable")
+                {
+                    if (scenario == "restart") { ear.Stop(); await ear.StartAsync(); }
+                    else { ear.Enabled = false; ear.Enabled = true; }
+                    Wear(both);
+                    Wear(single);
+                    await ear.WaitPendingActionsAsync().WaitAsync(deadline);
+                    Assert(pauses == 2 && !playing && !release.Task.IsCompleted,
+                        $"A hung pause does not block the next removal after {scenario}");
+                    release.TrySetResult(true);
+                    await first.WaitAsync(deadline);
+                    Wear(both);
+                    await ear.WaitPendingActionsAsync().WaitAsync(deadline);
+                    Assert(plays == 1 && playing, $"Only the new pause owns the resume after {scenario}");
+                    continue;
+                }
+
+                playing = false;
+                if (scenario is "failed" or "threw" or "timeout")
+                {
+                    Wear(both);
+                    if (scenario == "timeout") await first.WaitAsync(deadline);
+                    if (scenario == "threw") release.TrySetException(new InvalidOperationException("simulated failure"));
+                    else release.TrySetResult(scenario == "timeout");
+                    await first.WaitAsync(deadline);
+                }
+                else
+                {
+                    release.TrySetResult(true);
+                    await first.WaitAsync(deadline);
+                    if (scenario == "session") identity.Session = "B";
+                    if (scenario == "track") identity.Track = "2";
+                    if (scenario == "output") await output.TryToggleOutputAsync().WaitAsync(deadline);
+                    now = now.AddSeconds(scenario == "expired" ? 61 : 60);
+                    Wear(both);
+                }
+                await ear.WaitPendingActionsAsync().WaitAsync(deadline);
+                bool resume = scenario == "same";
+                Assert(pauses == 1 && plays == (resume ? 1 : 0) && playing == resume,
+                    $"Automatic resume requires a successful pause on the same track, session and output ({scenario})");
+            }
+            finally { release.TrySetResult(false); }
         }
     }
 

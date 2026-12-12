@@ -22,6 +22,9 @@ public sealed record AirPodsStatus(
     bool HasNearbyBleConflict = false
 )
 {
+    // 只传递本地代号，不向界面或日志暴露 BLE 地址。地址更换后不得沿用旧设备的佩戴基线。
+    internal long EarSourceGeneration { get; init; }
+
     /// <summary>是否有任意组件正在充电。</summary>
     public bool AnyCharging => LeftCharging || RightCharging || CaseCharging;
 
