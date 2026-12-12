@@ -240,7 +240,8 @@ public partial class IslandWindow : Window
     private string? _lastTipText;
     private bool ProgressVisualAnimating => !_progressSpring.IsAtRest || !_progressHoverSpring.IsAtRest
         || !_progressThumbSpring.IsAtRest || !_progressStretchSpring.IsAtRest;
-    private readonly SpringValue _lightSurface = new(0, 780, 55.86);
+    // Keep detection fast. Only the surface color uses the gentler, critically damped curve.
+    private readonly SpringValue _lightSurface = new(0, 260, 32.25);
     private readonly SpringValue _milestoneBannerOpacity = new(0, 320, 35.8);
     private readonly SpringValue _milestoneBannerSwap = new(1, 680, 52.2);
     private string? _progressActivityKey;

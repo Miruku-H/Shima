@@ -185,6 +185,56 @@ internal static class ShimaV3Tests
         });
 
         // 3. SetSurfaceThemeMode (Auto / Dark / Light) & sampler timer control
+        RunCase("黑白主题快速响应、双向柔和渐变，途中反转无跳帧", () =>
+        {
+            var win = new IslandWindow();
+            var previous = MotionPreferences.ReducedMotionOverrideForTest;
+            try
+            {
+                MotionPreferences.ReducedMotionOverrideForTest = false;
+                win.SetActivityForTest(MakeClockActivity("10:00", "Wed, Dec 2"), agyRunningOverride: false);
+                foreach (var hz in new[] { 60, 120 })
+                {
+                    foreach (var toLight in new[] { true, false })
+                    {
+                        win.SetLightSurfaceForTest(!toLight);
+                        win.SetLightSurfaceForTest(toLight, immediate: false);
+                        double last = 0;
+                        int crossing = 0;
+                        for (int frame = 1; frame <= hz; frame++)
+                        {
+                            win.StepRenderFrameForTest(1.0 / hz);
+                            double amount = win.CurrentLightSurfaceAmountForTest;
+                            double progress = toLight ? amount : 1 - amount;
+                            if (progress <= 0 || progress + 1e-6 < last || progress > 1.00001)
+                                return (false, $"hz={hz} frame={frame} progress={progress:F4}");
+                            if (frame == hz / 10 && progress is < .42 or > .57)
+                                return (false, $"100ms progress={progress:F3}");
+                            if (crossing == 0 && progress >= .95) crossing = frame;
+                            last = progress;
+                        }
+                        double ms = crossing * 1000.0 / hz;
+                        if (ms < 270 || ms > 350 || last < .999)
+                            return (false, $"hz={hz} t95={ms:F1} end={last:F3}");
+                    }
+                }
+                win.SetLightSurfaceForTest(false);
+                win.SetLightSurfaceForTest(true, immediate: false);
+                StepFrames(win, 12, 1.0 / 120);
+                var halfway = win.CurrentLightSurfaceAmountForTest;
+                win.SetLightSurfaceForTest(false, immediate: false);
+                if (Math.Abs(win.CurrentLightSurfaceAmountForTest - halfway) > 1e-6)
+                    return (false, "reversal snapped");
+                StepUntilSettled(win);
+                return (!win.IsRenderHooked && win.CurrentLightSurfaceAmountForTest == 0, "reversal did not settle");
+            }
+            finally
+            {
+                MotionPreferences.ReducedMotionOverrideForTest = previous;
+                win.Close();
+            }
+        });
+
         RunCase("SurfaceThemeMode: Auto 启采样器，Dark/Light 停采样器(0 CPU)并平滑过渡到 0.0 / 1.0", () =>
         {
             var win = new IslandWindow();
