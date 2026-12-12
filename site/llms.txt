@@ -19,7 +19,7 @@
 
 1. **Antigravity (AGY) Quota Monitor (`Antigravity 额度监控`)**
    - Tracks both 5-hour and 7-day quota pools simultaneously with run-out time estimates and reset countdowns.
-   - Supports multiple accounts distinguished by custom short aliases.
+   - Supports multiple accounts distinguished by custom short aliases, local context usage and task checklist progress.
    - Parses `~/.gemini/antigravity` local databases (`conversations/*.db`) and local sync outputs (`shima-quota-sync`, compatible with `agy-powertools`) strictly read-only — never uploads data, never reads credentials, and never displays account emails.
 2. **Native AirPods BLE Popup & In-Ear Detection (`AirPods 原生电量弹窗与入耳检测`)**
    - Shows left bud, right bud, and charging case battery on lid open across 16 original AirPods / Beats vector icons (AirPods 1–4, AirPods Pro, AirPods Max, Beats).
@@ -30,7 +30,7 @@
    - Line-by-line synced lyrics with translations (opt-in, off by default for privacy).
 4. **Clipboard History & Temporary File Shelf (`剪贴板历史与文件中转站`)**
    - Left-click to paste back, right-click to copy, or drag items directly out; persisted text is encrypted per-user with Windows DPAPI, skipping password-manager sensitive entries.
-   - Drag files onto the island to stash them temporarily (auto-clears after 5 hours).
+   - Drag files onto the island to stash them temporarily (default retention is five hours, adjustable in Settings).
 5. **System Awareness & Adaptive Appearance**
    - Real-time light/dark desktop brightness sampling (black island on light backgrounds, white island on dark backgrounds).
    - Separate privacy indicator dots for camera (green), microphone (orange), and location (blue), plus one-click power saver, USB/network event toasts, and opt-in weather/rain alerts.
@@ -54,6 +54,11 @@ Shima builds on the MIT core framework, G3 corners, and spring engine of `fttawa
 - **Zero telemetry**: No analytics, no tracking, no device IDs, no personal data uploads.
 - **Network features opt-in**: Live lyrics (`music.163.com`) and weather forecasts are disabled by default until explicitly enabled in Settings.
 - **Anonymous update check**: Optional startup check reads only the static JSON manifest (`https://shima.miruku.tech/update.json`) and can be disabled in Settings.
+
+## Website demos
+
+- [中文互动演示](https://shima.miruku.tech/#demo) and [English interactive demo](https://shima.miruku.tech/en/#demo) show music controls, AirPods, AGY, a local clock, clipboard entries, a file shelf, weather and battery saver.
+- The clock uses the browser’s local time and UTC offset. Playback is silent. Account, device and forecast values are examples. Dropped files and text stay in the browser. The clipboard demo writes only when a visitor chooses an entry.
 
 ## Documentation Links
 
