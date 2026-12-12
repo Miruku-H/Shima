@@ -764,6 +764,7 @@ public partial class IslandWindow : Window
         _progressTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _progressTimer.Tick += (_, _) =>
         {
+            if (_renderingSuspended) return;
             RefreshProgress();
 
             // 音乐刚开始播放或 AGY 开始运行时渲染循环可能已停掉，这里把它唤起来
@@ -845,6 +846,7 @@ public partial class IslandWindow : Window
         {
             if (!IsVisible)
                 CloseAgyTasksPopover();
+            SetRenderingSuspended(!IsVisible);
         };
         WelcomeView.Completed += OnWelcomeCompletedMaybePlayQueuedUpdate;
 
@@ -1510,13 +1512,10 @@ public partial class IslandWindow : Window
         if (cursorMon == IntPtr.Zero || winMon == IntPtr.Zero || cursorMon == winMon)
             return;
 
-        Reposition();
-        if (_surfaceThemeMode == SurfaceThemeMode.Auto
-            && _adaptiveLightSurfaceEnabled
-            && !_lightSurfaceTestOverride)
-        {
+        RunGuards();
+        if (!_renderingSuspended && _surfaceThemeMode == SurfaceThemeMode.Auto
+            && _adaptiveLightSurfaceEnabled && !_lightSurfaceTestOverride)
             ScheduleFastBackdropSample();
-        }
     }
 
     /// <summary>
@@ -1714,12 +1713,9 @@ public partial class IslandWindow : Window
         uint dwmsEventTime)
     {
         if (_isClosed) return;
-        // 全屏让位隐藏态时立即复检；常态可见且处于自动亮面时，前台切窗后 65ms 立即触发一次背景亮度采样
-        if (Visibility != Visibility.Visible)
-        {
-            RunGuards();
-        }
-        else if (_surfaceThemeMode == SurfaceThemeMode.Auto
+        // 前台切换时立即判定全屏，定时巡检只负责补漏。
+        RunGuards();
+        if (!_renderingSuspended && _surfaceThemeMode == SurfaceThemeMode.Auto
             && _adaptiveLightSurfaceEnabled
             && !_lightSurfaceTestOverride)
         {
@@ -1727,9 +1723,18 @@ public partial class IslandWindow : Window
         }
     }
 
+    private bool ShouldYieldAtTarget()
+    {
+        // 隐藏后无需等待悬停、展开等交互状态复位，允许光标单独移至空闲屏。
+        var follow = _monitorTargetMode == MonitorTargetMode.FollowCursor
+            && (_renderingSuspended || CanFollowCursorJumpNow());
+        var targetMonitor = follow ? WindowCentering.GetCursorMonitorHandle() : IntPtr.Zero;
+        return WindowInterop.ShouldYieldToFullscreen(_hwnd, _fullscreenBehavior, targetMonitor);
+    }
+
     private void RunGuards()
     {
-        if (ApplyFullscreenYield(WindowInterop.ShouldYieldToFullscreen(_hwnd, _fullscreenBehavior)))
+        if (_isClosed || ApplyFullscreenYield(ShouldYieldAtTarget()))
             return;
 
         WindowInterop.ReassertTopmost(this);
@@ -1756,6 +1761,7 @@ public partial class IslandWindow : Window
         {
             // 独立 Topmost 上下文预览窗无 Owner，全屏让位时必须先同步关闭任务浮层与预览窗，
             // 避免主窗隐藏后预览卡残留置顶覆盖全屏画面，且恢复主窗后不自动弹出过期预览。
+            SetRenderingSuspended(true);
             CloseAgyTasksPopover();
             if (Visibility == Visibility.Visible)
             {
@@ -1770,11 +1776,13 @@ public partial class IslandWindow : Window
         if (_guardTimer.Interval != GuardNormalInterval)
             _guardTimer.Interval = GuardNormalInterval;
 
-        if (Visibility != Visibility.Visible)
+        if (Visibility != Visibility.Visible && _hwnd != IntPtr.Zero)
         {
+            if (_monitorTargetMode == MonitorTargetMode.FollowCursor) Reposition();
             Visibility = Visibility.Visible;
             SyncBackdropSamplingTimer();
         }
+        SetRenderingSuspended(false);
         return false;
     }
 
@@ -1789,7 +1797,7 @@ public partial class IslandWindow : Window
         // 事件在采集线程上触发，切回 UI 线程再动渲染开关。
         _audioSignalResumedHandler = () => Dispatcher.BeginInvoke(() =>
         {
-            if (_isClosed) return;
+            if (_isClosed || _renderingSuspended) return;
             if (_activity is { } act && (Spectrum.Visibility == Visibility.Visible) != ShowSpectrumFor(act))
             {
                 SetActivity(act);
@@ -3938,13 +3946,13 @@ public partial class IslandWindow : Window
     /// 全屏让位与欢迎开场动画期间静默忽略；否则恢复可见、重申置顶，
     /// 收起/灵动点态下短暂展开并复用 2.5s 自动收回，已展开或无活动时原地轻弹反馈。
     /// </summary>
-    public void RevealFromActivation() => RevealFromActivation(WindowInterop.ShouldYieldToFullscreen(_hwnd, _fullscreenBehavior));
+    public void RevealFromActivation() => RevealFromActivation(ShouldYieldAtTarget());
 
     internal bool RevealFromActivation(bool yieldingToFullscreen)
     {
         if (_isClosed || _welcomeActive || yieldingToFullscreen) return false;
 
-        if (Visibility != Visibility.Visible) Visibility = Visibility.Visible;
+        ApplyFullscreenYield(false);
         Reposition();
         WindowInterop.ReassertTopmost(this);
 
@@ -4805,9 +4813,27 @@ public partial class IslandWindow : Window
         StepFrame(dtSeconds, morphing, slowTail: false);
     }
 
+    private bool _renderingSuspended;
+
+    private void SetRenderingSuspended(bool suspended)
+    {
+        if (_renderingSuspended == suspended) return;
+        _renderingSuspended = suspended;
+        if (suspended)
+        {
+            UnhookRender();
+            if (_isMusicSeeking) CancelMusicSeek();
+            return;
+        }
+
+        if (_isClosed) return;
+        RefreshProgress();
+        if (AnyAnimationActive()) HookRender();
+    }
+
     private void HookRender()
     {
-        if (_renderHooked) return;
+        if (_renderHooked || _renderingSuspended || _isClosed) return;
         _renderHooked = true;
         _pendingDt = 0;
         _skipCounter = 999;   // 首帧立即渲染，不等分频攒数
@@ -4831,6 +4857,7 @@ public partial class IslandWindow : Window
 
     private void OnRendering(object? sender, EventArgs e)
     {
+        if (!_renderHooked) return;
         var rawDt = _frameClock.Elapsed.TotalSeconds;
         _frameClock.Restart();
         _pendingDt += rawDt;

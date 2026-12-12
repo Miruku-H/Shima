@@ -50,7 +50,7 @@ internal static class WindowInterop
     /// 按用户指定的全屏避让策略（<see cref="FullscreenBehavior.AutoHide"/> / <see cref="FullscreenBehavior.GamesOnly"/> / <see cref="FullscreenBehavior.AlwaysShow"/>）
     /// 判断岛体此刻是否应当隐藏让位。始终保留截屏覆层免隐藏豁免。
     /// </summary>
-    internal static bool ShouldYieldToFullscreen(IntPtr islandHwnd, FullscreenBehavior behavior)
+    internal static bool ShouldYieldToFullscreen(IntPtr islandHwnd, FullscreenBehavior behavior, IntPtr targetMonitor = default)
     {
         if (behavior == FullscreenBehavior.AlwaysShow)
             return false;
@@ -60,6 +60,8 @@ internal static class WindowInterop
         if (IsForegroundScreenshotOverlay())
             return false;
 
+        // 跟随光标时按即将迁入的显示器判断，窗口还可能隐藏在上一屏。
+        var islandMonitor = ResolveYieldMonitor(WindowCentering.GetWindowMonitorHandle(islandHwnd), targetMonitor);
         var qunsOk = NativeMethods.SHQueryUserNotificationState(out var state) == 0;
         var effectiveQuns = qunsOk ? state : default;
 
@@ -72,26 +74,26 @@ internal static class WindowInterop
 
                 if ((state is NativeMethods.UserNotificationState.Busy
                         or NativeMethods.UserNotificationState.RunningD3dFullScreen)
-                    && IsForegroundOnSameMonitor(islandHwnd))
+                    && IsForegroundOnSameMonitor(islandMonitor))
                 {
                     return true;
                 }
             }
 
             // QUNS 对无边框全屏（多数现代游戏、浏览器 F11 / 网页视频全屏）并不总能报出 BUSY，补一道几何判定。
-            return IsForegroundCoveringMonitor(islandHwnd, out _, out _);
+            return IsForegroundCoveringMonitor(islandMonitor, out _, out _);
         }
 
         // GamesOnly：独占 D3D 全屏快路径（零进程查询开销，仅当前台位于岛体同一显示器时才触发）
         if (qunsOk
             && state == NativeMethods.UserNotificationState.RunningD3dFullScreen
-            && IsForegroundOnSameMonitor(islandHwnd))
+            && IsForegroundOnSameMonitor(islandMonitor))
         {
             return true;
         }
 
         // 非独占全屏：仅当前台无标题栏窗口覆盖与岛体同一显示器的完整物理边界时才查询进程名
-        if (!IsForegroundCoveringMonitor(islandHwnd, out var fgHwnd, out var fgClassName))
+        if (!IsForegroundCoveringMonitor(islandMonitor, out var fgHwnd, out var fgClassName))
             return false;
 
         TryGetProcessName(fgHwnd, out var fgProcessName, out var accessDenied);
@@ -399,13 +401,16 @@ internal static class WindowInterop
         "LockScreenControllerProxyWindow",
     ];
 
+    internal static IntPtr ResolveYieldMonitor(IntPtr windowMonitor, IntPtr targetMonitor) =>
+        targetMonitor != IntPtr.Zero ? targetMonitor : windowMonitor;
+
     /// <summary>
     /// 判断当前前台窗口是否与岛体位于同一显示器上（用于约束 QUNS Busy / D3D 全屏仅在同屏时生效）。
-    /// 未提供 <paramref name="islandHwnd"/> 时回退为 <c>true</c>；前台为空句柄、桌面/外壳窗口或位于不同显示器时返回 <c>false</c>。
+    /// 未提供 <paramref name="islandMonitor"/> 时回退为 <c>true</c>；前台为空句柄、桌面/外壳窗口或位于不同显示器时返回 <c>false</c>。
     /// </summary>
-    private static bool IsForegroundOnSameMonitor(IntPtr islandHwnd)
+    private static bool IsForegroundOnSameMonitor(IntPtr islandMonitor)
     {
-        if (islandHwnd == IntPtr.Zero)
+        if (islandMonitor == IntPtr.Zero)
             return true;
 
         try
@@ -422,8 +427,7 @@ internal static class WindowInterop
             if (fgMonitor == IntPtr.Zero)
                 return false;
 
-            var islandMonitor = NativeMethods.MonitorFromWindow(islandHwnd, NativeMethods.MONITOR_DEFAULTTONEAREST);
-            return islandMonitor != IntPtr.Zero && fgMonitor == islandMonitor;
+            return fgMonitor == islandMonitor;
         }
         catch
         {
@@ -435,7 +439,7 @@ internal static class WindowInterop
     /// 前台窗口（非外壳 / 桌面 / 本进程窗口）是否覆盖其所在显示器的完整物理边界且没有标题栏。
     /// 去掉标题栏这一条是为了排除"任务栏自动隐藏 + 最大化"这类边框溢出到显示器外的普通窗口。
     /// </summary>
-    private static bool IsForegroundCoveringMonitor(IntPtr islandHwnd, out IntPtr fgHwnd, out string? fgClassName)
+    private static bool IsForegroundCoveringMonitor(IntPtr islandMonitor, out IntPtr fgHwnd, out string? fgClassName)
     {
         fgHwnd = IntPtr.Zero;
         fgClassName = null;
@@ -469,8 +473,7 @@ internal static class WindowInterop
 
             var monitor = NativeMethods.MonitorFromWindow(fg, NativeMethods.MONITOR_DEFAULTTONEAREST);
             if (monitor == IntPtr.Zero) return false;
-            if (islandHwnd != IntPtr.Zero
-                && NativeMethods.MonitorFromWindow(islandHwnd, NativeMethods.MONITOR_DEFAULTTONEAREST) != monitor)
+            if (islandMonitor != IntPtr.Zero && islandMonitor != monitor)
             {
                 return false;
             }
