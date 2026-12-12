@@ -100,13 +100,13 @@ public partial class IslandWindow
 
         _audioDevice = service;
 
-        _audioOutputChangedHandler = state =>
+        _audioOutputChangedHandler = _ =>
         {
             if (_isClosed) return;
             Dispatcher.BeginInvoke(() =>
             {
-                if (_isClosed) return;
-                UpdateAudioOutputVisuals(state);
+                if (_isClosed || !ReferenceEquals(service, _audioDevice)) return;
+                UpdateAudioOutputVisuals(service.CurrentOutput);
             });
         };
 
@@ -172,13 +172,14 @@ public partial class IslandWindow
         if (service is null || !service.CurrentOutput.CanSwitch) return;
         if (Interlocked.Exchange(ref _audioSwitching, 1) != 0) return;
 
+        bool switched = false;
         try
         {
-            _ = await service.TryToggleOutputAsync();
+            switched = (await service.TryToggleOutputAsync()).Success;
         }
         catch (Exception ex)
         {
-            Diag.Log($"[AudioDevice] 切换输出设备失败: {ex.GetType().Name} (0x{ex.HResult:X8}): {ex.Message}");
+            Diag.Log($"[AudioDevice] 切换输出设备失败: {ex.GetType().Name} (0x{ex.HResult:X8})");
         }
         finally
         {
@@ -188,20 +189,31 @@ public partial class IslandWindow
                 // 正常 WPF UI 上下文下 await 已回到 Dispatcher；若从无 SynchronizationContext 的测试线程触发，显式切回 UI 线程刷新
                 if (Dispatcher.CheckAccess())
                 {
-                    RefreshAudioOutputVisualsIfAlive();
+                    FinishSwitch();
                 }
                 else if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
                 {
-                    _ = Dispatcher.BeginInvoke(RefreshAudioOutputVisualsIfAlive);
+                    _ = Dispatcher.BeginInvoke(FinishSwitch);
                 }
             }
         }
-    }
 
-    private void RefreshAudioOutputVisualsIfAlive()
-    {
-        if (!_isClosed && _audioDevice is { } active)
-            UpdateAudioOutputVisuals(active.CurrentOutput);
+        void FinishSwitch()
+        {
+            if (_isClosed || !ReferenceEquals(_audioDevice, service)) return;
+            UpdateAudioOutputVisuals(service.CurrentOutput);
+            if (switched) return;
+            TryEnqueueMilestoneBanner(new SideBannerItem(
+                Kind: SideBannerKind.AudioSwitchFailed,
+                OwnerProviderId: string.Empty,
+                Text: Loc.IsZh ? "音频输出切换失败，请检查系统声音设置" : "Audio switch failed. Check sound settings.",
+                Glyph: "\uE7BA",
+                UseDot: false,
+                DarkAccent: Color.FromRgb(255, 159, 10),
+                LightAccent: Color.FromRgb(178, 80, 0),
+                DwellMs: 3200,
+                ReplaceActiveSameKind: true));
+        }
     }
 
     // ================= 独立右侧 Split 隐私指示气泡 =================

@@ -352,6 +352,8 @@ public partial class IslandWindow : Window
         Brightness,
         DownloadComplete,
         PowerSaverToggle,
+        AudioSwitchFailed,
+        ClipboardPasteCancelled,
     }
 
     private sealed record SideBannerItem(

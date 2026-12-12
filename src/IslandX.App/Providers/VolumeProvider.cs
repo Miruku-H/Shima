@@ -17,6 +17,8 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
     private static readonly TimeSpan Dwell = TimeSpan.FromSeconds(2);
 
     private readonly object _gate = new();
+    // 回调只拿发布锁，绝不等正在向 CoreAudio 反注册的生命周期锁。
+    private readonly Lock _publishGate = new();
     private AudioInterop.IMMDeviceEnumerator? _enumerator;
     private AudioInterop.IAudioEndpointVolume? _endpoint;
     private DeviceNotificationClient? _deviceClient;
@@ -114,7 +116,6 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
         _generation++;
         Interlocked.Exchange(ref _pendingGeneration, 0);
         Interlocked.Exchange(ref _rebindPending, 0);
-        Interlocked.Exchange(ref _armedTicks, 0);
 
         UnbindEndpointLocked();
 
@@ -136,20 +137,26 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
 
     private void UnbindEndpointLocked()
     {
+        VolumeCallback? previous;
+        lock (_publishGate)
+        {
+            previous = _callback;
+            _callback = null;
+            _armedTicks = 0;
+        }
+
         if (_endpoint is not null)
         {
             try
             {
-                if (_callback is not null)
-                    _endpoint.UnregisterControlChangeNotify(_callback);
+                if (previous is not null)
+                    _endpoint.UnregisterControlChangeNotify(previous);
             }
             catch { /* 退出路径不抛异常 */ }
 
             try { Marshal.ReleaseComObject(_endpoint); } catch { }
             _endpoint = null;
         }
-
-        _callback = null;
     }
 
     private void BindEndpointLocked(AudioInterop.IMMDeviceEnumerator enumerator)
@@ -176,7 +183,7 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
             }
 
             var endpoint = (AudioInterop.IAudioEndpointVolume)raw;
-            var callback = new VolumeCallback(OnVolumeChanged);
+            var callback = new VolumeCallback(this);
 
             hr = endpoint.RegisterControlChangeNotify(callback);
             if (hr != 0)
@@ -187,8 +194,7 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
             }
 
             _endpoint = endpoint;
-            _callback = callback;
-            Interlocked.Exchange(ref _armedTicks, Environment.TickCount64);
+            ArmCallback(callback, Environment.TickCount64);
             LastError = null;
         }
         finally
@@ -241,7 +247,27 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
         });
     }
 
-    internal void SimulateVolumeChangedForTest(bool muted, float level) => OnVolumeChanged(muted, level);
+    private void ArmCallback(VolumeCallback callback, long now)
+    {
+        lock (_publishGate)
+        {
+            _armedTicks = now;
+            _callback = callback;
+        }
+    }
+
+    internal AudioInterop.IAudioEndpointVolumeCallback BindForTest(long armedTicks)
+    {
+        _active = true;
+        var callback = new VolumeCallback(this);
+        ArmCallback(callback, armedTicks);
+        return callback;
+    }
+
+    internal void SimulateVolumeChangedForTest(bool muted, float level)
+    {
+        if (_callback is { } current) OnVolumeChanged(current, muted, level);
+    }
 
     internal bool SimulateDefaultDeviceChangedForTest(int flow, int role)
     {
@@ -252,28 +278,28 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
         return true;
     }
 
-    private void OnVolumeChanged(bool muted, float level)
+    private void OnVolumeChanged(VolumeCallback source, bool muted, float level)
     {
-        if (!_active) return;
-
-        // 刚注册那一瞬间的回调（如果有）不算用户操作
-        var armed = Interlocked.Read(ref _armedTicks);
-        if (armed == 0 || Environment.TickCount64 - armed < 400) return;
-
-        var clamped = float.IsFinite(level) ? Math.Clamp(level, 0f, 1f) : 0f;
-        var pct = (int)Math.Round(clamped * 100);
-
-        ActivityChanged?.Invoke(new IslandActivity
+        lock (_publishGate)
         {
-            Id = muted ? "volume:muted" : "volume:level",
-            ProviderId = Id,
-            Priority = ActivityPriority.High,
-            Glyph = GlyphFor(muted, pct),
-            Title = muted ? Loc.Island.VolumeMuted : Loc.Island.VolumeTitle,
-            Subtitle = muted ? null : $"{pct}%",
-            Progress = muted ? 0 : pct / 100.0,
-            AutoDismissAfter = Dwell,
-        });
+            // 每次绑定创建独立回调。同一端点重开也不能接收上一次注册的延迟通知。
+            if (!_active || !ReferenceEquals(source, _callback)) return;
+            if (Environment.TickCount64 - _armedTicks < 400) return;
+
+            var clamped = float.IsFinite(level) ? Math.Clamp(level, 0f, 1f) : 0f;
+            var pct = (int)Math.Round(clamped * 100);
+            ActivityChanged?.Invoke(new IslandActivity
+            {
+                Id = muted ? "volume:muted" : "volume:level",
+                ProviderId = Id,
+                Priority = ActivityPriority.High,
+                Glyph = GlyphFor(muted, pct),
+                Title = muted ? Loc.Island.VolumeMuted : Loc.Island.VolumeTitle,
+                Subtitle = muted ? null : $"{pct}%",
+                Progress = muted ? 0 : pct / 100.0,
+                AutoDismissAfter = Dwell,
+            });
+        }
     }
 
     /// <summary>
@@ -293,12 +319,8 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
     /// Provider 是 public 的，把 COM 接口挂在它身上会连带暴露出去。
     /// </summary>
     [ClassInterface(ClassInterfaceType.None)]
-    private sealed class VolumeCallback : AudioInterop.IAudioEndpointVolumeCallback
+    private sealed class VolumeCallback(VolumeProvider owner) : AudioInterop.IAudioEndpointVolumeCallback
     {
-        private readonly Action<bool, float> _onChanged;
-
-        internal VolumeCallback(Action<bool, float> onChanged) => _onChanged = onChanged;
-
         public int OnNotify(IntPtr notifyData)
         {
             // 这里在系统线程上跑，抛异常会穿回原生代码，一律吞掉
@@ -307,7 +329,7 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
                 if (notifyData == IntPtr.Zero) return 0;
 
                 var data = Marshal.PtrToStructure<AudioInterop.AudioVolumeNotificationData>(notifyData);
-                _onChanged(data.Muted, data.MasterVolume);
+                owner.OnVolumeChanged(this, data.Muted, data.MasterVolume);
             }
             catch { /* 回调不能让异常逃逸到 COM */ }
 

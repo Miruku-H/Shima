@@ -22,7 +22,24 @@ public sealed record AudioOutputState(
 /// </summary>
 public sealed class AudioDeviceService : IDisposable
 {
-    internal sealed record AudioEndpointInfo(string Id, string FriendlyName);
+    // Windows SDK mmdeviceapi.h: EndpointFormFactor / PKEY_AudioEndpoint_FormFactor。
+    internal enum EndpointFormFactor : uint
+    {
+        Speakers = 1,
+        Headphones = 3,
+        Headset = 5,
+        DigitalAudioDisplayDevice = 9,
+        Unknown = 10,
+    }
+
+    private static readonly AudioInterop.PropertyKey FormFactorKey = new()
+    {
+        fmtid = new Guid("1da5d803-d492-4edd-8c23-e0c0ffee7f0e"),
+        pid = 0,
+    };
+
+    internal sealed record AudioEndpointInfo(string Id, string FriendlyName,
+        EndpointFormFactor FormFactor = EndpointFormFactor.Unknown);
 
     private static readonly AudioOutputState EmptyOutput = new(
         CurrentId: null,
@@ -312,8 +329,9 @@ public sealed class AudioDeviceService : IDisposable
             }
         }
 
-        current ??= endpoints[0];
-        bool isCurrentAirPods = IsAirPodsOrHeadphone(current.FriendlyName, knownAirPodsName);
+        // 默认端点消失或读取失败时不能假设枚举到的第一项就是默认值。
+        if (current is null) return EmptyOutput;
+        bool isCurrentAirPods = IsHeadphone(current, knownAirPodsName);
 
         if (endpoints.Count < 2)
         {
@@ -350,7 +368,7 @@ public sealed class AudioDeviceService : IDisposable
             CanSwitch: true,
             TargetId: target.Id,
             TargetName: target.FriendlyName,
-            TargetIsAirPods: IsAirPodsOrHeadphone(target.FriendlyName, knownAirPodsName));
+            TargetIsAirPods: IsHeadphone(target, knownAirPodsName));
     }
 
     internal static (IReadOnlyList<AudioEndpointInfo> Endpoints, string? DefaultId) EnumerateActiveRenderEndpoints()
@@ -373,7 +391,7 @@ public sealed class AudioDeviceService : IDisposable
             if (string.Equals(ep.Id, current.Id, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            if (!IsAirPodsOrHeadphone(ep.FriendlyName, knownAirPodsName))
+            if (!IsHeadphone(ep, knownAirPodsName))
                 continue;
 
             int score = ScoreAirPodsCandidate(ep.FriendlyName, knownAirPodsName);
@@ -390,7 +408,7 @@ public sealed class AudioDeviceService : IDisposable
         // 兜底：当前未连 AirPods/耳机，但存在 >=2 个活跃输出端点时，切到最佳备选非 Hands-Free 输出
         AudioEndpointInfo? bestFallback = null;
         int bestFallbackScore = int.MinValue;
-        bool currentIsBuiltIn = IsBuiltInSpeaker(current.FriendlyName, knownAirPodsName);
+        bool currentIsBuiltIn = IsSpeaker(current, knownAirPodsName);
 
         for (int i = 0; i < endpoints.Count; i++)
         {
@@ -400,7 +418,7 @@ public sealed class AudioDeviceService : IDisposable
 
             int score = 0;
             if (!IsHandsFreeProfile(ep.FriendlyName)) score += 500;
-            if (!currentIsBuiltIn && IsBuiltInSpeaker(ep.FriendlyName, knownAirPodsName))
+            if (!currentIsBuiltIn && IsSpeaker(ep, knownAirPodsName))
                 score += ScoreSpeakerCandidate(ep.FriendlyName);
 
             if (score > bestFallbackScore)
@@ -428,10 +446,10 @@ public sealed class AudioDeviceService : IDisposable
             if (string.Equals(ep.Id, current.Id, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            if (IsAirPodsOrHeadphone(ep.FriendlyName, knownAirPodsName))
+            if (IsHeadphone(ep, knownAirPodsName))
                 continue;
 
-            int score = IsBuiltInSpeaker(ep.FriendlyName, knownAirPodsName)
+            int score = IsSpeaker(ep, knownAirPodsName)
                 ? 1000 + ScoreSpeakerCandidate(ep.FriendlyName)
                 : 100;
 
@@ -493,18 +511,40 @@ public sealed class AudioDeviceService : IDisposable
         return score;
     }
 
+    private static bool IsHeadphone(AudioEndpointInfo endpoint, string? knownAirPodsName) =>
+        endpoint.FormFactor switch
+        {
+            EndpointFormFactor.Headphones or EndpointFormFactor.Headset => true,
+            EndpointFormFactor.Speakers or EndpointFormFactor.DigitalAudioDisplayDevice => false,
+            _ => IsAirPodsOrHeadphone(endpoint.FriendlyName, knownAirPodsName),
+        };
+
+    private static bool IsSpeaker(AudioEndpointInfo endpoint, string? knownAirPodsName) =>
+        endpoint.FormFactor switch
+        {
+            EndpointFormFactor.Speakers => true,
+            EndpointFormFactor.Headphones or EndpointFormFactor.Headset or EndpointFormFactor.DigitalAudioDisplayDevice => false,
+            _ => IsBuiltInSpeaker(endpoint.FriendlyName, knownAirPodsName),
+        };
+
     internal static bool IsAirPodsOrHeadphone(string? name, string? knownAirPodsName = null)
     {
         if (string.IsNullOrWhiteSpace(name)) return false;
 
+        if (ContainsIgnoreCase(name, "Beats Pill")) return false;
         return MatchesKnownAirPodsName(name, knownAirPodsName)
             || IsAirPodsBrand(name)
             || IsHandsFreeProfile(name)
-            || ContainsIgnoreCase(name, "Headphones")
+            || ContainsIgnoreCase(name, "Headphone")
             || ContainsIgnoreCase(name, "Headset")
-            || ContainsIgnoreCase(name, "Earbuds")
+            || ContainsIgnoreCase(name, "Earbud")
+            || ContainsIgnoreCase(name, "Earphone")
             || ContainsIgnoreCase(name, "Buds")
-            || ContainsIgnoreCase(name, "耳机");
+            || ContainsIgnoreCase(name, "耳机")
+            || ContainsIgnoreCase(name, "耳機")
+            || ContainsIgnoreCase(name, "ヘッドホン")
+            || ContainsIgnoreCase(name, "イヤホン")
+            || ContainsIgnoreCase(name, "Kopfhörer");
     }
 
     internal static bool IsBuiltInSpeaker(string? name, string? knownAirPodsName = null)
@@ -528,7 +568,11 @@ public sealed class AudioDeviceService : IDisposable
     }
 
     private static bool IsAirPodsBrand(string name) =>
-        ContainsIgnoreCase(name, "AirPods") || ContainsIgnoreCase(name, "Beats");
+        ContainsIgnoreCase(name, "AirPods")
+        || ContainsIgnoreCase(name, "Beats Studio")
+        || ContainsIgnoreCase(name, "Beats Solo")
+        || ContainsIgnoreCase(name, "Beats Fit")
+        || ContainsIgnoreCase(name, "Powerbeats");
 
     private static bool IsHandsFreeProfile(string name) =>
         ContainsIgnoreCase(name, "Hands-Free")
@@ -601,26 +645,13 @@ public sealed class AudioDeviceService : IDisposable
                 return (false, null, currentState);
             }
 
-            string targetId = currentState.TargetId;
-            string targetName = currentState.TargetName;
-
             policyConfig = (AudioInterop.IPolicyConfig)new AudioInterop.CPolicyConfigClient();
-            int hrConsole = policyConfig.SetDefaultEndpoint(targetId, AudioInterop.EConsole);
-            int hrMultimedia = policyConfig.SetDefaultEndpoint(targetId, AudioInterop.EMultimedia);
-            int hrComms = policyConfig.SetDefaultEndpoint(targetId, AudioInterop.ECommunications);
-
-            if (hrConsole != 0 || hrMultimedia != 0 || hrComms != 0)
-            {
-                Diag.Log($"[AudioDevice] SetDefaultEndpoint 失败: console=0x{hrConsole:X8} media=0x{hrMultimedia:X8} comms=0x{hrComms:X8}");
-                return (false, null, currentState);
-            }
-
-            var (afterEndpoints, afterDefaultId) = EnumerateActiveRenderEndpointsWithEnumerator(enumerator);
-            var effectiveDefaultId = string.Equals(afterDefaultId, targetId, StringComparison.OrdinalIgnoreCase)
-                ? afterDefaultId
-                : targetId;
-            var updatedState = SelectOutputState(afterEndpoints, effectiveDefaultId, knownAirPodsName);
-            return (true, targetName, updatedState);
+            return SwitchRenderRoles(currentState, role => ReadDefaultId(enumerator, role),
+                policyConfig.SetDefaultEndpoint, () =>
+                {
+                    var (active, id) = EnumerateActiveRenderEndpointsWithEnumerator(enumerator);
+                    return SelectOutputState(active, id, knownAirPodsName);
+                });
         }
         catch (Exception ex)
         {
@@ -632,6 +663,79 @@ public sealed class AudioDeviceService : IDisposable
             ReleaseComQuietly(policyConfig);
             ReleaseComQuietly(enumerator);
         }
+    }
+
+    // 用委托隔离 COM，使部分失败、外部抢切、设备消失等场景可在内存中验证。
+    internal static (bool Success, string? SwitchedToName, AudioOutputState UpdatedOutput) SwitchRenderRoles(
+        AudioOutputState initial, Func<int, string?> readRole, Func<string, int, int> writeRole,
+        Func<AudioOutputState> readOutput)
+    {
+        static bool Same(string? a, string? b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
+        int[] roles = [AudioInterop.EConsole, AudioInterop.EMultimedia, AudioInterop.ECommunications];
+        string?[] original = new string?[roles.Length];
+        var attempted = new List<int>(roles.Length);
+        var target = initial.TargetId;
+        if (string.IsNullOrWhiteSpace(target)) return (false, null, readOutput());
+
+        try
+        {
+            foreach (int role in roles)
+                original[role] = readRole(role);
+            // 无法保留任一原值，或用户在选目标期间已切换，均取消写入。
+            if (original.Any(string.IsNullOrWhiteSpace) || !Same(original[AudioInterop.EConsole], initial.CurrentId))
+                return (false, null, readOutput());
+
+            bool ok = true;
+            foreach (int role in roles)
+            {
+                string? current = readRole(role);
+                if (Same(current, target)) continue;
+                if (!Same(current, original[role]))
+                {
+                    ok = false;
+                    break;
+                }
+
+                // 驱动可能在写入后才返回失败，故要先记录本次尝试。
+                attempted.Add(role);
+                int hr = writeRole(target, role);
+                if (hr != 0)
+                {
+                    Diag.Log($"[AudioDevice] SetDefaultEndpoint role={role} failed: 0x{hr:X8}");
+                    ok = false;
+                    break;
+                }
+            }
+
+            if (ok)
+            {
+                // 重新枚举端点可能耗时，随后再检查各角色，避免漏掉此期间发生的外部切换。
+                var actual = readOutput();
+                if (Same(actual.CurrentId, target) && roles.All(role => Same(readRole(role), target)))
+                    return (true, actual.CurrentName, actual);
+            }
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[AudioDevice] Switch failed: 0x{ex.HResult:X8}");
+        }
+
+        // 仅恢复本次尝试过且仍指向目标的角色，不覆盖期间其他应用选中的新端点。
+        for (int i = attempted.Count - 1; i >= 0; i--)
+        {
+            int role = attempted[i];
+            try
+            {
+                if (Same(readRole(role), target) && writeRole(original[role]!, role) != 0)
+                    Diag.Log($"[AudioDevice] Restore role={role} failed");
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[AudioDevice] Restore role={role} failed: 0x{ex.HResult:X8}");
+            }
+        }
+
+        return (false, null, readOutput());
     }
 
     private static (IReadOnlyList<AudioEndpointInfo> Endpoints, string? DefaultId) EnumerateActiveRenderEndpointsCore()
@@ -653,29 +757,22 @@ public sealed class AudioDeviceService : IDisposable
         }
     }
 
+    private static string? ReadDefaultId(AudioInterop.IMMDeviceEnumerator enumerator, int role)
+    {
+        AudioInterop.IMMDevice? device = null;
+        try
+        {
+            return enumerator.GetDefaultAudioEndpoint(AudioInterop.ERender, role, out device) == 0
+                && device is not null && device.GetId(out var id) == 0 ? id : null;
+        }
+        catch { return null; }
+        finally { ReleaseComQuietly(device); }
+    }
+
     private static (IReadOnlyList<AudioEndpointInfo> Endpoints, string? DefaultId) EnumerateActiveRenderEndpointsWithEnumerator(
         AudioInterop.IMMDeviceEnumerator enumerator)
     {
-        string? defaultId = null;
-        AudioInterop.IMMDevice? defaultDevice = null;
-        try
-        {
-            if (enumerator.GetDefaultAudioEndpoint(AudioInterop.ERender, AudioInterop.EConsole, out defaultDevice) == 0
-                && defaultDevice is not null
-                && defaultDevice.GetId(out var id) == 0)
-            {
-                defaultId = id;
-            }
-        }
-        catch
-        {
-            // 无默认渲染端点时保持 null
-        }
-        finally
-        {
-            ReleaseComQuietly(defaultDevice);
-        }
-
+        var defaultId = ReadDefaultId(enumerator, AudioInterop.EConsole);
         AudioInterop.IMMDeviceCollection? collection = null;
         try
         {
@@ -709,11 +806,11 @@ public sealed class AudioDeviceService : IDisposable
                     if (device.GetId(out var id) != 0 || string.IsNullOrWhiteSpace(id))
                         continue;
 
-                    var friendlyName = ReadDeviceFriendlyName(device);
+                    var friendlyName = ReadDeviceFriendlyName(device, out var formFactor);
                     if (string.IsNullOrWhiteSpace(friendlyName))
                         friendlyName = "Audio Output";
 
-                    list.Add(new AudioEndpointInfo(id, friendlyName));
+                    list.Add(new AudioEndpointInfo(id, friendlyName, formFactor));
                 }
                 catch
                 {
@@ -733,8 +830,9 @@ public sealed class AudioDeviceService : IDisposable
         }
     }
 
-    private static string? ReadDeviceFriendlyName(AudioInterop.IMMDevice device)
+    private static string? ReadDeviceFriendlyName(AudioInterop.IMMDevice device, out EndpointFormFactor formFactor)
     {
+        formFactor = EndpointFormFactor.Unknown;
         AudioInterop.IPropertyStore? store = null;
         try
         {
@@ -752,6 +850,22 @@ public sealed class AudioDeviceService : IDisposable
             {
                 Marshal.Release(rawStorePtr);
             }
+
+            try
+            {
+                var formKey = FormFactorKey;
+                if (store.GetValue(ref formKey, out var form) == 0)
+                {
+                    try
+                    {
+                        const ushort vtUi4 = 19;
+                        if (form.vt == vtUi4)
+                            formFactor = (EndpointFormFactor)unchecked((uint)form.ptrVal.ToInt64());
+                    }
+                    finally { _ = AudioInterop.PropVariantClear(ref form); }
+                }
+            }
+            catch (COMException) { /* 部分驱动不支持端点类型，保留名称识别。 */ }
 
             var key = AudioInterop.PKEY_Device_FriendlyName;
             if (store.GetValue(ref key, out var propVar) != 0)
@@ -1252,8 +1366,7 @@ public sealed class AudioDeviceService : IDisposable
         {
             try
             {
-                if (key.fmtid == AudioInterop.PKEY_Device_FriendlyName.fmtid
-                    && key.pid == AudioInterop.PKEY_Device_FriendlyName.pid)
+                if (key.Equals(AudioInterop.PKEY_Device_FriendlyName) || key.Equals(FormFactorKey))
                 {
                     _owner.ScheduleRefresh(_generation);
                 }

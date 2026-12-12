@@ -5,6 +5,9 @@ using System.Windows.Threading;
 using IslandX;
 using IslandX.Core;
 using IslandX.Interop;
+using IslandX.Providers;
+using Endpoint = IslandX.Core.AudioDeviceService.AudioEndpointInfo;
+using FormFactor = IslandX.Core.AudioDeviceService.EndpointFormFactor;
 
 namespace WeatherProbe;
 
@@ -149,6 +152,10 @@ public static class AudioDeviceTests
         Check("空端点列表安全返回不可切换快照",
             !empty.CanSwitch && empty.CurrentId is null && empty.CurrentName == "" && !empty.IsAirPodsActive,
             $"state={empty}");
+
+        CheckEndpointTypes(Check);
+        CheckVolumeCallbacks(Check);
+        CheckRoleSwitches(Check);
 
         // ---- 3. 实机只读 CoreAudio 冒烟校验（不修改任何系统默认设备，不打印敏感设备名称）----
         bool liveOk = false;
@@ -427,7 +434,9 @@ public static class AudioDeviceTests
                         bool recovered = PumpDispatcherUntil(() => !win.IsAudioSwitchingForTest, timeoutMs: 5000);
                         uiExceptionRecoveredOk = recovered
                             && !win.IsAudioSwitchingForTest
-                            && win.AudioOutputGlyph.Text == "\uE767";
+                            && win.AudioOutputGlyph.Text == "\uE767"
+                            && win.IsMilestoneBannerActive
+                            && win.MilestoneBannerText.Contains(Loc.IsZh ? "切换失败" : "switch failed");
                     }
                     finally
                     {
@@ -493,6 +502,143 @@ public static class AudioDeviceTests
 
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
+    }
+
+    private static void CheckEndpointTypes(Action<string, bool, string> check)
+    {
+        var speaker = new Endpoint("speaker", "AirPods", FormFactor.Speakers);
+        var display = new Endpoint("display", "Speakers (Realtek)", FormFactor.DigitalAudioDisplayDevice);
+        var phones = new Endpoint("phones", "Headphones (WH-1000XM5)", FormFactor.Headphones);
+        var renamed = phones with { FriendlyName = "WH-1000XM5" };
+        var headset = new Endpoint("headset", "USB", FormFactor.Headset);
+        var before = AudioDeviceService.SelectOutputState([speaker, phones], phones.Id);
+        var after = AudioDeviceService.SelectOutputState([display, speaker, renamed], renamed.Id);
+        var reverse = AudioDeviceService.SelectOutputState([display, speaker, headset], speaker.Id);
+        check("端点类型优先于名称，改名耳机仍用耳机偏移，切回时优先真实扬声器",
+            before.IsAirPodsActive && after.IsAirPodsActive && after.TargetId == speaker.Id && !after.TargetIsAirPods
+            && !reverse.IsAirPodsActive && reverse.TargetId == headset.Id && reverse.TargetIsAirPods,
+            $"before={before}, after={after}, reverse={reverse}");
+
+        string[] names = ["Headphone (USB)", "Headphones", "Earbuds", "耳機", "ヘッドホン", "Kopfhörer"];
+        check("驱动缺少端点类型时兼容单复数和本地化名称，Beats Pill 不套用耳机偏移",
+            names.All(name => AudioDeviceService.IsAirPodsOrHeadphone(name))
+            && !AudioDeviceService.IsAirPodsOrHeadphone("Beats Pill"),
+            "名称分类错误");
+    }
+
+    private static void CheckVolumeCallbacks(Action<string, bool, string> check)
+    {
+        using var provider = new VolumeProvider();
+        var events = new List<string?>();
+        provider.ActivityChanged += activity => events.Add(activity?.Subtitle ?? activity?.Id);
+        var buffer = Marshal.AllocHGlobal(Marshal.SizeOf<AudioInterop.AudioVolumeNotificationData>());
+        try
+        {
+            void Notify(AudioInterop.IAudioEndpointVolumeCallback callback, float volume, bool muted = false)
+            {
+                Marshal.StructureToPtr(new AudioInterop.AudioVolumeNotificationData
+                {
+                    MasterVolume = volume, Muted = muted,
+                }, buffer, false);
+                callback.OnNotify(buffer);
+            }
+
+            var old = provider.BindForTest(Environment.TickCount64 - 1000);
+            Notify(old, 0.35f);
+            var quiet = provider.BindForTest(Environment.TickCount64);
+            Notify(quiet, 0.45f);
+            var current = provider.BindForTest(Environment.TickCount64 - 1000);
+            Notify(current, 0.82f);
+            Notify(old, 0.23f);
+            Notify(quiet, 0f, muted: true);
+            provider.Stop();
+            Notify(current, 0.61f);
+            var reopened = provider.BindForTest(Environment.TickCount64 - 1000);
+            Notify(reopened, 0f, muted: true);
+            Notify(current, 0.23f);
+            check("重绑与停用重开后仅接受当前音量回调，旧音量和静音不能覆盖新端点",
+                events.SequenceEqual(new[] { "35%", "82%", "volume:muted" }), $"events={string.Join(",", events)}");
+        }
+        finally { Marshal.FreeHGlobal(buffer); }
+    }
+
+    private static void CheckRoleSwitches(Action<string, bool, string> check)
+    {
+        // 委托只操作本地数组，绝不把测试写入发送到系统。
+        Endpoint[] endpoints = [
+            new("spk", "Speakers"), new("target", "Headphones"),
+            new("media", "Monitor"), new("comms", "USB"), new("external", "Dock"),
+        ];
+        string[] original = ["spk", "media", "comms"];
+        var initial = AudioDeviceService.SelectOutputState(endpoints, original[AudioInterop.EConsole]);
+        var target = endpoints[1].Id;
+        var roles = original.ToArray();
+        AudioOutputState ReadOutput() => AudioDeviceService.SelectOutputState(endpoints, roles[AudioInterop.EConsole]);
+        int Write(string id, int role) { roles[role] = id; return 0; }
+
+        var success = AudioDeviceService.SwitchRenderRoles(initial, role => roles[role], Write, ReadOutput);
+        check("三角色全部写入并回读一致才报告成功",
+            success.Success && success.SwitchedToName == endpoints[1].FriendlyName
+            && roles.All(id => id == target) && success.UpdatedOutput == ReadOutput(), $"result={success}");
+
+        foreach (var failure in new[] { AudioInterop.EConsole, AudioInterop.EMultimedia, AudioInterop.ECommunications })
+        {
+            roles = original.ToArray();
+            var attempts = new List<int>();
+            var result = AudioDeviceService.SwitchRenderRoles(initial, role => roles[role], (id, role) =>
+            {
+                Write(id, role);
+                if (id != target) return 0;
+                attempts.Add(role);
+                return role == failure ? -1 : 0; // 驱动已改变默认值，随后返回错误。
+            }, ReadOutput);
+            check($"角色 {failure} 写入后报错时停止后续写入，分别恢复三个角色的原值",
+                !result.Success && result.SwitchedToName is null && result.UpdatedOutput == initial
+                && roles.SequenceEqual(original) && attempts.SequenceEqual(Enumerable.Range(0, failure + 1)),
+                $"roles={string.Join(",", roles)}, attempts={string.Join(",", attempts)}");
+        }
+
+        roles = original.ToArray();
+        var writes = 0;
+        var missing = AudioDeviceService.SwitchRenderRoles(initial,
+            role => role == AudioInterop.EMultimedia ? null : roles[role],
+            (id, role) => { writes++; return Write(id, role); }, ReadOutput);
+        check("原始角色不可读时禁止开始切换", !missing.Success && writes == 0, $"writes={writes}");
+
+        roles = original.ToArray();
+        var disappeared = AudioDeviceService.SwitchRenderRoles(initial, role => roles[role], Write,
+            () => AudioDeviceService.SelectOutputState([endpoints[0]], roles[AudioInterop.EConsole]));
+        check("目标消失时恢复原端点，默认端点不在列表中时不冒用第一项",
+            !disappeared.Success && roles.SequenceEqual(original) && disappeared.UpdatedOutput.CurrentId == original[0]
+            && AudioDeviceService.SelectOutputState([endpoints[0]], target).CurrentId is null,
+            $"result={disappeared}");
+
+        roles = original.ToArray();
+        var firstRead = true;
+        var external = AudioDeviceService.SwitchRenderRoles(initial, role => roles[role], Write, () =>
+        {
+            // 重新枚举期间其他应用只切换了通讯角色，不能报告三角色成功或把它覆盖。
+            if (firstRead) roles[AudioInterop.ECommunications] = "external";
+            firstRead = false;
+            return ReadOutput();
+        });
+        check("回读期间外部改选通讯设备时保留外部选择，仅恢复本次仍持有的角色",
+            !external.Success && external.UpdatedOutput == initial && roles.SequenceEqual(new[] { "spk", "media", "external" }),
+            $"roles={string.Join(",", roles)}");
+
+        roles = original.ToArray();
+        var partial = AudioDeviceService.SwitchRenderRoles(initial, role => roles[role], (id, role) =>
+        {
+            if (role == AudioInterop.ECommunications || id == original[AudioInterop.EConsole]) return -1;
+            return Write(id, role);
+        }, ReadOutput);
+        using var service = new AudioDeviceService(() => partial, initialOutput: initial);
+        AudioOutputState? published = null;
+        service.OutputChanged += state => published = state;
+        var reported = service.TryToggleOutput(out var name);
+        check("通讯切换和常规回滚均失败时返回失败，仍向界面发布回读到的真实输出",
+            !reported && name is null && roles.SequenceEqual(new[] { target, "media", "comms" })
+            && service.CurrentOutput == ReadOutput() && published == ReadOutput(), $"result={partial}, published={published}");
     }
 
     private static bool PumpDispatcherUntil(Func<bool> condition, int timeoutMs = 5000)
