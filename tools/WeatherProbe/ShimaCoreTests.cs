@@ -52,6 +52,26 @@ internal static class ShimaCoreTests
             }
         }
 
+        RunCase("Start menu: preserve existing shortcut, migrate only our own IslandX entry", () =>
+        {
+            var tmp = Directory.CreateTempSubdirectory("ShimaLink-");
+            try
+            {
+                var old = Path.Combine(tmp.FullName, "IslandX.lnk");
+                var dest = Path.Combine(tmp.FullName, "Shima.lnk");
+                var exe = Environment.ProcessPath!;
+                StartMenu.Write(old, exe);
+                var before = File.ReadAllBytes(old);
+                var ignored = !StartMenu.MigrateLegacyLink(tmp.FullName, exe + ".other");
+                var migrated = StartMenu.MigrateLegacyLink(tmp.FullName, exe);
+                var same = File.ReadAllBytes(dest).AsSpan().SequenceEqual(before);
+                StartMenu.Write(old, exe);
+                var conflict = !StartMenu.MigrateLegacyLink(tmp.FullName, exe) && File.Exists(old);
+                return (ignored && migrated && same && conflict, $"rename={migrated}, preserved={same}, conflict={conflict}");
+            }
+            finally { tmp.Delete(recursive: true); }
+        });
+
         // 1. SurfaceThemeMode round-trip & legacy AdaptiveLightSurface migration
         RunCase("AppConfig: SurfaceThemeMode 往返、旧版 AdaptiveLightSurface:false 迁移与反序列化顺序免疫", () =>
         {

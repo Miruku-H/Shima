@@ -212,6 +212,7 @@ public partial class App : Application
     {
         _justUpdatedLaunch = justUpdatedLaunch;
         AutoStart.UpgradeCommandLineIfNeeded();
+        StartMenu.MigrateLegacyLink();
 
         var config = AppConfig.Load();
         _config = config;

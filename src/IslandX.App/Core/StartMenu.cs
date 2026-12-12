@@ -18,63 +18,69 @@ namespace IslandX.Core;
 /// </summary>
 public static class StartMenu
 {
-    private const string LinkName = "IslandX.lnk";
+    internal const string LinkName = "Shima.lnk";
+    private const string LegacyName = "IslandX.lnk";
+    private static string Programs => Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+    private static string LinkPath => Path.Combine(Programs, LinkName);
+    private static string LegacyPath => Path.Combine(Programs, LegacyName);
 
-    private static string LinkPath => Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.Programs), LinkName);
+    private static bool PointsHere(string file, string exe)
+        => File.Exists(file) && ReadTarget(file) is { Length: > 0 } target &&
+           string.Equals(Path.GetFullPath(target), Path.GetFullPath(exe), StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// 是否已注册。
-    ///
-    /// 判据是**快捷方式指向的路径与当前 exe 相同**，而不是"文件存不存在" ——
-    /// 绿色程序会被挪位置，那时旧快捷方式还在、却指向一个不存在的文件。
-    /// 那种情况应当视为"未注册"，好让用户能重新勾一次把它修好。
-    /// （开机自启那边是同一套判据，理由见 <see cref="AutoStart.IsEnabled"/>。）
-    /// </summary>
     public static bool IsRegistered
     {
         get
         {
             try
             {
-                if (!File.Exists(LinkPath)) return false;
-
-                var target = ReadTarget(LinkPath);
-                if (string.IsNullOrEmpty(target)) return false;
-
-                return string.Equals(
-                    Path.GetFullPath(target),
-                    Path.GetFullPath(Environment.ProcessPath ?? ""),
-                    StringComparison.OrdinalIgnoreCase);
+                return !string.IsNullOrEmpty(Programs) && Environment.ProcessPath is { } exe &&
+                    (PointsHere(LinkPath, exe) || PointsHere(LegacyPath, exe));
             }
-            catch
-            {
-                return false;
-            }
+            catch { return false; }
         }
     }
 
-    /// <summary>注册或取消。返回是否达到了期望状态。</summary>
+    // Preserve the old shortcut's icon, arguments and window preferences. Never
+    // migrate an unrelated copy or overwrite an existing destination.
+    public static void MigrateLegacyLink()
+    {
+        try
+        {
+            if (!string.IsNullOrEmpty(Programs) && Environment.ProcessPath is { } exe)
+                MigrateLegacyLink(Programs, exe);
+        }
+        catch (Exception ex) { Diag.Log($"[start-menu] migration: {ex.GetType().Name}"); }
+    }
+
+    internal static bool MigrateLegacyLink(string programs, string exe)
+    {
+        var old = Path.Combine(programs, LegacyName);
+        var current = Path.Combine(programs, LinkName);
+        if (File.Exists(current) || !PointsHere(old, exe)) return false;
+        File.Move(old, current);
+        return true;
+    }
+
     public static bool Set(bool enabled)
     {
         try
         {
+            if (string.IsNullOrEmpty(Programs) || Environment.ProcessPath is not { } exe) return false;
             if (!enabled)
             {
-                if (File.Exists(LinkPath)) File.Delete(LinkPath);
+                if (PointsHere(LinkPath, exe)) File.Delete(LinkPath);
+                if (PointsHere(LegacyPath, exe)) File.Delete(LegacyPath);
                 return true;
             }
-
-            var exe = Environment.ProcessPath;
-            if (string.IsNullOrEmpty(exe) || !File.Exists(exe)) return false;
-
+            if (!File.Exists(exe)) return false;
+            MigrateLegacyLink();
+            if (File.Exists(LinkPath) && !PointsHere(LinkPath, exe) &&
+                ReadTarget(LinkPath) is { Length: > 0 } existing && File.Exists(existing)) return false;
             Write(LinkPath, exe);
-            return IsRegistered;
+            return PointsHere(LinkPath, exe);
         }
-        catch
-        {
-            return false;
-        }
+        catch { return false; }
     }
 
     // ================= .lnk 读写 =================
@@ -83,12 +89,12 @@ public static class StartMenu
     // 另一条路是后期绑定 WScript.Shell —— 代码少得多，但它依赖 Windows Script Host，
     // 而那东西在不少企业策略里是被关掉的。IShellLink 是系统自带的，不会被那样挡住。
 
-    private static void Write(string linkPath, string targetExe)
+    internal static void Write(string linkPath, string targetExe)
     {
         var link = (IShellLinkW)new ShellLink();
 
         link.SetPath(targetExe);
-        link.SetDescription("IslandX 灵动岛");
+        link.SetDescription("Shima");
 
         // 工作目录设成 exe 所在目录：程序自己不依赖它，
         // 但从开始菜单启动时若不设，工作目录会是 system32，
