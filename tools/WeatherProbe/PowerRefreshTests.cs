@@ -105,6 +105,91 @@ public static class PowerRefreshTests
                 $"init={initCountsOk}, dedup1={dedupOk}, pct={pctOk}, dedup2={dedup2Ok}, unplug={unplugOk}, min={minuteOk}, stop={stopOk}, statusEv={statusEvents}, transEv={transientEvents}");
         }
 
+        // D04 低电量拔电优先发低电告警，充电后可再次提醒。
+        foreach (var (percent, expectedId, priority) in new[]
+        {
+            (8, "power:low10", ActivityPriority.Critical),
+            (15, "power:low20", ActivityPriority.High),
+            (60, "power:battery", ActivityPriority.High),
+        })
+        {
+            var status = new NativeMethods.SYSTEM_POWER_STATUS { ACLineStatus = 1, BatteryLifePercent = (byte)percent };
+            using var power = new PowerProvider(null, () => (true, status), TimeSpan.FromHours(1));
+            var events = new List<IslandActivity>();
+            power.ActivityChanged += a => { if (a is not null) events.Add(a); };
+            power.StartAsync().GetAwaiter().GetResult();
+            status.ACLineStatus = 0;
+            power.PollNowForTest();
+            status.BatteryLifePercent--;
+            power.PollNowForTest();
+            status.ACLineStatus = 1;
+            power.PollNowForTest();
+            status.ACLineStatus = 0;
+            power.PollNowForTest();
+            Check($"D04 拔电 {percent}% 告警优先且同档不重复，再接电后复位",
+                events.Count == 3 && events[0].Id == expectedId && events[0].Priority == priority
+                    && events[1].Id == "power:ac" && events[2].Id == expectedId && events[2].Priority == priority,
+                string.Join(", ", events.Select(e => $"{e.Id}/{e.Priority}")));
+        }
+
+        // D13 未知或读取失败都不能改变供电方式、告警档位、里程碑基线。
+        foreach (byte source in new byte[] { 1, 0 })
+        {
+            var status = new NativeMethods.SYSTEM_POWER_STATUS { ACLineStatus = source, BatteryLifePercent = 75 };
+            bool readable = true;
+            using var power = new PowerProvider(null, () => (readable, status), TimeSpan.FromHours(1));
+            var events = new List<string>();
+            var milestones = new List<int>();
+            power.ActivityChanged += a => { if (a is not null) events.Add(a.Id); };
+            power.BatteryDropMilestone += milestones.Add;
+            power.ChargeThresholdReached += milestones.Add;
+            power.StartAsync().GetAwaiter().GetResult();
+            status.ACLineStatus = 255;
+            status.BatteryLifePercent = source == 1 ? (byte)98 : (byte)8;
+            power.PollNowForTest();
+            readable = false;
+            power.PollNowForTest();
+            readable = true;
+            status.ACLineStatus = source;
+            status.BatteryLifePercent = 75;
+            power.PollNowForTest();
+            var silent = events.Count == 0 && milestones.Count == 0;
+            status.BatteryLifePercent = source == 1 ? (byte)80 : (byte)70;
+            power.PollNowForTest();
+            status.ACLineStatus = 255;
+            power.PollNowForTest();
+            status.ACLineStatus = (byte)(1 - source);
+            power.PollNowForTest();
+            Check($"D13 AC={source} 短暂未知时静默，确认变化后仅提醒一次",
+                silent && milestones.SequenceEqual([source == 1 ? 80 : 70])
+                    && events.SequenceEqual([source == 1 ? "power:battery" : "power:ac"]),
+                $"events={string.Join(",", events)}, milestones={string.Join(",", milestones)}");
+        }
+
+        // D14 唤醒时静默同步快照，首次有效轮询确认告警。如果已经接电则取消告警。
+        foreach (bool plugIn in new[] { false, true })
+        {
+            var status = new NativeMethods.SYSTEM_POWER_STATUS { ACLineStatus = 0, BatteryLifePercent = 30 };
+            using var power = new PowerProvider(null, () => (true, status), TimeSpan.FromHours(1));
+            var events = new List<string>();
+            power.ActivityChanged += a => { if (a is not null) events.Add(a.Id); };
+            power.StartAsync().GetAwaiter().GetResult();
+            status.BatteryLifePercent = 8;
+            power.ResumeForTest();
+            power.ResumeForTest();
+            status.ACLineStatus = 255;
+            power.PollNowForTest();
+            var silent = events.Count == 0;
+            status.ACLineStatus = plugIn ? (byte)1 : (byte)0;
+            status.BatteryLifePercent = 7;
+            power.PollNowForTest();
+            power.ResumeForTest();
+            power.PollNowForTest();
+            Check($"D14 连续唤醒后确认电量（接电={plugIn}）",
+                silent && events.SequenceEqual([plugIn ? "power:ac" : "power:low10"]),
+                string.Join(",", events));
+        }
+
         // ---- 2. STA WPF：锁定「电量」视图时无需手动刷新即可随后台变化自动更新 UI 与进度 ----
         {
             string? staError = null;

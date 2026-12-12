@@ -56,7 +56,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     private bool _powerSaverSubscribed;
     private bool _languageSubscribed;
     private bool? _lastOnAc;
-    private WarnSeverity _lastWarnSeverity;   // None < Low(20%) < Critical(10%)
+    private WarnSeverity _lastNotifiedSeverity;   // None < Low(20%) < Critical(10%)
     private int _lastAirPodsWarnLevel;
     private PowerSnapshotKey _lastSnapshotKey;
     private readonly BatteryMilestoneState _milestoneState = new();
@@ -174,6 +174,9 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     public Task<bool> RestoreManualPowerSaverAsync(CancellationToken ct = default)
         => _powerSaver is null ? Task.FromResult(false) : _powerSaver.RestoreManualPowerSaverAsync(ct);
 
+    private string? RestoreHint => EnergySaverState is { } state &&
+        (state.RestoreRestriction is not null || state.LegacyRestoreSchemeId.HasValue) ? state.StatusHint : null;
+
     public IslandActivity BuildManualRestoreActivity()
     {
         var restoreTarget = PendingRestoreThresholdPercent;
@@ -184,7 +187,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
             Priority = ActivityPriority.High,
             Glyph = "\uE7BA",
             Title = Loc.Island.PowerSaverManualRestoreTitle,
-            Subtitle = Loc.Island.PowerSaverManualRestoreSubtitle(restoreTarget),
+            Subtitle = RestoreHint ?? Loc.Island.PowerSaverManualRestoreSubtitle(restoreTarget),
             AccentColor = EnergySaverAmber,
             AutoDismissAfter = ManualRestoreNoticeDwell,
             WantsMainSlot = true,
@@ -223,17 +226,17 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
 
             // 先记下当前状态但**不发布** —— 否则开机自启时会凭空弹一条电源通知
             _milestoneState.Reset();
-            if (ReadStatus(out var status))
+            if (ReadStatus(out var status) && status.ACLineStatus is 0 or 1)
             {
                 _lastOnAc = status.ACLineStatus == 1;
-                _lastWarnSeverity = WarnSeverityOf(status);
+                _lastNotifiedSeverity = WarnSeverityOf(status);
                 _lastSnapshotKey = SnapshotKeyOf(hasStatus: true, status);
                 _milestoneState.Update(status.ACLineStatus == 1, PercentOf(status));
             }
             else
             {
                 _lastOnAc = null;
-                _lastWarnSeverity = WarnSeverity.None;
+                _lastNotifiedSeverity = WarnSeverity.None;
                 _lastSnapshotKey = default;
             }
 
@@ -304,7 +307,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
             timerToDispose = _pollTimer;
             _pollTimer = null;
             _started = false;
-            _lastWarnSeverity = WarnSeverity.None;
+            _lastNotifiedSeverity = WarnSeverity.None;
             _lastSnapshotKey = default;
             _manualRestoreNoticeActive = false;
             _milestoneState.Reset();
@@ -332,6 +335,8 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     }
 
     internal void PollNowForTest() => EvaluateSystemPower(publishTransientEvents: true);
+
+    internal void ResumeForTest() => EvaluateSystemPower(publishTransientEvents: false);
 
     private void OnAirPodsDisconnected()
     {
@@ -474,25 +479,9 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
 
     private void EvaluateSystemPower(bool publishTransientEvents)
     {
-        if (!ReadStatus(out var status))
-        {
-            bool cleared = false;
-            lock (_gate)
-            {
-                if (!_started) return;
-                _milestoneState.Reset();
-                if (_lastSnapshotKey.HasStatus)
-                {
-                    _lastSnapshotKey = default;
-                    _lastOnAc = null;
-                    _lastWarnSeverity = WarnSeverity.None;
-                    cleared = true;
-                }
-            }
-
-            if (cleared) SafeInvokeStatusChanged();
+        // 未知 AC 状态不是一次拔电。保留供电方式、报警档位和里程碑基线，等待有效样本。
+        if (!ReadStatus(out var status) || status.ACLineStatus is not (0 or 1))
             return;
-        }
 
         var onAc = status.ACLineStatus == 1;
         var warn = WarnSeverityOf(status);
@@ -507,19 +496,21 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
         {
             if (!_started) return;
             plugChanged = _lastOnAc is { } prev && prev != onAc;
-            warnEscalated = warn > _lastWarnSeverity;   // 仅在严重度恶化（None→Low→Critical）时提醒，回升静默并复位
+            // 唤醒时只同步观测值，不消耗尚未推送的低电提醒。接电或电量回升则复位。
+            warnEscalated = publishTransientEvents && warn > _lastNotifiedSeverity;
             snapshotChanged = nextKey != _lastSnapshotKey;
             (dropMilestone, chargeMilestone) = _milestoneState.Update(onAc, PercentOf(status));
 
             _lastOnAc = onAc;
-            _lastWarnSeverity = warn;
+            if (warnEscalated || (warn < _lastNotifiedSeverity && (onAc || PercentOf(status).HasValue)))
+                _lastNotifiedSeverity = warn;
             _lastSnapshotKey = nextKey;
         }
 
         if (publishTransientEvents)
         {
-            if (plugChanged) PublishPlug(status, onAc);
-            else if (warnEscalated) PublishWarning(status, ThresholdFor(warn));
+            if (warnEscalated) PublishWarning(status, ThresholdFor(warn));
+            else if (plugChanged) PublishPlug(status, onAc);
 
             if (dropMilestone is { } dm)
                 SafeInvokeMilestone(BatteryDropMilestone, dm, nameof(BatteryDropMilestone));
@@ -581,6 +572,14 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     public IslandActivity? BuildPeek()
     {
         var hasSystemPower = ReadStatus(out var status);
+        if (hasSystemPower && status.ACLineStatus is not (0 or 1))
+        {
+            lock (_gate)
+            {
+                if (_lastOnAc is { } confirmed)
+                    status.ACLineStatus = confirmed ? (byte)1 : (byte)0;
+            }
+        }
         var pct = hasSystemPower ? PercentOf(status) : null;
         var airPodsStatus = _airPods?.CurrentStatus;
         var manualRestorePending = ManualRestorePending;
@@ -615,11 +614,13 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
         var energySaverOn = IsEnergySaverOn;
 
         // 剩余时间只有用电池时才有意义，而且系统常给 -1（还没算出来）
-        var left = !onAc && status.BatteryLifeTime > 0
+        var left = status.ACLineStatus == 0 && status.BatteryLifeTime > 0
             ? TimeSpan.FromSeconds(status.BatteryLifeTime)
             : (TimeSpan?)null;
 
-        var detail = left is { } span
+        var detail = status.ACLineStatus is not (0 or 1)
+            ? Loc.Pick("Power source unknown", "供电状态未知")
+            : left is { } span
             ? Loc.Island.BatteryTimeLeft(span)
             : onAc ? (full ? Loc.Island.BatteryPluggedIn : Loc.Island.BatteryCharging) : Loc.Island.BatteryOnBattery;
 
@@ -630,7 +631,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
 
         if (manualRestorePending)
         {
-            detail = $"{detail} · {Loc.Island.PowerSaverManualRestoreShort(PendingRestoreThresholdPercent)}";
+            detail = $"{detail} · {RestoreHint ?? Loc.Island.PowerSaverManualRestoreShort(PendingRestoreThresholdPercent)}";
         }
 
         if (airPodsStatus is not null)
@@ -727,12 +728,12 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     }
 
     private static int? PercentOf(NativeMethods.SYSTEM_POWER_STATUS status)
-        => status.BatteryLifePercent is 255 ? null : status.BatteryLifePercent;
+        => status.BatteryLifePercent <= 100 ? status.BatteryLifePercent : null;
 
     /// <summary>返回当前低电提醒严重度：None(正常) &lt; Low(≤20%) &lt; Critical(≤10%)。</summary>
     private static WarnSeverity WarnSeverityOf(NativeMethods.SYSTEM_POWER_STATUS status)
     {
-        if (status.ACLineStatus == 1) return WarnSeverity.None;          // 充着电不提醒
+        if (status.ACLineStatus != 0) return WarnSeverity.None;          // 充着电不提醒
         if (PercentOf(status) is not { } pct) return WarnSeverity.None;
 
         if (pct <= CriticalBattery) return WarnSeverity.Critical;
