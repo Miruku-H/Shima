@@ -410,8 +410,8 @@ public partial class IslandWindow
 
         if (manualRestorePending)
         {
-            // 启动对账未确定时允许直接点击恢复（即使当前处于 AC 电源也可安全写回 DC 阈值）
-            PowerSaverButton.Cursor = Cursors.Hand;
+            // 已知计划不符时不给出可以直接恢复的提示。
+            PowerSaverButton.Cursor = state?.RestoreRestriction is null ? Cursors.Hand : Cursors.Arrow;
             PowerSaverButton.Opacity = isBusy ? 0.65 : _powerSaverPressed ? 0.82 : 1.0;
             PowerSaverButton.Background = _powerSaverHovering
                 ? (light ? LightPowerSaverManualHoverBg : PowerSaverManualHoverBg)
@@ -423,7 +423,9 @@ public partial class IslandWindow
                 ?? PowerSaverService.DefaultRestoreThreshold;
             PowerSaverButton.ToolTip = !string.IsNullOrWhiteSpace(_powerSaverFailureFlash)
                 ? _powerSaverFailureFlash
-                : Loc.Island.PowerSaverManualRestoreTooltip(restoreTarget);
+                : state is { } pending && (pending.RestoreRestriction is not null || pending.LegacyRestoreSchemeId.HasValue)
+                    ? pending.StatusHint
+                    : Loc.Island.PowerSaverManualRestoreTooltip(restoreTarget);
             return;
         }
 
@@ -473,7 +475,25 @@ public partial class IslandWindow
         if (provider is null) return;
 
         var isManualRestore = provider.ManualRestorePending;
-        if (!isManualRestore && !provider.CanToggleEnergySaver) return;
+        Guid? confirmedLegacySchemeId = null;
+        if (isManualRestore)
+        {
+            // 切换计划不一定产生节电状态事件。确认前重读，写入时服务还会再次核对。
+            var state = provider.PowerSaver?.Refresh();
+            if (state?.RestoreRestriction is not null) return;
+            if (state?.LegacyRestoreSchemeId is { } plan)
+            {
+                var target = provider.PendingRestoreThresholdPercent;
+                var question = Loc.Pick(
+                    $"The old record does not identify the original power plan. Only continue if this is the original plan.\n\nCurrent plan: {plan}\nChange its Battery Saver threshold from 100% to {target}%?",
+                    $"旧记录无法确认原电源计划。请核对当前计划，只有在它是原计划时才继续。\n\n当前计划：{plan}\n将此计划的节电阈值从 100% 改为 {target}% 吗？");
+                if (System.Windows.MessageBox.Show(this, question, Loc.Island.PowerSaverManualRestoreTitle,
+                        MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes)
+                    return;
+                confirmedLegacySchemeId = plan;
+            }
+        }
+        else if (!provider.CanToggleEnergySaver) return;
         if (Interlocked.Exchange(ref _powerSaverToggling, 1) != 0) return;
 
         var wasManualRestoreCard = string.Equals(_activity?.Id, PowerProvider.ManualRestoreActivityId, StringComparison.Ordinal);
@@ -487,7 +507,7 @@ public partial class IslandWindow
             try
             {
                 ok = isManualRestore
-                    ? provider.TryRestoreManualPowerSaver(out failureReason)
+                    ? provider.TryRestoreManualPowerSaver(out failureReason, confirmedLegacySchemeId)
                     : provider.TryToggleEnergySaver(out failureReason);
             }
             catch (Exception ex)

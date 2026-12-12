@@ -13,6 +13,12 @@ namespace WeatherProbe;
 
 public static class PowerSaverTests
 {
+    private static readonly Guid PlanA = new("11111111-1111-1111-1111-111111111111");
+    private static readonly Guid PlanB = new("22222222-2222-2222-2222-222222222222");
+
+    private static PowerSaverService CreateService(FakePowerSaverBackend backend) =>
+        new(backend, delayWait: _ => false) { PersistState = _ => true };
+
     public static bool Run()
     {
         Console.WriteLine("=== Windows 节能模式 / 节电模式状态机自检（PowerSaverService + PowerProvider）===");
@@ -37,7 +43,7 @@ public static class PowerSaverTests
                 WnfOn = false,
             };
 
-            using var svc = new PowerSaverService(backend, delayWait: _ => true);
+            using var svc = CreateService(backend);
             var events = new List<PowerSaverState>();
             svc.StateChanged += s => events.Add(s);
             svc.Start();
@@ -92,7 +98,7 @@ public static class PowerSaverTests
                 CanWriteDc = true,
             };
 
-            using var svc = new PowerSaverService(backend, delayWait: _ => true);
+            using var svc = CreateService(backend);
             svc.Start();
 
             var acBlockedOk = !svc.CanToggle
@@ -132,7 +138,7 @@ public static class PowerSaverTests
                 $"acBlocked={acBlockedOk}, dcReady={dcReadyOk}, dcOn={dcOnOk}, dcIdemp={dcIdempOk}, dcOff={dcOffOk}, thresh={backend.DcThreshold}");
         }
 
-        // ---- 3. 边界：启动时已为 DC=100% 时关闭恢复默认 20%（不抹成 0%）；原为 0% 时仍恢复 0% ----
+        // ---- 3. 边界：启动时未接管的 DC=100% 不可擅自改写；原为 0% 时仍恢复 0% ----
         {
             var bStartOn = new FakePowerSaverBackend
             {
@@ -145,11 +151,11 @@ public static class PowerSaverTests
                 CanWriteDc = true,
             };
 
-            using var svc1 = new PowerSaverService(bStartOn, delayWait: _ => true);
+            using var svc1 = CreateService(bStartOn);
             svc1.Start();
-            var offFrom100Ok = svc1.TrySetEnergySaver(false, out _)
-                && !svc1.IsActive
-                && bStartOn.DcThreshold == PowerSaverService.DefaultRestoreThreshold;
+            var offFrom100Ok = !svc1.TrySetEnergySaver(false, out var reason)
+                && !string.IsNullOrWhiteSpace(reason) && !svc1.CanToggle
+                && svc1.IsActive && bStartOn.DcWriteCalls == 0 && bStartOn.DcThreshold == 100;
 
             var bZero = new FakePowerSaverBackend
             {
@@ -162,14 +168,130 @@ public static class PowerSaverTests
                 CanWriteDc = true,
             };
 
-            using var svc2 = new PowerSaverService(bZero, delayWait: _ => true);
+            using var svc2 = CreateService(bZero);
             svc2.Start();
             var onFromZero = svc2.TrySetEnergySaver(true, out _) && svc2.IsActive && bZero.DcThreshold == 100;
             var offToZero = svc2.TrySetEnergySaver(false, out _) && !svc2.IsActive && bZero.DcThreshold == 0;
 
-            Check("阈值边界：启动已 100% 时关回默认 20%，用户原设 0% 时准确还原 0%",
+            Check("阈值边界：启动时未接管的 100% 不改写，用户原设 0% 时准确还原 0%",
                 offFrom100Ok && onFromZero && offToZero,
                 $"off100={offFrom100Ok}({bStartOn.DcThreshold}), on0={onFromZero}, off0={offToZero}({bZero.DcThreshold})");
+        }
+
+        // D01 系统自行开启节电时，不能用缓存或默认值覆盖用户阈值。
+        foreach (var (cached, supportsWnf) in new[] { (false, false), (true, false), (true, true) })
+        {
+            var b = new FakePowerSaverBackend
+            {
+                DcThreshold = 50, BatteryPercent = 40, LegacyFlag = true,
+                SupportsWnf = supportsWnf, FailWnf = true,
+            };
+            using var svc = CreateService(b);
+            if (cached) svc.SeedSavedDcThreshold(30);
+            Check($"D01 自动开启时拒绝改写 50% 阈值（缓存={cached}, 直切={supportsWnf}）",
+                !svc.TrySetEnergySaver(false, out var reason) && !string.IsNullOrWhiteSpace(reason)
+                    && b.DcWriteCalls == 0 && b.DcThreshold == 50 && !svc.EnabledByShima
+                    && b.WnfSetCalls == (supportsWnf ? 1 : 0),
+                $"dc={b.DcThreshold}, writes={b.DcWriteCalls}, wnf={b.WnfSetCalls}");
+        }
+
+        // D02 保存失败时不写。保存成功后分别注入写失败、激活失败和补偿写失败。
+        {
+            var b = new FakePowerSaverBackend { DcThreshold = 35 };
+            using var svc = CreateService(b);
+            svc.PersistState = _ => false;
+            var refused = !svc.TrySetEnergySaver(true, out _) && !svc.EnabledByShima;
+            svc.PersistState = null;
+            Check("D02 无法持久化时禁止接管",
+                refused && !svc.TrySetEnergySaver(true, out _) && b.DcWriteCalls == 0 && b.DcThreshold == 35,
+                $"writes={b.DcWriteCalls}");
+        }
+        foreach (int failWrite in new[] { 1, 0, 2 })
+        {
+            var b = new FakePowerSaverBackend { DcThreshold = 35, FailWriteCall = failWrite, FailActivationCall = 1 };
+            using var svc = CreateService(b);
+            var records = new List<PowerSaverPersistenceState>();
+            svc.PersistState = record => { records.Add(record); return true; };
+            bool savedFirst = false;
+            b.BeforeWrite = () =>
+            {
+                if (b.DcWriteCalls == 0)
+                    savedFirst = records.SequenceEqual([new PowerSaverPersistenceState(35, true, 100, PlanA)]);
+            };
+            bool rejected = !svc.TrySetEnergySaver(true, out var reason) && !string.IsNullOrWhiteSpace(reason);
+            svc.Refresh();
+            bool pending = failWrite == 2;
+            var tracked = svc.ManualRestorePending == pending && svc.EnabledByShima == pending
+                && b.DcThreshold == (pending ? 100u : 35u) && b.DcWriteCalls == (failWrite == 1 ? 1 : 2)
+                && records.Count == (pending ? 1 : 2) && records[^1].EnabledByShima == pending;
+            bool recovered = !pending || (svc.TryRestoreManualPowerSaver(out _) && b.DcThreshold == 35
+                && !svc.ManualRestorePending && !svc.EnabledByShima);
+            Check($"D02 持久化先于写入，激活失败后补偿，补偿失败可重试（写失败序号={failWrite}）",
+                savedFirst && rejected && tracked && recovered,
+                $"persist={savedFirst}, rejected={rejected}, tracked={tracked}, recovered={recovered}");
+        }
+
+        // D02 模拟进程在硬件写入后中断。仅凭此前保存的记录恢复。
+        {
+            var b = new FakePowerSaverBackend { DcThreshold = 35 };
+            PowerSaverPersistenceState disk = default;
+            using (var interrupted = CreateService(b))
+            {
+                interrupted.PersistState = r => { disk = r; return true; };
+                b.AfterWrite = () => throw new OperationCanceledException();
+                try { interrupted.TrySetEnergySaver(true, out _); }
+                catch (OperationCanceledException) { }
+            }
+            b.AfterWrite = null;
+            using var restarted = CreateService(b);
+            restarted.SeedPersistenceState(disk.RestoreThreshold, disk.EnabledByShima, disk.AppliedThreshold, disk.SchemeId);
+            Check("D02 模拟写入后进程中断，重启可按计划恢复",
+                b.DcThreshold == 100 && restarted.ReconcileStartupState().Outcome == PowerSaverReconciliationOutcome.AutoRestored
+                    && b.DcThreshold == 35 && !restarted.EnabledByShima,
+                $"threshold={b.DcThreshold}, owned={restarted.EnabledByShima}");
+        }
+
+        // D03 同值和异值均不能证明是同一电源计划。
+        foreach (uint threshold in new uint[] { 100, 45 })
+        {
+            var b = new FakePowerSaverBackend { SchemeId = PlanB, DcThreshold = threshold };
+            using var svc = CreateService(b);
+            svc.SeedPersistenceState(35, true, 100, PlanA);
+            var pending = svc.ReconcileStartupState().Outcome == PowerSaverReconciliationOutcome.ManualRestoreRequired
+                && !svc.TryRestoreManualPowerSaver(out _, PlanB) && svc.CurrentState.RestoreRestriction is not null
+                && b.DcWriteCalls == 0 && b.DcThreshold == threshold && svc.EnabledByShima;
+            b.SchemeId = PlanA;
+            b.DcThreshold = 100;
+            svc.Refresh();
+            Check($"D03 计划 B（{threshold}%）不得恢复计划 A 的记录，切回后可恢复",
+                pending && svc.TryRestoreManualPowerSaver(out _) && b.DcThreshold == 35 && b.DcWriteCalls == 1,
+                $"pending={pending}, writes={b.DcWriteCalls}, dc={b.DcThreshold}");
+        }
+        {
+            var b = new FakePowerSaverBackend { DcThreshold = 100 };
+            using var svc = CreateService(b);
+            svc.SeedPersistenceState(35, true, 100);
+            var pending = svc.ReconcileStartupState().Outcome == PowerSaverReconciliationOutcome.ManualRestoreRequired
+                && svc.CurrentState.LegacyRestoreSchemeId == PlanA && !svc.TryRestoreManualPowerSaver(out _);
+            b.SchemeId = PlanB;
+            var refused = !svc.TryRestoreManualPowerSaver(out _, PlanA) && b.DcWriteCalls == 0;
+            b.SchemeId = PlanA;
+            Check("D03 旧记录只接受用户确认过的计划，确认后切换计划则拒绝",
+                pending && refused && svc.TryRestoreManualPowerSaver(out _, PlanA) && b.DcThreshold == 35,
+                $"pending={pending}, refused={refused}, dc={b.DcThreshold}");
+        }
+        foreach (bool before in new[] { true, false })
+        {
+            var b = new FakePowerSaverBackend { DcThreshold = 35 };
+            using var svc = CreateService(b);
+            void SwitchPlan() { b.SchemeId = PlanB; b.DcThreshold = 100; }
+            if (before) b.BeforeWrite = SwitchPlan;
+            else b.AfterWrite = SwitchPlan;
+            Check($"D03 写入{(before ? "前" : "后")}切换计划不动 B，已写 A 保留恢复记录",
+                !svc.TrySetEnergySaver(true, out _) && b.SchemeId == PlanB && b.DcThreshold == 100
+                    && b.DcWriteCalls == (before ? 0 : 1) && svc.EnabledByShima == !before
+                    && svc.ManualRestorePending == !before,
+                $"writes={b.DcWriteCalls}, pending={svc.ManualRestorePending}, B={b.DcThreshold}");
         }
 
         // ---- 4. 读回校验失败绝不假装成功，且 DC 写失败/未生效时自动回滚 ----
@@ -183,7 +305,7 @@ public static class PowerSaverTests
                 IgnoreWnfWrites = true,
             };
 
-            using var svcWnf = new PowerSaverService(bUnconfirmedWnf, delayWait: _ => false);
+            using var svcWnf = CreateService(bUnconfirmedWnf);
             var wnfRejectOk = !svcWnf.TrySetEnergySaver(true, out var wnfErr)
                 && !string.IsNullOrWhiteSpace(wnfErr)
                 && !svcWnf.IsActive;
@@ -199,11 +321,11 @@ public static class PowerSaverTests
                 IgnoreLegacyFlagUpdates = true,
             };
 
-            using var svcDc = new PowerSaverService(bUnconfirmedDc, delayWait: _ => false);
+            using var svcDc = CreateService(bUnconfirmedDc);
             var dcRollbackOk = !svcDc.TrySetEnergySaver(true, out var dcErr)
                 && !string.IsNullOrWhiteSpace(dcErr)
                 && !svcDc.IsActive
-                && bUnconfirmedDc.DcThreshold == 25; // 已回滚回 25%
+                && bUnconfirmedDc.DcWriteCalls == 2 && bUnconfirmedDc.DcThreshold == 25; // 已回滚回 25%
 
             Check("读回未确认绝不假装成功，DC 切换未生效时自动回滚原阈值",
                 wnfRejectOk && dcRollbackOk,
@@ -231,7 +353,7 @@ public static class PowerSaverTests
                 WnfOn = false,
             };
 
-            using var saver = new PowerSaverService(backend, delayWait: _ => true);
+            using var saver = CreateService(backend);
             using var provider = new PowerProvider(
                 airPods: null,
                 powerStatusReader: () => { lock (gate) return (true, rawStatus); },
@@ -306,13 +428,13 @@ public static class PowerSaverTests
                 CanWriteDc = true,
             };
 
-            using var svc = new PowerSaverService(backend, delayWait: _ => true);
+            using var svc = CreateService(backend);
             var persistenceEvents = new List<PowerSaverPersistenceState>();
             var manualEvents = new List<bool>();
             svc.PersistenceStateChanged += p => persistenceEvents.Add(p);
             svc.ManualRestorePendingChanged += m => manualEvents.Add(m);
 
-            svc.SeedPersistenceState(savedDcThreshold: 20, enabledByShima: true, appliedThreshold: 100);
+            svc.SeedPersistenceState(savedDcThreshold: 20, enabledByShima: true, appliedThreshold: 100, schemeId: PlanA);
             var rec = svc.ReconcileStartupState();
             var second = svc.ReconcileStartupState();
 
@@ -350,11 +472,11 @@ public static class PowerSaverTests
                 CanWriteDc = true,
             };
 
-            using var svc = new PowerSaverService(backend, delayWait: _ => true);
+            using var svc = CreateService(backend);
             var persistenceEvents = new List<PowerSaverPersistenceState>();
             svc.PersistenceStateChanged += p => persistenceEvents.Add(p);
 
-            svc.SeedPersistenceState(savedDcThreshold: 20, enabledByShima: true, appliedThreshold: 100);
+            svc.SeedPersistenceState(savedDcThreshold: 20, enabledByShima: true, appliedThreshold: 100, schemeId: PlanA);
             var rec = svc.ReconcileStartupState();
 
             var ok = rec.Outcome == PowerSaverReconciliationOutcome.ClearedExternallyChanged
@@ -387,10 +509,10 @@ public static class PowerSaverTests
                 LegacyFlag = true,
                 CanWriteDc = true,
             };
-            using var svcNull = new PowerSaverService(bNullSaved, delayWait: _ => true);
+            using var svcNull = CreateService(bNullSaved);
             var manualEventsA = new List<bool>();
             svcNull.ManualRestorePendingChanged += m => manualEventsA.Add(m);
-            svcNull.SeedPersistenceState(savedDcThreshold: null, enabledByShima: true, appliedThreshold: 100);
+            svcNull.SeedPersistenceState(savedDcThreshold: null, enabledByShima: true, appliedThreshold: 100, schemeId: PlanA);
 
             var recA = svcNull.ReconcileStartupState();
             var pendingOkA = recA.Outcome == PowerSaverReconciliationOutcome.ManualRestoreRequired
@@ -421,8 +543,8 @@ public static class PowerSaverTests
                 DcThreshold = null,
                 CanWriteDc = false,
             };
-            using var svcUnread = new PowerSaverService(bUnreadable, delayWait: _ => true);
-            svcUnread.SeedPersistenceState(savedDcThreshold: null, enabledByShima: true, appliedThreshold: 100);
+            using var svcUnread = CreateService(bUnreadable);
+            svcUnread.SeedPersistenceState(savedDcThreshold: null, enabledByShima: true, appliedThreshold: 100, schemeId: PlanA);
 
             var recB = svcUnread.ReconcileStartupState();
             var pendingOkB = recB.Outcome == PowerSaverReconciliationOutcome.ManualRestoreRequired
@@ -436,6 +558,7 @@ public static class PowerSaverTests
                 && svcUnread.EnabledByShima;
 
             bUnreadable.CanWriteDc = true;
+            bUnreadable.DcThreshold = 100;
             var restoreOkB = svcUnread.TryRestoreManualPowerSaver(out var okReasonB)
                 && okReasonB is null
                 && bUnreadable.DcThreshold == PowerSaverService.DefaultRestoreThreshold
@@ -452,8 +575,8 @@ public static class PowerSaverTests
                 DcThreshold = 100,
                 CanWriteDc = false,
             };
-            using var svcFail = new PowerSaverService(bWriteFail, delayWait: _ => true);
-            svcFail.SeedPersistenceState(savedDcThreshold: 25, enabledByShima: true, appliedThreshold: 100);
+            using var svcFail = CreateService(bWriteFail);
+            svcFail.SeedPersistenceState(savedDcThreshold: 25, enabledByShima: true, appliedThreshold: 100, schemeId: PlanA);
             var recC = svcFail.ReconcileStartupState();
             bWriteFail.CanWriteDc = true;
             var restore25Ok = recC.Outcome == PowerSaverReconciliationOutcome.ManualRestoreRequired
@@ -480,7 +603,7 @@ public static class PowerSaverTests
                 DcThreshold = 30,
                 CanWriteDc = true,
             };
-            using var dcSvc = new PowerSaverService(dcBackend, delayWait: _ => true);
+            using var dcSvc = CreateService(dcBackend);
             var dcPersist = new List<PowerSaverPersistenceState>();
             dcSvc.PersistenceStateChanged += p => dcPersist.Add(p);
             dcSvc.Start();
@@ -492,14 +615,16 @@ public static class PowerSaverTests
                 && dcPersist.Count == 1
                 && dcPersist[^1].EnabledByShima
                 && dcPersist[^1].RestoreThreshold == 30
-                && dcPersist[^1].AppliedThreshold == 100;
+                && dcPersist[^1].AppliedThreshold == 100
+                && dcPersist[^1].SchemeId == PlanA;
 
             var disabledOk = dcSvc.TrySetEnergySaver(false, out _)
                 && !dcSvc.EnabledByShima
                 && dcSvc.AppliedDcThreshold is null
                 && dcBackend.DcThreshold == 30
                 && dcPersist.Count == 2
-                && !dcPersist[^1].EnabledByShima;
+                && !dcPersist[^1].EnabledByShima
+                && dcPersist[^1].SchemeId is null;
 
             // 再次通过 DC 开启后，模拟用户在 Windows 设置里把阈值改成 40%
             var reEnabled = dcSvc.TrySetEnergySaver(true, out _) && dcSvc.EnabledByShima;
@@ -523,7 +648,7 @@ public static class PowerSaverTests
                 BatteryPercent = 70,
                 DcThreshold = 20,
             };
-            using var wnfSvc = new PowerSaverService(wnfBackend, delayWait: _ => true);
+            using var wnfSvc = CreateService(wnfBackend);
             wnfSvc.Start();
             var wnfClean = wnfSvc.TrySetEnergySaver(true, out _)
                 && !wnfSvc.EnabledByShima
@@ -546,6 +671,7 @@ public static class PowerSaverTests
                 {
                     PersistencePathOverride = cfgPath,
                     PowerSaverRestoreThreshold = 25,
+                    PowerSaverSchemeId = PlanA,
                     PowerSaverEnabledByShima = true,
                     PowerSaverAppliedThreshold = 100,
                 };
@@ -554,7 +680,8 @@ public static class PowerSaverTests
                 var loaded = AppConfig.LoadFromFile(cfgPath);
                 var roundTripOk = loaded.PowerSaverEnabledByShima
                     && loaded.PowerSaverAppliedThreshold == 100
-                    && loaded.PowerSaverRestoreThreshold == 25;
+                    && loaded.PowerSaverRestoreThreshold == 25
+                    && loaded.PowerSaverSchemeId == PlanA;
 
                 // Normalize：未开启时清除 AppliedThreshold；越界值清 null
                 var dirty = new AppConfig
@@ -562,6 +689,7 @@ public static class PowerSaverTests
                     PowerSaverEnabledByShima = false,
                     PowerSaverAppliedThreshold = 100,
                     PowerSaverRestoreThreshold = 100,
+                    PowerSaverSchemeId = PlanA,
                 };
                 dirty.Normalize();
                 var dirtyApplied = new AppConfig
@@ -572,6 +700,7 @@ public static class PowerSaverTests
                 dirtyApplied.Normalize();
                 var normalizeOk = dirty.PowerSaverAppliedThreshold is null
                     && dirty.PowerSaverRestoreThreshold is null
+                    && dirty.PowerSaverSchemeId is null
                     && dirtyApplied.PowerSaverAppliedThreshold is null;
 
                 // IsReadOnly 护栏：只读实例调用 Save 不覆盖磁盘文件
@@ -590,12 +719,15 @@ public static class PowerSaverTests
                     PowerSaverEnabledByShima = true,
                     PowerSaverAppliedThreshold = 100,
                     PowerSaverRestoreThreshold = 35,
+                    PowerSaverSchemeId = PlanB,
                 };
                 var importOk = importTarget.TryImportFromJson(exportJson, out var impErr)
                     && impErr is null
                     && importTarget.PowerSaverEnabledByShima
                     && importTarget.PowerSaverAppliedThreshold == 100
-                    && importTarget.PowerSaverRestoreThreshold == 35;
+                    && importTarget.PowerSaverRestoreThreshold == 35
+                    && importTarget.PowerSaverSchemeId == PlanB
+                    && !exportJson.Contains(nameof(AppConfig.PowerSaverSchemeId), StringComparison.OrdinalIgnoreCase);
 
                 Check("T6 AppConfig：隔离路径持久化往返、Normalize 边界与只读/导入护栏",
                     roundTripOk && normalizeOk && readOnlyOk && importOk,
@@ -631,8 +763,8 @@ public static class PowerSaverTests
                         LegacyFlag = false,
                         CanWriteDc = true,
                     };
-                    using var saver = new PowerSaverService(backend, delayWait: _ => true);
-                    saver.SeedPersistenceState(savedDcThreshold: null, enabledByShima: true, appliedThreshold: 100);
+                    using var saver = CreateService(backend);
+                    saver.SeedPersistenceState(savedDcThreshold: null, enabledByShima: true, appliedThreshold: 100, schemeId: PlanA);
 
                     using var provider = new PowerProvider(
                         airPods: null,
@@ -730,6 +862,12 @@ public static class PowerSaverTests
 
     private sealed class FakePowerSaverBackend : IPowerSaverBackend
     {
+        public Guid? SchemeId { get; set; } = PlanA;
+        public bool FailWnf { get; set; }
+        public int FailWriteCall { get; set; }
+        public int FailActivationCall { get; set; }
+        public Action? BeforeWrite { get; set; }
+        public Action? AfterWrite { get; set; }
         public bool SupportsWnf { get; set; }
         public bool HasBattery { get; set; } = true;
         public bool IsOnAc { get; set; }
@@ -758,12 +896,13 @@ public static class PowerSaverTests
             SupportsWnfEnergySaver: SupportsWnf,
             WnfEnergySaverOn: WnfOn,
             DcThresholdPercent: DcThreshold,
-            CanWriteDcThreshold: CanWriteDc);
+            CanWriteDcThreshold: CanWriteDc,
+            SchemeId: SchemeId);
 
         public bool TrySetWnfEnergySaver(bool enable, out int errorCode)
         {
             WnfSetCalls++;
-            if (!SupportsWnf)
+            if (!SupportsWnf || FailWnf)
             {
                 errorCode = unchecked((int)0xC0000034);
                 return false;
@@ -778,27 +917,19 @@ public static class PowerSaverTests
             return true;
         }
 
-        public bool TryReadDcThreshold(out uint threshold)
+        public bool TryWriteDcThreshold(Guid scheme, uint expected, uint threshold,
+            out uint errorCode, out bool attempted)
         {
-            if (DcThreshold is { } v)
-            {
-                threshold = v;
-                return true;
-            }
-            threshold = 0;
-            return false;
-        }
+            attempted = false;
+            errorCode = 5;
+            BeforeWrite?.Invoke();
+            if (!CanWriteDc || scheme != SchemeId || expected != DcThreshold) return false;
 
-        public bool TryWriteDcThreshold(uint threshold, out uint errorCode)
-        {
-            DcWriteCalls++;
-            if (!CanWriteDc)
-            {
-                errorCode = 5;
-                return false;
-            }
-
+            attempted = true;
+            if (++DcWriteCalls == FailWriteCall) return false;
             DcThreshold = threshold;
+            AfterWrite?.Invoke();
+            if (scheme != SchemeId || DcWriteCalls == FailActivationCall) return false;
             if (!IgnoreLegacyFlagUpdates && !IsOnAc && HasBattery)
             {
                 LegacyFlag = threshold >= (uint)(BatteryPercent ?? 100) && threshold > 0;

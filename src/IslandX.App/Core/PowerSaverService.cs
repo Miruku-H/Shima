@@ -17,7 +17,9 @@ public sealed record PowerSaverState(
     int? BatteryPercent,
     uint? DcThresholdPercent,
     string StatusHint,
-    bool ManualRestorePending = false);
+    bool ManualRestorePending = false,
+    string? RestoreRestriction = null,
+    Guid? LegacyRestoreSchemeId = null);
 
 /// <summary>
 /// 需持久化到 <see cref="AppConfig"/> 的节电模式归属与阈值状态快照。
@@ -25,7 +27,8 @@ public sealed record PowerSaverState(
 public readonly record struct PowerSaverPersistenceState(
     uint? RestoreThreshold,
     bool EnabledByShima,
-    uint? AppliedThreshold);
+    uint? AppliedThreshold,
+    Guid? SchemeId = null);
 
 /// <summary>
 /// 启动对账结果：决定自动恢复原阈值、尊重外部修改并清标，或保持系统现状等待用户确认。
@@ -51,8 +54,13 @@ internal interface IPowerSaverBackend : IDisposable
 {
     PowerSaverHardwareSnapshot ReadSnapshot();
     bool TrySetWnfEnergySaver(bool enable, out int errorCode);
-    bool TryReadDcThreshold(out uint threshold);
-    bool TryWriteDcThreshold(uint threshold, out uint errorCode);
+    // 只读后端默认拒绝写入。可写后端须在写前核对计划和旧值，激活前再次核对计划。
+    bool TryWriteDcThreshold(Guid schemeId, uint expected, uint threshold, out uint errorCode, out bool attempted)
+    {
+        attempted = false;
+        errorCode = 50; // ERROR_NOT_SUPPORTED
+        return false;
+    }
     void Subscribe(Action onChanged);
     void Unsubscribe();
 }
@@ -67,7 +75,8 @@ internal readonly record struct PowerSaverHardwareSnapshot(
     bool SupportsWnfEnergySaver,
     bool WnfEnergySaverOn,
     uint? DcThresholdPercent,
-    bool CanWriteDcThreshold);
+    bool CanWriteDcThreshold,
+    Guid? SchemeId = null);
 
 /// <summary>
 /// Windows 11 节能模式 / 节电模式服务：
@@ -95,6 +104,7 @@ public sealed class PowerSaverService : IDisposable
     private uint? _savedDcThreshold;
     private bool _enabledByShima;
     private uint? _appliedDcThreshold;
+    private Guid? _schemeId;
     private bool _manualRestorePending;
     private PowerSaverState _currentState;
 
@@ -107,7 +117,7 @@ public sealed class PowerSaverService : IDisposable
     {
         _backend = backend ?? throw new ArgumentNullException(nameof(backend));
         _delayWait = delayWait;
-        _currentState = BuildState(_backend.ReadSnapshot(), manualRestorePending: false, DefaultRestoreThreshold);
+        _currentState = BuildStateLocked(_backend.ReadSnapshot());
     }
 
     public PowerSaverState CurrentState
@@ -169,15 +179,16 @@ public sealed class PowerSaverService : IDisposable
     public event Action<PowerSaverState>? StateChanged;
 
     /// <summary>
-    /// 阈值回退路径开启节电前记下了用户原有阈值时触发（在调用 <see cref="TrySetEnergySaver"/> 的线程上）。
-    /// 宿主据此把原值写进配置，重启后关闭节电仍能恢复成用户自己的阈值，而不是默认的 20%。
+    /// 写入恢复记录成功后通知观察者。持久化由 PersistState 同步完成。
     /// </summary>
     public event Action<uint>? SavedDcThresholdChanged;
 
     /// <summary>
-    /// 节电模式持久化字段（原阈值 / 是否由 Shima 开启 / 写入阈值）变化时触发，
-    /// 供宿主原子落盘，用于异常退出/被杀后的启动对账。
+    /// 在修改阈值前同步保存完整恢复记录。未接线或保存失败时禁止接管。
     /// </summary>
+    public Func<PowerSaverPersistenceState, bool>? PersistState { get; set; }
+
+    /// <summary>通知观察者已保存的恢复记录。</summary>
     public event Action<PowerSaverPersistenceState>? PersistenceStateChanged;
 
     /// <summary>
@@ -201,26 +212,20 @@ public sealed class PowerSaverService : IDisposable
     /// <summary>
     /// 用配置里持久化的原阈值与"是否由 Shima 开启"标记做初值，供启动对账使用。
     /// </summary>
-    public void SeedPersistenceState(uint? savedDcThreshold, bool enabledByShima, uint? appliedThreshold = null)
+    public void SeedPersistenceState(uint? savedDcThreshold, bool enabledByShima,
+        uint? appliedThreshold = null, Guid? schemeId = null)
     {
         lock (_gate)
         {
-            if (savedDcThreshold is { } saved && saved < EnabledDcThreshold)
-            {
-                _savedDcThreshold ??= saved;
-            }
-
+            _savedDcThreshold = savedDcThreshold < EnabledDcThreshold ? savedDcThreshold : null;
             _enabledByShima = enabledByShima;
-            _appliedDcThreshold = enabledByShima
-                ? (appliedThreshold is { } a && a == EnabledDcThreshold ? a : EnabledDcThreshold)
-                : null;
+            _appliedDcThreshold = enabledByShima && appliedThreshold == EnabledDcThreshold ? appliedThreshold : null;
+            _schemeId = enabledByShima && schemeId != Guid.Empty ? schemeId : null;
         }
     }
 
     public void Start()
     {
-        PowerSaverPersistenceState? persistenceToNotify = null;
-        bool? manualPendingToNotify = null;
         PowerSaverState? stateToNotify = null;
 
         lock (_lifecycleGate)
@@ -239,7 +244,7 @@ public sealed class PowerSaverService : IDisposable
                 var snap = _backend.ReadSnapshot();
                 lock (_gate)
                 {
-                    ApplySnapshotLocked(snap, out persistenceToNotify, out manualPendingToNotify);
+                    RememberThresholdIfOff(snap);
                     var updated = BuildStateLocked(snap);
                     if (updated != _currentState)
                         stateToNotify = updated;
@@ -255,8 +260,6 @@ public sealed class PowerSaverService : IDisposable
             }
         }
 
-        if (persistenceToNotify is { } pn) SafeInvokePersistenceStateChanged(pn);
-        if (manualPendingToNotify is { } mn) SafeInvokeManualRestorePendingChanged(mn);
         if (stateToNotify is { } sn) SafeInvokeStateChanged(sn);
     }
 
@@ -309,197 +312,99 @@ public sealed class PowerSaverService : IDisposable
     /// <summary>立即从系统重读一次状态；若快照变化则触发 <see cref="StateChanged"/>。</summary>
     public PowerSaverState Refresh()
     {
+        // 外部改值可以清标，但计划切换、恢复失败和写入中的回调都不能丢失接管记录。
+        // UI 刷新不得阻塞正在等待 Dispatcher 落盘的切换线程。
+        if (!_toggleGate.IsHeldByCurrentThread && _toggleGate.TryEnter())
+        {
+            try
+            {
+                if (!_disposed && EnabledByShima && !ManualRestorePending)
+                {
+                    var observed = _backend.ReadSnapshot();
+                    if (observed.SchemeId is { } id && id == _schemeId &&
+                        observed.DcThresholdPercent is { } dc && dc < EnabledDcThreshold)
+                        ClearOwnership(dc);
+                    else if (observed.SchemeId != _schemeId)
+                        SetManualRestorePendingState(true);
+                }
+            }
+            finally { _toggleGate.Exit(); }
+        }
+
         PowerSaverState updated;
         bool changed;
-        bool disposed;
-        PowerSaverPersistenceState? persistenceToNotify;
-        bool? manualPendingToNotify;
-
         lock (_gate)
         {
-            disposed = _disposed;
+            if (_disposed) return _currentState;
             var snap = _backend.ReadSnapshot();
-            ApplySnapshotLocked(snap, out persistenceToNotify, out manualPendingToNotify);
+            RememberThresholdIfOff(snap);
             updated = BuildStateLocked(snap);
             changed = updated != _currentState;
             _currentState = updated;
         }
-
-        if (!disposed)
-        {
-            if (persistenceToNotify is { } pn) SafeInvokePersistenceStateChanged(pn);
-            if (manualPendingToNotify is { } mn) SafeInvokeManualRestorePendingChanged(mn);
-            if (changed) SafeInvokeStateChanged(updated);
-        }
+        if (changed && !_disposed) SafeInvokeStateChanged(updated);
         return updated;
     }
 
-    /// <summary>
-    /// 启动对账：核查上次会话是否由 Shima 通过 DC 阈值（100%）开启了节电模式且异常残留。
-    /// <list type="bullet">
-    ///   <item>若未由 Shima 开启：无操作。</item>
-    ///   <item>若系统 DC 阈值仍为 100% 且记录有有效的原阈值（&lt;100）：自动恢复原阈值并清除标记。</item>
-    ///   <item>若系统 DC 阈值已不再是 100%（用户在设置等别处手动改动过）：绝不改写系统设置，仅清除残留标记。</item>
-    ///   <item>若状态不确定（无法读取硬件阈值 / 缺少有效原阈值 / 自动恢复写回失败）：绝不擅自改动系统设置，置起 <see cref="ManualRestorePending"/> 交由界面提示与一键恢复。</item>
-    /// </list>
-    /// </summary>
+    /// <summary>只自动恢复可验证属于原计划且未被用户修改的记录。</summary>
     public PowerSaverReconciliationResult ReconcileStartupState()
     {
         lock (_toggleGate)
         {
-            bool disposed;
-            bool enabledByShima;
-            uint? savedThreshold;
-            uint? appliedThreshold;
-            bool wasManualPending;
+            if (_disposed || !EnabledByShima)
+                return new(PowerSaverReconciliationOutcome.NotNeeded, null, null, null);
 
-            lock (_gate)
+            var snap = _backend.ReadSnapshot();
+            var observed = snap.DcThresholdPercent;
+            if (_schemeId is not { } scheme || snap.SchemeId != scheme ||
+                _appliedDcThreshold != EnabledDcThreshold || observed is not (<= EnabledDcThreshold))
+                return PendingResult(observed, RestoreRestriction(snap) ?? LegacyPlanHint);
+
+            if (observed != EnabledDcThreshold)
             {
-                disposed = _disposed;
-                enabledByShima = _enabledByShima;
-                savedThreshold = _savedDcThreshold;
-                appliedThreshold = _appliedDcThreshold;
-                wasManualPending = _manualRestorePending;
+                if (!ClearOwnership(observed.Value)) return PendingResult(observed, SaveFailedHint);
+                Refresh();
+                return new(PowerSaverReconciliationOutcome.ClearedExternallyChanged, observed, null, null);
             }
 
-            if (disposed)
-            {
-                return new PowerSaverReconciliationResult(
-                    PowerSaverReconciliationOutcome.NotNeeded, null, null, null);
-            }
+            if (_savedDcThreshold is not { } target)
+                return PendingResult(observed, Loc.Island.PowerSaverManualRestoreHint(DefaultRestoreThreshold));
 
-            if (!enabledByShima)
-            {
-                if (wasManualPending)
-                {
-                    lock (_gate) _manualRestorePending = false;
-                    SafeInvokeManualRestorePendingChanged(false);
-                    _ = Refresh();
-                }
+            if (!TryRestoreThreshold(scheme, EnabledDcThreshold, target, out var reason))
+                return PendingResult(observed, reason);
 
-                return new PowerSaverReconciliationResult(
-                    PowerSaverReconciliationOutcome.NotNeeded, null, null, null);
-            }
-
-            var expectedApplied = appliedThreshold is { } app && app == EnabledDcThreshold
-                ? app
-                : EnabledDcThreshold;
-
-            var canRead = _backend.TryReadDcThreshold(out var observed);
-            if (!canRead || observed > EnabledDcThreshold)
-            {
-                var reason = Loc.Pick(
-                    "Unable to verify the previous Battery Saver threshold; please confirm manual restore.",
-                    "无法读取当前系统节电阈值，请手动确认一键恢复。");
-                Diag.Log(canRead
-                    ? $"[PowerSaver] 启动对账: 读取到异常 DC 阈值 {observed}%（预期 {expectedApplied}%），不擅自改动系统设置，等待用户确认恢复。"
-                    : "[PowerSaver] 启动对账: 无法读取当前系统 DC 阈值，不擅自改动系统设置，等待用户确认恢复。");
-
-                SetManualRestorePendingState(pending: true);
-                return new PowerSaverReconciliationResult(
-                    PowerSaverReconciliationOutcome.ManualRestoreRequired,
-                    ObservedDcThreshold: canRead ? observed : null,
-                    RestoredThreshold: null,
-                    FailureReason: reason);
-            }
-
-            if (observed != expectedApplied)
-            {
-                PowerSaverPersistenceState persistence;
-                bool manualChanged;
-                PowerSaverState updated;
-                bool stateChanged;
-
-                lock (_gate)
-                {
-                    _enabledByShima = false;
-                    _appliedDcThreshold = null;
-                    _savedDcThreshold = observed;
-                    manualChanged = _manualRestorePending;
-                    _manualRestorePending = false;
-                    persistence = CapturePersistenceStateLocked();
-
-                    var snap = _backend.ReadSnapshot();
-                    RememberThresholdIfOff(snap);
-                    updated = BuildStateLocked(snap);
-                    stateChanged = updated != _currentState;
-                    _currentState = updated;
-                }
-
-                Diag.Log($"[PowerSaver] 启动对账: 系统 DC 阈值已变为 {observed}%（非 Shima 写入的 {expectedApplied}%），保留系统设置并清除残留标记。");
-                SafeInvokePersistenceStateChanged(persistence);
-                if (manualChanged) SafeInvokeManualRestorePendingChanged(false);
-                if (stateChanged) SafeInvokeStateChanged(updated);
-
-                return new PowerSaverReconciliationResult(
-                    PowerSaverReconciliationOutcome.ClearedExternallyChanged,
-                    ObservedDcThreshold: observed,
-                    RestoredThreshold: null,
-                    FailureReason: null);
-            }
-
-            if (savedThreshold is not { } restoreTarget || restoreTarget >= EnabledDcThreshold)
-            {
-                var reason = Loc.Pick(
-                    "Original Battery Saver threshold is unavailable; click to restore the default 20%.",
-                    "缺少有效的原节电阈值记录；请点击一键恢复为默认 20%。");
-                Diag.Log("[PowerSaver] 启动对账: 残留开启标记存在且 DC 阈值仍为 100%，但缺少有效原阈值记录；不擅自改写系统设置，交由界面提示恢复。");
-
-                SetManualRestorePendingState(pending: true);
-                return new PowerSaverReconciliationResult(
-                    PowerSaverReconciliationOutcome.ManualRestoreRequired,
-                    ObservedDcThreshold: observed,
-                    RestoredThreshold: null,
-                    FailureReason: reason);
-            }
-
-            if (!_backend.TryWriteDcThreshold(restoreTarget, out var writeErr))
-            {
-                var reason = Loc.Island.PowerSaverRestoreFailed(writeErr);
-                Diag.Log($"[PowerSaver] 启动对账: 自动恢复原阈值 {restoreTarget}% 失败 (rc=0x{writeErr:X8})，转由界面提示手动恢复。");
-
-                SetManualRestorePendingState(pending: true);
-                return new PowerSaverReconciliationResult(
-                    PowerSaverReconciliationOutcome.ManualRestoreRequired,
-                    ObservedDcThreshold: observed,
-                    RestoredThreshold: null,
-                    FailureReason: reason);
-            }
-
-            {
-                PowerSaverPersistenceState persistence;
-                bool manualChanged;
-                PowerSaverState updated;
-                bool stateChanged;
-
-                lock (_gate)
-                {
-                    _enabledByShima = false;
-                    _appliedDcThreshold = null;
-                    _savedDcThreshold = restoreTarget;
-                    manualChanged = _manualRestorePending;
-                    _manualRestorePending = false;
-                    persistence = CapturePersistenceStateLocked();
-
-                    var snap = _backend.ReadSnapshot();
-                    RememberThresholdIfOff(snap);
-                    updated = BuildStateLocked(snap);
-                    stateChanged = updated != _currentState;
-                    _currentState = updated;
-                }
-
-                Diag.Log($"[PowerSaver] 启动对账: 检测到上次异常退出残留 DC={observed}%，已自动恢复原阈值 {restoreTarget}% 并清除标记。");
-                SafeInvokePersistenceStateChanged(persistence);
-                if (manualChanged) SafeInvokeManualRestorePendingChanged(false);
-                if (stateChanged) SafeInvokeStateChanged(updated);
-
-                return new PowerSaverReconciliationResult(
-                    PowerSaverReconciliationOutcome.AutoRestored,
-                    ObservedDcThreshold: observed,
-                    RestoredThreshold: restoreTarget,
-                    FailureReason: null);
-            }
+            return new(PowerSaverReconciliationOutcome.AutoRestored, observed, target, null);
         }
+    }
+
+    private PowerSaverReconciliationResult PendingResult(uint? observed, string? reason)
+    {
+        SetManualRestorePendingState(true);
+        return new(PowerSaverReconciliationOutcome.ManualRestoreRequired, observed, null, reason);
+    }
+
+    private static string LegacyPlanHint => Loc.Pick(
+        "Previous plan unknown. Confirm the current plan before restoring.",
+        "旧记录缺少计划信息，请确认当前电源计划后再恢复。");
+
+    private static string SaveFailedHint => Loc.Pick(
+        "Could not save the Battery Saver recovery record.",
+        "无法保存节电阈值恢复记录。");
+
+    private static string AutomaticSaverHint => Loc.Pick(
+        "Windows turned on Battery Saver. Temporary off is unavailable. Your threshold is unchanged.",
+        "系统已自动开启节电模式，当前无法临时关闭。已保留你的自动开启阈值。");
+
+    private string? RestoreRestriction(PowerSaverHardwareSnapshot snap)
+    {
+        if (snap.SchemeId is null || snap.DcThresholdPercent is not (<= EnabledDcThreshold))
+            return Loc.Pick("Unable to verify the current power plan.", "无法确认当前电源计划或节电阈值。");
+        if (_schemeId is { } id && snap.SchemeId != id)
+            return Loc.Pick("Switch back to the original power plan to restore.", "请切回原电源计划再恢复。");
+        if ((_schemeId is null || _appliedDcThreshold is null) && snap.DcThresholdPercent != EnabledDcThreshold)
+            return Loc.Pick("Check the original plan. This threshold differs from the previous change.",
+                "当前阈值与旧记录不符，请核对原电源计划。");
+        return null;
     }
 
     public Task<bool> RestoreManualPowerSaverAsync(CancellationToken ct = default)
@@ -513,63 +418,68 @@ public sealed class PowerSaverService : IDisposable
     }
 
     /// <summary>
-    /// 供用户通过界面提示一键恢复节电阈值（优先使用已记录的原阈值 &lt;100%，否则回落默认 20%），
-    /// 并清除 <see cref="EnabledByShima"/> 与 <see cref="ManualRestorePending"/>。
-    /// 即使当前已接通 AC 电源也可安全写回 DC 阈值。
+    /// 旧记录需要用户确认本次显示的计划，提交时再次核对，绝不把确认套到另一计划上。
     /// </summary>
-    public bool TryRestoreManualPowerSaver(out string? failureReason)
+    public bool TryRestoreManualPowerSaver(out string? failureReason, Guid? confirmedLegacySchemeId = null)
     {
         lock (_toggleGate)
         {
-            uint targetThreshold;
-            lock (_gate)
+            if (_disposed || !EnabledByShima || !ManualRestorePending)
             {
-                if (_disposed)
-                {
-                    failureReason = Loc.Pick("Power saver service is disposed.", "节电服务已释放。");
-                    return false;
-                }
-
-                targetThreshold = PendingRestoreThresholdLocked();
-            }
-
-            if (!_backend.TryWriteDcThreshold(targetThreshold, out var powrErr))
-            {
-                failureReason = Loc.Island.PowerSaverRestoreFailed(powrErr);
-                Diag.Log($"[PowerSaver] 一键恢复节电阈值 {targetThreshold}% 失败 (rc=0x{powrErr:X8})。");
-                _ = Refresh();
+                failureReason = Loc.Pick("No pending restore.", "没有待恢复的节电阈值。");
                 return false;
             }
 
-            PowerSaverPersistenceState persistence;
-            bool manualChanged;
-            PowerSaverState updated;
-            bool stateChanged;
-
-            lock (_gate)
+            var snap = _backend.ReadSnapshot();
+            failureReason = RestoreRestriction(snap);
+            if (failureReason is not null || snap.SchemeId is not { } scheme ||
+                snap.DcThresholdPercent is not { } observed)
             {
-                _enabledByShima = false;
-                _appliedDcThreshold = null;
-                _savedDcThreshold = targetThreshold;
-                manualChanged = _manualRestorePending;
-                _manualRestorePending = false;
-                persistence = CapturePersistenceStateLocked();
-
-                var snap = _backend.ReadSnapshot();
-                RememberThresholdIfOff(snap);
-                updated = BuildStateLocked(snap);
-                stateChanged = updated != _currentState;
-                _currentState = updated;
+                Refresh();
+                return false;
             }
 
-            Diag.Log($"[PowerSaver] 用户触发一键恢复: 已将系统 DC 节电阈值恢复为 {targetThreshold}% 并清除残留标记。");
-            SafeInvokePersistenceStateChanged(persistence);
-            if (manualChanged) SafeInvokeManualRestorePendingChanged(false);
-            if (stateChanged) SafeInvokeStateChanged(updated);
+            if ((_schemeId is null || _appliedDcThreshold is null) && confirmedLegacySchemeId != scheme)
+            {
+                failureReason = LegacyPlanHint;
+                return false;
+            }
 
-            failureReason = null;
-            return true;
+            var target = PendingRestoreThresholdPercent;
+            if (observed != EnabledDcThreshold && observed != target)
+            {
+                // 等待确认期间用户已自行调整，保留外部设置。
+                var cleared = ClearOwnership(observed);
+                if (!cleared) failureReason = SaveFailedHint;
+                Refresh();
+                return cleared;
+            }
+
+            return TryRestoreThreshold(scheme, observed, target, out failureReason);
         }
+    }
+
+    private bool TryRestoreThreshold(Guid scheme, uint expected, uint target, out string? failureReason)
+    {
+        var written = _backend.TryWriteDcThreshold(scheme, expected, target, out var error, out _);
+        var after = _backend.ReadSnapshot();
+        if (!written || after.SchemeId != scheme || after.DcThresholdPercent != target)
+        {
+            // PowerWriteDCValueIndex 可能已成功但 PowerSetActiveScheme 失败。
+            // 保留记录，允许在原计划上重试激活，即使读回值已是目标值。
+            failureReason = Loc.Island.PowerSaverRestoreFailed(written ? 13u : error);
+            SetManualRestorePendingState(true);
+            return false;
+        }
+        if (!ClearOwnership(target))
+        {
+            failureReason = SaveFailedHint;
+            SetManualRestorePendingState(true);
+            return false;
+        }
+        Refresh();
+        failureReason = null;
+        return true;
     }
 
     public bool ToggleEnergySaver(out string? failureReason)
@@ -606,6 +516,41 @@ public sealed class PowerSaverService : IDisposable
 
             var before = Refresh();
 
+            // 已接管的计划必须先归还阈值，即使系统当前已关闭节电或重新支持直接切换。
+            if (!enable && EnabledByShima && !ManualRestorePending)
+            {
+                var owned = _backend.ReadSnapshot();
+                if (_schemeId is not { } scheme || owned.SchemeId != scheme ||
+                    owned.DcThresholdPercent != EnabledDcThreshold || _appliedDcThreshold != EnabledDcThreshold ||
+                    _savedDcThreshold is not { } target)
+                {
+                    failureReason = RestoreRestriction(owned) ?? Loc.Pick(
+                        "Verify the original Battery Saver threshold.", "请核对原节电阈值。");
+                    SetManualRestorePendingState(true);
+                    return false;
+                }
+
+                if (!TryRestoreThreshold(scheme, EnabledDcThreshold, target, out failureReason))
+                    return false;
+                if (WaitForActiveState(false, out var settled))
+                {
+                    Refresh();
+                    return true;
+                }
+                failureReason = settled.BatteryPercent is { } pct && pct <= target
+                    ? Loc.Pick($"Battery ({pct}%) is at or below threshold ({target}%).",
+                        $"当前电量（{pct}%）未高于自动开启阈值（{target}%）。")
+                    : Loc.Pick("Windows did not turn Battery Saver off.", "系统未关闭节电模式。");
+                Refresh();
+                return false;
+            }
+
+            if (ManualRestorePending)
+            {
+                failureReason = before.StatusHint;
+                return false;
+            }
+
             // 幂等：已经在目标状态时直接确认返回，不覆盖用户原有阈值
             if (before.IsActive == enable)
             {
@@ -628,7 +573,7 @@ public sealed class PowerSaverService : IDisposable
                 {
                     if (WaitForActiveState(enable, out _))
                     {
-                        CommitAndNotifyFromBackend();
+                        Refresh();
                         failureReason = null;
                         return true;
                     }
@@ -642,128 +587,75 @@ public sealed class PowerSaverService : IDisposable
                 Diag.Log($"[PowerSaver] WNF 切换失败 (rc=0x{wnfErr:X8})，尝试回退 powrprof 阈值路径。");
             }
 
-            // 路径 B：powrprof ESBATTTHRESHOLD 回退（仅 DC 且需有电池）
-            if (snap.IsOnAcPower)
+            // 系统自行开启时，不能靠降低自动开启阈值暂时关闭节电模式。
+            if (!enable)
             {
-                failureReason = Loc.Pick(
-                    "Plugged in — Battery Saver applies only on battery on this Windows build.",
-                    "已接通电源 — 当前系统版本仅在使用电池时支持节电模式。");
-                Refresh();
+                failureReason = AutomaticSaverHint;
                 return false;
             }
 
-            if (!snap.HasBattery)
+            if (EnabledByShima || !snap.HasSystemPower || snap.IsOnAcPower || !snap.HasBattery ||
+                !snap.CanWriteDcThreshold || snap.SchemeId is not { } plan || plan == Guid.Empty ||
+                snap.DcThresholdPercent is not { } original || original >= EnabledDcThreshold)
             {
-                failureReason = Loc.Pick(
-                    "No battery detected on this device.",
-                    "当前设备未检测到电池。");
-                Refresh();
+                failureReason = Loc.Pick("Cannot safely change the current Battery Saver threshold.",
+                    "当前无法安全调整节电阈值。");
                 return false;
             }
 
-            if (!_backend.TryReadDcThreshold(out var currentThreshold))
+            var record = new PowerSaverPersistenceState(original, true, EnabledDcThreshold, plan);
+            if (!SaveRecord(record))
             {
-                failureReason = Loc.Pick(
-                    "Unable to read Battery Saver threshold.",
-                    "无法读取节电阈值。");
+                failureReason = SaveFailedHint;
                 return false;
             }
 
-            uint targetThreshold;
-            if (enable)
-            {
-                lock (_gate)
-                {
-                    if (currentThreshold < EnabledDcThreshold)
-                        _savedDcThreshold = currentThreshold;
-                }
-                if (currentThreshold < EnabledDcThreshold)
-                {
-                    try { SavedDcThresholdChanged?.Invoke(currentThreshold); }
-                    catch (Exception ex) { Diag.Log($"[PowerSaver] 持久化原阈值失败: {ex.Message}"); }
-                }
-                targetThreshold = EnabledDcThreshold;
-            }
-            else
-            {
-                uint? saved;
-                lock (_gate) saved = _savedDcThreshold;
-                // 若此前在 OFF 态记录过 <100 的阈值则原样恢复，否则用 20% 绝不抹成 0%
-                targetThreshold = saved is { } s && s < EnabledDcThreshold ? s : DefaultRestoreThreshold;
-            }
+            try { SavedDcThresholdChanged?.Invoke(original); }
+            catch (Exception ex) { Diag.Log($"[PowerSaver] SavedDcThresholdChanged: {ex.GetType().Name}"); }
 
-            if (!_backend.TryWriteDcThreshold(targetThreshold, out var powrErr))
+            bool written = _backend.TryWriteDcThreshold(plan, original, EnabledDcThreshold, out var error, out var attempted);
+            if (written && WaitForActiveState(true, out _))
             {
-                failureReason = Loc.Pick(
-                    $"Failed to update Battery Saver threshold (0x{powrErr:X8}).",
-                    $"更新节电阈值失败（错误码 0x{powrErr:X8}）。");
-                Refresh();
-                return false;
-            }
-
-            if (!enable && targetThreshold < EnabledDcThreshold)
-            {
-                // 系统阈值已成功改离 100%，立刻清除"由 Shima 开启"与手动恢复挂起标记
-                ClearShimaOwnershipAndNotify(restoredThreshold: targetThreshold);
-            }
-
-            if (WaitForActiveState(enable, out _))
-            {
-                if (enable && targetThreshold == EnabledDcThreshold)
+                var verified = _backend.ReadSnapshot();
+                if (verified.SchemeId == plan && verified.DcThresholdPercent == EnabledDcThreshold && IsHardwareActive(verified))
                 {
-                    MarkShimaOwnershipAndNotify(targetThreshold);
-                }
-                CommitAndNotifyFromBackend();
-                failureReason = null;
-                return true;
-            }
-
-            // 若读回未能证实目标状态，回滚刚才写入的阈值以免破坏用户配置
-            if (enable && currentThreshold != targetThreshold)
-            {
-                if (!_backend.TryWriteDcThreshold(currentThreshold, out _) && currentThreshold < EnabledDcThreshold)
-                {
-                    // 启用未确认且回滚原阈值也失败时，记录 100% 仍为 Shima 写入以便下次启动对账恢复
-                    MarkShimaOwnershipAndNotify(targetThreshold);
+                    Refresh();
+                    failureReason = null;
+                    return true;
                 }
             }
 
-            var latest = Refresh();
-            failureReason = !enable && latest.BatteryPercent is { } pct && pct <= (int)targetThreshold
-                ? Loc.Pick(
-                    $"Battery ({pct}%) is at or below threshold ({targetThreshold}%).",
-                    $"当前电量（{pct}%）未高于自动开启阈值（{targetThreshold}%）。")
-                : Loc.Pick(
-                    "Windows did not apply the Battery Saver change.",
-                    "系统未能应用节电模式更改。");
+            // 激活失败也可能已经写入。只在原计划、仍为本次目标值时补偿，其他计划绝不写入。
+            var after = _backend.ReadSnapshot();
+            if (!attempted)
+            {
+                if (!ClearOwnership(original)) SetManualRestorePendingState(true);
+            }
+            else if (after.SchemeId != plan || after.DcThresholdPercent is not (<= EnabledDcThreshold))
+            {
+                SetManualRestorePendingState(true);
+            }
+            else if (after.DcThresholdPercent == EnabledDcThreshold)
+            {
+                TryRestoreThreshold(plan, EnabledDcThreshold, original, out _);
+            }
+            else if (!ClearOwnership(after.DcThresholdPercent.Value))
+            {
+                SetManualRestorePendingState(true);
+            }
+
+            Refresh();
+            failureReason = written
+                ? Loc.Pick("Windows did not confirm the Battery Saver change.", "系统未确认节电模式更改。")
+                : Loc.Pick($"Failed to update Battery Saver threshold (0x{error:X8}).",
+                    $"更新节电阈值失败（错误码 0x{error:X8}）。");
             return false;
         }
     }
 
     private void OnBackendChanged()
     {
-        if (!_started || _disposed) return;
-
-        PowerSaverState updated;
-        bool changed;
-        PowerSaverPersistenceState? persistenceToNotify;
-        bool? manualPendingToNotify;
-        lock (_gate)
-        {
-            if (!_started || _disposed) return;
-            var snap = _backend.ReadSnapshot();
-            ApplySnapshotLocked(snap, out persistenceToNotify, out manualPendingToNotify);
-            updated = BuildStateLocked(snap);
-            changed = updated != _currentState;
-            _currentState = updated;
-        }
-
-        if (_started && !_disposed)
-        {
-            if (persistenceToNotify is { } pn) SafeInvokePersistenceStateChanged(pn);
-            if (manualPendingToNotify is { } mn) SafeInvokeManualRestorePendingChanged(mn);
-            if (changed) SafeInvokeStateChanged(updated);
-        }
+        if (_started && !_disposed) Refresh();
     }
 
     private void OnLanguageChanged(UiLanguage _)
@@ -773,44 +665,33 @@ public sealed class PowerSaverService : IDisposable
 
     private void RememberThresholdIfOff(PowerSaverHardwareSnapshot snap)
     {
-        if (!IsHardwareActive(snap) && snap.DcThresholdPercent is { } dc && dc < EnabledDcThreshold)
+        if (!_enabledByShima && !IsHardwareActive(snap) && snap.DcThresholdPercent is { } dc && dc < EnabledDcThreshold)
         {
             _savedDcThreshold = dc;
-        }
-    }
-
-    private void ApplySnapshotLocked(
-        PowerSaverHardwareSnapshot snap,
-        out PowerSaverPersistenceState? persistenceToNotify,
-        out bool? manualPendingToNotify)
-    {
-        RememberThresholdIfOff(snap);
-        persistenceToNotify = null;
-        manualPendingToNotify = null;
-
-        if (_enabledByShima && snap.DcThresholdPercent is { } dc && dc < EnabledDcThreshold)
-        {
-            _enabledByShima = false;
-            _appliedDcThreshold = null;
-            _savedDcThreshold = dc;
-            if (_manualRestorePending)
-            {
-                _manualRestorePending = false;
-                manualPendingToNotify = false;
-            }
-            persistenceToNotify = CapturePersistenceStateLocked();
-            Diag.Log($"[PowerSaver] 检测到系统 DC 阈值已变为 {dc}%，自动清除 Shima 开启标记。");
         }
     }
 
     private uint PendingRestoreThresholdLocked()
         => _savedDcThreshold is { } s && s < EnabledDcThreshold ? s : DefaultRestoreThreshold;
 
-    private PowerSaverPersistenceState CapturePersistenceStateLocked()
-        => new(_savedDcThreshold, _enabledByShima, _appliedDcThreshold);
-
     private PowerSaverState BuildStateLocked(PowerSaverHardwareSnapshot snap)
-        => BuildState(snap, _manualRestorePending, PendingRestoreThresholdLocked());
+    {
+        var state = BuildState(snap, _manualRestorePending, PendingRestoreThresholdLocked());
+        if (_manualRestorePending)
+        {
+            var restriction = RestoreRestriction(snap);
+            bool legacy = _schemeId is null || _appliedDcThreshold is null;
+            return state with
+            {
+                RestoreRestriction = restriction,
+                LegacyRestoreSchemeId = legacy && restriction is null ? snap.SchemeId : null,
+                StatusHint = restriction ?? (legacy ? LegacyPlanHint : state.StatusHint),
+            };
+        }
+        if (state.IsActive && !snap.SupportsWnfEnergySaver && !_enabledByShima)
+            return state with { CanToggle = false, StatusHint = AutomaticSaverHint };
+        return state;
+    }
 
     private void SetManualRestorePendingState(bool pending)
     {
@@ -837,60 +718,34 @@ public sealed class PowerSaverService : IDisposable
         }
     }
 
-    private void MarkShimaOwnershipAndNotify(uint appliedThreshold)
+    // 调用期间只持有切换锁。宿主可能同步调度到 UI 线程，不能在 _gate 内等待。
+    private bool SaveRecord(PowerSaverPersistenceState state)
     {
-        PowerSaverPersistenceState persistence;
-        bool manualChanged;
-        bool disposed;
-
+        try
+        {
+            if (PersistState?.Invoke(state) != true) return false;
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[PowerSaver] PersistState: {ex.GetType().Name}");
+            return false;
+        }
         lock (_gate)
         {
-            disposed = _disposed;
-            _enabledByShima = true;
-            _appliedDcThreshold = appliedThreshold;
-            manualChanged = _manualRestorePending;
-            _manualRestorePending = false;
-            persistence = CapturePersistenceStateLocked();
+            _enabledByShima = state.EnabledByShima;
+            _savedDcThreshold = state.RestoreThreshold;
+            _appliedDcThreshold = state.AppliedThreshold;
+            _schemeId = state.SchemeId;
         }
-
-        if (!disposed)
-        {
-            SafeInvokePersistenceStateChanged(persistence);
-            if (manualChanged) SafeInvokeManualRestorePendingChanged(false);
-        }
+        SafeInvokePersistenceStateChanged(state);
+        return true;
     }
 
-    private void ClearShimaOwnershipAndNotify(uint? restoredThreshold)
+    private bool ClearOwnership(uint restoredThreshold)
     {
-        PowerSaverPersistenceState? persistence = null;
-        bool? manualChanged = null;
-        bool disposed;
-
-        lock (_gate)
-        {
-            disposed = _disposed;
-            if (restoredThreshold is { } r && r < EnabledDcThreshold)
-                _savedDcThreshold = r;
-
-            if (_enabledByShima || _appliedDcThreshold is not null)
-            {
-                _enabledByShima = false;
-                _appliedDcThreshold = null;
-                persistence = CapturePersistenceStateLocked();
-            }
-
-            if (_manualRestorePending)
-            {
-                _manualRestorePending = false;
-                manualChanged = false;
-            }
-        }
-
-        if (!disposed)
-        {
-            if (persistence is { } p) SafeInvokePersistenceStateChanged(p);
-            if (manualChanged is { } m) SafeInvokeManualRestorePendingChanged(m);
-        }
+        if (!SaveRecord(new(restoredThreshold, false, null))) return false;
+        if (ManualRestorePending) SetManualRestorePendingState(false);
+        return true;
     }
 
     private bool WaitForActiveState(bool expectedActive, out PowerSaverState settledState)
@@ -932,32 +787,6 @@ public sealed class PowerSaverService : IDisposable
             {
                 Thread.Sleep(VerifyPollStepMs);
             }
-        }
-    }
-
-    private void CommitAndNotifyFromBackend()
-    {
-        PowerSaverState updated;
-        bool changed;
-        bool disposed;
-        PowerSaverPersistenceState? persistenceToNotify;
-        bool? manualPendingToNotify;
-
-        lock (_gate)
-        {
-            disposed = _disposed;
-            var snap = _backend.ReadSnapshot();
-            ApplySnapshotLocked(snap, out persistenceToNotify, out manualPendingToNotify);
-            updated = BuildStateLocked(snap);
-            changed = updated != _currentState;
-            _currentState = updated;
-        }
-
-        if (!disposed)
-        {
-            if (persistenceToNotify is { } pn) SafeInvokePersistenceStateChanged(pn);
-            if (manualPendingToNotify is { } mn) SafeInvokeManualRestorePendingChanged(mn);
-            if (changed) SafeInvokeStateChanged(updated);
         }
     }
 
@@ -1028,7 +857,7 @@ public sealed class PowerSaverService : IDisposable
         var isActive = IsHardwareActive(snap);
         var supportsAcToggle = snap.SupportsWnfEnergySaver;
         var canToggle = snap.SupportsWnfEnergySaver
-            || (snap.HasBattery && !snap.IsOnAcPower && snap.CanWriteDcThreshold);
+            || (snap.HasSystemPower && snap.HasBattery && !snap.IsOnAcPower && snap.CanWriteDcThreshold);
 
         string hint;
         if (manualRestorePending)
@@ -1210,7 +1039,7 @@ public sealed class PowerSaverService : IDisposable
             {
                 if (NativeMethods.GetSystemPowerStatus(out var sps))
                 {
-                    hasStatus = true;
+                    hasStatus = sps.ACLineStatus is 0 or 1;
                     hasBattery = (sps.BatteryFlag & 128) == 0 && sps.BatteryFlag != 255;
                     isOnAc = sps.ACLineStatus == 1;
                     if (sps.BatteryLifePercent <= 100) pct = sps.BatteryLifePercent;
@@ -1237,8 +1066,9 @@ public sealed class PowerSaverService : IDisposable
                 wnfOn = regOn;
             }
 
-            uint? dcThresh = TryReadDcThreshold(out var t) ? t : null;
-            var canWriteDc = CheckDcWriteAccess();
+            Guid? schemeId = TryGetActiveScheme(out var plan) ? plan : null;
+            uint? dcThresh = schemeId is { } scheme && TryReadDcThreshold(scheme, out var t) ? t : null;
+            var canWriteDc = dcThresh is <= EnabledDcThreshold && CheckDcWriteAccess();
 
             return new PowerSaverHardwareSnapshot(
                 HasSystemPower: hasStatus,
@@ -1250,7 +1080,8 @@ public sealed class PowerSaverService : IDisposable
                 SupportsWnfEnergySaver: supportsWnf,
                 WnfEnergySaverOn: wnfOn,
                 DcThresholdPercent: dcThresh,
-                CanWriteDcThreshold: canWriteDc);
+                CanWriteDcThreshold: canWriteDc,
+                SchemeId: schemeId);
         }
 
         public bool TrySetWnfEnergySaver(bool enable, out int errorCode)
@@ -1274,16 +1105,16 @@ public sealed class PowerSaverService : IDisposable
             }
         }
 
-        public bool TryReadDcThreshold(out uint threshold)
+        private static bool TryReadDcThreshold(Guid scheme, out uint threshold)
         {
             threshold = 0;
-            if (!TryGetActiveScheme(out var scheme)) return false;
 
             try
             {
                 var sub = SubEnergySaver;
                 var set = EsBattThreshold;
-                return PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref set, out threshold) == 0;
+                return PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref set, out threshold) == 0
+                    && TryGetActiveScheme(out var active) && active == scheme;
             }
             catch
             {
@@ -1291,18 +1122,28 @@ public sealed class PowerSaverService : IDisposable
             }
         }
 
-        public bool TryWriteDcThreshold(uint threshold, out uint errorCode)
+        public bool TryWriteDcThreshold(Guid scheme, uint expected, uint threshold,
+            out uint errorCode, out bool attempted)
         {
-            errorCode = 1;
-            if (!TryGetActiveScheme(out var scheme)) return false;
+            attempted = false;
+            errorCode = 13; // ERROR_INVALID_DATA
+            if (scheme == Guid.Empty || threshold > EnabledDcThreshold ||
+                !TryReadDcThreshold(scheme, out var current) || current != expected) return false;
 
             try
             {
                 var sub = SubEnergySaver;
                 var set = EsBattThreshold;
+                attempted = true;
                 errorCode = PowerWriteDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref set, threshold);
                 if (errorCode != 0) return false;
 
+                // 激活会切换系统计划。写入与激活之间若用户已切走，留待回到原计划再处理。
+                if (!TryReadDcThreshold(scheme, out var updated) || updated != threshold)
+                {
+                    errorCode = 13;
+                    return false;
+                }
                 errorCode = PowerSetActiveScheme(IntPtr.Zero, ref scheme);
                 return errorCode == 0;
             }

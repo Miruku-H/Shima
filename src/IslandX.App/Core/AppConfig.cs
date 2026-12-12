@@ -486,6 +486,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// 供下次启动对账核对系统当前值是否仍为 Shima 所写。未开启时为 null。
     /// </summary>
     public uint? PowerSaverAppliedThreshold { get; set; }
+    public Guid? PowerSaverSchemeId { get; set; }
 
     private readonly Lock _gate = new();
 
@@ -588,6 +589,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         nameof(PowerSaverRestoreThreshold),
         nameof(PowerSaverEnabledByShima),
         nameof(PowerSaverAppliedThreshold),
+        nameof(PowerSaverSchemeId),
     }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
 
     private static readonly FrozenSet<string> ImportableJsonPropertyNames = KnownJsonPropertyNames
@@ -899,6 +901,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         if (!PowerSaverEnabledByShima)
         {
             PowerSaverAppliedThreshold = null;
+            PowerSaverSchemeId = null;
         }
         else if (PowerSaverAppliedThreshold is not null && PowerSaverAppliedThreshold != 100)
         {

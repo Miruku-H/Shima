@@ -155,7 +155,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     public Task<bool> SetEnergySaverAsync(bool enable, CancellationToken ct = default)
         => _powerSaver is null ? Task.FromResult(false) : _powerSaver.SetEnergySaverAsync(enable, ct);
 
-    public bool TryRestoreManualPowerSaver(out string? failureReason)
+    public bool TryRestoreManualPowerSaver(out string? failureReason, Guid? confirmedLegacySchemeId = null)
     {
         if (_powerSaver is null)
         {
@@ -163,7 +163,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
             return false;
         }
 
-        var ok = _powerSaver.TryRestoreManualPowerSaver(out failureReason);
+        var ok = _powerSaver.TryRestoreManualPowerSaver(out failureReason, confirmedLegacySchemeId);
         if (ok)
         {
             ClearManualRestoreNotice();

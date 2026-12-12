@@ -466,12 +466,9 @@ public partial class App : Application
             powerSaver.SeedPersistenceState(
                 config.PowerSaverRestoreThreshold,
                 config.PowerSaverEnabledByShima,
-                config.PowerSaverAppliedThreshold);
-            powerSaver.PersistenceStateChanged += ps =>
-            {
-                if (Dispatcher.CheckAccess()) PersistPowerSaverState(ps);
-                else _ = Dispatcher.BeginInvoke(() => PersistPowerSaverState(ps));
-            };
+                config.PowerSaverAppliedThreshold, config.PowerSaverSchemeId);
+            powerSaver.PersistState = ps => !_isExiting && !Dispatcher.HasShutdownStarted &&
+                (Dispatcher.CheckAccess() ? PersistPowerSaverState(ps) : Dispatcher.Invoke(() => PersistPowerSaverState(ps)));
             _ = powerSaver.ReconcileStartupState();
         }
         island.BindPower(power);
@@ -2163,18 +2160,19 @@ public partial class App : Application
         }, token).SafeFireAndForget("Startup.UpdateFailureNoticeDelay");
     }
 
-    private void PersistPowerSaverState(PowerSaverPersistenceState ps)
+    private bool PersistPowerSaverState(PowerSaverPersistenceState ps)
     {
-        if (_isExiting || _config is not { } cfg) return;
-        var changed = cfg.PowerSaverRestoreThreshold != ps.RestoreThreshold
-            || cfg.PowerSaverEnabledByShima != ps.EnabledByShima
-            || cfg.PowerSaverAppliedThreshold != ps.AppliedThreshold;
-        if (!changed) return;
-
+        if (_isExiting || _config is not { } cfg) return false;
+        var previous = (cfg.PowerSaverRestoreThreshold, cfg.PowerSaverEnabledByShima,
+            cfg.PowerSaverAppliedThreshold, cfg.PowerSaverSchemeId);
         cfg.PowerSaverRestoreThreshold = ps.RestoreThreshold;
         cfg.PowerSaverEnabledByShima = ps.EnabledByShima;
         cfg.PowerSaverAppliedThreshold = ps.AppliedThreshold;
-        cfg.Save();
+        cfg.PowerSaverSchemeId = ps.SchemeId;
+        if (cfg.TrySave(out _)) return true;
+        (cfg.PowerSaverRestoreThreshold, cfg.PowerSaverEnabledByShima,
+            cfg.PowerSaverAppliedThreshold, cfg.PowerSaverSchemeId) = previous;
+        return false;
     }
 
     private void HandleStartupPowerSaverManualRestoreNotice(PowerProvider power, IslandWindow island)
