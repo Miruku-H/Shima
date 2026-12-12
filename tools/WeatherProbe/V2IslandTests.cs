@@ -419,7 +419,8 @@ internal static class V2IslandTests
                 var fsIgnored = !win.RevealFromActivation(yieldingToFullscreen: true);
                 var activeBounce = win.RevealFromActivation(yieldingToFullscreen: false)
                     && win.CurrentVisualState == IslandVisualState.Expanded
-                    && win.IsRenderHooked;
+                    && win.IsRenderHooked
+                    && win.Opacity == 0 && !win.IsActive && !win.ShowActivated && !win.ShowInTaskbar;
                 StepUntilSettled(win, 140);
                 var settledBounce = !win.IsRenderHooked;
 
