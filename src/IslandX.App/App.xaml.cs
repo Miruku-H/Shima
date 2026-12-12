@@ -27,6 +27,8 @@ public partial class App : Application
     private ActivityScheduler? _scheduler;
     private ClockProvider? _clock;
     private MediaSessionProvider? _media;
+    private Action? _mediaFresh;
+    private Action<IslandActivity?>? _mediaActivity;
     private bool _mediaStarted;
     private WeatherProvider? _weather;
     private PowerProvider? _power;
@@ -1055,8 +1057,10 @@ public partial class App : Application
         };
         media.SetIgnoreBrowserMedia(config.IgnoreBrowserMedia);
         if (config.LyricsEnabled) media.SetLyricsEnabled(true);
-        media.FreshPlaybackStarted += OnMediaFreshPlaybackStarted;
-        media.ActivityChanged += OnMediaActivityChangedForAudioPulse;
+        _mediaFresh = () => OnMediaFreshPlaybackStarted(media);
+        _mediaActivity = activity => OnMediaActivityChangedForAudioPulse(media, activity);
+        media.FreshPlaybackStarted += _mediaFresh;
+        media.ActivityChanged += _mediaActivity;
         _media = media;
         _scheduler?.Register(media);
         _island?.BindMedia(media);
@@ -1064,24 +1068,24 @@ public partial class App : Application
         return media;
     }
 
-    private void OnMediaFreshPlaybackStarted()
+    private void OnMediaFreshPlaybackStarted(MediaSessionProvider sender)
     {
         if (_isExiting) return;
         _ = Dispatcher.InvokeAsync(() =>
         {
-            if (_isExiting) return;
+            if (_isExiting || !ReferenceEquals(_media, sender)) return;
             UpdateAudioPulseForPlayback(isPlaying: true);
             _island?.SwitchToMusicOnFreshPlayback();
         });
     }
 
-    private void OnMediaActivityChangedForAudioPulse(IslandActivity? activity)
+    private void OnMediaActivityChangedForAudioPulse(MediaSessionProvider sender, IslandActivity? activity)
     {
         if (_isExiting) return;
         var isPlaying = activity is { HasTransportControls: true, IsPlaying: true };
         _ = Dispatcher.BeginInvoke(() =>
         {
-            if (!_isExiting) UpdateAudioPulseForPlayback(isPlaying);
+            if (!_isExiting && ReferenceEquals(sender, _media)) UpdateAudioPulseForPlayback(isPlaying);
         });
     }
 
@@ -1239,8 +1243,8 @@ public partial class App : Application
             _island?.BindRecentMedia(null);
             if (oldMedia is not null)
             {
-                oldMedia.FreshPlaybackStarted -= OnMediaFreshPlaybackStarted;
-                oldMedia.ActivityChanged -= OnMediaActivityChangedForAudioPulse;
+                oldMedia.FreshPlaybackStarted -= _mediaFresh;
+                oldMedia.ActivityChanged -= _mediaActivity;
                 _scheduler?.Unregister(oldMedia);
                 oldMedia.Stop();
             }
@@ -1532,8 +1536,8 @@ public partial class App : Application
             _island?.BindRecentMedia(null);
             if (oldMedia is not null)
             {
-                oldMedia.FreshPlaybackStarted -= OnMediaFreshPlaybackStarted;
-                oldMedia.ActivityChanged -= OnMediaActivityChangedForAudioPulse;
+                oldMedia.FreshPlaybackStarted -= _mediaFresh;
+                oldMedia.ActivityChanged -= _mediaActivity;
                 _scheduler?.Unregister(oldMedia);
                 oldMedia.Stop();
             }
@@ -1707,8 +1711,7 @@ public partial class App : Application
                 liveMedia.RecentMediaCount);
         }
 
-        var fallbackStore = new RecentMediaStore();
-        fallbackStore.Load();
+        var fallbackStore = MediaSessionProvider.DefaultRecentStore;
         return ComputeLocalDataUsageForPaths(configPath, _shelf, fallbackStore);
     }
 
@@ -1800,7 +1803,7 @@ public partial class App : Application
         }
         else
         {
-            var store = fallbackStore ?? new RecentMediaStore();
+            var store = fallbackStore ?? MediaSessionProvider.DefaultRecentStore;
             cleared = store.TryClear();
         }
         bridge?.NotifyChanged();
@@ -2318,11 +2321,12 @@ public partial class App : Application
 
         if (_media is not null)
         {
-            _media.FreshPlaybackStarted -= OnMediaFreshPlaybackStarted;
-            _media.ActivityChanged -= OnMediaActivityChangedForAudioPulse;
-            _media.Stop();
+            _media.FreshPlaybackStarted -= _mediaFresh;
+            _media.ActivityChanged -= _mediaActivity;
+            _media.StopForShutdown();
             _media = null;
         }
+        else MediaSessionProvider.FlushDefaultRecentWritesForShutdown();
 
         (_weather as IDisposable)?.Dispose();
         _weather = null;

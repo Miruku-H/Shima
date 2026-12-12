@@ -77,7 +77,15 @@ public sealed class RecentMediaStore
     private readonly Lock _gate = new();
     private readonly List<RecentMediaItem> _items = [];
 
-    // 每次 Clear / Stop 递增，用于配合后台串行队列拦截已经过期的写回任务（F03）
+    // 冷读失败时 _items 只含本次进程新增的记录，尚不能覆盖磁盘或清理旧封面。
+    private bool _loaded;
+    private bool _pendingSave;
+
+    // 同一存储的所有 Provider 共用一条写队列，模块重开时继续排在旧任务之后。
+    internal object WriteQueueLock { get; } = new();
+    internal Task WriteTail { get; set; } = Task.CompletedTask;
+
+    // 每次 Clear 递增，用于配合后台串行队列拦截已经过期的写回任务（F03）
     private long _writeEpoch;
     private static readonly AsyncLocal<(RecentMediaStore Store, long ExpectedEpoch)?> ActiveWriteScope = new();
 
@@ -142,10 +150,61 @@ public sealed class RecentMediaStore
                 return 0;
 
             long total = 0;
-            total += SafeFileLength(_dataPath);
+            total += SafeFileLength(_dataPath) + GetCorruptBackupSizeBytes();
             if (IsSafeArtworkDirectoryChain(allowMissingArtworkDir: false, out _))
                 total += SafeDirectoryLength(_artworkDir);
             return total;
+        }
+    }
+
+    // 与 AtomicFile.BackupCorrupt 的命名约定一致，绝不删除其他后缀相似的用户文件。
+    private IEnumerable<string> CorruptBackups()
+    {
+        foreach (var path in Directory.EnumerateFiles(_dataDir, DataFileName + "*.corrupt", SearchOption.TopDirectoryOnly))
+        {
+            if (System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(path),
+                @"\Arecent-media\.json(?:\.[0-9]{17}(?:\.[0-9a-f]{32})?)?\.corrupt\z",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant))
+                yield return path;
+        }
+    }
+
+    public long GetCorruptBackupSizeBytes()
+    {
+        lock (_gate)
+        {
+            if (!TryCheckNotReparseDirectory(_dataDir, mustExist: true, out _)) return 0;
+            long total = 0;
+            try
+            {
+                foreach (var backup in CorruptBackups()) total += SafeFileLength(backup);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            return total;
+        }
+    }
+
+    public bool TryClearCorruptBackups()
+    {
+        lock (_gate)
+        {
+            if (!TryCheckNotReparseDirectory(_dataDir, mustExist: false, out _)) return false;
+            var success = true;
+            try
+            {
+                foreach (var backup in CorruptBackups())
+                {
+                    try
+                    {
+                        if (IsReparseOrUnexpectedEntry(backup)) success = false;
+                        else File.Delete(backup);
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { success = false; }
+                }
+            }
+            catch (DirectoryNotFoundException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+            return success;
         }
     }
 
@@ -177,148 +236,152 @@ public sealed class RecentMediaStore
     /// </summary>
     public void Load()
     {
-        var changed = false;
-
+        bool changed;
         lock (_gate)
         {
-            var prevCount = _items.Count;
+            var hadItems = _items.Count > 0;
+            if (_loaded && _pendingSave && !SaveLocked()) return;
+            changed = TryLoadLocked() && (hadItems || _items.Count > 0);
+        }
+        if (changed) RaiseChanged();
+    }
 
-            if (!TryCheckNotReparseDirectory(_dataDir, mustExist: false, out var dirReason))
-            {
-                Diag.Log($"[recent-media] 数据目录安全校验未通过，跳过加载 ({dirReason})");
-                return;
-            }
-
-            if (IsReparseOrUnexpectedEntry(_dataPath))
-            {
-                Diag.Log($"[recent-media] 历史文件为重解析点或非普通文件，跳过加载: {_dataPath}");
-                return;
-            }
-
-            try
-            {
-                if (!File.Exists(_dataPath))
-                {
-                    _items.Clear();
-                    PruneOrphanArtworkLocked();
-                    changed = prevCount > 0;
-                }
-                else
-                {
-                    // 先读入并解析到临时集合，确认完整成功后再替换内存列表，防止临时 I/O 失败清空已有记录或误删封面
-                    var json = File.ReadAllText(_dataPath, Encoding.UTF8);
-                    var persisted = JsonSerializer.Deserialize<PersistedPayload>(json, JsonOptions);
-                    if (persisted?.Items is not { Count: > 0 })
-                    {
-                        _items.Clear();
-                        PruneOrphanArtworkLocked();
-                        changed = prevCount > 0;
-                    }
-                    else
-                    {
-                        var loadedItems = new List<RecentMediaItem>(Math.Min(persisted.Items.Count, _maxItems));
-                        var seen = new HashSet<string>(StringComparer.Ordinal);
-                        var dirty = false;
-
-                        foreach (var raw in persisted.Items)
-                        {
-                            if (raw is null)
-                            {
-                                dirty = true;
-                                continue;
-                            }
-
-                            // 密文解不开（如换用户 / 换机器 / 密文损坏）时安全丢弃整条，防止把 dpapi:v1:... 密文串泄漏到界面
-                            if (!TryDecryptTextField(raw.Title, out var title, ref dirty)
-                                || string.IsNullOrWhiteSpace(title)
-                                || !TryDecryptTextField(raw.Artist, out var artist, ref dirty)
-                                || !TryDecryptTextField(raw.Album, out var album, ref dirty)
-                                || !TryDecryptTextField(raw.SourceAppId, out var appId, ref dirty)
-                                || !TryDecryptTextField(raw.SourceAppDisplayName, out var rawAppName, ref dirty)
-                                || !TryDecryptTextField(raw.SourceTrackId, out var rawTrackId, ref dirty))
-                            {
-                                dirty = true;
-                                continue;
-                            }
-
-                            var appName = string.IsNullOrWhiteSpace(rawAppName)
-                                ? ResolveSourceAppDisplayName(appId)
-                                : rawAppName;
-                            var playedAt = raw.PlayedAtUtc == default
-                                ? DateTimeOffset.UtcNow
-                                : raw.PlayedAtUtc.ToUniversalTime();
-                            var accentHex = NormalizeAccentHex(raw.AccentColorHex);
-
-                            var key = BuildTrackKey(title, artist);
-                            if (!seen.Add(key))
-                            {
-                                dirty = true;
-                                continue;
-                            }
-
-                            var artPath = ResolveExistingArtworkPath(raw.ArtworkFile, raw.ArtworkPath);
-                            if ((!string.IsNullOrWhiteSpace(raw.ArtworkFile) || !string.IsNullOrWhiteSpace(raw.ArtworkPath))
-                                && artPath is null)
-                            {
-                                dirty = true;
-                            }
-
-                            var sourceTrackId = NormalizeSourceTrackId(rawTrackId);
-                            var (lastPosSec, durSec) = NormalizeProgressSeconds(raw.LastPositionSeconds, raw.DurationSeconds);
-
-                            loadedItems.Add(new RecentMediaItem
-                            {
-                                Title = title,
-                                Artist = artist,
-                                Album = album,
-                                SourceAppId = appId,
-                                SourceAppDisplayName = appName,
-                                PlayedAtUtc = playedAt,
-                                ArtworkPath = artPath,
-                                AccentColorHex = accentHex,
-                                SourceTrackId = sourceTrackId,
-                                LastPositionSeconds = lastPosSec,
-                                DurationSeconds = durSec,
-                            });
-
-                            if (loadedItems.Count >= _maxItems)
-                            {
-                                if (persisted.Items.Count > _maxItems) dirty = true;
-                                break;
-                            }
-                        }
-
-                        _items.Clear();
-                        _items.AddRange(loadedItems);
-                        PruneOrphanArtworkLocked();
-                        if (dirty) SaveLocked();
-                        changed = _items.Count > 0 || prevCount > 0;
-                    }
-                }
-            }
-            catch (JsonException ex)
-            {
-                Diag.Log($"[recent-media] 历史 JSON 损坏，备份为 .corrupt 并重置: {ex.Message}");
-                BackupCorruptFileLocked();
-                _items.Clear();
-                PruneOrphanArtworkLocked();
-                changed = prevCount > 0;
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                // 临时读取失败（文件被外部进程独占锁或短暂权限受限）绝不能当作数据损坏，
-                // 保留内存既有列表、不生成 .corrupt 备份，也绝不拿空引用集误删有效封面。
-                Diag.Log($"[recent-media] 临时读取失败，保留既有状态且跳过封面清理 ({ex.GetType().Name}): {ex.Message}");
-                changed = false;
-            }
-            catch (Exception ex)
-            {
-                Diag.Log($"[recent-media] 加载异常，保留既有状态 ({ex.GetType().Name}): {ex.Message}");
-                changed = false;
-            }
+    private bool TryLoadLocked()
+    {
+        if (!TryCheckNotReparseDirectory(_dataDir, mustExist: false, out var dirReason)
+            || IsReparseOrUnexpectedEntry(_dataPath))
+        {
+            Diag.Log($"[recent-media] 历史路径不可用，跳过加载 ({dirReason})");
+            return false;
         }
 
-        if (changed) RaiseChanged();
+        var loadedItems = new List<RecentMediaItem>(_maxItems);
+        var dirty = false;
+        try
+        {
+            // File.Exists 遇权限错误也会返回 false，只有明确的文件缺失才算空历史。
+            var json = File.ReadAllText(_dataPath, Encoding.UTF8);
+            var persisted = JsonSerializer.Deserialize<PersistedPayload>(json, JsonOptions);
+            if (persisted?.Items is { Count: > 0 })
+            {
+                var seen = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var raw in persisted.Items)
+                {
+                    if (raw is null)
+                    {
+                        dirty = true;
+                        continue;
+                    }
+
+                    // 密文解不开（如换用户 / 换机器 / 密文损坏）时安全丢弃整条，防止把 dpapi:v1:... 密文串泄漏到界面
+                    if (!TryDecryptTextField(raw.Title, out var title, ref dirty)
+                        || string.IsNullOrWhiteSpace(title)
+                        || !TryDecryptTextField(raw.Artist, out var artist, ref dirty)
+                        || !TryDecryptTextField(raw.Album, out var album, ref dirty)
+                        || !TryDecryptTextField(raw.SourceAppId, out var appId, ref dirty)
+                        || !TryDecryptTextField(raw.SourceAppDisplayName, out var rawAppName, ref dirty)
+                        || !TryDecryptTextField(raw.SourceTrackId, out var rawTrackId, ref dirty))
+                    {
+                        dirty = true;
+                        continue;
+                    }
+
+                    var appName = string.IsNullOrWhiteSpace(rawAppName)
+                        ? ResolveSourceAppDisplayName(appId)
+                        : rawAppName;
+                    var playedAt = raw.PlayedAtUtc == default
+                        ? DateTimeOffset.UtcNow
+                        : raw.PlayedAtUtc.ToUniversalTime();
+                    var accentHex = NormalizeAccentHex(raw.AccentColorHex);
+
+                    var key = BuildTrackKey(title, artist);
+                    if (!seen.Add(key))
+                    {
+                        dirty = true;
+                        continue;
+                    }
+
+                    var artPath = ResolveExistingArtworkPath(raw.ArtworkFile, raw.ArtworkPath);
+                    if ((!string.IsNullOrWhiteSpace(raw.ArtworkFile) || !string.IsNullOrWhiteSpace(raw.ArtworkPath))
+                        && artPath is null)
+                    {
+                        dirty = true;
+                    }
+
+                    var sourceTrackId = NormalizeSourceTrackId(rawTrackId);
+                    var (lastPosSec, durSec) = NormalizeProgressSeconds(raw.LastPositionSeconds, raw.DurationSeconds);
+
+                    loadedItems.Add(new RecentMediaItem
+                    {
+                        Title = title,
+                        Artist = artist,
+                        Album = album,
+                        SourceAppId = appId,
+                        SourceAppDisplayName = appName,
+                        PlayedAtUtc = playedAt,
+                        ArtworkPath = artPath,
+                        AccentColorHex = accentHex,
+                        SourceTrackId = sourceTrackId,
+                        LastPositionSeconds = lastPosSec,
+                        DurationSeconds = durSec,
+                    });
+
+                    if (loadedItems.Count >= _maxItems)
+                    {
+                        if (persisted.Items.Count > _maxItems) dirty = true;
+                        break;
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException) { }
+        catch (JsonException ex)
+        {
+            Diag.Log($"[recent-media] 历史 JSON 损坏，备份为 .corrupt 并重置: {ex.Message}");
+            if (AtomicFile.BackupCorrupt(_dataPath) is null) return false;
+            loadedItems.Clear();
+            dirty = true;
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[recent-media] 暂时无法读取历史，保留内存记录与封面 ({ex.GetType().Name})");
+            return false;
+        }
+
+        if (!_loaded && _pendingSave)
+        {
+            // 冷读失败期间新增的曲目已按 MRU 排序，优先保留；其余位置补回旧历史。
+            foreach (var old in loadedItems)
+            {
+                if (_items.Count >= _maxItems) break;
+                if (FindIndexByKeyLocked(BuildTrackKey(old.Title, old.Artist)) < 0)
+                    _items.Add(old);
+            }
+            dirty = true;
+        }
+        else
+        {
+            _items.Clear();
+            _items.AddRange(loadedItems);
+        }
+        _loaded = true;
+        if (!dirty || SaveLocked()) PruneOrphanArtworkLocked();
+        return true;
+    }
+
+    // 在已有串行队列上重试，避免播放器暂停后必须再切歌才能补写。
+    internal bool HasPendingSave { get { lock (_gate) return _pendingSave; } }
+
+    internal void RetryPendingSave()
+    {
+        bool merged = false;
+        lock (_gate)
+        {
+            if (IsScopedWriteStaleLocked() || !_pendingSave) return;
+            if (!_loaded) merged = TryLoadLocked();
+            else if (SaveLocked()) PruneOrphanArtworkLocked();
+        }
+        if (merged) RaiseChanged();
     }
 
     /// <summary>
@@ -361,6 +424,7 @@ public sealed class RecentMediaStore
                 return null;
             }
 
+            if (!_loaded) TryLoadLocked();
             var key = BuildTrackKey(normTitle, normArtist);
             var existingIdx = FindIndexByKeyLocked(key);
 
@@ -381,6 +445,11 @@ public sealed class RecentMediaStore
             }
 
             RecentMediaItem? existing = existingIdx >= 0 ? _items[existingIdx] : null;
+            var normTrackId = NormalizeSourceTrackId(sourceTrackId);
+            var (normPos, normDur) = NormalizeProgressSeconds(lastPositionSeconds, durationSeconds);
+            // 列表仍按标题、艺人去重，但版本不一致时不能复用旧播放器的恢复信息。
+            if (existing is not null && !MatchesVersion(existing, normAppId, normAlbum, normTrackId, normDur))
+                existing = null;
 
             string? savedArtPath = null;
             if (artworkBytes is { Length: > 0 })
@@ -404,8 +473,7 @@ public sealed class RecentMediaStore
                     ? existing.SourceAppDisplayName
                     : ResolveSourceAppDisplayName(finalAppId));
             var finalAccent = normAccent ?? existing?.AccentColorHex;
-            var finalTrackId = NormalizeSourceTrackId(sourceTrackId) ?? existing?.SourceTrackId;
-            var (normPos, normDur) = NormalizeProgressSeconds(lastPositionSeconds, durationSeconds);
+            var finalTrackId = normTrackId ?? existing?.SourceTrackId;
             var finalPos = normPos ?? existing?.LastPositionSeconds;
             var finalDur = normDur ?? existing?.DurationSeconds;
             if (finalPos is { } p && finalDur is { } d && p > d) finalPos = d;
@@ -437,8 +505,7 @@ public sealed class RecentMediaStore
                 _items.RemoveAt(_items.Count - 1);
             }
 
-            SaveLocked();
-            PruneOrphanArtworkLocked();
+            if (SaveLocked()) PruneOrphanArtworkLocked();
         }
 
         RaiseChanged();
@@ -455,7 +522,11 @@ public sealed class RecentMediaStore
         string? artist,
         byte[] artworkBytes,
         string? accentColorHex = null,
-        DateTimeOffset? playedAtUtc = null)
+        DateTimeOffset? playedAtUtc = null,
+        string? sourceAppId = null,
+        string? album = null,
+        string? sourceTrackId = null,
+        double? durationSeconds = null)
     {
         if (string.IsNullOrWhiteSpace(title) || artworkBytes is not { Length: > 0 })
             return false;
@@ -473,6 +544,7 @@ public sealed class RecentMediaStore
                 return false;
             }
 
+            if (!_loaded) TryLoadLocked();
             var idx = FindIndexByKeyLocked(BuildTrackKey(normTitle, normArtist));
 
             // 兼容记录时艺人尚空、追查封面时艺人已就绪的情形
@@ -483,7 +555,8 @@ public sealed class RecentMediaStore
                 idx = 0;
             }
 
-            if (idx < 0) return false;
+            if (idx < 0 || !MatchesVersion(_items[idx], sourceAppId, album, sourceTrackId, durationSeconds))
+                return false;
 
             var savedArtPath = SaveArtworkLocked(artworkBytes);
             if (savedArtPath is null) return false;
@@ -511,8 +584,7 @@ public sealed class RecentMediaStore
                 PlayedAtUtc = nextPlayedAt,
             };
 
-            SaveLocked();
-            PruneOrphanArtworkLocked();
+            if (SaveLocked()) PruneOrphanArtworkLocked();
             updated = true;
         }
 
@@ -529,7 +601,9 @@ public sealed class RecentMediaStore
         string? artist,
         double? positionSeconds,
         double? durationSeconds,
-        string? sourceTrackId = null)
+        string? sourceTrackId = null,
+        string? sourceAppId = null,
+        string? album = null)
     {
         if (string.IsNullOrWhiteSpace(title)) return false;
 
@@ -549,13 +623,15 @@ public sealed class RecentMediaStore
                 return false;
             }
 
+            if (!_loaded) TryLoadLocked();
             var idx = FindIndexByKeyLocked(BuildTrackKey(normTitle, normArtist));
-            if (idx < 0 && _items.Count > 0
+            if (idx < 0 && _items.Count > 0 && string.IsNullOrEmpty(_items[0].Artist)
                 && string.Equals(NormalizeKeyPart(_items[0].Title), NormalizeKeyPart(normTitle), StringComparison.Ordinal))
             {
                 idx = 0;
             }
-            if (idx < 0) return false;
+            if (idx < 0 || !MatchesVersion(_items[idx], sourceAppId, album, normTrackId, normDur))
+                return false;
 
             var current = _items[idx];
             var nextDur = normDur ?? current.DurationSeconds;
@@ -584,32 +660,32 @@ public sealed class RecentMediaStore
         return updated;
     }
 
-    private static readonly string[] BrowserIdSubstrings =
-    [
-        "chrome",
-        "chromium",
-        "msedge",
-        "microsoftedge",
-        "firefox",
-        "brave",
-        "opera",
-        "vivaldi",
-        "waterfox",
-        "librewolf",
-        "floorp",
-        "360se",
-        "360chrome",
-        "qqbrowser",
-        "sogouexplorer",
-        "quark",
-        "thebrowsercompany.arc",
-        "naver.whale",
-        "whale.exe",
-    ];
+    // 部分播放器以整秒上报时间，保留小幅舍入误差。
+    internal static bool DurationChanged(double? previous, double? next)
+        => previous is > 0 && next is > 0 && Math.Abs(previous.Value - next.Value) > 2;
+
+    private static bool MatchesVersion(RecentMediaItem item, string? app, string? album, string? trackId, double? duration)
+    {
+        if (app is not null && !string.Equals(app, item.SourceAppId, StringComparison.OrdinalIgnoreCase)
+            && !MediaSessionPick.IsSameSource(item.SourceAppId, app)) return false;
+        if (!string.IsNullOrWhiteSpace(album) && !string.IsNullOrWhiteSpace(item.Album)
+            && NormalizeKeyPart(album) != NormalizeKeyPart(item.Album)) return false;
+        if (!string.IsNullOrWhiteSpace(trackId) && !string.IsNullOrWhiteSpace(item.SourceTrackId)
+            && !string.Equals(trackId, item.SourceTrackId, StringComparison.Ordinal)) return false;
+        return !DurationChanged(item.DurationSeconds, duration);
+    }
 
     private static readonly HashSet<string> BrowserExactStems = new(StringComparer.OrdinalIgnoreCase)
     {
         "arc",
+        "thebrowsercompany.arc",
+        "naver.whale",
+        "chromium",
+        "microsoftedge",
+        "microsoft.microsoftedge",
+        "mozilla.firefox",
+        "google.chrome",
+        "opera gx",
         "edge",
         "msedge",
         "microsoft edge",
@@ -636,61 +712,33 @@ public sealed class RecentMediaStore
     /// <summary>判断来源应用是否为常见浏览器（用于空闲音乐页优先展示专用音乐播放器曲目及忽略浏览器媒体过滤）。</summary>
     public static bool IsBrowserSource(string? sourceAppId, string? sourceAppDisplayName = null)
     {
-        return MatchesBrowserIdentifier(sourceAppId) || MatchesBrowserIdentifier(sourceAppDisplayName);
+        return MatchesBrowserIdentifier(string.IsNullOrWhiteSpace(sourceAppId) ? sourceAppDisplayName : sourceAppId);
     }
 
     private static bool MatchesBrowserIdentifier(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return false;
 
-        var trimmed = raw.Trim();
-        for (var i = 0; i < BrowserIdSubstrings.Length; i++)
+        var id = raw.Trim().Trim('"');
+        id = id[(id.LastIndexOfAny(['\\', '/']) + 1)..];
+        if (id.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            return BrowserExactStems.Contains(id[..^4]);
+
+        // 应用包格式 Publisher.App_hash!Entry 与 Chromium 的 Chrome.<profile-id>。
+        if (id.IndexOf('!') is var bang && bang > 0)
         {
-            if (trimmed.Contains(BrowserIdSubstrings[i], StringComparison.OrdinalIgnoreCase))
-                return true;
+            id = id[..bang];
+            if (id.IndexOf('_') is var split && split > 0) id = id[..split];
         }
-
-        if (BrowserExactStems.Contains(trimmed))
-            return true;
-
-        var stem = ExtractIdentifierStem(trimmed);
-        return !string.IsNullOrEmpty(stem) && BrowserExactStems.Contains(stem);
-    }
-
-    private static string ExtractIdentifierStem(string value)
-    {
-        var s = value.Trim().Trim('"');
-        if (s.Length == 0) return string.Empty;
-
-        var bangIdx = s.IndexOf('!');
-        if (bangIdx > 0)
-        {
-            var entry = s[(bangIdx + 1)..].Trim();
-            if (!string.IsNullOrEmpty(entry) && BrowserExactStems.Contains(entry))
-                return entry;
-            s = s[..bangIdx];
-        }
-
-        var slashIdx = s.LastIndexOfAny(['\\', '/']);
-        if (slashIdx >= 0 && slashIdx + 1 < s.Length)
-            s = s[(slashIdx + 1)..];
-
-        if (s.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            s = s[..^4];
-
-        var underscoreIdx = s.IndexOf('_');
-        if (underscoreIdx > 0)
-            s = s[..underscoreIdx];
-
-        var dotIdx = s.LastIndexOf('.');
-        if (dotIdx >= 0 && dotIdx + 1 < s.Length)
-        {
-            var tail = s[(dotIdx + 1)..];
-            if (BrowserExactStems.Contains(tail))
-                return tail;
-        }
-
-        return s.Trim();
+        if (BrowserExactStems.Contains(id)) return true;
+        var suffix = id.IndexOfAny(['.', ' ']);
+        if (suffix <= 0) return false;
+        var stem = id[..suffix].ToLowerInvariant();
+        if (stem is not ("chrome" or "msedge" or "chromium" or "brave" or "vivaldi" or "opera" or "firefox"))
+            return false;
+        var channel = id[(suffix + 1)..];
+        return channel.ToLowerInvariant() is "beta" or "dev" or "canary" or "sxs" or "nightly" or "developer"
+            || (id[suffix] == '.' && channel.Length >= 16 && channel.All(char.IsAsciiLetterOrDigit));
     }
 
     /// <summary>
@@ -748,12 +796,12 @@ public sealed class RecentMediaStore
         var removed = false;
         lock (_gate)
         {
+            if (!_loaded) TryLoadLocked();
             var idx = FindIndexByKeyLocked(BuildTrackKey(title, artist));
             if (idx >= 0)
             {
                 _items.RemoveAt(idx);
-                SaveLocked();
-                PruneOrphanArtworkLocked();
+                if (SaveLocked()) PruneOrphanArtworkLocked();
                 removed = true;
             }
         }
@@ -763,7 +811,12 @@ public sealed class RecentMediaStore
     }
 
     /// <summary>清空全部历史记录并清理所有缓存封面；仅当索引持久化与安全封面清理均确认成功时返回 true。</summary>
-    public bool TryClear()
+    public bool TryClear() => TryClearCore(advanceEpoch: true);
+
+    // Provider 已在写队列锁内推进纪元。再次推进会误丢清空期间排在屏障之后的新记录。
+    internal bool TryClearAfterQueueBarrier() => TryClearCore(advanceEpoch: false);
+
+    private bool TryClearCore(bool advanceEpoch)
     {
         var raiseChanged = false;
         var allCleaned = true;
@@ -771,8 +824,10 @@ public sealed class RecentMediaStore
         lock (_gate)
         {
             // 推进写入纪元，阻止任何已开始但尚未写盘的旧代际后台写入在清空后写回
-            Interlocked.Increment(ref _writeEpoch);
+            if (advanceEpoch) Interlocked.Increment(ref _writeEpoch);
 
+            if (!TryCheckNotReparseDirectory(_dataDir, mustExist: false, out _)
+                || IsReparseOrUnexpectedEntry(_dataPath)) return false;
             var hadItems = _items.Count > 0;
             var diskExists = File.Exists(_dataPath);
 
@@ -787,7 +842,10 @@ public sealed class RecentMediaStore
             }
 
             _items.Clear();
+            _loaded = true;
+            _pendingSave = false;
             raiseChanged = hadItems;
+            if (!TryClearCorruptBackups()) allCleaned = false;
 
             if (!PruneOrphanArtworkLocked())
             {
@@ -897,13 +955,13 @@ public sealed class RecentMediaStore
             return "Apple Music";
         if (lower.Contains("zunemusic") || lower.Contains("windowsmediaplayer"))
             return "Media Player";
-        if (lower.Contains("msedge") || lower.Contains("microsoftedge"))
+        if (MatchesBrowserIdentifier(raw) && (lower.Contains("msedge") || lower.Contains("microsoftedge")))
             return "Edge";
-        if (lower.Contains("chrome") && !lower.Contains("edge"))
+        if (MatchesBrowserIdentifier(raw) && lower.Contains("chrome") && !lower.Contains("edge"))
             return "Chrome";
-        if (lower.Contains("firefox"))
+        if (MatchesBrowserIdentifier(raw) && lower.Contains("firefox"))
             return "Firefox";
-        if (lower.Contains("brave"))
+        if (MatchesBrowserIdentifier(raw) && lower.Contains("brave"))
             return "Brave";
         if (lower.Contains("thebrowsercompany.arc") || lower.EndsWith("\\arc.exe", StringComparison.Ordinal) || lower == "arc.exe")
             return "Arc";
@@ -1496,7 +1554,11 @@ public sealed class RecentMediaStore
         }
     }
 
-    private void SaveLocked() => _ = TrySaveItemsLocked(_items);
+    private bool SaveLocked()
+    {
+        _pendingSave = !_loaded || !TrySaveItemsLocked(_items);
+        return !_pendingSave;
+    }
 
     private bool TrySaveItemsLocked(IReadOnlyList<RecentMediaItem> itemsToSave)
     {
@@ -1642,16 +1704,6 @@ public sealed class RecentMediaStore
         catch { }
 
         return Path.GetFileName(artworkPath);
-    }
-
-    private void BackupCorruptFileLocked()
-    {
-        try
-        {
-            if (File.Exists(_dataPath))
-                File.Copy(_dataPath, _dataPath + ".corrupt", overwrite: true);
-        }
-        catch { }
     }
 
     private static long SafeFileLength(string path)

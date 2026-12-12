@@ -10,6 +10,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using IslandX.Core;
 using IslandX.Providers;
+using PlaybackStatus = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
 namespace WeatherProbe;
 
@@ -808,8 +809,175 @@ public static class RecentMediaTests
             }
         }
 
+        TestVersionIsolation(Check, pngRed);
+        TestColdLoadRecovery(Check, pngRed, pngBlue);
+        TestResumeFallback(Check);
+        string[] browsers = [@"C:\Test\Chrome.exe", "Chrome.Beta", "msedge.dev", "Mozilla.Firefox_example!App",
+            "Chrome.U45L23M3UC6LVQMGS2EGC5FH7U", "opera.exe"];
+        string[] players = ["OperaMusic.exe", "BravePlayer.exe", "MyChrome.exe", "Arcade.exe", "FirefoxRadio.exe"];
+        Check("浏览器按进程名、应用包与渠道匹配，过滤开关不误伤独立播放器",
+            browsers.All(id => MediaSessionProvider.ShouldIgnoreSessionSource(id, true)
+                && !MediaSessionProvider.ShouldIgnoreSessionSource(id, false))
+            && players.All(id => !MediaSessionProvider.ShouldIgnoreSessionSource(id, true))
+            && !RecentMediaStore.IsBrowserSource("OperaMusic.exe", "Opera"),
+            "浏览器标识或独立播放器分类错误");
+
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
+    }
+
+    private static void TestVersionIsolation(Action<string, bool, string> check, byte[] art)
+    {
+        var dir = CreateTempDir("TrackVersion");
+        try
+        {
+            var store = new RecentMediaStore(dir);
+            const string cloud = "cloudmusic.exe";
+            const string spotify = "Spotify.exe";
+            void Seed() => store.RecordTrack("Song", "Artist", "One", cloud, artworkBytes: art,
+                accentColorHex: "#FF1234", sourceTrackId: "ncm:101", lastPositionSeconds: 98, durationSeconds: 120);
+            Seed();
+            store.RecordTrack("Song", "Artist", "Two", spotify, durationSeconds: 240);
+            bool lateProgress = store.UpdatePlaybackProgress("Song", "Artist", 99, 120, "ncm:101", cloud, "One");
+            bool lateArt = store.UpdateArtwork("Song", "Artist", art, sourceAppId: cloud, album: "One");
+            var reloaded = new RecentMediaStore(dir);
+            reloaded.Load();
+            var tracks = reloaded.GetItems();
+            var fakeList = Path.Combine(dir, "playingList");
+            var staleId = new RecentMediaItem { Title = "Song", SourceAppId = spotify,
+                SourceAppDisplayName = "NetEase Music", SourceTrackId = "ncm:101" };
+            check("跨播放器同名曲不继承旧曲号、封面或进度，重载与延迟回写也保持隔离",
+                !lateProgress && !lateArt && tracks is [{ SourceAppId: spotify, Album: "Two", DurationSeconds: 240,
+                    LastPositionSeconds: null, SourceTrackId: null, AccentColorHex: null, ArtworkPath: null }]
+                && MediaSessionProvider.ResolveNetEaseSongId(staleId, fakeList) is null
+                && MediaSessionProvider.ExtractSourceTrackId(spotify, "NCM-101") is null,
+                $"count={tracks.Count}, lateProgress={lateProgress}, lateArt={lateArt}");
+
+            foreach (var (app, album, duration, id) in new[]
+            {
+                (spotify, "One", 120, (string?)null), (cloud, "Two", 120, null),
+                (cloud, "One", 240, null), (cloud, "One", 120, "ncm:202")
+            })
+            {
+                Seed();
+                var item = store.RecordTrack("Song", "Artist", album, app, sourceTrackId: id, durationSeconds: duration);
+                check($"独立版本变化清理旧字段，拒绝旧进度与封面（{app} / {album} / {duration} / {id}）",
+                    item is { LastPositionSeconds: null, ArtworkPath: null, AccentColorHex: null }
+                    && item.SourceTrackId == id
+                    && !store.UpdatePlaybackProgress("Song", "Artist", 100, 120, "ncm:101", cloud, "One")
+                    && !store.UpdateArtwork("Song", "Artist", art, sourceAppId: cloud, album: "One",
+                        sourceTrackId: "ncm:101", durationSeconds: 120),
+                    $"position={item?.LastPositionSeconds}, id={item?.SourceTrackId}");
+            }
+            Seed();
+            var same = store.RecordTrack("Song", "Artist", "One", cloud, durationSeconds: 120.1);
+            check("同一版本时长轻微漂移保留曲号、进度和封面",
+                same is { SourceTrackId: "ncm:101", LastPositionSeconds: 98, ArtworkPath: not null },
+                "同一首歌的恢复信息被清空");
+
+            File.WriteAllText(fakeList, """
+                {"list":[
+                  {"track":{"id":101,"name":"Song","artists":[{"name":"Artist"}],"album":{"name":"One"},"duration":120000}},
+                  {"track":{"id":202,"name":"Song","artists":[{"name":"Artist"}],"album":{"name":"Two"},"duration":240000}}
+                ]}
+                """);
+            var target = new RecentMediaItem { Title = "Song", Artist = "Artist", SourceAppId = cloud, Album = "Two" };
+            check("本地曲库反查按专辑和时长排除同名旧版本",
+                MediaSessionProvider.ResolveNetEaseSongId(target, fakeList) == "202"
+                && MediaSessionProvider.ResolveNetEaseSongId(target with { Album = "", DurationSeconds = 240 }, fakeList) == "202"
+                && MediaSessionProvider.ResolveNetEaseSongId(target with { Album = "Three" }, fakeList) is null,
+                "误用不同专辑或时长的曲号");
+        }
+        finally { CleanupTempDir(dir); }
+    }
+
+    private static void TestColdLoadRecovery(Action<string, bool, string> check, byte[] art1, byte[] art2)
+    {
+        var dir = CreateTempDir("ColdHistoryLock");
+        try
+        {
+            RecentMediaStore Reload()
+            {
+                var store = new RecentMediaStore(dir);
+                store.Load();
+                return store;
+            }
+            var seed = new RecentMediaStore(dir);
+            var old = seed.RecordTrack("A", "Artist", "", "Spotify.exe", artworkBytes: art1);
+            seed.RecordTrack("B", "Artist", "", "Spotify.exe");
+            RecentMediaStore cold;
+            using (File.Open(seed.DataPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                cold = Reload();
+            cold.RecordTrack("C", "Artist", "", "Spotify.exe");
+            check("首次读取独占锁解除后再记录歌曲，旧历史仍可重载",
+                Reload().Items.Select(i => i.Title).SequenceEqual(["C", "B", "A"]) && File.Exists(old?.ArtworkPath),
+                "新记录覆盖了原历史或封面");
+
+            using (File.Open(seed.DataPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                cold = Reload();
+                cold.RecordTrack("D", "Artist", "", "Spotify.exe", artworkBytes: art2);
+                cold.UpdatePlaybackProgress("D", "Artist", 30, 120);
+                cold.RetryPendingSave();
+                check("首次读取仍被锁定时暂存新歌与进度，保留未读历史封面",
+                    cold.HasPendingSave && cold.Items is [{ Title: "D", LastPositionSeconds: 30 }]
+                    && File.Exists(old?.ArtworkPath) && !File.Exists(seed.DataPath + ".corrupt"),
+                    $"count={cold.Count}, pending={cold.HasPendingSave}");
+            }
+            cold.RetryPendingSave();
+            var merged = Reload().Items;
+            check("解锁重试合并新旧记录，无需再切一首歌",
+                !cold.HasPendingSave && merged.Select(i => i.Title).SequenceEqual(["D", "C", "B", "A"])
+                && merged[0].LastPositionSeconds == 30 && File.Exists(merged[0].ArtworkPath) && File.Exists(old?.ArtworkPath),
+                $"count={merged.Count}, pending={cold.HasPendingSave}");
+
+            using (File.Open(seed.DataPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                cold.RecordTrack("E", "Artist", "", "Spotify.exe");
+                check("单独写锁不丢内存新曲，也不改动已保存的历史",
+                    cold.HasPendingSave && cold.Count == 5 && Reload().Count == 4,
+                    $"count={cold.Count}, pending={cold.HasPendingSave}");
+            }
+            cold.RetryPendingSave();
+            check("写锁解除后重试保存新记录", !cold.HasPendingSave && Reload().Count == 5, "写锁恢复失败");
+
+            using (File.Open(seed.DataPath, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                cold = Reload();
+                cold.RecordTrack("F", "Artist", "", "Spotify.exe");
+            }
+            var cleared = cold.TryClear();
+            cold.RetryPendingSave();
+            check("主动清空同时撤销首次加载失败期间暂存的新曲",
+                cleared && !cold.HasPendingSave && Reload().Count == 0 && !File.Exists(old?.ArtworkPath),
+                $"cleared={cleared}, pending={cold.HasPendingSave}");
+        }
+        finally { CleanupTempDir(dir); }
+    }
+
+    private static void TestResumeFallback(Action<string, bool, string> check)
+    {
+        foreach (var (latest, current, expected, toggles) in new[]
+        {
+            (PlaybackStatus.Playing, true, true, 0), (PlaybackStatus.Paused, false, false, 0),
+            (PlaybackStatus.Closed, true, false, 0), (PlaybackStatus.Paused, true, true, 1)
+        })
+        {
+            var status = PlaybackStatus.Paused;
+            var active = true;
+            int attempts = 0, toggled = 0;
+            var play = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var pending = MediaSessionProvider.TryResumePlaybackAsync(() => status,
+                () => { attempts++; return play.Task; },
+                () => { toggled++; return Task.FromResult(true); }, () => active);
+            status = latest;
+            active = current;
+            play.SetResult(false);
+            var result = pending.WaitAsync(TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+            check($"恢复播放请求返回失败后核对会话与最新状态（{latest}, current={current}）",
+                attempts == 1 && result == expected && toggled == toggles,
+                $"attempts={attempts}, result={result}, toggled={toggled}");
+        }
     }
 
     private static byte[] CreateSolidPngBytes(Color color, int width, int height)

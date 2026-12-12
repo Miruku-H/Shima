@@ -55,6 +55,24 @@ public static class MediaLyricsTests
             && Math.Abs((parsedNeg[0].Time - TimeSpan.FromMilliseconds(10450)).TotalMilliseconds) < 1,
             $"time={parsedNeg.FirstOrDefault().Time}");
 
+        foreach (int gap in new[] { 400, 500, 501 })
+        {
+            var original = $"[00:10.000]First\n[00:10.{gap}]Second\n[00:11.000]";
+            var translated = $"[00:10.000]-\n[00:10.{gap}]第二句";
+            var lines = Lyrics.Parse(original, translated);
+            var near = Lyrics.Parse("[00:10.000]First", $"[00:10.{gap}]译文");
+            Check($"相隔 {gap}ms 的无译文占位不借用下一句，三种显示模式与间奏正常",
+                lines is [{ Translation: null }, { Translation: "第二句" }, { Text: "", Translation: null }]
+                && Lyrics.Present(lines[0], LyricTranslationMode.OriginalOnly) == ("First", null)
+                && Lyrics.Present(lines[0], LyricTranslationMode.TranslationOnly) == ("First", null)
+                && Lyrics.Present(lines[0], LyricTranslationMode.Both) == ("First", null)
+                && Lyrics.Present(lines[1], LyricTranslationMode.TranslationOnly) == ("第二句", null)
+                && Lyrics.Present(lines[1], LyricTranslationMode.Both) == ("Second", "第二句")
+                && Lyrics.Present(lines[2], LyricTranslationMode.Both) == (null, null)
+                && near.Length == 1 && near[0].Translation == (gap <= 500 ? "译文" : null),
+                $"首句译文={lines.FirstOrDefault().Translation}, 近似匹配={near.FirstOrDefault().Translation}");
+        }
+
         // ---- 2. NCM-0 毒化拦截与 NFD 假名合成归一 ----
         Check("ExtractNcmId 拦截 NCM-0 / NCM-000 并正常提取有效 ID",
             LyricsService.ExtractNcmId("NCM-0") is null
@@ -112,6 +130,11 @@ public static class MediaLyricsTests
         var (throttleOk, throttleDetail) = RunThrottleAndDedupTestsAsync().GetAwaiter().GetResult();
         Check("LyricsService 遇到 code=-460 不固化空缓存，且歌词与封面共享单次搜索请求",
             throttleOk, throttleDetail);
+        foreach (var order in new[] { "正序", "倒序", "并发" })
+        {
+            var (ok, detail) = RunVersionedCacheTestAsync(order).GetAwaiter().GetResult();
+            Check($"同名同艺人不同版本的歌词、封面和搜索请求分别缓存（{order}）", ok, detail);
+        }
 
         // ---- 5. MediaSessionProvider.AdvanceTimelinePosition 暂停恢复零跳秒与新鲜时间轴补偿 ----
         TestTimelineStateMachine(Check);
@@ -144,7 +167,7 @@ public static class MediaLyricsTests
 
         // ---- 8. F03: MediaSessionProvider 后台写队列代际屏障与清空隔离 ----
         var (genOk, genDetail) = RunRecentWriteGenerationBarrierTestAsync().GetAwaiter().GetResult();
-        Check("F03: MediaSessionProvider 清空与停止推进写队列代际屏障，阻塞旧任务释放后绝不复活旧历史",
+        Check("清空拦截旧写入，停止立即返回，重开按序写入且退出排空",
             genOk, genDetail);
 
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
@@ -308,11 +331,89 @@ public static class MediaLyricsTests
 
         var artBytes = await artTask.WaitAsync(TimeSpan.FromSeconds(2));
         await ready2.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        var hasLyrics = svc2.TryGet("晴天", "周杰伦", null, out var lines2)
+        var hasLyrics = svc2.TryGet("晴天", "周杰伦", null, out var lines2, null, "叶惠美", TimeSpan.FromSeconds(269))
             && lines2 is [{ Text: "故事的小黄花" }];
 
         return (searchCalls == 1 && artBytes is { Length: 4 } && hasLyrics,
             $"searchCalls={searchCalls}, artLen={artBytes?.Length ?? -1}, hasLyrics={hasLyrics}");
+    }
+
+    private static async Task<(bool Ok, string Detail)> RunVersionedCacheTestAsync(string order)
+    {
+        int searches = 0, lyricRequests = 0, details = 0;
+        var searchGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        if (order != "并发") searchGate.SetResult();
+        using var handler = new MockHttpHandler(request =>
+        {
+            var uri = request.RequestUri!;
+            bool first = uri.Query.Contains("id=101", StringComparison.Ordinal);
+            if (uri.AbsolutePath.Contains("/api/search/get", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref searches);
+                return Json("""
+                    {"code":200,"result":{"songs":[
+                      {"id":101,"name":"Song","artists":[{"name":"Artist"}],"album":{"name":"One"},"duration":120000},
+                      {"id":202,"name":"Song","artists":[{"name":"Artist"}],"album":{"name":"Two"},"duration":240000}
+                    ]}}
+                    """);
+            }
+            if (uri.AbsolutePath.Contains("/api/song/lyric", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref lyricRequests);
+                return Json(first
+                    ? """{"code":200,"lrc":{"lyric":"[00:01.000]One"}}"""
+                    : """{"code":200,"lrc":{"lyric":"[00:01.000]Two"}}""");
+            }
+            if (uri.AbsolutePath.Contains("/api/song/detail", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref details);
+                return Json(first
+                    ? """{"code":200,"songs":[{"album":{"picUrl":"https://p1.music.126.net/One.jpg"}}]}"""
+                    : """{"code":200,"songs":[{"album":{"picUrl":"https://p1.music.126.net/Two.jpg"}}]}""");
+            }
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Encoding.UTF8.GetBytes(Path.GetFileNameWithoutExtension(uri.AbsolutePath))),
+            };
+
+            static HttpResponseMessage Json(string value) => new(HttpStatusCode.OK)
+            {
+                Content = new StringContent(value, Encoding.UTF8, "application/json"),
+            };
+        }, searchGate.Task);
+        using var svc = new LyricsService(handler);
+        var timeout = TimeSpan.FromSeconds(3);
+
+        async Task<bool> Query(string version)
+        {
+            // 正序只给专辑，倒序只给时长，并发时两项均提供。
+            string? album = order == "倒序" ? null : version;
+            TimeSpan? duration = order == "正序" ? null : TimeSpan.FromSeconds(version == "One" ? 120 : 240);
+            var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            bool hit = svc.TryGet("Song", "Artist", null, out _, () => ready.TrySetResult(), album, duration);
+            var artwork = svc.FetchAlbumArtworkBytesAsync("Song", "Artist", null, album, duration);
+            if (!hit) await ready.Task.WaitAsync(timeout).ConfigureAwait(false);
+            var bytes = await artwork.WaitAsync(timeout).ConfigureAwait(false);
+            var drift = duration?.Add(TimeSpan.FromMilliseconds(100));
+            var url = await svc.FetchAlbumPicUrlAsync("Song", "Artist", null, album, drift).WaitAsync(timeout).ConfigureAwait(false);
+            return svc.TryGet("Song", "Artist", null, out var lines, null, album, drift)
+                && lines is [{ Text: var text }] && text == version
+                && url == $"https://p1.music.126.net/{version}.jpg"
+                && bytes is not null && Encoding.UTF8.GetString(bytes) == version;
+        }
+
+        try
+        {
+            var firstQuery = Query(order == "倒序" ? "Two" : "One");
+            if (order != "并发") await firstQuery.ConfigureAwait(false);
+            var secondQuery = Query(order == "倒序" ? "One" : "Two");
+            searchGate.TrySetResult();
+            var results = await Task.WhenAll(firstQuery, secondQuery).ConfigureAwait(false);
+            return (results.All(ok => ok) && searches == 2 && lyricRequests == 2 && details == 2,
+                $"首版={results[0]}, 次版={results[1]}, 搜索={searches}, 歌词={lyricRequests}, 封面={details}");
+        }
+        catch (TimeoutException) { return (false, $"请求未完成，搜索={searches}, 歌词={lyricRequests}, 封面={details}"); }
+        finally { searchGate.TrySetResult(); }
     }
 
     private static async Task<(bool Ok, string Detail)> RunSchedulerConcurrencyTestAsync()
@@ -546,6 +647,7 @@ public static class MediaLyricsTests
 
         MediaSessionProvider? provider1 = null;
         MediaSessionProvider? provider2 = null;
+        MediaSessionProvider? reopened = null;
         using var entered1 = new ManualResetEventSlim(false);
         using var release1 = new ManualResetEventSlim(false);
         using var entered2 = new ManualResetEventSlim(false);
@@ -582,9 +684,11 @@ public static class MediaLyricsTests
             if (!entered1.Wait(TimeSpan.FromSeconds(5)))
                 return (false, "场景1阻塞写任务未及时进入执行");
 
+            var epochBeforeClear = store1.CurrentWriteEpoch;
             var sw = Stopwatch.StartNew();
             var cleared = provider1.TryClearRecentMedia();
             sw.Stop();
+            var epochSteps = store1.CurrentWriteEpoch - epochBeforeClear;
             var afterClearCount = store1.Count;
 
             // 跨越旧 500ms 等待窗口后再放行旧任务并等待队列排空
@@ -605,7 +709,7 @@ public static class MediaLyricsTests
             await provider1.FlushRecentWritesForTestAsync().WaitAsync(TimeSpan.FromSeconds(10));
             var afterFreshItems = store1.GetItems();
 
-            // 场景 2：Stop() 在等待超时后同样封闭并推进代际/纪元，阻止停止后苏醒的旧任务写回
+            // 场景 2：停止只关闭当前写入口，旧队列继续排空。立刻重开也不能让新曲抢在前面落盘。
             var store2 = new RecentMediaStore(tempDir2);
             provider2 = new MediaSessionProvider(store2);
             enqueue.Invoke(provider2,
@@ -615,30 +719,41 @@ public static class MediaLyricsTests
                     entered2.Set();
                     if (!release2.Wait(TimeSpan.FromSeconds(10)))
                         throw new TimeoutException("测试 release2 等待超时");
-                    store2.RecordTrack("STALE_AFTER_STOP_TRACK", "Stale Artist", null, "Spotify.exe");
+                    store2.RecordTrack("ACCEPTED_BEFORE_STOP", "Artist", null, "Spotify.exe");
                 })
             ]);
 
             if (!entered2.Wait(TimeSpan.FromSeconds(5)))
                 return (false, "场景2阻塞写任务未及时进入执行");
 
+            var stop = Stopwatch.StartNew();
             provider2.Stop();
+            stop.Stop();
+            enqueue.Invoke(provider2, [(Action)(() => store2.RecordTrack("REJECT_AFTER_STOP", "Artist", null, "Spotify.exe"))]);
+            reopened = new MediaSessionProvider(store2);
+            enqueue.Invoke(reopened, [(Action)(() => store2.RecordTrack("NEW_AFTER_REOPEN", "Artist", null, "Spotify.exe"))]);
+            var ordered = !reopened.FlushRecentWritesForTestAsync().IsCompleted && store2.Count == 0;
             release2.Set();
-            await provider2.FlushRecentWritesForTestAsync().WaitAsync(TimeSpan.FromSeconds(10));
-            var countAfterStopDrain = store2.Count;
+            reopened.StopForShutdown();
+            var afterShutdown = new RecentMediaStore(tempDir2);
+            afterShutdown.Load();
+            var titles = afterShutdown.Items.Select(item => item.Title).ToArray();
 
             var ok = cleared
+                && epochSteps == 1
                 && sw.ElapsedMilliseconds < 1500
                 && afterClearCount == 0
                 && afterDrainCount == 0
                 && diskAfterDrainCount == 0
                 && afterFreshItems.Count == 1
                 && afterFreshItems[0].Title == "FRESH_AFTER_CLEAR"
-                && countAfterStopDrain == 0;
+                && stop.ElapsedMilliseconds < 1000 && ordered
+                && titles.SequenceEqual(["NEW_AFTER_REOPEN", "ACCEPTED_BEFORE_STOP"]);
 
             return (ok,
-                $"cleared={cleared}, clearMs={sw.ElapsedMilliseconds}, afterClear={afterClearCount}, " +
-                $"afterDrain={afterDrainCount}, disk={diskAfterDrainCount}, fresh={afterFreshItems.Count}, afterStop={countAfterStopDrain}");
+                $"cleared={cleared}, epochs={epochSteps}, clearMs={sw.ElapsedMilliseconds}, afterClear={afterClearCount}, " +
+                $"afterDrain={afterDrainCount}, disk={diskAfterDrainCount}, fresh={afterFreshItems.Count}, " +
+                $"stopMs={stop.ElapsedMilliseconds}, ordered={ordered}, shutdown={string.Join(",", titles)}");
         }
         finally
         {
@@ -646,6 +761,7 @@ public static class MediaLyricsTests
             release2.Set();
             provider1?.Stop();
             provider2?.Stop();
+            reopened?.Stop();
             try
             {
                 if (Directory.Exists(tempDir1)) Directory.Delete(tempDir1, recursive: true);
@@ -662,10 +778,13 @@ public static class MediaLyricsTests
         public bool Aborted;
     }
 
-    private sealed class MockHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    private sealed class MockHttpHandler(Func<HttpRequestMessage, HttpResponseMessage> responder, Task? gate = null) : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-            => Task.FromResult(responder(request));
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (gate is not null) await gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            return responder(request);
+        }
     }
 
     private sealed class DelegateProvider(string id, Func<Task> onStart) : IIslandProvider
