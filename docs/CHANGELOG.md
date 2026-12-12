@@ -8,6 +8,9 @@
 
 ### 桌面交互
 
+- 音量控件从电池卡移到音乐卡。点击喇叭切换静音，拖动滑条或滚动鼠标调节系统音量，旁边显示百分比。仍可切换输出设备。
+- 更新为落日海湾图标。开始菜单将指向当前程序的旧版 IslandX 快捷方式迁移为 Shima。
+
 - 时钟支持夏令时以及半小时、45 分钟偏移。修复小幅回拨后重复报时的问题。
 - 拖动进度条时切歌会取消这次跳转。改进同名歌曲的歌词、译文、封面和播放历史匹配。
 - AirPods 自动续播会核对原来的播放器、曲目和输出设备。耳机来源变化时重新识别佩戴状态，过期电量不再当作实时读数。
@@ -24,10 +27,10 @@
 ### 更新与官网
 
 - 更新清单启用 Ed25519 签名校验。更新程序会等待新版完成启动，并限制网络停滞时间。
-- [新版官网](https://shima.miruku.tech/) 提供中英文界面、八种互动演示和备用下载链接。
+- [新版官网](https://shima.miruku.tech/) 保留昼夜过渡和灵动岛动画，支持手动切换演示、调整示例音量和查看本地时区。
 - 本次提供 Windows x64 单文件程序。源码构建支持 Windows ARM64，更新程序会检查架构。
 
-<!-- notesEn: The expanded clock now shows seconds, date, UTC offset and the local time zone without requesting location access. Set separate lyric offsets for headphones and speakers. AirPods resume playback only in the original session. This release improves media seeking, clipboard and file retention, AGY account and context updates, multi-monitor behavior, power plan recovery and accessibility. Settings can be exported as a shareable copy. Updates verify signed manifests and wait for the new app to start. Explore eight interactive demos on the redesigned bilingual website. This release includes a Windows x64 executable. Native ARM64 builds are available from source. -->
+<!-- notesEn: Volume controls now live in the music card. Drag the slider, use the wheel or mute the active output. Look for Shima and its new sunset icon in the Start menu. The expanded clock now shows seconds, date, UTC offset and the local time zone without requesting location access. Set separate lyric offsets for headphones and speakers. AirPods resume playback only in the original session. This release improves media seeking, clipboard and file retention, AGY account and context updates, multi-monitor behavior, power plan recovery and accessibility. Settings can be exported as a shareable copy. Updates verify signed manifests and wait for the new app to start. Try the live clock, music controls and day-to-night transitions on the bilingual website. This release includes a Windows x64 executable. Native ARM64 builds are available from source. -->
 
 ## v1.2.4 — 2026-12-08
 
