@@ -32,7 +32,7 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
     private uint _lastSequenceNumber;
 
     [LibraryImport("user32.dll")]
-    private static partial uint GetClipboardSequenceNumber();
+    internal static partial uint GetClipboardSequenceNumber();
 
     // ===== 隐私：密码管理器等设置的"别监视我"标记格式 =====
     // KeePass / 1Password / Bitwarden / 浏览器复制密码时会附带这些注册格式。
@@ -142,74 +142,74 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
         if (msg != NativeMethods.WM_CLIPBOARDUPDATE) return IntPtr.Zero;
 
         DebugMessageCount++;
-        var seq = GetClipboardSequenceNumber();
-        if (seq != 0 && seq == _lastSequenceNumber) return IntPtr.Zero;
+        // OLE 获取数据时可能重入消息循环。旧的监听已停用、或内层已处理过这一版时，直接放弃。
+        var source = _source;
+        uint UnreadSequence()
+        {
+            if (source is null || source != _source) return 0;
+            var seq = GetClipboardSequenceNumber();
+            return seq == _lastSequenceNumber ? 0 : seq;
+        }
 
-        Publish(seq);
-        return IntPtr.Zero;
-    }
-
-    private void Publish(uint seq)
-    {
         try
         {
-            // 隐私优先：带"排除监视"标记的内容（多为密码）既不入库也不显示预览
-            if (IsExcludedFromMonitoring())
-            {
-                _lastSequenceNumber = seq;
-                DebugLastError = "excluded";
-                return;
-            }
-
-            // 剪贴板可能正被别的进程占用，读失败是常态，不是错误
-            if (Clipboard.ContainsImage())
-            {
-                PublishImage(seq);
-                return;
-            }
-
-            if (Clipboard.ContainsFileDropList())
-            {
-                var files = Clipboard.GetFileDropList();
-                _lastSequenceNumber = seq;
-                if (files.Count > 0)
-                {
-                    // 自复制回声静默吸收，不重排列表也不重复弹横幅
-                    if (!_store.TryAddClipboardFiles(files.Cast<string>())) return;
-
-                    DebugPublishCount++;
-
-                    ActivityChanged?.Invoke(new IslandActivity
-                    {
-                        Id = "clip:files",
-                        ProviderId = Id,
-                        Priority = ActivityPriority.High,
-                        Glyph = "\uE8B7",   // Folder
-                        Title = Loc.Island.ClipboardFilesCopied(files.Count),
-                        Subtitle = System.IO.Path.GetFileName(files[0]),
-                        AutoDismissAfter = Dwell,
-                    });
-                    return;
-                }
-            }
-
-            if (Clipboard.ContainsText())
-            {
-                var text = Clipboard.GetText();
-                _lastSequenceNumber = seq;
-                if (string.IsNullOrWhiteSpace(text)) return;
-                if (!_store.TryAddText(text)) return;
-                PublishText(text);
-                return;
-            }
-
-            _lastSequenceNumber = seq;
+            ClipboardSnapshot.ReadStable(UnreadSequence, IsExcludedFromMonitoring, ReadContent, Publish);
         }
         catch (Exception ex)
         {
-            // 剪贴板被占用 / 格式异常 —— 静默跳过这一次，不更新 _lastSequenceNumber 以便后续重试
+            // 剪贴板被占用或格式异常，不记录正文，也不将读取失败的版本标为已处理。
             DebugReadFailCount++;
             DebugLastError = ex.GetType().Name;
+        }
+        return IntPtr.Zero;
+    }
+
+    private static ClipboardSnapshot ReadContent()
+    {
+        if (Clipboard.ContainsImage())
+            return new(Image: Clipboard.GetImage());
+
+        if (Clipboard.ContainsFileDropList())
+        {
+            var files = Clipboard.GetFileDropList();
+            if (files.Count > 0) return new(Files: files.Cast<string>().ToArray());
+        }
+
+        return Clipboard.ContainsText() ? new(Text: Clipboard.GetText()) : default;
+    }
+
+    private void Publish(uint seq, ClipboardSnapshot snapshot)
+    {
+        _lastSequenceNumber = seq;
+        if (snapshot.Excluded)
+        {
+            DebugLastError = "excluded";
+            return;
+        }
+
+        if (snapshot.Image is { } image)
+        {
+            PublishImage(image);
+        }
+        else if (snapshot.Files is { Length: > 0 } files)
+        {
+            // 自复制回声静默吸收，不重排列表也不重复弹横幅
+            if (!_store.TryAddClipboardFiles(files)) return;
+            DebugPublishCount++;
+            ActivityChanged?.Invoke(new IslandActivity
+            {
+                Id = "clip:files",
+                ProviderId = Id,
+                Priority = ActivityPriority.High,
+                Glyph = "\uE8B7",   // Folder
+                Title = Loc.Island.ClipboardFilesCopied(files.Length),
+                Subtitle = System.IO.Path.GetFileName(files[0]),
+                AutoDismissAfter = Dwell,
+            });
+        }
+        else if (!string.IsNullOrWhiteSpace(snapshot.Text) && _store.TryAddText(snapshot.Text))
+        {
+            PublishText(snapshot.Text);
         }
     }
 
@@ -260,34 +260,16 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
         }
     }
 
-    private void PublishImage(uint seq)
+    private void PublishImage(BitmapSource image)
     {
-        BitmapSource? thumb = null;
-        string? size = null;
+        // 自己写回剪贴板的图片（含双次 WM_CLIPBOARDUPDATE 回声）：不重复入库也不重复弹横幅
+        if (!_store.TryAddImage(image, out var thumb)) return;
 
+        var size = $"{image.PixelWidth} × {image.PixelHeight}";
         try
         {
-            var image = Clipboard.GetImage();
-            _lastSequenceNumber = seq;
-
-            if (image is not null)
-            {
-                if (!_store.TryAddImage(image, out var storeThumb))
-                {
-                    // 自己写回剪贴板的图片（含双次 WM_CLIPBOARDUPDATE 回声）：不重复入库也不重复弹横幅
-                    return;
-                }
-
-                size = $"{image.PixelWidth} × {image.PixelHeight}";
-
-                // 使用独立光栅化后的 96px 冻结缩略图，绝不通过 TransformedBitmap 链住 21MB 原图
-                thumb = storeThumb ?? ShelfStore.CreateRasterizedThumbnail(image, 96);
-            }
-        }
-        catch (ExternalException)
-        {
-            // 剪贴板被占用：交给 Publish 记一次 ReadFail，保留重试机会
-            throw;
+            // 使用独立光栅化后的 96px 冻结缩略图，绝不通过 TransformedBitmap 链住原图
+            thumb ??= ShelfStore.CreateRasterizedThumbnail(image, 96);
         }
         catch { /* 缩略图生成失败就只显示文字 */ }
         DebugPublishCount++;
@@ -321,5 +303,29 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
             Subtitle = preview,
             AutoDismissAfter = Dwell,
         });
+    }
+}
+
+/// <summary>每次读取都从隐私标记开始，只有同一非零序号下取得的内容才可写入历史和预览。</summary>
+internal readonly record struct ClipboardSnapshot(
+    string? Text = null, BitmapSource? Image = null, string[]? Files = null, bool Excluded = false)
+{
+    internal static void ReadStable(
+        Func<uint> sequence, Func<bool> isExcluded, Func<ClipboardSnapshot> readContent,
+        Action<uint, ClipboardSnapshot> publish)
+    {
+        // 延迟呈现也可能推进剪贴板序号。最多读三次，持续变化则等待下一条更新消息。
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var seq = sequence();
+            if (seq == 0) return;
+            var excluded = isExcluded();
+            if (sequence() != seq) continue;
+
+            var snapshot = excluded ? new ClipboardSnapshot(Excluded: true) : readContent();
+            if (sequence() != seq) continue;
+            publish(seq, snapshot);
+            return;
+        }
     }
 }

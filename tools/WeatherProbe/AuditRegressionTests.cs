@@ -801,7 +801,98 @@ public static class AuditRegressionTests
             }
         }
 
+        RunClipboardChecks(Check);
+
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
+    }
+
+    // 仅模拟窗口、序号、剪贴板内容和按键，不调用任何系统剪贴板或前台窗口 API。
+    private static void RunClipboardChecks(Action<string, bool, string> check)
+    {
+        var target = new IslandX.ShelfPasteTarget(11, 12, 13);
+        var live = target;
+        nint self = 21, other = 31, foreground = target.Window;
+        uint sequence = 42;
+        int sent = 0, restores = 0;
+        bool Prepare(bool restoreResult = true, bool regainFocus = true) =>
+            target.TryPrepare(self, () => foreground, _ => live, window =>
+            {
+                restores++;
+                if (regainFocus) foreground = window;
+                return restoreResult;
+            });
+        bool Send(uint expected = 42) =>
+            target.TrySend(expected, () => foreground, _ => live, () => sequence, () => sent++);
+
+        check("S02 原目标和剪贴板序号未变时只投递一次",
+            Prepare() && Send() && sent == 1 && restores == 0, "正常投递或前台恢复次数有误");
+        foreground = self;
+        check("S02 岛体抢焦点后仅可在还原成功且核实前台后投递",
+            Prepare() && Send() && sent == 2 && restores == 1, "未正确恢复原窗口");
+        foreground = self;
+        check("S02 恢复返回失败或返回成功但未取得前台时均取消",
+            !Prepare(false, false) && !Prepare(true, false) && restores == 3, "误判为恢复成功");
+        foreground = other;
+        check("S02 其他窗口已取得焦点时不强行抢回",
+            !Prepare() && restores == 3, "抢回了其他窗口的前台");
+        foreground = target.Window;
+        var ready = Prepare();
+        foreground = other;
+        check("S02 延迟期间切换窗口取消按键",
+            ready && !Send() && sent == 2, "向新窗口投递了按键");
+        foreground = target.Window;
+        live = default;
+        var destroyed = !Send();
+        live = target with { Process = 99 };
+        var reused = !Send();
+        live = target with { Thread = 99 };
+        check("S02 原窗口销毁、句柄被其他进程或线程复用均取消按键",
+            destroyed && reused && !Send() && sent == 2, "已失效的目标仍可投递");
+        live = target;
+        sequence++;
+        var changed = !Send();
+        sequence = 0;
+        check("S02 剪贴板被替换或序号不可用时取消按键",
+            changed && !Send() && !Send(0) && sent == 2, "向原窗口粘贴了未核实的内容");
+
+        var pixel = System.Windows.Media.Imaging.BitmapSource.Create(1, 1, 96, 96,
+            System.Windows.Media.PixelFormats.Bgra32, null, new byte[] { 1, 2, 3, 255 }, 4);
+        pixel.Freeze();
+        foreach (var (kind, content) in new[]
+        {
+            ("文本", new ClipboardSnapshot(Text: "sample")),
+            ("图片", new ClipboardSnapshot(Image: pixel)),
+            ("文件", new ClipboardSnapshot(Files: ["sample.txt"])),
+        })
+        {
+            uint version = 1;
+            int reads = 0;
+            var results = new List<(uint Version, ClipboardSnapshot Content)>();
+            void Publish(uint seq, ClipboardSnapshot data) => results.Add((seq, data));
+
+            // 第一版允许记录，取正文时被带禁止标记的第二版替换。绝不能沿用第一版的许可。
+            ClipboardSnapshot.ReadStable(() => version, () => version == 2,
+                () => { reads++; version = 2; return content; }, Publish);
+            check($"S18 读取{kind}时换成隐私内容，只提交不含正文的排除标记",
+                reads == 1 && results.Count == 1 && results[0] == (2u, new ClipboardSnapshot(Excluded: true)),
+                $"读取 {reads} 次，提交 {results.Count} 次");
+
+            results.Clear();
+            ClipboardSnapshot.ReadStable(() => version, () => false, () => content, Publish);
+            check($"S18 稳定的普通{kind}可正常提交",
+                results.Count == 1 && results[0] == (version, content), "缺失或错误的快照");
+        }
+
+        uint revision = 1;
+        int flags = 0, bodies = 0, commits = 0;
+        ClipboardSnapshot.ReadStable(() => revision, () => { flags++; revision++; return false; },
+            () => { bodies++; return default; }, (_, _) => commits++);
+        check("S18 读取标记时持续变化，三次后放弃且不读取正文",
+            flags == 3 && bodies == 0 && commits == 0, $"检查 {flags} 次，读取 {bodies} 次，提交 {commits} 次");
+        ClipboardSnapshot.ReadStable(() => 0, () => { flags++; return false; },
+            () => { bodies++; return default; }, (_, _) => commits++);
+        check("S18 零序号不读取也不提交",
+            flags == 3 && bodies == 0 && commits == 0, "读取了无法核验的快照");
     }
 }

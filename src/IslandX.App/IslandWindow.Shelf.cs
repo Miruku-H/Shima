@@ -160,8 +160,8 @@ public partial class IslandWindow
             OnPasteTick(null, EventArgs.Empty);
     }
 
-    // 记录打开中转站前的上一个非自身前台窗口，左键填充时若岛体抢了焦点则无缝还给原应用
-    private IntPtr _previousForegroundHwnd;
+    // 按下时固定目标。松开、写剪贴板和等待定时器期间都不再改投其他窗口。
+    private ShelfPasteTarget _previousForeground;
 
     [LibraryImport("user32.dll")]
     private static partial IntPtr GetForegroundWindow();
@@ -173,6 +173,9 @@ public partial class IslandWindow
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool IsWindow(IntPtr hWnd);
+
+    [LibraryImport("user32.dll")]
+    private static partial IntPtr GetClipboardOwner();
 
     // 说明行的临时提示（"Copied"），不被列表重建冲掉
     private string? _shelfHintFlash;
@@ -192,6 +195,7 @@ public partial class IslandWindow
 
     // 写完剪贴板稍等一拍再发 Ctrl+V：SetText 返回不代表别的进程已经读得到
     private DispatcherTimer? _pasteTimer;
+    private Func<bool>? _pendingPaste;
 
     // 静默自动收起：打开后 10 秒不碰就收卡片（工具栏不跟着关）
     private const double ShelfIdleCloseSeconds = 10;
@@ -274,6 +278,7 @@ public partial class IslandWindow
     {
         if (_shelfStore is null) return;
         WireShelf();
+        if (_shelfMode is null) _previousForeground = default;
         CapturePreviousForegroundWindow();
         ClearCompetingOverlaysFor(OverlayTarget.Shelf);
 
@@ -1105,14 +1110,6 @@ public partial class IslandWindow
 
     private void CopyShelfEntry(ShelfEntry entry)
     {
-        if (ShelfCopyOverrideForTest is { } copyOverride)
-        {
-            _shelfStore?.MarkSelfCopy(entry);
-            copyOverride(entry);
-            FlashShelfHint(Loc.Island.ShelfCopiedToClipboard);
-            return;
-        }
-
         try
         {
             WriteEntryToClipboard(entry);
@@ -1166,115 +1163,120 @@ public partial class IslandWindow
     }
 
     /// <summary>
-    /// 剪贴板页左键单击：先写入系统剪贴板（带 MarkSelfCopy 防回声），收起中转站，
-    /// 若本窗口意外拿到前台则还给原窗口，再经非阻塞 55ms 定时器投递 Ctrl+V 直接填充到用户原应用。
+    /// 剪贴板页和文件页共用同一套延迟投递检查。剪贴板页复制成功后收起。
     /// </summary>
     private void FillClipboardEntry(ShelfEntry entry)
     {
-        CapturePreviousForegroundWindow();
-
-        if (ShelfCopyOverrideForTest is { } copyOverride)
+        try
         {
-            _shelfStore?.MarkSelfCopy(entry);
-            copyOverride(entry);
+            PasteEntry(entry, closeShelf: true);
         }
-        else
+        catch
         {
-            try
-            {
-                WriteEntryToClipboard(entry);
-            }
-            catch
-            {
-                FlashShelfHint(Loc.Island.ShelfCopyFailed);
-                return;
-            }
+            FlashShelfHint(Loc.Island.ShelfCopyFailed);
         }
-
-        CloseShelf();
-        RestorePreviousForegroundIfSelfActive();
-        SchedulePasteCtrlV();
     }
 
     private void CapturePreviousForegroundWindow()
     {
-        try
+        var self = new WindowInteropHelper(this).Handle;
+        if (self == 0 || ShelfCopyOverrideForTest is not null)
         {
-            var fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero) return;
-
-            var self = new WindowInteropHelper(this).Handle;
-            if (self != IntPtr.Zero && fg == self) return;
-
-            _previousForegroundHwnd = fg;
+            _previousForeground = default;
+            return;
         }
-        catch
-        {
-            // 无头 STA 测试环境下无真实窗口句柄时静默跳过
-        }
+
+        var foreground = GetForegroundWindow();
+        if (foreground != self) _previousForeground = ResolvePasteTarget(foreground);
     }
 
-    private void RestorePreviousForegroundIfSelfActive()
+    private static ShelfPasteTarget ResolvePasteTarget(nint window)
     {
-        try
-        {
-            var self = new WindowInteropHelper(this).Handle;
-            if (self == IntPtr.Zero) return;
-            if (GetForegroundWindow() != self) return;
-
-            var target = _previousForegroundHwnd;
-            if (target != IntPtr.Zero && target != self && IsWindow(target))
-                _ = SetForegroundWindow(target);
-        }
-        catch
-        {
-            // 焦点切换受限或无头测试时静默容错
-        }
+        if (window == 0 || !IsWindow(window)) return default;
+        var thread = NativeMethods.GetWindowThreadProcessId(window, out var process);
+        return thread == 0 || process == 0 || process == Environment.ProcessId
+            ? default : new(window, thread, process);
     }
 
-    private void SchedulePasteCtrlV()
+    private void PasteEntry(ShelfEntry entry, bool closeShelf = false)
     {
-        // SetText 返回不代表别的进程已经读得到；非阻塞等待 55ms 再投递 Ctrl+V
+        var target = _previousForeground;
+        var simulated = ShelfCopyOverrideForTest is not null;
+        WriteEntryToClipboard(entry);
+        var sequence = simulated ? 0 : Providers.ClipboardProvider.GetClipboardSequenceNumber();
+        if (closeShelf) CloseShelf();
+        else FlashShelfHint(Loc.Island.ShelfPasting);
+
+        if (simulated)
+        {
+            // 注入的复制路径绝不读系统剪贴板、切前台或发真实按键。
+            if (SendPasteOverrideForTest is { } send) SchedulePasteCtrlV(() => { send(); return true; });
+            return;
+        }
+
+        // 如果别的进程抢在取序号前写入，不能把对方的序号当成自己的。
+        var owner = GetClipboardOwner();
+        var self = new WindowInteropHelper(this).Handle;
+        if (_isClosed || sequence == 0 || owner == 0
+            || NativeMethods.GetWindowThreadProcessId(owner, out var process) == 0
+            || process != Environment.ProcessId
+            || !target.TryPrepare(self, GetForegroundWindow, ResolvePasteTarget, SetForegroundWindow))
+        {
+            NotifyPasteCancelled();
+            return;
+        }
+
+        SchedulePasteCtrlV(() => target.TrySend(sequence, GetForegroundWindow, ResolvePasteTarget,
+            Providers.ClipboardProvider.GetClipboardSequenceNumber, SendPasteOverrideForTest ?? NativeMethods.SendCtrlV));
+    }
+
+    private void SchedulePasteCtrlV(Func<bool> trySend)
+    {
+        _pendingPaste = trySend;
         _pasteTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(55) };
-        _pasteTimer.Interval = TimeSpan.FromMilliseconds(55);
         _pasteTimer.Stop();
         _pasteTimer.Tick -= OnPasteTick;
         _pasteTimer.Tick += OnPasteTick;
         _pasteTimer.Start();
     }
 
-    private void PasteEntry(ShelfEntry entry)
-    {
-        WriteEntryToClipboard(entry);
-        FlashShelfHint(Loc.Island.ShelfPasting);
-        SchedulePasteCtrlV();
-    }
-
     private void OnPasteTick(object? sender, EventArgs e)
     {
         _pasteTimer?.Stop();
-        if (_isClosed) return;
+        var trySend = _pendingPaste;
+        _pendingPaste = null;
+        if (!_isClosed && trySend is not null && !trySend()) NotifyPasteCancelled();
+    }
 
-        if (SendPasteOverrideForTest is { } pasteOverride)
-        {
-            pasteOverride();
-            return;
-        }
-
-        // 测试注入了 Copy override 但未注入 Paste override 时，绝不向宿主机桌面注入真实 Ctrl+V
-        if (ShelfCopyOverrideForTest is not null)
-            return;
-
-        RestorePreviousForegroundIfSelfActive();
-        NativeMethods.SendCtrlV();
+    private void NotifyPasteCancelled()
+    {
+        var text = Loc.Pick("Paste cancelled. Check clipboard first.", "自动粘贴已取消，请核对后手动粘贴");
+        if (IsShelfOpen) FlashShelfHint(text);
+        else TryEnqueueMilestoneBanner(new SideBannerItem(
+            Kind: SideBannerKind.ClipboardPasteCancelled,
+            OwnerProviderId: string.Empty,
+            Text: text,
+            Glyph: "\uE77F",
+            UseDot: false,
+            DarkAccent: Color.FromRgb(0xFF, 0xD6, 0x0A),
+            LightAccent: Color.FromRgb(0xB2, 0x50, 0x00),
+            ReplaceActiveSameKind: true));
     }
 
     /// <summary>把条目写进剪贴板。自己写的那一份由 MarkSelfCopy 记下，监听器不会重复入库。</summary>
     private void WriteEntryToClipboard(ShelfEntry entry)
     {
+        // 新复制（包括右键）立即撤销旧定时器，避免 OLE 读写重入时发送上一次按键。
+        _pasteTimer?.Stop();
+        _pendingPaste = null;
         // 告诉数据层"接下来这次剪贴板变化是我自己写的"，
         // 否则 ClipboardProvider 会把它当新内容再记一条，列表在指针底下重排
         _shelfStore?.MarkSelfCopy(entry);
+        if (ShelfCopyOverrideForTest is { } copy)
+        {
+            copy(entry);
+            return;
+        }
 
         switch (entry.Kind)
         {
@@ -1282,14 +1284,15 @@ public partial class IslandWindow
                 Clipboard.SetText(entry.Text);
                 break;
 
-            case ShelfKind.Image when entry.HasImage:
-                if (entry.Image is { } img)
-                    Clipboard.SetImage(img);
+            case ShelfKind.Image when entry.Image is { } img:
+                Clipboard.SetImage(img);
                 break;
 
             case ShelfKind.File:
                 Clipboard.SetFileDropList(new StringCollection { entry.Text });
                 break;
+            default:
+                throw new InvalidOperationException("No clipboard payload.");
         }
     }
 
@@ -1646,5 +1649,28 @@ public partial class IslandWindow
         var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
         brush.Freeze();
         return brush;
+    }
+}
+
+/// <summary>捕获窗口及其线程、进程，防止窗口被销毁后同一 HWND 已被别的进程复用。</summary>
+internal readonly record struct ShelfPasteTarget(nint Window, uint Thread, uint Process)
+{
+    internal bool TryPrepare(nint self, Func<nint> foreground, Func<nint, ShelfPasteTarget> resolve,
+        Func<nint, bool> restore)
+    {
+        if (self == 0 || Window == 0 || Window == self || resolve(Window) != this) return false;
+        var current = foreground();
+        if (current == Window) return true;
+        // 仅当岛体自己拿到前台时允许还原一次，之后的焦点切换都视为取消。
+        return current == self && restore(Window) && foreground() == Window;
+    }
+
+    internal bool TrySend(uint expectedSequence, Func<nint> foreground, Func<nint, ShelfPasteTarget> resolve,
+        Func<uint> sequence, Action send)
+    {
+        if (Window == 0 || expectedSequence == 0 || resolve(Window) != this
+            || sequence() != expectedSequence || foreground() != Window) return false;
+        send();
+        return true;
     }
 }
