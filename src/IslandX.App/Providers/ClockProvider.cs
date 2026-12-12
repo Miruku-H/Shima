@@ -79,6 +79,41 @@ public sealed class ClockProvider : IIslandProvider, IDisposable
             ? now.ToString("M月d日 · dddd", Chinese)
             : now.ToString("MMM d · dddd", English);
 
+    internal static string FormatExpandedDate(DateTimeOffset now)
+        => Loc.IsZh
+            ? now.ToString("ddd M月d日", Chinese)
+            : now.ToString("ddd, MMM d", English);
+
+    internal static string FormatUtcOffset(TimeSpan offset)
+    {
+        var minutes = Math.Abs((int)offset.TotalMinutes);
+        var sign = offset < TimeSpan.Zero ? "−" : "+";
+        var hours = "UTC" + sign + (minutes / 60).ToString(CultureInfo.InvariantCulture);
+        return minutes % 60 == 0 ? hours : hours + ":" + (minutes % 60).ToString("00", CultureInfo.InvariantCulture);
+    }
+
+    // 与网页保持一致，显示系统时区的代表城市或区域，不推断用户实际位置。
+    internal static string FormatZoneName(TimeZoneInfo zone)
+    {
+        var id = zone.Id;
+        if (!id.Contains('/') && TimeZoneInfo.TryConvertWindowsIdToIanaId(id, out var iana))
+            id = iana;
+
+        // Etc/GMT 的符号与 UTC 偏移相反，固定偏移区沿用系统名称。
+        if (id.Contains('/') && !id.StartsWith("Etc/", StringComparison.OrdinalIgnoreCase))
+        {
+            var city = id[(id.LastIndexOf('/') + 1)..].Replace('_', ' ').Trim();
+            if (city.Length > 0) return city;
+        }
+
+        // 不具备 ICU 映射时，Windows DisplayName 通常是 “(UTC+08:00) 城市, …”。
+        var display = zone.DisplayName;
+        var end = display.IndexOf(')');
+        if (display.StartsWith('(') && end > 0)
+            display = display[(end + 1)..].Trim();
+        return string.IsNullOrWhiteSpace(display) ? zone.Id : display;
+    }
+
     internal static bool ShouldFireTopOfHour(DateTime? lastFiredHour, DateTime now, out DateTime hourBucket)
     {
         hourBucket = new DateTime(now.Year, now.Month, now.Day, now.Hour, 0, 0, now.Kind);
@@ -88,10 +123,16 @@ public sealed class ClockProvider : IIslandProvider, IDisposable
 
         var prevBucket = new DateTime(prev.Year, prev.Month, prev.Day, prev.Hour, 0, 0, now.Kind);
         if (hourBucket <= prevBucket)
+        {
+            // 保留已观察到的最晚整点。回拨后重新跨过同一小时也不能再次报时。
+            hourBucket = prevBucket;
             return false;
+        }
 
         return now.Minute == 0 && now.Second <= 20;
     }
+
+    internal void RefreshSystemTime() => Publish();
 
     private void OnLanguageChanged(UiLanguage _) => Publish();
 

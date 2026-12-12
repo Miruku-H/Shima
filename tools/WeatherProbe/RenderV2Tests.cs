@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
 using IslandX.Core;
+using IslandX.Providers;
 using IslandX.Rendering;
 using IslandX.Settings;
 
@@ -39,6 +40,40 @@ internal static class RenderV2Tests
                 Console.WriteLine($"  ✗ {name} —— {ex.GetType().Name}: {ex.Message}");
             }
         }
+
+        RunCase("ClockProvider: 整点、负偏移、半小时、45 分钟与时区名称回退", () =>
+        {
+            (int Minutes, string Expected)[] offsets =
+            [
+                (0, "UTC+0"), (480, "UTC+8"), (345, "UTC+5:45"),
+                (-210, "UTC−3:30"), (-30, "UTC−0:30"), (-480, "UTC−8"),
+            ];
+            foreach (var (minutes, expected) in offsets)
+            {
+                var actual = ClockProvider.FormatUtcOffset(TimeSpan.FromMinutes(minutes));
+                if (actual != expected) return (false, $"{minutes}: {actual} != {expected}");
+            }
+
+            var city = TimeZoneInfo.CreateCustomTimeZone("America/New_York", TimeSpan.FromHours(-5), "Eastern", "Eastern");
+            var region = TimeZoneInfo.CreateCustomTimeZone("Test Region", TimeSpan.Zero, "(UTC) Test Region", "Test");
+            return (ClockProvider.FormatZoneName(city) == "New York" && ClockProvider.FormatZoneName(region) == "Test Region",
+                $"city={ClockProvider.FormatZoneName(city)}, fallback={ClockProvider.FormatZoneName(region)}");
+        });
+
+        RunCase("S16: 10:00 报时后回拨至 09:59，重过 10:00 不重复，11:00 正常", () =>
+        {
+            var ten = new DateTime(2026, 12, 2, 10, 0, 0);
+            DateTime? previous = null;
+            var fired = new List<DateTime>();
+            foreach (var now in new[] { ten.AddSeconds(-1), ten, ten.AddSeconds(-1), ten.AddSeconds(1), ten.AddHours(1) })
+            {
+                if (ClockProvider.ShouldFireTopOfHour(previous, now, out var bucket))
+                    fired.Add(bucket);
+                previous = bucket;
+            }
+            return (fired.Count == 2 && fired[0] == ten && fired[1] == ten.AddHours(1),
+                $"fired=[{string.Join(", ", fired)}]");
+        });
 
         RunCase("RollingClockText: 10:00 -> 10:01 仅槽位 4 动画，10:59 -> 11:00 仅槽位 1/3/4 动画，等宽步进且停稳归零", () =>
         {

@@ -1144,6 +1144,31 @@
                         <Grid.RenderTransform>
                             <TranslateTransform x:Name="ExpandedTransform"/>
                         </Grid.RenderTransform>
+                        <!-- 时钟独占展开区。左右两组文字随主题共用现成的主次画刷。 -->
+                        <Grid x:Name="ExpandedClockLayout" Margin="24,0" VerticalAlignment="Center"
+                              Visibility="Collapsed">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <StackPanel VerticalAlignment="Center">
+                                <r:RollingClockText x:Name="ExpandedRollingClock"
+                                                    FontFamily="Segoe UI" FontSize="36" FontWeight="Light"
+                                                    HorizontalAlignment="Left" Visibility="Collapsed"/>
+                                <TextBlock x:Name="ExpandedClockDate" Margin="1,2,0,0"
+                                           FontFamily="{StaticResource UiFont}" FontSize="13"
+                                           Foreground="{Binding Foreground, ElementName=ExpandedSubtitle}"/>
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Margin="16,0,0,0" VerticalAlignment="Center">
+                                <TextBlock x:Name="ExpandedClockOffset" TextAlignment="Right"
+                                           FontFamily="{StaticResource UiFont}" FontSize="12"
+                                           Foreground="{Binding Foreground, ElementName=ExpandedSubtitle}"/>
+                                <TextBlock x:Name="ExpandedClockZone" TextAlignment="Right" Margin="0,3,0,0"
+                                           FontFamily="{StaticResource UiFont}" FontSize="17" FontWeight="Medium"
+                                           TextTrimming="CharacterEllipsis" ToolTip="{Binding Text, RelativeSource={RelativeSource Self}}"
+                                           Foreground="{Binding Foreground, ElementName=ExpandedRollingClock}"/>
+                            </StackPanel>
+                        </Grid>
                         <Grid x:Name="ExpandedLayout" Margin="20,0,20,0" VerticalAlignment="Center">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
@@ -1186,14 +1211,6 @@
                                                HorizontalAlignment="Left"
                                                VerticalAlignment="Center"
                                                Visibility="Collapsed"/>
-
-                                <r:RollingClockText x:Name="ExpandedRollingClock"
-                                                    FontFamily="{StaticResource UiFont}"
-                                                    FontSize="17"
-                                                    FontWeight="SemiBold"
-                                                    HorizontalAlignment="Left"
-                                                    VerticalAlignment="Center"
-                                                    Visibility="Collapsed"/>
 
                                 <Grid x:Name="ExpandedSubtitleRow" Margin="0,3,0,0">
                                     <Grid.ColumnDefinitions>

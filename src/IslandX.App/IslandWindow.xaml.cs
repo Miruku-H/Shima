@@ -846,6 +846,7 @@ public partial class IslandWindow : Window
         WireInteractions();
         IsVisibleChanged += (_, _) =>
         {
+            SyncExpandedClock();
             if (!IsVisible)
                 CloseAgyTasksPopover();
             SetRenderingSuspended(!IsVisible);
@@ -874,6 +875,7 @@ public partial class IslandWindow : Window
     internal void RefreshLocalization()
     {
         if (_isClosed) return;
+        SyncExpandedClock();
 
         if (_toolbarButtons.Count > 0)
             RefreshToolbarStates();
@@ -1150,6 +1152,7 @@ public partial class IslandWindow : Window
 
     private IntPtr OnWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == 0x001E) OnSystemTimeChanged(); // WM_TIMECHANGE
         if (msg == NativeMethods.WM_NCHITTEST)
         {
             // 分层窗口按像素 alpha 决定鼠标是否穿透：alpha==0 系统直接放行、连这条消息
@@ -1285,6 +1288,7 @@ public partial class IslandWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _isClosed = true;
+        StopExpandedClock();
         UnregisterHotKeys();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _progressTimer.Stop();
@@ -2005,7 +2009,6 @@ public partial class IslandWindow : Window
             ExpandedTitleMarquee.Visibility = Visibility.Collapsed;
             ExpandedTitleMarquee.Pause();
             ExpandedRollingClock.Visibility = Visibility.Visible;
-            ExpandedRollingClock.SetText(activity.Title, animate: animateClockDigits);
         }
         else
         {
@@ -2783,6 +2786,7 @@ public partial class IslandWindow : Window
     /// <summary>音乐按两行标题自适应 [420, 480]（左 88×88 大封面 + 右信息/进度/控制区），其余卡片沿用原宽度策略。</summary>
     private double MeasureExpandedWidth(IslandActivity activity, double? pixelsPerDip = null)
     {
+        if (activity.ProviderId == "clock") return 380;
         var ppd = pixelsPerDip ?? VisualTreeHelper.GetDpi(this).PixelsPerDip;
 
         if (string.Equals(activity.ProviderId, MediaViewId, StringComparison.Ordinal))
@@ -4429,6 +4433,7 @@ public partial class IslandWindow : Window
         }
         _compactOpacity.SetTarget(!specialBanner && state == IslandVisualState.Pill ? 1 : 0);
         _expandedOpacity.SetTarget(!specialBanner && state == IslandVisualState.Expanded && _shelfMode is null && !_airpodsActive && !showAgyQuota && !showRecentMedia ? 1 : 0);
+        SyncExpandedClock();
 
         if (_welcomeActive) _welcomeOpacity.Configure(260, 32.25);
         else _welcomeOpacity.Configure(420, 41);

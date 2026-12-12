@@ -776,6 +776,64 @@ internal static class V2IslandTests
             }
         });
 
+        RunCase("展开时钟：秒位滚动、跨日、双语、时区与夏令时切换，切卡停表", () =>
+        {
+            var previousLanguage = Loc.Current;
+            var win = new IslandWindow();
+            try
+            {
+                Loc.SetLanguage(UiLanguage.En, notify: false);
+                var utc = new DateTimeOffset(2026, 12, 2, 15, 59, 58, TimeSpan.Zero);
+                var zone = TimeZoneInfo.CreateCustomTimeZone("Asia/Ulaanbaatar", TimeSpan.FromHours(8), "Ulaanbaatar", "ULAT");
+                win.ExpandedClockSourceForTest = () => (utc, zone);
+                var clock = MakeClockActivity("23:59", "Wed, Dec 2");
+                win.SetActivityForTest(clock, agyRunningOverride: false);
+                var compact = win.CompactRollingClock.Text == "23:59" && !win.IsExpandedClockRunningForTest;
+
+                win.SnapExpandedActivityForTest(clock);
+                ForceLayout(win.IslandBody, 560, 140);
+                var expanded = win.IsExpandedClockRunningForTest && win.ExpandedClockLayout.Visibility == Visibility.Visible
+                    && win.ExpandedLayout.Visibility == Visibility.Collapsed && win.ExpandedContent.Width == 380
+                    && win.ExpandedRollingClock.Text == "23:59:58" && win.ExpandedClockDate.Text == "Wed, Dec 2"
+                    && win.ExpandedClockOffset.Text == "Local time · UTC+8" && win.ExpandedClockZone.Text == "Ulaanbaatar";
+                utc = utc.AddSeconds(1);
+                win.RefreshLocalization();
+                var slots = win.ExpandedRollingClock.GetSlotStatesForTest();
+                var rolling = slots.Count == 8 && slots[7].IsAnimating && slots.Take(7).All(s => !s.IsAnimating)
+                    && win.CompactRollingClock.Text == "23:59" && !win.CompactRollingClock.IsAnimating;
+
+                utc = utc.AddSeconds(1);
+                Loc.SetLanguage(UiLanguage.Zh);
+                var midnight = win.ExpandedRollingClock.Text == "00:00:00"
+                    && win.ExpandedClockDate.Text.Contains("12月3日", StringComparison.Ordinal)
+                    && win.ExpandedClockOffset.Text == "本地时间 · UTC+8";
+
+                zone = TimeZoneInfo.CreateCustomTimeZone("Asia/Kathmandu", TimeSpan.FromMinutes(345), "Kathmandu", "NPT");
+                win.RefreshLocalization();
+                var switched = win.ExpandedRollingClock.Text == "21:45:00" && win.ExpandedClockZone.Text == "Kathmandu"
+                    && win.ExpandedClockOffset.Text == "本地时间 · UTC+5:45";
+
+                zone = TimeZoneInfo.FindSystemTimeZoneById("Eastern Standard Time");
+                utc = new DateTimeOffset(2026, 3, 8, 6, 59, 59, TimeSpan.Zero);
+                Loc.SetLanguage(UiLanguage.En);
+                var winter = win.ExpandedRollingClock.Text == "01:59:59" && win.ExpandedClockOffset.Text == "Local time · UTC−5";
+                utc = utc.AddSeconds(1);
+                win.RefreshLocalization();
+                var summer = win.ExpandedRollingClock.Text == "03:00:00" && win.ExpandedClockOffset.Text == "Local time · UTC−4";
+
+                win.SnapExpandedActivityForTest(MakeBatteryActivity());
+                var restored = !win.IsExpandedClockRunningForTest && win.ExpandedClockLayout.Visibility == Visibility.Collapsed
+                    && win.ExpandedLayout.Visibility == Visibility.Visible;
+                return (compact && expanded && rolling && midnight && switched && winter && summer && restored,
+                    $"compact={compact}, expanded={expanded}, rolling={rolling}, midnight={midnight}, switched={switched}, DST={winter}/{summer}, restored={restored}");
+            }
+            finally
+            {
+                win.Close();
+                Loc.SetLanguage(previousLanguage, notify: false);
+            }
+        });
+
         // 10. FEATURES #11, #12, #13: Milestone banners + Privacy anti-collision + DND + RollingClockText + MarqueeText
         RunCase("FEATURES #11/#12/#13：三大里程碑侧边横幅队列/免打扰/隐私零遮挡 + 单数字滚动时钟 + AGY 长标题跑马灯", () =>
         {
@@ -976,6 +1034,18 @@ internal static class V2IslandTests
                 win.CompactRollingClock.StepAnimationForTest(0.035);
                 win.CompactRollingClock.StepAnimationForTest(0.035); // ~45% mid-roll of digits 1, 3, 4 while '1' & ':' stay rock solid!
                 SaveShot("09-rolling-clock-midroll.png", win.IslandBody, 560, 140, 320, 84, darkDesktopBackdrop: false);
+
+                // 展开时钟以固定 UTC 瞬间和时区离屏呈现，不依赖截图机器的时间设置。
+                var clockZone = TimeZoneInfo.CreateCustomTimeZone("Asia/Ulaanbaatar", TimeSpan.FromHours(8), "Ulaanbaatar", "ULAT");
+                win.ExpandedClockSourceForTest = () => (new DateTimeOffset(2026, 12, 2, 2, 42, 36, TimeSpan.Zero), clockZone);
+                win.SetLightSurfaceForTest(false, immediate: true);
+                win.SnapExpandedActivityForTest(MakeClockActivity("10:42", "Wed, Dec 2"));
+                SaveShot("28-clock-expanded-en-dark.png", win.IslandBody, 560, 140, 460, 184, darkDesktopBackdrop: false);
+                Loc.SetLanguage(UiLanguage.Zh);
+                win.SetLightSurfaceForTest(true, immediate: true);
+                SaveShot("29-clock-expanded-zh-white.png", win.IslandBody, 560, 140, 460, 184, darkDesktopBackdrop: true);
+                win.ExpandedClockSourceForTest = null;
+                Loc.SetLanguage(UiLanguage.En);
 
                 // 10, 11, 12. Battery card clickable AirPods link -> AirPods 3-col detail (White & Dark)
                 var apStatus = MakeSampleAirPodsStatus();
