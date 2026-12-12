@@ -133,7 +133,8 @@ public static partial class Lyrics
             var last = matches[^1];
             var text = line[(last.Index + last.Length)..].Trim();
 
-            if (text.Length == 0 || text == "-") continue;
+            // 保留占位时间，防止 500ms 内的下一句译文被借给本句。
+            if (text == "-") text = "";
 
             foreach (Match m in matches)
             {
@@ -144,7 +145,9 @@ public static partial class Lyrics
             }
         }
 
-        result.Sort((a, b) => a.Time.CompareTo(b.Time));
+        result.Sort((a, b) => a.Time != b.Time
+            ? a.Time.CompareTo(b.Time)
+            : (b.Text.Length == 0).CompareTo(a.Text.Length == 0));
         return [.. result];
     }
 
@@ -191,7 +194,7 @@ public static partial class Lyrics
             if (Abs(next.Time - time) < delta) { candidate = next; delta = Abs(next.Time - time); }
         }
 
-        return delta <= MatchTolerance ? candidate.Text : null;
+        return delta <= MatchTolerance && candidate.Text.Length > 0 ? candidate.Text : null;
 
         static TimeSpan Abs(TimeSpan value) => value < TimeSpan.Zero ? -value : value;
     }

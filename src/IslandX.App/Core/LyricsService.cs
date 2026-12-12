@@ -117,7 +117,7 @@ public sealed partial class LyricsService : IDisposable
     public bool TryGet(string title, string artist, string? genreTag,
         out LyricLine[]? lines, Action? onReady, string? album, TimeSpan? duration)
     {
-        var key = KeyOf(title, artist, genreTag);
+        var key = KeyOf(title, artist, genreTag, album, duration);
         lines = null;
 
         if (string.IsNullOrWhiteSpace(title))
@@ -228,7 +228,7 @@ public sealed partial class LyricsService : IDisposable
 
     private Task<string?> ResolveSearchIdAsync(string title, string artist, string? album, TimeSpan? duration)
     {
-        var searchKey = KeyOf(title, artist, genreTag: null);
+        var searchKey = KeyOf(title, artist, null, album, duration);
         TaskCompletionSource<string?> tcs;
         lock (_gate)
         {
@@ -878,8 +878,17 @@ public sealed partial class LyricsService : IDisposable
         return ChineseText.ToSimplified(new string(buffer, 0, len));
     }
 
-    internal static string KeyOf(string title, string artist, string? genreTag)
-        => ExtractNcmId(genreTag) is { } id ? $"ncm:{id}" : $"q:{title}\0{artist}";
+    // 无确切曲号时，搜索、歌词、封面和各自的在途请求与退避共用版本键。
+    // SMTC 时长有毫秒级抖动，取整秒避免同一首歌反复查询。
+    internal static string KeyOf(string title, string artist, string? genreTag,
+        string? album = null, TimeSpan? duration = null)
+    {
+        if (ExtractNcmId(genreTag) is { } id) return $"ncm:{id}";
+        var key = $"q:{title}\0{artist}";
+        var albumKey = Normalize(album ?? "");
+        var seconds = duration is { } d && d > TimeSpan.Zero ? (long)Math.Round(d.TotalSeconds) : 0;
+        return albumKey.Length == 0 && seconds == 0 ? key : $"{key}\0{albumKey}\0{seconds}";
+    }
 
     /// <summary>
     /// 获取当前曲目的网易云高清专辑封面图 URL。
@@ -890,7 +899,7 @@ public sealed partial class LyricsService : IDisposable
         if (string.IsNullOrWhiteSpace(title) && ExtractNcmId(genreTag) is null)
             return Task.FromResult<string?>(null);
 
-        var key = KeyOf(title, artist, genreTag);
+        var key = KeyOf(title, artist, genreTag, album, duration);
         TaskCompletionSource<string?> tcs;
         lock (_gate)
         {
@@ -988,7 +997,7 @@ public sealed partial class LyricsService : IDisposable
         if (string.IsNullOrWhiteSpace(title) && ExtractNcmId(genreTag) is null)
             return Task.FromResult<byte[]?>(null);
 
-        var key = KeyOf(title, artist, genreTag);
+        var key = KeyOf(title, artist, genreTag, album, duration);
         TaskCompletionSource<byte[]?> tcs;
         lock (_gate)
         {
