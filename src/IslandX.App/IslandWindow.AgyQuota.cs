@@ -354,15 +354,27 @@ public partial class IslandWindow
         UnbindAgyQuota();
 
         _agyQuota = provider;
-        _agyQuotaSnapshotHandler = snapshot =>
+        _agyQuotaSnapshotHandler = _ =>
         {
             if (_isClosed) return;
-            Dispatcher.BeginInvoke(() => OnAgyQuotaSnapshotChanged(snapshot));
+            Dispatcher.BeginInvoke(() =>
+            {
+                // 旧回调可能在退出或切换 Provider 后才获调度。只读取当前绑定的最新快照。
+                if (ReferenceEquals(_agyQuota, provider))
+                    OnAgyQuotaSnapshotChanged(provider.CurrentSnapshot);
+            });
         };
         _agyMilestoneHandler = ev =>
         {
             if (_isClosed) return;
-            Dispatcher.BeginInvoke(() => OnAgyMilestoneTriggered(ev));
+            var source = provider.CurrentSnapshot;
+            Dispatcher.BeginInvoke(() =>
+            {
+                if (_isClosed || !ReferenceEquals(_agyQuota, provider)) return;
+                if (AgyQuotaProvider.IsContextMilestone(ev.Kind)
+                    && (!ReferenceEquals(provider.CurrentSnapshot, source) || !HasLiveAgyTasks())) return;
+                OnAgyMilestoneTriggered(ev);
+            });
         };
         provider.SnapshotChanged += _agyQuotaSnapshotHandler;
         provider.MilestoneTriggered += _agyMilestoneHandler;
@@ -372,7 +384,7 @@ public partial class IslandWindow
     {
         StopAgyQuotaTickTimer();
         StopAgyBannerTimer();
-        CloseAgyTasksPopover();
+        ClearInactiveAgyContext();
         if (_agyQuota is not null)
         {
             if (_agyQuotaSnapshotHandler is not null)
@@ -427,6 +439,39 @@ public partial class IslandWindow
         AgyTasksPopover.MouseLeftButtonUp += (_, e) => e.Handled = true;
     }
 
+    private bool HasLiveAgyTasks(string? taskKey = null)
+    {
+        if (_isClosed || !ResolveAgyRunning()) return false;
+        var tasks = _agyRunningTasksOverrideForTest ?? GetDisplayAgyQuotaSnapshot()?.RunningTasks;
+        if (tasks is not { Count: > 0 }) return false;
+        if (taskKey is null) return true;
+        foreach (var task in tasks)
+            if (string.Equals(task.TaskKey, taskKey, StringComparison.Ordinal)) return true;
+        return false;
+    }
+
+    private void ClearInactiveAgyContext()
+    {
+        // 即使弹簧已经开始收拢，也必须同步隐藏并释放独立置顶窗，防止旧动画或悬停恢复它。
+        CloseAgyTasksPopover(animate: false);
+        DisposeAgyContextPreviewWindow();
+        _agyTaskRows.Clear();
+        AgyTasksPopoverRows.Children.Clear();
+
+        // 队列也承载时钟、电池及额度提醒，只撤掉失效的上下文提醒。
+        for (var count = _milestoneBannerQueue.Count; count > 0; count--)
+        {
+            var item = _milestoneBannerQueue.Dequeue();
+            if (!IsAgyContextMilestoneKind(item.Kind))
+                _milestoneBannerQueue.Enqueue(item);
+        }
+        if (_activeMilestoneBanner is { } active && IsAgyContextMilestoneKind(active.Kind))
+        {
+            StopMilestoneBannerTimer();
+            if (!_isClosed) AdvanceMilestoneBannerQueue();
+        }
+    }
+
     private IReadOnlyList<AgyRunningTaskInfo> GetLiveAgyRunningTasks()
     {
         if (_agyRunningTasksOverrideForTest is { } forced)
@@ -448,7 +493,7 @@ public partial class IslandWindow
 
     private void OpenAgyTasksPopover(bool pinnedByClick, bool animate = true)
     {
-        if (_isClosed) return;
+        if (!HasLiveAgyTasks()) return;
         EnsureAgyTasksPopoverWired();
         _agyTasksPopoverCloseTimer?.Stop();
 
@@ -458,6 +503,7 @@ public partial class IslandWindow
         _agyTasksPopoverPinnedByClick = pinnedByClick;
 
         SyncAgyTasksPopover(forceRebuild: false);
+        if (!_agyTasksPopoverOpen) return;
         ApplyAgyTasksPopoverTheme(syncRows: false);
 
         var shouldAnimate = animate && !MotionPreferences.IsReducedMotion && IsVisible;
@@ -592,9 +638,9 @@ public partial class IslandWindow
             return;
         }
 
-        if (!ResolveAgyRunning() && _agyRunningTasksOverrideForTest is null)
+        if (!HasLiveAgyTasks())
         {
-            CloseAgyTasksPopover(animate: true);
+            ClearInactiveAgyContext();
             return;
         }
 
@@ -612,6 +658,12 @@ public partial class IslandWindow
             : Loc.Island.AgyTasksHoverPreview;
 
         var tasks = GetLiveAgyRunningTasks();
+        if (tasks.Count == 0 || !ResolveAgyRunning())
+        {
+            ClearInactiveAgyContext();
+            return;
+        }
+
         var light = _lightSurface.Current > 0.5;
         var count = Math.Min(6, tasks.Count);
 
@@ -654,20 +706,6 @@ public partial class IslandWindow
         _agyHasTaskProgressFill = false;
 
         var uiFont = ResolveUiFont();
-        var elapsedFg = light ? LightAgyMutedBrush : AgyMutedBrush;
-
-        if (count == 0)
-        {
-            AgyTasksPopoverRows.Children.Add(new TextBlock
-            {
-                Text = Loc.Island.AgyPhaseRunning,
-                FontFamily = uiFont,
-                FontSize = 11.5,
-                Foreground = elapsedFg,
-            });
-            HideAgyContextPreview();
-            return;
-        }
 
         var hasAnyProgress = false;
         for (var i = 0; i < count; i++)
@@ -1034,21 +1072,20 @@ public partial class IslandWindow
 
     private void ShowAgyContextPreviewForRow(AgyTaskRowVisual row)
     {
-        if (_isClosed || !_agyTasksPopoverOpen || Visibility != Visibility.Visible) return;
-
-        _agyContextPreviewTaskKey = row.TaskKey;
-        var light = _lightSurface.Current > 0.5;
-        var win = EnsureAgyContextPreviewWindow();
+        if (!_agyTasksPopoverOpen || !IsVisible || !_agyTaskRows.Contains(row) || !HasLiveAgyTasks(row.TaskKey))
+            return;
         if (!TryGetScreenRectsDip(row.Root, out var popRect, out var rowRect, out var workArea))
             return;
 
-        win.ShowForRow(row.CurrentTask, popRect, rowRect, workArea, light, ResolveUiFont(), animate: true);
+        _agyContextPreviewTaskKey = row.TaskKey;
+        var win = EnsureAgyContextPreviewWindow();
+        win.ShowForRow(row.CurrentTask, popRect, rowRect, workArea, _lightSurface.Current > 0.5, ResolveUiFont(), animate: true);
     }
 
     private void RefreshOpenContextPreviewIfNeeded(bool light)
     {
         if (_agyContextPreviewTaskKey is null) return;
-        if (_isClosed || !_agyTasksPopoverOpen)
+        if (!_agyTasksPopoverOpen || !HasLiveAgyTasks(_agyContextPreviewTaskKey))
         {
             HideAgyContextPreview();
             return;
@@ -1112,6 +1149,7 @@ public partial class IslandWindow
 
     private void ScheduleAgyContextPreviewHide()
     {
+        if (_isClosed || !_agyTasksPopoverOpen || _agyContextPreviewTaskKey is null) return;
         _agyContextPreviewHideTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(AgyContextPreviewHideDelayMs) };
         _agyContextPreviewHideTimer.Stop();
         _agyContextPreviewHideTimer.Tick -= OnAgyContextPreviewHideTick;
@@ -1408,8 +1446,7 @@ public partial class IslandWindow
 
     private void OpenAgyTasksPopoverFromContextMilestone()
     {
-        if (_isClosed) return;
-        if (!ResolveAgyRunning()) return;
+        if (!HasLiveAgyTasks()) return;
 
         if (ComputeState() == IslandVisualState.Dot)
             SetDotMode(false);
@@ -1754,6 +1791,9 @@ public partial class IslandWindow
         // 静态演示模式下不让后台快照覆盖演示数据
         if (_agyQuotaDemoActive && !_agyQuotaDemoUseLive)
             return;
+
+        if (!HasLiveAgyTasks())
+            ClearInactiveAgyContext();
 
         // 若当前在工具栏锁定/查看 AGY 额度，平滑刷新收起胶囊的钉住活动
         if (string.Equals(_peeking, AgyQuotaProvider.ProviderKey, StringComparison.Ordinal))

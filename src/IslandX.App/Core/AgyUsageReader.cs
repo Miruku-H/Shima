@@ -19,6 +19,9 @@ public sealed record AgyUsageSummary(
     IReadOnlyList<AgyRunningConversation>? RunningConversations = null,
     IReadOnlyList<AgyRunningTaskInfo>? RunningTasks = null)
 {
+    // null 表示没有会话数据库，未探测宿主。额度与历史用量仍可离线读取。
+    internal bool? HostAlive { get; init; }
+
     public IReadOnlyList<AgyRunningConversation> RunningConversations { get; init; } = RunningConversations ?? [];
 
     public IReadOnlyList<AgyRunningTaskInfo> RunningTasks { get; init; } = RunningTasks ?? [];
@@ -52,7 +55,7 @@ public sealed partial class AgyUsageReader
     private const int MaxWalHintEntries = 16;
     private const long WalHintTtlMs = 15_000L;
     private const long WalDirFullScanIntervalMs = 6_000L;
-    // 宿主进程存活检查较贵（系统进程快照），缓存 10s；WAL 变更触发的探测会绕过缓存，冷启动不受影响
+    // 仅缓存离线状态。活跃时每轮快速探测都核实宿主，WAL 变更仍可绕过离线缓存。
     private const long HostAliveCacheTtlMs = 10_000L;
 
     internal const long WalFreshnessWindowMs = 90_000L;
@@ -72,7 +75,7 @@ public sealed partial class AgyUsageReader
     private readonly Dictionary<string, long> _walHints = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, ActiveRunTiming> _activeRuns = new(StringComparer.Ordinal);
     private string? _lastKnownModelName;
-    private bool _cachedHostAlive;
+    private long _lastHostExitMs = long.MinValue;
     private long _cachedHostAliveTickMs = long.MinValue;
     private string? _cachedWalScanDir;
     private DateTime _cachedWalDirWriteUtc;
@@ -320,6 +323,7 @@ public sealed partial class AgyUsageReader
             var shmChangeMs = ObserveShmAndGetChangeMs(dbPath, shmStamp, nowMs);
             var effectiveWalMs = Math.Max(walWriteMs, shmChangeMs);
 
+            if (effectiveWalMs <= Volatile.Read(ref _lastHostExitMs)) continue;
             var walAgeMs = nowMs - effectiveWalMs;
             if (walAgeMs < -WalFutureSkewAllowanceMs || walAgeMs > WalFreshnessWindowMs)
                 continue;
@@ -427,12 +431,13 @@ public sealed partial class AgyUsageReader
         if (!string.IsNullOrWhiteSpace(activeModelName))
             RememberConcreteModelName(activeModelName);
 
+        var hostAlive = CheckHostProcessAlive(isHostProcessAlive, bypassCache: false);
         var (runningConversations, runningTasks) = CollectRunningConversationsAndTasks(
             selected,
             resolvedResults,
             nowMs,
             activeModelName,
-            isHostProcessAlive);
+            hostAlive);
 
         var activeShort = string.IsNullOrWhiteSpace(activeModelName)
             ? null
@@ -446,7 +451,7 @@ public sealed partial class AgyUsageReader
             CacheHits: cacheHits,
             ElapsedMs: sw.ElapsedMilliseconds,
             RunningConversations: runningConversations,
-            RunningTasks: runningTasks);
+            RunningTasks: runningTasks) { HostAlive = hostAlive };
     }
 
     internal IReadOnlyList<AgyRunningTaskInfo> RefreshLiveTaskElapsed(
@@ -945,7 +950,7 @@ public sealed partial class AgyUsageReader
         DbReadResult?[] resolvedResults,
         long nowMs,
         string? activeModelName,
-        Func<bool>? isHostProcessAlive)
+        bool hostAlive)
     {
         // Detect live running conversations only when ALL 4 conditions hold:
         // (1) Antigravity host process alive, (2) .db-wal exists & size > 0,
@@ -961,6 +966,7 @@ public sealed partial class AgyUsageReader
             if (result is null) continue;
             if (cand.Stamp.WalLength <= 0 || cand.EffectiveWalMs <= 0) continue;
 
+            if (cand.EffectiveWalMs <= Volatile.Read(ref _lastHostExitMs)) continue;
             var walAgeMs = nowMs - cand.EffectiveWalMs;
             if (walAgeMs < -WalFutureSkewAllowanceMs || walAgeMs > WalFreshnessWindowMs)
                 continue;
@@ -1010,7 +1016,7 @@ public sealed partial class AgyUsageReader
             }
         }
 
-        if (taskEntries.Count == 0 || !CheckHostProcessAlive(isHostProcessAlive, bypassCache: false))
+        if (taskEntries.Count == 0 || !hostAlive)
         {
             ClearActiveRuns();
             return ([], []);
@@ -1190,19 +1196,42 @@ public sealed partial class AgyUsageReader
         }
     }
 
-    private static readonly string[] HostProcessNames = ["Antigravity", "language_server"];
+    // 退出后残留的 language_server 或其他编辑器的同名进程均不能证明 AGY 正在运行。
+    private static readonly string[] HostProcessNames = ["Antigravity", "agy"];
+
+    internal static bool IsHostProcessName(ReadOnlySpan<char> exe)
+    {
+        if (exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            exe = exe[..^4];
+        foreach (var name in HostProcessNames)
+            if (exe.Equals(name, StringComparison.OrdinalIgnoreCase))
+                return true;
+        return false;
+    }
+
+    // 宿主重启后，退出前仍标为 running 的 WAL 必须有新写入才能再次成为活动任务。
+    internal void MarkHostExited(long nowMs)
+    {
+        Volatile.Write(ref _lastHostExitMs, nowMs);
+        lock (_cacheGate)
+        {
+            _activeRuns.Clear();
+            _shmObserved.Clear();
+            _fastProbeCache.Clear();
+        }
+    }
 
     internal static bool DefaultIsHostProcessAlive()
     {
         // 单次 Toolhelp 快照同时匹配全部宿主进程名（GetProcessesByName 每次调用都会完整快照一次系统进程表）
-        var found = TryFindAnyProcessByName(HostProcessNames);
+        var found = TryFindHostProcess();
         if (found.HasValue) return found.Value;
 
-        return HasNamedProcess("Antigravity") || HasNamedProcess("language_server");
+        return Array.Exists(HostProcessNames, HasNamedProcess);
     }
 
     /// <returns>是否找到任一进程（名称不含 .exe，忽略大小写，与 GetProcessesByName 语义一致）；快照失败返回 null。</returns>
-    private static unsafe bool? TryFindAnyProcessByName(string[] processNames)
+    private static unsafe bool? TryFindHostProcess()
     {
         nint snapshot;
         try
@@ -1229,14 +1258,7 @@ public sealed partial class AgyUsageReader
                 var exe = new ReadOnlySpan<char>(entry.szExeFile, NativeToolhelp.MAX_PATH);
                 int nul = exe.IndexOf('\0');
                 if (nul >= 0) exe = exe[..nul];
-                if (exe.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                    exe = exe[..^4];
-
-                for (int i = 0; i < processNames.Length; i++)
-                {
-                    if (exe.Equals(processNames[i], StringComparison.OrdinalIgnoreCase))
-                        return true;
-                }
+                if (IsHostProcessName(exe)) return true;
             }
             while (NativeToolhelp.Process32NextW(snapshot, &entry) != 0);
 
@@ -1268,7 +1290,7 @@ public sealed partial class AgyUsageReader
                 if (_cachedHostAliveTickMs != long.MinValue
                     && (nowTick - _cachedHostAliveTickMs) < HostAliveCacheTtlMs)
                 {
-                    return _cachedHostAlive;
+                    return false;
                 }
             }
         }
@@ -1276,8 +1298,7 @@ public sealed partial class AgyUsageReader
         var alive = _isHostProcessAlive();
         lock (_cacheGate)
         {
-            _cachedHostAlive = alive;
-            _cachedHostAliveTickMs = nowTick;
+            _cachedHostAliveTickMs = alive ? long.MinValue : nowTick;
         }
         return alive;
     }

@@ -250,7 +250,7 @@ internal sealed class AgyContextPreviewWindow : Window
             var fade = new DoubleAnimation(_hostGrid.Opacity, 0.0, TimeSpan.FromMilliseconds(130)) { EasingFunction = ease };
             fade.Completed += (_, _) =>
             {
-                if (gen != _animationGeneration || !_isHidingAnimation) return;
+                if (_isDisposing || gen != _animationGeneration || !_isHidingAnimation) return;
                 _isHidingAnimation = false;
                 _hostGrid.Opacity = 0.0;
                 Hide();
@@ -272,6 +272,7 @@ internal sealed class AgyContextPreviewWindow : Window
     {
         if (_isDisposing) return;
         _isDisposing = true;
+        HidePreview(animate: false);
         try { Close(); }
         catch { }
     }

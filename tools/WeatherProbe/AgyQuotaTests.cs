@@ -684,6 +684,13 @@ public static class AgyQuotaTests
                 && oldWalConv is null,
                 $"walLens=({genWalLen},{toolWalLen},{oldWalLen}), count={liveSum.RunningConversations.Count}, gen={genConv}, tool={toolConv}, err={errConv}, old={oldWalConv}");
 
+            Check("宿主判定仅接受 Antigravity 和独立 agy CLI，不接受残留语言服务",
+                AgyUsageReader.IsHostProcessName("Antigravity.exe")
+                && AgyUsageReader.IsHostProcessName("AGY.EXE")
+                && !AgyUsageReader.IsHostProcessName("language_server.exe")
+                && !AgyUsageReader.IsHostProcessName("agy-helper.exe"),
+                "Desktop + CLI only");
+
             // (3) Host process not alive -> NOT running even with fresh WAL & status=8
             var deadHostSum = runReader.ReadUsage(runDir, runNow, () => false);
             Check("运行检测 (d): 宿主进程未存活时即使 WAL 新鲜且 status=8 也不判运行",
@@ -1272,34 +1279,40 @@ public static class AgyQuotaTests
                 _ = provider.RefreshNowForTest();
                 var runningWinner = scheduler.Peek();
 
-                // 首次观测到停机（启动 4s 去抖计时）：继续留在 AGY 不闪回时钟
+                // 明确退出不经过步骤间防抖。近期的运行中 WAL 不能在重启后自行恢复。
                 isAlive = false;
                 simNow += 1_000L;
-                _ = provider.RefreshNowForTest();
-                var stopStartWinner = scheduler.Peek();
+                var stopped = provider.RefreshNowForTest();
+                var fullStopped = !provider.IsRunning && scheduler.Peek()?.ProviderId == clock.Id
+                    && stopped.RunningTasks.Count == 0 && stopped.Running.Count == 0;
+                var cachedPeek = stopped.HasQuotaData && provider.BuildPeek()?.ProviderId == AgyQuotaProvider.ProviderKey;
 
-                // 停机后第 2s（仍处于 4s 防抖期内）：继续留在 AGY
+                isAlive = true;
                 simNow += 2_000L;
-                _ = provider.RefreshNowForTest();
-                var debounceWinner = scheduler.Peek();
+                var staleFast = provider.FastProbeNowForTest();
+                var staleFull = provider.RefreshNowForTest();
+                var ignoredOldWal = !provider.IsRunning && staleFast.RunningTasks.Count == 0
+                    && staleFull.RunningTasks.Count == 0 && scheduler.Peek()?.ProviderId == clock.Id;
 
-                // 停机后第 4.5s（超过 4s 去抖窗口）：AGY 撤下，自动平滑切回时钟
-                simNow += 2_500L;
-                _ = provider.RefreshNowForTest();
-                var returnedWinner = scheduler.Peek();
+                liveWal.AppendStep(3, stepMeta, status: 8);
+                File.SetLastWriteTimeUtc(dbPath + "-wal", DateTimeOffset.FromUnixTimeMilliseconds(simNow).UtcDateTime);
+                var resumed = provider.FastProbeNowForTest().RunningTasks.Count == 1 && provider.IsRunning;
+                isAlive = false;
+                simNow += 200L;
+                var exited = provider.FastProbeNowForTest();
+                var fastStopped = !exited.HostAlive && !provider.IsRunning && scheduler.Peek()?.ProviderId == clock.Id
+                    && provider.GetLiveRunningTasks().Count == 0 && provider.BuildPeek() is not null;
 
                 clock.Stop();
 
-                Check("默认显示时钟，AGY 运行自动切入 AGY，停机过 4s 去抖后自动切回时钟",
+                Check("AGY 宿主退出立即回时钟、保留手动额度，重启后仅新写入恢复活动",
                     idleWinner?.ProviderId == clock.Id
                     && runningWinner?.ProviderId == AgyQuotaProvider.ProviderKey
                     && runningWinner.Priority == ActivityPriority.Normal
                     && runningWinner.AutoDismissAfter is null
                     && runningWinner.AccentColor == Color.FromRgb(0x34, 0xC7, 0x59)
-                    && stopStartWinner?.ProviderId == AgyQuotaProvider.ProviderKey
-                    && debounceWinner?.ProviderId == AgyQuotaProvider.ProviderKey
-                    && returnedWinner?.ProviderId == clock.Id,
-                    $"idle={idleWinner?.ProviderId}, run={runningWinner?.ProviderId}({runningWinner?.Priority}/{runningWinner?.Subtitle}), stop0={stopStartWinner?.ProviderId}, hold2s={debounceWinner?.ProviderId}, back4.5s={returnedWinner?.ProviderId}");
+                    && fullStopped && cachedPeek && ignoredOldWal && resumed && fastStopped,
+                    $"idle={idleWinner?.ProviderId}, run={runningWinner?.ProviderId}, fullStop={fullStopped}, peek={cachedPeek}, stale={ignoredOldWal}, resume={resumed}, fastStop={fastStopped}");
             }
             finally
             {

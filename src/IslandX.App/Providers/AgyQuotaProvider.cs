@@ -126,6 +126,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private bool _fastProbePending;
     private bool _fastProbeBypassHostCache;
     private long _lastFastProbeCommitTicks;
+    private long _lastHostExitTicks;
     private volatile bool _disposed;
 
     public string Id => ProviderKey;
@@ -632,6 +633,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             _rawSnapshot = null;
             _incompleteQuotaReads = 0;
             _lastFastProbeCommitTicks = 0;
+            _lastHostExitTicks = 0;
             _usageReader = new AgyUsageReader(_isHostProcessAlive);
             _runningDebounce.Reset();
             _currentSnapshot = null;
@@ -1673,8 +1675,23 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         }
     }
 
+    // 4 秒防抖只覆盖活跃宿主的步骤间隙。宿主已退出时，立即撤下活动并丢弃旧上下文基线。
+    private (bool Running, bool Changed, long? Delay) UpdateRunningLocked(bool rawRunning, long nowMs, bool? hostAlive)
+    {
+        if (hostAlive != false) return _runningDebounce.Update(rawRunning, nowMs);
+
+        _lastHostExitTicks = Stopwatch.GetTimestamp();
+        var wasRunning = _runningDebounce.IsRunning;
+        if (wasRunning || _contextTracks.Count > 0)
+            _usageReader.MarkHostExited(nowMs);
+        _contextTracks.Clear();
+        _runningDebounce.Reset();
+        return (false, wasRunning, null);
+    }
+
     private AgyFastProbeResult ExecuteFastProbe(bool bypassHostAliveCache = false, bool requireStarted = false)
     {
+        var probeStartTicks = Stopwatch.GetTimestamp();
         var nowMs = _clockMs();
         string? knownActiveModel;
         AgyUsageReader reader;
@@ -1708,6 +1725,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         lock (_stateGate)
         {
             if (_disposed || reader != _usageReader || (requireStarted && !_started)) return probe;
+            // A full refresh may have observed shutdown while this probe was reading the WAL.
+            if (probe.HostAlive && _lastHostExitTicks > probeStartTicks)
+                return new AgyFastProbeResult([], 0, 0, 0, probe.ElapsedMs, false);
 
             var prevSnapshot = _currentSnapshot;
             var prevRunning = prevSnapshot?.Running ?? [];
@@ -1719,7 +1739,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             var anyStopped = HasStoppedConversation(prevRunning, newRunning);
             var effectiveRawRunning = newRunning.Count > 0 || newTasks.Count > 0;
 
-            (debouncedRunning, debouncedChanged, stopTimerDelayMs) = _runningDebounce.Update(effectiveRawRunning, nowMs);
+            (debouncedRunning, debouncedChanged, stopTimerDelayMs) = UpdateRunningLocked(effectiveRawRunning, nowMs, probe.HostAlive);
             _lastFastProbeCommitTicks = Stopwatch.GetTimestamp();
 
             AgyQuotaSnapshot? effectiveSnapshot = prevSnapshot;
@@ -1844,7 +1864,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 SnapshotChanged?.Invoke(snapshotToEmit);
             if (shouldEmitActivity)
                 ActivityChanged?.Invoke(activityToEmit);
-            if (contextMilestones is { Count: > 0 })
+            if (contextMilestones is { Count: > 0 } && ReferenceEquals(CurrentSnapshot, snapshotToEmit))
             {
                 foreach (var milestone in contextMilestones)
                     MilestoneTriggered?.Invoke(milestone);
@@ -1958,8 +1978,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             var retainQuota = incompleteQuota && !quotaSnapshot.HasQuotaData && _incompleteQuotaReads <= MaxRetainedQuotaReads
                 && _rawSnapshot is { HasQuotaData: true };
             snapshot = AgyQuotaParser.MergeUsage(retainQuota ? _rawSnapshot! : quotaSnapshot, usageSummary, nowMs);
-            if (_lastFastProbeCommitTicks > refreshStartTicks && _currentSnapshot is { } newer)
+            if (usageSummary.HostAlive != false && _lastFastProbeCommitTicks > refreshStartTicks)
             {
+                // A fast probe can see shutdown before even the first quota snapshot is available.
+                var newer = _currentSnapshot ?? AgyQuotaParser.CreateEmptySnapshot(nowMs);
                 var concrete = FindFirstConcreteRunningModel(newer.Running);
                 snapshot = snapshot with
                 {
@@ -1982,7 +2004,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             snapshot = ApplyAliasesLocked(enrichedRaw);
             _currentSnapshot = snapshot;
             var rawRunning = snapshot.Running.Count > 0 || snapshot.RunningTasks.Count > 0;
-            (debouncedRunning, _, stopTimerDelayMs) = _runningDebounce.Update(rawRunning, nowMs);
+            (debouncedRunning, _, stopTimerDelayMs) = UpdateRunningLocked(rawRunning, nowMs, usageSummary.HostAlive);
             milestones = [];
             var notification = retainQuota ? null : EvaluateNotificationsLocked(snapshot, nowMs, out milestones);
             if (contextMilestones.Count > 0)
@@ -2071,7 +2093,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             if (shouldEmitActivity && IsCurrentRun(reader))
                 ActivityChanged?.Invoke(activityToEmit);
             foreach (var milestone in milestones)
+            {
+                if (IsContextMilestone(milestone.Kind) && !ReferenceEquals(CurrentSnapshot, snapshot)) continue;
                 MilestoneTriggered?.Invoke(milestone);
+            }
         }
 
         return snapshot;
@@ -2948,6 +2973,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
         return updated ?? tasks;
     }
+
+    internal static bool IsContextMilestone(AgyMilestoneKind kind) => kind is
+        AgyMilestoneKind.ContextWarning80 or AgyMilestoneKind.ContextCritical92
+        or AgyMilestoneKind.ContextOverflow or AgyMilestoneKind.ContextCompacted;
 
     private static int ClassifyContextAlertLevel(AgyContextWindowSnapshot ctx)
     {

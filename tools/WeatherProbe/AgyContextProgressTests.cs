@@ -717,6 +717,57 @@ internal static class AgyContextProgressTests
                     cardsOk,
                     $"zhNormal={zhNormal}; zhOver={zhOver}; enNormal={enNormal}; barClip={barClipOk}({segClipDesc})"));
 
+                // A queued provider callback and an in-flight fade must not restore a stopped session.
+                var offlineDir = Directory.CreateTempSubdirectory("shima-agy-exit-");
+                var overlay = new IslandWindow { ShowActivated = false };
+                try
+                {
+                    using var offline = new AgyQuotaProvider(offlineDir.FullName, offlineDir.FullName,
+                        clockMs: () => baseNow + 2_000, isHostProcessAlive: () => false);
+                    var seed = AgyQuotaParser.CreateEmptySnapshot(baseNow) with { RunningTasks = [normalTask] };
+                    offline.EvaluateTransitionForTest(seed, baseNow);
+                    offline.EvaluateRunningDebounceForTest(true, baseNow);
+                    overlay.BindAgyQuota(offline);
+                    overlay.Show();
+                    overlay.OpenAgyTasksPopoverForTest(animate: false);
+                    var opened = overlay.OpenAgyContextPreviewWindowForTest(0);
+                    overlay.CloseAgyTasksPopoverForTest(animate: true);
+                    var crossed = false;
+                    offline.MilestoneTriggered += ev => crossed |= ev.Kind == AgyMilestoneKind.ContextCritical92;
+                    offline.EvaluateTransitionForTest(seed with
+                    {
+                        RunningTasks = [critTask with { TaskKey = normalTask.TaskKey }],
+                    }, baseNow + 1_000);
+                    _ = offline.FastProbeNowForTest();
+                    overlay.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    overlay.OpenAgyTasksPopoverForTest(pinnedByClick: false);
+                    var stopped = !offline.IsRunning && !overlay.IsAgyTasksPopoverOpen && !overlay.IsAgyTasksPopoverClosing
+                        && !overlay.IsAgyTasksPopoverAnimating && !overlay.HasAgyContextPreviewWindow
+                        && !overlay.IsAgyContextPreviewOpen && overlay.AgyTasksPopoverRows.Children.Count == 0
+                        && !overlay.IsMilestoneBannerActive;
+
+                    // Suppress the active warning and the queued compaction, retaining unrelated items in order.
+                    offline.EvaluateTransitionForTest(seed, baseNow + 3_000);
+                    offline.EvaluateRunningDebounceForTest(true, baseNow + 3_000);
+                    overlay.TriggerAgyMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.ContextWarning80, "", "", 80, null));
+                    overlay.TriggerAgyMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.ContextCompacted, "", "", 15, null));
+                    overlay.TriggerBatteryDropMilestoneForTest(20);
+                    var queued = overlay.IsMilestoneBannerActive && overlay.MilestoneBannerQueueCount == 2;
+                    offline.Stop();
+                    overlay.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                    var batteryKept = queued && overlay.IsMilestoneBannerActive && overlay.MilestoneBannerQueueCount == 0
+                        && overlay.MilestoneBannerText == Loc.Island.BatteryDropMilestone(20);
+                    overlay.ExpireMilestoneBannerForTest();
+                    results.Add(("AGY 退出时立即释放淡出中的预览、忽略滞后预警与悬停，保留电池横幅",
+                        opened && crossed && stopped && batteryKept && !overlay.IsMilestoneBannerActive,
+                        $"opened={opened}, crossed={crossed}, stopped={stopped}, batteryKept={batteryKept}"));
+                }
+                finally
+                {
+                    overlay.Close();
+                    offlineDir.Delete(recursive: true);
+                }
+
                 // 2. IslandWindow task popover in-place refresh, 0-CPU close, and context milestone banners
                 var win = new IslandWindow();
                 try
