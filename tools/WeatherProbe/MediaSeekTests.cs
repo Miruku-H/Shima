@@ -1,6 +1,13 @@
 using System;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using IslandX;
+using IslandX.Contracts;
 using IslandX.Core;
 using IslandX.Providers;
 
@@ -28,11 +35,6 @@ internal static class MediaSeekTests
                 failed++;
                 Console.WriteLine($"  ✗ {name} —— {ex.Message}");
             }
-        }
-
-        static void Assert(bool condition, string message)
-        {
-            if (!condition) throw new InvalidOperationException(message);
         }
 
         RunCase("ComputeSeekPosition 覆盖边界值、负值/超界钳位与零时长", () =>
@@ -254,8 +256,150 @@ internal static class MediaSeekTests
             }
         });
 
+        RunCase("离屏岛窗切歌、换会话、解绑重绑和全屏让位", RunIslandRegressionTests);
+
         Console.WriteLine($"  {passed} 项通过，{failed} 项失败");
         return (passed, failed);
+    }
+
+    private static void Assert(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+
+    // 只构造离屏 WPF 树，不 Show 窗口、不启动真实媒体会话。
+    internal static void RunIslandRegressionTests()
+    {
+        Exception? failed = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                if (Application.Current is null)
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    app.Resources["IconFont"] = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+                    app.Resources["UiFont"] = new FontFamily("Microsoft YaHei UI, Segoe UI");
+                }
+                VerifySeekTarget();
+                VerifyBannerAndRendering();
+            }
+            catch (Exception ex) { failed = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failed is not null) throw new InvalidOperationException(failed.Message, failed);
+    }
+
+    private static IslandActivity Track(string title) => new()
+    {
+        Id = "media:current", ProviderId = "media", Priority = ActivityPriority.Normal,
+        Title = title, Subtitle = "Demo", Glyph = "", WantsMainSlot = true,
+        HasTransportControls = true, IsPlaying = true, Progress = 0.1
+    };
+
+    private static void VerifySeekTarget()
+    {
+        var dir = CreateTempDir("SeekTarget");
+        var provider = new MediaSessionProvider(new RecentMediaStore(dir));
+        var win = new IslandWindow();
+        try
+        {
+            win.BindMedia(provider);
+            var duration = 120;
+            var sends = 0;
+            var requested = TimeSpan.Zero;
+            win.TimelineSnapshotOverrideForTest = () => new MediaTimelineSnapshot(
+                TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(duration), true, true);
+            win.SeekOverrideForTest = position =>
+            {
+                sends++;
+                requested = position;
+                return Task.FromResult(true);
+            };
+            win.SnapExpandedActivityForTest(Track("A"));
+            bool Drag(bool commit) => win.SimulateProgressSeekDragForTest(0.8, commit).GetAwaiter().GetResult();
+
+            Assert(Drag(false), "无法开始拖动");
+            duration = 300;
+            win.SetActivityForTest(Track("B"), false);
+            Assert(!win.IsMusicSeekingForTest && sends == 0, "切歌后仍在拖动或发送了跳转");
+
+            Assert(Drag(false), "切歌后新手势未恢复");
+            win.SetActivityForTest(Track("B") with { Progress = 0.4 }, false);
+            Assert(win.IsMusicSeekingForTest && Drag(true) && sends == 1 && requested == TimeSpan.FromSeconds(240),
+                "同曲目的普通进度刷新误取消了手势");
+
+            Assert(Drag(false), "换会话前无法拖动");
+            var before = provider.SeekGeneration;
+            provider.Stop();
+            Assert(provider.SeekGeneration != before && !Drag(true) && !win.IsMusicSeekingForTest && sends == 1,
+                "会话变更后仍向同名曲目提交了旧手势");
+        }
+        finally
+        {
+            win.Close();
+            provider.Stop();
+            CleanupTempDir(dir);
+        }
+    }
+
+    private static void VerifyBannerAndRendering()
+    {
+        var dir = CreateTempDir("Banner");
+        var provider = new MediaSessionProvider(new RecentMediaStore(dir));
+        var win = new IslandWindow();
+        try
+        {
+            win.BindMedia(provider);
+            win.SetActivityForTest(new IslandActivity
+            {
+                Id = "clock:now", ProviderId = "clock", Priority = ActivityPriority.Normal,
+                Title = "12:00", Subtitle = "Demo", Glyph = "", WantsMainSlot = true
+            }, false);
+            win.IslandBody.Measure(new Size(560, win.CanvasHeight));
+            win.IslandBody.Arrange(new Rect(0, 0, 560, win.CanvasHeight));
+            var first = new MediaTrackBannerInfo("A", "Demo", null, null);
+            var second = new MediaTrackBannerInfo("B", "Demo", null, null);
+            win.NotifyMediaTrackChangedForTest(first);
+            for (var i = 0; i < 180 && win.IsRenderHooked; i++) win.StepRenderFrameForTest(1.0 / 60);
+            Assert(win.IsMediaBannerDisplayed && win.MediaSplitBannerHost.Opacity > 0.9, "横幅未显示");
+            var cover = BitmapSource.Create(1, 1, 96, 96, PixelFormats.Bgra32, null, new byte[4], 4);
+            win.NotifyMediaTrackArtworkUpdatedForTest(first with { Artwork = cover });
+            Assert(win.IsMediaBannerArtFadeActive, "未启动封面淡入");
+            win.QueueMediaTrackChangedForTest(second);
+            win.BindMedia(null);
+            Assert(!win.IsMediaBannerActive && !win.IsMediaBannerDisplayed && win.MediaBannerText == ""
+                && !win.IsMediaBannerArtFadeActive && !win.IsMediaBannerSwapActive
+                && win.MediaSplitBannerHost.Opacity == 0 && win.MediaSplitBannerArt.Source is null
+                && win.MediaSplitBannerArtPrev.Source is null && win.MediaSplitBannerSwapSnapshot.Source is null,
+                "解绑后保留了横幅、动画或图片");
+
+            win.BindMedia(provider);
+            win.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert(!win.IsMediaBannerActive, "解绑前排队的旧回调污染新绑定");
+            win.QueueMediaTrackChangedForTest(first);
+            win.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            Assert(win.IsMediaBannerActive && win.MediaBannerText == "A" && win.IsRenderHooked,
+                "重新绑定后新回调未生效");
+
+            win.ApplyFullscreenYieldForTest(true);
+            Assert(!win.IsRenderHooked, "隐藏未摘下渲染订阅");
+            win.NotifyMediaTrackChangedForTest(second);
+            Assert(!win.IsRenderHooked, "隐藏期间切歌重新挂载了渲染");
+            win.ApplyFullscreenYieldForTest(false);
+            Assert(win.IsRenderHooked, "恢复时未启动仍有动画的渲染");
+            for (var i = 0; i < 180 && win.IsRenderHooked; i++) win.StepRenderFrameForTest(1.0 / 60);
+            Assert(win.MediaBannerText == "B" && win.MediaSplitBannerHost.Opacity > 0.9,
+                "恢复后显示的是过期内容");
+        }
+        finally
+        {
+            win.Close();
+            provider.Stop();
+            CleanupTempDir(dir);
+        }
     }
 
     private static string CreateTempDir(string tag)

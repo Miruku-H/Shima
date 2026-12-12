@@ -30,6 +30,8 @@ public partial class IslandWindow
     private readonly SpringValue _mediaBannerArtOpacity = new(1, 620, 49.8);
 
     private MediaSessionProvider? _mediaProvider;
+    private long _mediaBindingGeneration;
+    private bool _mediaDetached;
     private Action<IslandActivity?>? _mediaActivityChangedHandler;
     private Action<MediaTrackBannerInfo>? _mediaTrackChangedHandler;
     private Action<MediaTrackBannerInfo>? _mediaTrackArtworkHandler;
@@ -102,24 +104,24 @@ public partial class IslandWindow
     public void BindMedia(MediaSessionProvider? provider)
     {
         UnbindMedia();
-        if (provider is null) return;
+        if (provider is null || _isClosed) return;
 
         _mediaProvider = provider;
-        _mediaActivityChangedHandler = activity =>
+        _mediaDetached = false;
+        var binding = _mediaBindingGeneration;
+        void Post(Action action)
         {
             if (_isClosed) return;
-            Dispatcher.BeginInvoke(() => OnBackgroundMediaActivityChanged(activity));
-        };
-        _mediaTrackChangedHandler = info =>
-        {
-            if (_isClosed) return;
-            Dispatcher.BeginInvoke(() => OnMediaTrackChanged(info));
-        };
-        _mediaTrackArtworkHandler = info =>
-        {
-            if (_isClosed) return;
-            Dispatcher.BeginInvoke(() => OnMediaTrackArtworkUpdated(info));
-        };
+            Dispatcher.BeginInvoke(() =>
+            {
+                // 即使同一个 Provider 被重新绑定，也不能消费上次排队的切歌和封面。
+                if (!_isClosed && binding == _mediaBindingGeneration) action();
+            });
+        }
+
+        _mediaActivityChangedHandler = activity => Post(() => OnBackgroundMediaActivityChanged(activity));
+        _mediaTrackChangedHandler = info => Post(() => OnMediaTrackChanged(info));
+        _mediaTrackArtworkHandler = info => Post(() => OnMediaTrackArtworkUpdated(info));
 
         provider.ActivityChanged += _mediaActivityChangedHandler;
         provider.TrackChanged += _mediaTrackChangedHandler;
@@ -132,6 +134,8 @@ public partial class IslandWindow
 
     private void UnbindMedia()
     {
+        _mediaBindingGeneration++;
+        _mediaDetached = true;
         StopMediaBannerTimer();
         if (_mediaProvider is not null)
         {
@@ -149,6 +153,24 @@ public partial class IslandWindow
         _mediaProvider = null;
         _backgroundMediaPlaying = false;
         _backgroundMediaAccent = null;
+        if (_isMusicSeeking) CancelMusicSeek();
+
+        var hadSplit = _mediaBannerActive || _mediaBannerDisplayed || _mediaPulseDisplayed;
+        _mediaBannerActive = _mediaBannerDisplayed = false;
+        _mediaBannerTitle = MediaSplitBannerText.Text = string.Empty;
+        _mediaBannerBubbleWidth = SplitDotSize;
+        _mediaBannerOpacity.SnapTo(0);
+        EndMediaBannerSwapTransition();
+        ApplyMediaBannerIcon(null, animateFadeIn: false);
+        MediaSplitBannerHost.Opacity = 0;
+        MediaSplitBannerHost.Clip = _mediaBannerClip = null;
+        _lastMediaBannerClipW = _lastMediaBannerClipHostW = -1;
+
+        _mediaPulseDisplayed = false;
+        _mediaPulseOpacity.SnapTo(0);
+        MediaSplitSpectrum.Opacity = 0;
+        SetSenseHitTargetActive(MediaSplitPulseHitTarget, false);
+        if (!_isClosed && hadSplit) ApplyState(animate: true);
     }
 
     private void EnsureMediaSplitPulseHitWired()
@@ -210,7 +232,7 @@ public partial class IslandWindow
     private bool ResolveBackgroundMediaPlaying()
     {
         if (_mediaPulseOverrideForTest is { } forced) return forced;
-        if (!_mediaPulseEnabled) return false;
+        if (_mediaDetached || !_mediaPulseEnabled) return false;
         if (_scheduler?.CurrentOf(MediaViewId) is { } current)
             return current.IsPlaying;
         return _backgroundMediaPlaying;
@@ -299,6 +321,8 @@ public partial class IslandWindow
     /// <summary>STA 测试入口：模拟后台切到一首新歌，验证非歌曲页右侧弹歌名、歌曲页静默不弹等判据。</summary>
     internal void NotifyMediaTrackChangedForTest(MediaTrackBannerInfo info) => OnMediaTrackChanged(info);
 
+    internal void QueueMediaTrackChangedForTest(MediaTrackBannerInfo info) => _mediaTrackChangedHandler?.Invoke(info);
+
     /// <summary>STA 测试入口：模拟后台切歌后异步封面晚到，验证封面独立平滑淡入。</summary>
     internal void NotifyMediaTrackArtworkUpdatedForTest(MediaTrackBannerInfo info) => OnMediaTrackArtworkUpdated(info);
 
@@ -307,7 +331,8 @@ public partial class IslandWindow
 
     private void OnMediaTrackChanged(MediaTrackBannerInfo info)
     {
-        if (_isClosed || string.IsNullOrWhiteSpace(info.Title)) return;
+        if (_isClosed || _mediaDetached || string.IsNullOrWhiteSpace(info.Title)) return;
+        if (_isMusicSeeking && !IsCurrentSeekTarget(_musicSeekTarget)) CancelMusicSeek();
 
         // 仅在收起胶囊态且主岛体不在歌曲页时，才通过右侧气泡弹出新歌歌名；
         // 若主岛体已在歌曲页（或仲裁器刚刚把主位切给歌曲页），主胶囊自带切歌转场，绝不重复弹出。

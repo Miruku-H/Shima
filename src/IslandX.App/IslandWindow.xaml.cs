@@ -249,6 +249,8 @@ public partial class IslandWindow : Window
     private double _lastAppliedProgressWidth = -1;
     private bool _progressHovering;
     private bool _isMusicSeeking;
+    private readonly record struct MusicSeekTarget(long Binding, long Generation, string ActivityKey);
+    private MusicSeekTarget _musicSeekTarget;
     private double _musicSeekPreviewFraction;
     private double _musicSeekStartFraction;
     private bool _musicSeekDragged;
@@ -2861,6 +2863,11 @@ public partial class IslandWindow : Window
 
     private void RefreshProgress()
     {
+        if (_isMusicSeeking && !IsCurrentSeekTarget(_musicSeekTarget))
+        {
+            CancelMusicSeek();
+            return;
+        }
         var current = _scheduler?.Peek() ?? _activity;
         var progress = current?.Progress;
 
@@ -3221,25 +3228,42 @@ public partial class IslandWindow : Window
         return Math.Clamp(x / width, 0.0, 1.0);
     }
 
-    private Task<bool> CommitMediaSeekAsync(TimeSpan targetPos)
+    private bool IsCurrentSeekTarget(MusicSeekTarget target) =>
+        !_isClosed && !_mediaDetached && IsActiveMediaSeekableActivity
+        && target.Binding == _mediaBindingGeneration
+        && target.Generation == (_mediaProvider?.SeekGeneration ?? 0)
+        && target.ActivityKey == BuildProgressActivityKey(_activity!)
+        && (_scheduler?.Peek() is not { } current || target.ActivityKey == BuildProgressActivityKey(current));
+
+    private bool TryGetSeekTimeline(out Providers.MediaTimelineSnapshot timeline)
     {
+        timeline = default;
+        if (!IsActiveMediaSeekableActivity) return false;
+        if (!_isMusicSeeking)
+            _musicSeekTarget = new(_mediaBindingGeneration, _mediaProvider?.SeekGeneration ?? 0,
+                BuildProgressActivityKey(_activity!));
+
+        timeline = GetActiveMediaTimeline();
+        if (timeline.CanSeek && timeline.Duration > TimeSpan.Zero && IsCurrentSeekTarget(_musicSeekTarget))
+            return true;
+        if (_isMusicSeeking) CancelMusicSeek();
+        return false;
+    }
+
+    private Task<bool> CommitMediaSeekAsync(TimeSpan targetPos, MusicSeekTarget target)
+    {
+        // 释放鼠标捕获可同步触发其他事件，发送前再核对按下时的绑定、会话及曲目。
+        if (!IsCurrentSeekTarget(target)) return Task.FromResult(false);
         if (_seekOverrideForTest is { } overrideSeek)
             return overrideSeek(targetPos);
-        if (_mediaProvider is not null)
-            return _mediaProvider.TrySeekAsync(targetPos);
-        return Task.FromResult(false);
+        return _mediaProvider?.TrySeekAsync(targetPos, target.Generation) ?? Task.FromResult(false);
     }
 
-    private void DispatchMediaSeek(TimeSpan targetPos)
-    {
-        _ = RunMediaSeekSafelyAsync(targetPos);
-    }
-
-    private async Task RunMediaSeekSafelyAsync(TimeSpan targetPos)
+    private async Task RunMediaSeekSafelyAsync(TimeSpan targetPos, MusicSeekTarget target)
     {
         try
         {
-            await CommitMediaSeekAsync(targetPos).ConfigureAwait(false);
+            await CommitMediaSeekAsync(targetPos, target).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -3291,9 +3315,8 @@ public partial class IslandWindow : Window
 
     internal Task<bool> SimulateProgressSeekDragForTest(double fraction, bool commit = true)
     {
-        if (!IsActiveMediaSeekableActivity) return Task.FromResult(false);
-        var timeline = GetActiveMediaTimeline();
-        if (!timeline.CanSeek || timeline.Duration <= TimeSpan.Zero) return Task.FromResult(false);
+        if (!TryGetSeekTimeline(out var timeline)) return Task.FromResult(false);
+        var target = _musicSeekTarget;
 
         var clamped = Math.Clamp(fraction, 0.0, 1.0);
         if (!_isMusicSeeking)
@@ -3338,7 +3361,7 @@ public partial class IslandWindow : Window
         _progressDirty = true;
         ApplyProgressVisual();
         if (ProgressVisualAnimating) HookRender();
-        return CommitMediaSeekAsync(targetPos);
+        return CommitMediaSeekAsync(targetPos, target);
     }
 
     // ================= 交互 =================
@@ -3482,12 +3505,11 @@ public partial class IslandWindow : Window
             }
         };
 
-        ProgressHitTarget.MouseLeftButtonDown += (_, e) =>
+        ProgressHitTarget.MouseLeftButtonDown += (sender, e) =>
         {
             if (!IsActiveMediaSeekableActivity) return;
             e.Handled = true;
-            var timeline = GetActiveMediaTimeline();
-            if (!timeline.CanSeek || timeline.Duration <= TimeSpan.Zero) return;
+            if (!TryGetSeekTimeline(out _)) return;
 
             var fraction = ComputeProgressFractionFromPointer(e);
             _musicSeekStartFraction = fraction;
@@ -3502,7 +3524,11 @@ public partial class IslandWindow : Window
             _progressHoverSpring.SetTarget(1.0);
             UpdateProgressThumbTarget();
             _progressDirty = true;
-            ProgressHitTarget.CaptureMouse();
+            if (!ProgressHitTarget.CaptureMouse())
+            {
+                CancelMusicSeek();
+                return;
+            }
             ApplyProgressVisual();
             HookRender();
         };
@@ -3538,7 +3564,8 @@ public partial class IslandWindow : Window
             }
 
             e.Handled = true;
-            var timeline = GetActiveMediaTimeline();
+            if (!TryGetSeekTimeline(out var timeline)) return;
+            var target = _musicSeekTarget;
             var fraction = ComputeProgressFractionFromPointer(e);
             _musicSeekPreviewFraction = fraction;
             _progressHoverFraction = fraction;
@@ -3556,11 +3583,8 @@ public partial class IslandWindow : Window
             if (ProgressHitTarget.IsMouseCaptured)
                 ProgressHitTarget.ReleaseMouseCapture();
 
-            if (timeline.CanSeek && timeline.Duration > TimeSpan.Zero)
-            {
-                var targetPos = Providers.MediaSessionProvider.ComputeSeekPosition(_musicSeekPreviewFraction, timeline.Duration);
-                DispatchMediaSeek(targetPos);
-            }
+            var targetPos = Providers.MediaSessionProvider.ComputeSeekPosition(fraction, timeline.Duration);
+            _ = RunMediaSeekSafelyAsync(targetPos, target);
 
             if (!_progressHovering)
                 _progressHoverSpring.SetTarget(0.0);
@@ -3997,7 +4021,10 @@ public partial class IslandWindow : Window
     /// 若用户已通过右键工具栏手动锁定在非音乐视图（如 AGY / 天气 / 电量），则尊重手动锁定不强行切走主位，
     /// 仅在胶囊态右侧弹出 2.8s 新歌名+封面提示；未锁定时清除互斥覆盖层并切回音乐主胶囊。
     /// </summary>
-    public void SwitchToMusicOnFreshPlayback() => SwitchToMusicCore(respectLockedView: true);
+    public void SwitchToMusicOnFreshPlayback()
+    {
+        if (!_mediaDetached) SwitchToMusicCore(respectLockedView: true);
+    }
 
     private void SwitchToMusicCore(bool respectLockedView)
     {
