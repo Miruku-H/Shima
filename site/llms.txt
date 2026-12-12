@@ -26,6 +26,7 @@
    - Verifies active Windows Classic Bluetooth connection state to prevent nearby strangers' AirPods from triggering false popups (anti-crosstalk).
    - Automatic media pause when an earbud is removed, and automatic resume when worn again within 60 seconds.
 3. **Music, Spectrum & Lyrics**
+   - The expanded music card offers a master volume slider, mute and device switching. The battery card keeps its Energy Saver control.
    - System media playback controls (SMTC), clickable/draggable seek bar, and 6-band WASAPI audio spectrum.
    - Line-by-line synced lyrics with translations (opt-in, off by default for privacy).
 4. **Clipboard History & Temporary File Shelf (`剪贴板历史与文件中转站`)**
