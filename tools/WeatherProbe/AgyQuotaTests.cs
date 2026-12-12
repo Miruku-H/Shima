@@ -1946,7 +1946,7 @@ public static class AgyQuotaTests
                     var freshSummary = freshReader.ReadUsage(optDir, nowMs + 2_000L, () => true);
 
                     // 验证同代重读（cacheGenIdx 命中）也能返回模型名
-                    var fastCached = AgyUsageReader.ReadFastProbeState(dbPath, cachedGenIdx: 2, cachedModelName: "Claude Opus 5.5 (High)");
+                    var fastCached = AgyUsageReader.ReadFastProbeState(dbPath);
                     var fastReuseOk = fastCached.LastStepStatus == 8 && fastCached.LatestModelName == "Claude Opus 5.5 (High)";
 
                     var tokensIncr = incrSummary.TopModels.Sum(m => m.TotalTokens);

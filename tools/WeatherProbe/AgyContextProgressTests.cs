@@ -169,6 +169,17 @@ internal static class AgyContextProgressTests
             && stUnknown == AgyUsageReader.ChecklistJsonParseStatus.InvalidOrUnsupported && parsedUnknown is null,
             $"valid={stValid}({parsedValid}), nearly={nearlyDone.StrictPercent}, empty={stEmpty}, unk={stUnknown}");
 
+        var trailingSpace = AgyUsageReader.TryParseChecklistStepsJson("[] \r\n"u8, 45, out _);
+        var trailingComment = AgyUsageReader.TryParseChecklistStepsJson("[] /* ok */"u8, 46, out _);
+        var invalidSuffixes = new[] { """[{"status":"done"}] xx""", "[] []", "[] false", "[] /*" };
+        var rejected = invalidSuffixes.All(json =>
+            AgyUsageReader.TryParseChecklistStepsJson(Encoding.UTF8.GetBytes(json), 47, out var result)
+                == AgyUsageReader.ChecklistJsonParseStatus.InvalidOrUnsupported && result is null);
+        check("清单允许尾部空白和完整注释，拒绝杂字符、额外值及未结束的注释",
+            trailingSpace == AgyUsageReader.ChecklistJsonParseStatus.ExplicitEmpty
+            && trailingComment == AgyUsageReader.ChecklistJsonParseStatus.ExplicitEmpty && rejected,
+            $"space={trailingSpace}, comment={trailingComment}, rejected={rejected}");
+
         // 2. End-to-end read-only WAL SQLite database probe (context + checklist + privacy + error/in-flight/empty/stale rules)
         var walNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var tmpDir = Path.Combine(Path.GetTempPath(), $"shima-agy-ctx-test-{Guid.NewGuid():N}");
@@ -307,6 +318,54 @@ internal static class AgyContextProgressTests
                     "只读 WAL SQLite 端到端清单轮次边界：同轮多步+排队消息保留、空清单清空、跨轮清除、新轮建表、瞬时锁库不带回旧清单与零隐私泄露",
                     fastOk && fullOk && sameTurnOk && clearedOk && crossTurnClearedOk && newTurnListOk && seededOk && transientNoLeakOk && turn3CleanOk && privacyOk,
                     $"fast={fastOk}, full={fullOk}, sameTurn={sameTurnOk}, cleared={clearedOk}, crossTurn={crossTurnClearedOk}, newTurn={newTurnListOk}, seeded={seededOk}, busyNoLeak={transientNoLeakOk}, turn3Clean={turn3CleanOk}, privacy={privacyOk}");
+            }
+
+            // SQLite can overwrite the mutable tail without changing its index or byte count.
+            var rewriteDir = Directory.CreateDirectory(Path.Combine(tmpDir, "tail-rewrite")).FullName;
+            var rewritePath = Path.Combine(rewriteDir, "rewrite.db");
+            static byte[] Generation(long used, string model) => BuildGenerationWithContextProtobuf(
+                model, used, 80_000, 4_000, used, 1_000_000, [("Chat Messages", false, used)]);
+            var first = Generation(250_000, "Gemini 4 Neon (XHigh)");
+            var equalSize = Generation(350_000, "Gemini 5 Neon (XHigh)");
+            var longer = Generation(450_000, "Gemini 5 Neon (Extended)");
+            using (var liveDb = OpenFullSchemaWalDb(rewritePath, [(1, first)],
+            [
+                (1, 14, 3, BuildTimestampMetadataProtobuf(walNow / 1000), null, null),
+                (2, 132, 2, BuildToolMetadataProtobuf(walNow / 1000, "run_command"), null, null),
+            ]))
+            {
+                var warm = new AgyUsageReader(() => true);
+                AgyUsageReader.DbReadResult? prior = null;
+                var tick = walNow;
+                bool Matches(long expected, int count)
+                {
+                    tick += 500;
+                    var fast = warm.ProbeRunningConversations(rewriteDir, tick);
+                    var full = warm.ReadUsage(rewriteDir, tick, () => true);
+                    var fresh = new AgyUsageReader(() => true).ReadUsage(rewriteDir, tick, () => true);
+                    prior = AgyUsageReader.ReadSingleDatabaseWithState(rewritePath, prior);
+                    var cold = AgyUsageReader.ReadSingleDatabaseWithState(rewritePath);
+                    return fast.RunningTasks.Single().Context?.UsedTokens == expected
+                        && full.RunningTasks.Single().Context?.UsedTokens == expected
+                        && fresh.RunningTasks.Single().Context?.UsedTokens == expected
+                        && fast.RunningConversations.Single().ModelName == cold.LatestModelName
+                        && prior.LatestContext?.UsedTokens == expected && prior.Events.Count == count
+                        && prior.Events.SequenceEqual(cold.Events);
+                }
+                var seeded = Matches(250_000, 1);
+                liveDb.ExecSql($"UPDATE gen_metadata SET data=X'{Convert.ToHexString(equalSize)}' WHERE idx=1;");
+                var same = Matches(350_000, 1);
+                liveDb.ExecSql($"UPDATE gen_metadata SET data=X'{Convert.ToHexString(longer)}' WHERE idx=1;");
+                var resized = Matches(450_000, 1);
+                liveDb.AppendGenRow(2, equalSize);
+                var appended = Matches(350_000, 2);
+                var noContext = BuildGenerationModelOnlyProtobuf("Gemini 5 Neon", 1_200, 200);
+                liveDb.ExecSql($"UPDATE gen_metadata SET data=X'{Convert.ToHexString(noContext)}' WHERE idx=2;");
+                var fallback = Matches(450_000, 2);
+                check("WAL 末行等长覆盖、变长、追加和清除上下文时，快查、增量统计和新实例一致",
+                    first.Length == equalSize.Length && longer.Length > first.Length
+                    && seeded && same && resized && appended && fallback,
+                    $"seed={seeded}, same={same}, resized={resized}, append={appended}, fallback={fallback}");
             }
 
             // 3. Fast probe vs full refresh consistency when latest 3 gen_metadata rows omit context (reader -> provider)

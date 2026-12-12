@@ -476,6 +476,11 @@ public sealed partial class AgyUsageReader
                 }
             }
 
+            // Force validation through EOF before committing progress or clearing a checklist.
+            // Whitespace and comments follow the same reader policy as the array itself.
+            if (reader.TokenType != JsonTokenType.EndArray || reader.Read())
+                return ChecklistJsonParseStatus.InvalidOrUnsupported;
+
             if (total == 0)
                 return ChecklistJsonParseStatus.ExplicitEmpty;
 
