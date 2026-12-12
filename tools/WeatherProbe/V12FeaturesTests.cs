@@ -870,8 +870,8 @@ internal static class V12FeaturesTests
             }
         });
 
-        // 9. SettingsWindow 灵动岛同款切页转场（SpringValue 弹簧 + 快照交叉淡化 + 正反向错位滑移 + 快切打断 + 静止退订 0% CPU）
-        RunCase("SettingsWindow: 灵动岛同款切页弹簧快照交叉淡化、正反向错位滑移、快切打断防重影、全屏中断与静止 0% CPU 退订", () =>
+        // 9. SettingsWindow 灵动岛同款切页转场（SpringValue 弹簧 + 视觉层交叉淡化 + 正反向错位滑移 + 快切打断 + 静止退订 0% CPU）
+        RunCase("SettingsWindow: 灵动岛同款切页弹簧视觉层交叉淡化、正反向错位滑移、快切打断防重影、全屏中断与静止 0% CPU 退订", () =>
         {
             return RunSta(() =>
             {
@@ -910,12 +910,12 @@ internal static class V12FeaturesTests
                     if (sw.IsPageSwapTransitionActive || sw.IsTransitionRenderHookedForTest)
                         return (false, "无动画初始化切页后不应残留转场或渲染循环订阅");
 
-                    // 1) 向下切页（0 -> 2）：应拍下旧页快照并启动灵动岛弹簧交叉淡化
+                    // 1) 向下切页（0 -> 2）：应拍下旧页视觉层并启动灵动岛弹簧交叉淡化
                     sw.SelectTabAnimatedForTest(2);
                     if (!sw.IsPageSwapTransitionActive || !sw.IsTransitionRenderHookedForTest)
                         return (false, "动画切页后未激活弹簧转场或渲染循环");
-                    if (!sw.HasPageSnapshotForTest)
-                        return (false, "动画切页未捕获旧页快照位图");
+                    if (!sw.HasOutgoingPageForTest || sw.VisiblePageCountForTest != 2)
+                        return (false, "动画切页未捕获旧页视觉层");
 
                     // 推进约 75ms 到中点窗口 [0.32, 0.68]（480/36 弹簧此时约在 0.45–0.60）
                     for (var i = 0; i < 9; i++)
@@ -936,12 +936,12 @@ internal static class V12FeaturesTests
                     if (midPillY <= 1.0 || midPillY >= 86.0)
                         return (false, $"侧栏弹簧胶囊未平滑过渡: navPillY={midPillY:F2}");
 
-                    // 推进至完全静止（~1.0s），应自动清快照、归位并退订 CompositionTarget.Rendering
+                    // 推进至完全静止（~1.0s），应自动清视觉层、归位并退订 CompositionTarget.Rendering
                     for (var i = 0; i < 120; i++)
                         sw.StepTransitionForTest(1.0 / 120.0);
 
-                    if (sw.IsPageSwapTransitionActive || sw.HasPageSnapshotForTest || sw.IsTransitionRenderHookedForTest)
-                        return (false, $"转场静止后未自动退订或清理快照: active={sw.IsPageSwapTransitionActive}, snap={sw.HasPageSnapshotForTest}, hooked={sw.IsTransitionRenderHookedForTest}");
+                    if (sw.IsPageSwapTransitionActive || sw.HasOutgoingPageForTest || sw.IsTransitionRenderHookedForTest)
+                        return (false, $"转场静止后未自动退订或清理视觉层: active={sw.IsPageSwapTransitionActive}, snap={sw.HasOutgoingPageForTest}, hooked={sw.IsTransitionRenderHookedForTest}");
                     if (Math.Abs(sw.ContentScrollOpacityForTest - 1.0) > 1e-6 || Math.Abs(sw.ContentScrollShiftYForTest) > 1e-6)
                         return (false, $"转场静止后主视口未归位: op={sw.ContentScrollOpacityForTest:F3}, y={sw.ContentScrollShiftYForTest:F3}");
                     if (Math.Abs(sw.NavPillYForTest - 86.0) > 0.3)
@@ -954,23 +954,23 @@ internal static class V12FeaturesTests
                     if (sw.PageTransitionShiftYForTest <= 0 || sw.ContentScrollShiftYForTest >= 0)
                         return (false, $"向上切页方向未反转: outY={sw.PageTransitionShiftYForTest:F2}, inY={sw.ContentScrollShiftYForTest:F2}");
 
-                    // 3) 转场中途快速连切（0 -> 4）：不叠加陈旧快照防重影，并平稳收敛到 Tab 4 (172px)
+                    // 3) 转场中途快速连切（0 -> 4）：不叠加陈旧视觉层防重影，并平稳收敛到 Tab 4 (172px)
                     sw.SelectTabAnimatedForTest(4);
-                    if (sw.HasPageSnapshotForTest)
-                        return (false, "连切打断时不应叠加旧快照导致重影");
+                    if (sw.HasOutgoingPageForTest || sw.VisiblePageCountForTest != 1)
+                        return (false, "连切打断时不应叠加旧视觉层导致重影");
                     if (sw.PageSwapProgressForTest < 0.30)
-                        return (false, $"无旧快照快切应从 0.32 立即淡入避免空档，实得 {sw.PageSwapProgressForTest:F3}");
+                        return (false, $"无旧视觉层快切应从 0.32 立即淡入避免空档，实得 {sw.PageSwapProgressForTest:F3}");
 
                     for (var i = 0; i < 120; i++)
                         sw.StepTransitionForTest(1.0 / 120.0);
                     if (sw.IsPageSwapTransitionActive || sw.IsTransitionRenderHookedForTest || Math.Abs(sw.NavPillYForTest - 172.0) > 0.3)
                         return (false, $"连切后未平稳收敛到 Tab 4: active={sw.IsPageSwapTransitionActive}, hooked={sw.IsTransitionRenderHookedForTest}, pillY={sw.NavPillYForTest:F2}");
 
-                    // 4) 转场中途切换全屏：立刻结束快照转场，避免旧尺寸位图残留
+                    // 4) 转场中途切换全屏：立刻结束视觉层转场，避免旧尺寸位图残留
                     sw.SelectTabAnimatedForTest(1);
                     sw.SetFullScreenForTest(true, new Rect(0, 0, 1440, 900));
-                    if (sw.IsPageSwapTransitionActive || sw.HasPageSnapshotForTest || Math.Abs(sw.ContentScrollOpacityForTest - 1.0) > 1e-6)
-                        return (false, "切换全屏后未立刻清理进行中的切页快照");
+                    if (sw.IsPageSwapTransitionActive || sw.HasOutgoingPageForTest || Math.Abs(sw.ContentScrollOpacityForTest - 1.0) > 1e-6)
+                        return (false, "切换全屏后未立刻清理进行中的切页视觉层");
 
                     return (true, "ok");
                 }

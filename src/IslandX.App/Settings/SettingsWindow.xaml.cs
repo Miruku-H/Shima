@@ -68,18 +68,20 @@ public partial class SettingsWindow : Window
     private bool _smoothScrollHooked;
     private double _scrollTargetOffset;
     private long _scrollLastTicks;
+    private double _visualScrollOffset;
+    private bool _previewNight;
+    private SurfaceThemeMode? _lastPreviewTheme;
 
     // 灵动岛同款切页弹簧与快照交叉淡化状态（与 IslandWindow._contentSwap 480/36 同源，静止即自动退订 0% CPU）
-    private const double PageSwapShiftDip = 16.0;
-    private const double HeaderSwapShiftDip = 10.0;
-    private const double PageSwapDepthScale = 0.014;
-    private readonly SpringValue _pageSwap = new(1, 480, 36);
-    private readonly SpringValue _navPillY = new(0, 320, 26) { RestScale = 15 };
+    private const double PageSwapShiftDip = 32;
+    private const double HeaderSwapShiftDip = 18;
+    private readonly SpringValue _pageSwap = new(1, 355, 34);
+    private readonly SpringValue _navPillY = new(0, 368, 31) { RestScale = 15 };
     private bool _pageSwapActive;
-    private bool _pageSnapshotCaptured;
-    private bool _headerSnapshotCaptured;
-    private int _pageSwapGeneration;
-    private int _pageSnapshotGeneration = -1;
+    private int _leavingIndex = -1;
+    private double _leavingOffset;
+    private readonly TranslateTransform[] _pageOffsets;
+    private TimeSpan _lastCompositionStamp;
     private double _pageSwapDirection = 1.0;
     private bool _transitionRenderHooked;
     private long _transitionLastTicks;
@@ -162,6 +164,12 @@ public partial class SettingsWindow : Window
 
         _navButtons = [NavGeneral, NavModules, NavMusic, NavWeather, NavHotkeys, NavAbout];
         _pages = [PageGeneral, PageModules, PageMusic, PageWeather, PageHotkeys, PageAbout];
+        _pageOffsets = new TranslateTransform[_pages.Length];
+        for (var i = 0; i < _pages.Length; i++)
+        {
+            var slide = _pageOffsets[i] = new TranslateTransform();
+            _pages[i].RenderTransform = slide;
+        }
 
         // 热键测试的超时。没有它的话"没反应"和"还没按"在界面上是同一个样子，
         // 而这两件事的含义完全相反 —— 一个是热键坏了，一个是用户还没动手
@@ -240,19 +248,20 @@ public partial class SettingsWindow : Window
 
     internal bool IsTransitionRenderHookedForTest => _transitionRenderHooked;
 
-    internal bool HasPageSnapshotForTest => _pageSnapshotCaptured && PageTransitionLayer.Source is not null;
+    internal bool HasOutgoingPageForTest => _leavingIndex >= 0 && _pages[_leavingIndex].Visibility == Visibility.Visible;
+    internal int VisiblePageCountForTest => _pages.Count(p => p.Visibility == Visibility.Visible);
 
     internal double PageSwapProgressForTest => _pageSwap.Current;
 
     internal double NavPillYForTest => _navPillY.Current;
 
-    internal double ContentScrollOpacityForTest => ContentScroll.Opacity;
+    internal double ContentScrollOpacityForTest => _pages[_activeTab].Opacity;
 
-    internal double PageTransitionOpacityForTest => PageTransitionLayer.Opacity;
+    internal double PageTransitionOpacityForTest => _leavingIndex >= 0 ? _pages[_leavingIndex].Opacity : 0;
 
-    internal double ContentScrollShiftYForTest => ContentScrollShift.Y;
+    internal double ContentScrollShiftYForTest => _pageOffsets[_activeTab].Y;
 
-    internal double PageTransitionShiftYForTest => PageTransitionShift.Y;
+    internal double PageTransitionShiftYForTest => _leavingIndex >= 0 ? _pageOffsets[_leavingIndex].Y : 0;
 
     internal void SelectTabAnimatedForTest(int index) => SwitchToTab(index, animate: true);
 
@@ -598,31 +607,30 @@ public partial class SettingsWindow : Window
         var changed = prevIndex != index;
         var shouldSwapAnimate = animate && changed && !MotionPreferences.IsReducedMotion;
 
-        var hasSnapshot = false;
+        var previousOffset = ContentScroll.VerticalOffset - PageShift.Y;
+        StopSmoothScroll();
+        var interrupted = _pageSwapActive;
+        if (interrupted) EndPageTransition();
         if (shouldSwapAnimate)
         {
-            _pageSwapGeneration++;
-            var swapInFlight = _pageSwapActive;
-            if (swapInFlight)
-                EndPageTransition();
-
             _pageSwapDirection = index > prevIndex ? 1.0 : -1.0;
-
-            // 与 IslandWindow.SetActivity 一致：若上一次切页转场未走完又快速连切，不叠加旧快照，避免重影闪烁
-            if (!swapInFlight)
-                hasSnapshot = CapturePageSwapSnapshots();
+            if (!interrupted && prevIndex >= 0)
+            {
+                _leavingIndex = prevIndex;
+                _leavingOffset = previousOffset;
+                _pages[prevIndex].IsHitTestVisible = false;
+                CacheMovingSurface(_pages[prevIndex]);
+                KeyboardNavigation.SetTabNavigation(_pages[prevIndex], KeyboardNavigationMode.None);
+                LeavingEyebrow.Text = PageEyebrowText.Text;
+                LeavingTitle.Text = PageTitle.Text;
+                LeavingSubtitle.Text = PageSubtitle.Text;
+                HeaderTransitionLayer.Visibility = Visibility.Visible;
+            }
         }
-        else
-        {
-            EndPageTransition();
-        }
-
         _activeTab = index;
-
         for (var i = 0; i < _pages.Length; i++)
-        {
-            _pages[i].Visibility = i == index ? Visibility.Visible : Visibility.Collapsed;
-        }
+            _pages[i].Visibility = i == index || i == _leavingIndex ? Visibility.Visible : Visibility.Collapsed;
+        Panel.SetZIndex(_pages[index], 1);
 
         if (_navButtons[index].IsChecked != true)
         {
@@ -646,14 +654,14 @@ public partial class SettingsWindow : Window
             ResetPendingClearConfirm();
         }
 
-        StopSmoothScroll();
         ContentScroll.ScrollToTop();
         ResetPageCardsTransform(_pages[index]);
 
         if (shouldSwapAnimate)
         {
+            CacheMovingSurface(_pages[index]);
             _pageSwapActive = true;
-            _pageSwap.SnapTo(hasSnapshot ? 0.0 : 0.32);
+            _pageSwap.SnapTo(_leavingIndex >= 0 ? 0.0 : 0.32);
             _pageSwap.SetTarget(1.0);
             ApplyPageSwapVisuals();
             HookTransitionRender();
@@ -693,152 +701,76 @@ public partial class SettingsWindow : Window
                 DispatcherPriority.Loaded,
                 () =>
                 {
-                    if (!_isClosed) SnapSwitchesInTab(index);
+                    if (!_isClosed && index == _activeTab) SnapSwitchesInTab(index);
                 });
         }
     }
 
-    /// <summary>
-    /// 复用灵动岛（IslandWindow.CaptureContentSnapshot）同款快照机制：
-    /// 切页前将当前可见内容视口与标题栏拍成冻结位图，作为交叉淡化的离场旧页，常态零开销。
-    /// </summary>
-    private bool CapturePageSwapSnapshots()
+    // No synchronous rasterization. A pair of already constructed pages moves under the
+    // viewport clip. Translation/opacity change together without scaling text or reflow.
+    private void CacheMovingSurface(FrameworkElement element)
     {
-        _pageSnapshotCaptured = false;
-        _headerSnapshotCaptured = false;
-
-        try
-        {
-            var dpi = VisualTreeHelper.GetDpi(this);
-            var scaleX = dpi.DpiScaleX > 0 ? dpi.DpiScaleX : 1.0;
-            var scaleY = dpi.DpiScaleY > 0 ? dpi.DpiScaleY : 1.0;
-
-            var scrollW = ContentScroll.ActualWidth;
-            var scrollH = ContentScroll.ActualHeight;
-            if (scrollW > 1 && scrollH > 1)
-            {
-                var pxW = Math.Max(1, (int)Math.Ceiling(scrollW * scaleX));
-                var pxH = Math.Max(1, (int)Math.Ceiling(scrollH * scaleY));
-                var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(
-                    pxW, pxH, 96.0 * scaleX, 96.0 * scaleY, PixelFormats.Pbgra32);
-                rtb.Render(ContentScroll);
-                rtb.Freeze();
-
-                PageTransitionLayer.Source = rtb;
-                PageTransitionLayer.Visibility = Visibility.Visible;
-                PageTransitionLayer.Opacity = 1;
-                PageTransitionShift.Y = 0;
-                PageTransitionScale.ScaleX = 1;
-                PageTransitionScale.ScaleY = 1;
-                _pageSnapshotCaptured = true;
-            }
-
-            var headerW = PageHeaderTitleStack.ActualWidth;
-            var headerH = PageHeaderTitleStack.ActualHeight;
-            if (headerW > 1 && headerH > 1)
-            {
-                var pxW = Math.Max(1, (int)Math.Ceiling(headerW * scaleX));
-                var pxH = Math.Max(1, (int)Math.Ceiling(headerH * scaleY));
-                var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(
-                    pxW, pxH, 96.0 * scaleX, 96.0 * scaleY, PixelFormats.Pbgra32);
-                rtb.Render(PageHeaderTitleStack);
-                rtb.Freeze();
-
-                HeaderTransitionLayer.Source = rtb;
-                HeaderTransitionLayer.Visibility = Visibility.Visible;
-                HeaderTransitionLayer.Opacity = 1;
-                HeaderTransitionShift.Y = 0;
-                _headerSnapshotCaptured = true;
-            }
-
-            if (_pageSnapshotCaptured || _headerSnapshotCaptured)
-            {
-                _pageSnapshotGeneration = _pageSwapGeneration;
-                return true;
-            }
-        }
-        catch (Exception ex)
-        {
-            Diag.Log($"[settings] 切页快照失败，回落平滑淡入: {ex.Message}");
-            EndPageTransition();
-        }
-
-        return false;
+        // A texture is reused by the compositor only while this page is in motion.
+        if (RenderCapability.Tier < 0x10000 || !IsVisible) return;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        var w = Math.Max(ContentScroll.ViewportWidth, element.ActualWidth);
+        var h = Math.Max(ContentScroll.ViewportHeight, element.ActualHeight);
+        if (w * dpi.DpiScaleX > 4096 || h * dpi.DpiScaleY > 4096) return;
+        element.CacheMode = new BitmapCache { SnapsToDevicePixels = false };
     }
 
-    /// <summary>
-    /// 与 IslandWindow.ApplyContentSwap 同款 [0.32, 0.68] 重叠交叉淡化窗口 + 随导航方向的反向错位滑移与微纵深缩放：
-    /// 中点两层各有约 0.33–0.40 透明度且错开约 20 DIP，既无空档闪烁也不糊成重影。
-    /// </summary>
     private void ApplyPageSwapVisuals()
     {
-        if ((_pageSnapshotCaptured || _headerSnapshotCaptured)
-            && _pageSnapshotGeneration != _pageSwapGeneration)
-        {
-            EndPageTransition();
-            return;
-        }
-
-        var swap = Math.Clamp(_pageSwap.Current, 0.0, 1.0);
-        var fadeOut = Math.Clamp((0.68 - swap) / 0.45, 0.0, 1.0);
-        var fadeIn = Math.Clamp((swap - 0.32) / 0.55, 0.0, 1.0);
+        var t = Math.Clamp(_pageSwap.Current, 0, 1);
         var dir = _pageSwapDirection;
-
-        if (_pageSnapshotCaptured && PageTransitionLayer.Source is not null)
+        var enter = Math.Clamp((t - 0.12) / 0.80, 0, 1);
+        var leave = Math.Clamp(1 - t / 0.72, 0, 1);
+        var header = Math.Clamp(t * 1.3, 0, 1);
+        if (_leavingIndex >= 0)
         {
-            PageTransitionLayer.Opacity = fadeOut;
-            PageTransitionShift.Y = (1.0 - fadeOut) * -PageSwapShiftDip * dir;
-            var outScale = 1.0 - ((1.0 - fadeOut) * PageSwapDepthScale);
-            PageTransitionScale.ScaleX = outScale;
-            PageTransitionScale.ScaleY = outScale;
+            _pages[_leavingIndex].Opacity = leave;
+            _pageOffsets[_leavingIndex].Y = -_leavingOffset - (1 - leave) * dir * PageSwapShiftDip * .74;
+            HeaderTransitionLayer.Opacity = Math.Max(0, 1 - t * 1.9);
+            HeaderTransitionShift.Y = -dir * HeaderSwapShiftDip * header;
         }
 
-        ContentScroll.Opacity = fadeIn;
-        ContentScrollShift.Y = (1.0 - fadeIn) * PageSwapShiftDip * dir;
-        var inScale = (1.0 - PageSwapDepthScale) + (fadeIn * PageSwapDepthScale);
-        ContentScrollScale.ScaleX = inScale;
-        ContentScrollScale.ScaleY = inScale;
-
-        if (_headerSnapshotCaptured && HeaderTransitionLayer.Source is not null)
-        {
-            HeaderTransitionLayer.Opacity = fadeOut;
-            HeaderTransitionShift.Y = (1.0 - fadeOut) * -HeaderSwapShiftDip * dir;
-        }
-
-        PageHeaderTitleStack.Opacity = fadeIn;
-        HeaderContentShift.Y = (1.0 - fadeIn) * HeaderSwapShiftDip * dir;
+        _pages[_activeTab].Opacity = enter;
+        _pageOffsets[_activeTab].Y = dir * PageSwapShiftDip * (1 - t);
+        PageHeaderTitleStack.Opacity = header;
+        HeaderContentShift.Y = dir * HeaderSwapShiftDip * (1 - header);
+        HorizonShift.X = (dir > 0 ? t : 1 - t) * (PageViewport.ActualWidth + 158) - 210;
+        Horizon.Opacity = Math.Sin(t * Math.PI) * .92;
     }
 
     private void EndPageTransition()
     {
         _pageSwapActive = false;
-        _pageSnapshotCaptured = false;
-        _headerSnapshotCaptured = false;
-        _pageSnapshotGeneration = -1;
-        _pageSwap.SnapTo(1.0);
-
-        PageTransitionLayer.Visibility = Visibility.Collapsed;
-        PageTransitionLayer.Source = null;
-        PageTransitionLayer.Opacity = 1;
-        PageTransitionShift.Y = 0;
-        PageTransitionScale.ScaleX = 1;
-        PageTransitionScale.ScaleY = 1;
-
-        ContentScroll.Opacity = 1;
-        ContentScrollShift.Y = 0;
-        ContentScrollScale.ScaleX = 1;
-        ContentScrollScale.ScaleY = 1;
-
+        _pageSwap.SnapTo(1);
+        if (_leavingIndex >= 0)
+        {
+            var previous = _pages[_leavingIndex];
+            previous.Visibility = Visibility.Collapsed;
+            previous.CacheMode = null;
+            previous.IsHitTestVisible = true;
+            previous.ClearValue(KeyboardNavigation.TabNavigationProperty);
+            previous.Opacity = 1;
+            Panel.SetZIndex(previous, 0);
+            _pageOffsets[_leavingIndex].Y = 0;
+            _leavingIndex = -1;
+        }
+        if (_activeTab >= 0)
+        {
+            _pages[_activeTab].CacheMode = null;
+            _pages[_activeTab].Opacity = 1;
+            _pageOffsets[_activeTab].Y = 0;
+        }
+        Horizon.Opacity = 0;
         HeaderTransitionLayer.Visibility = Visibility.Collapsed;
-        HeaderTransitionLayer.Source = null;
         HeaderTransitionLayer.Opacity = 1;
         HeaderTransitionShift.Y = 0;
-
         PageHeaderTitleStack.Opacity = 1;
         HeaderContentShift.Y = 0;
-
-        if (_navPillY.IsAtRest)
-            StopTransitionRender();
+        if (_navPillY.IsAtRest) StopTransitionRender();
     }
 
     private void ApplyNavPillVisuals()
@@ -854,6 +786,7 @@ public partial class SettingsWindow : Window
     private void HookTransitionRender()
     {
         if (_isClosed || _transitionRenderHooked) return;
+        _lastCompositionStamp = TimeSpan.MinValue;
         _transitionLastTicks = Stopwatch.GetTimestamp();
         CompositionTarget.Rendering += OnTransitionRendering;
         _transitionRenderHooked = true;
@@ -875,6 +808,11 @@ public partial class SettingsWindow : Window
             return;
         }
 
+        if (e is RenderingEventArgs frame)
+        {
+            if (frame.RenderingTime == _lastCompositionStamp) return;
+            _lastCompositionStamp = frame.RenderingTime;
+        }
         var now = Stopwatch.GetTimestamp();
         var dt = _transitionLastTicks > 0
             ? (double)(now - _transitionLastTicks) / Stopwatch.Frequency
@@ -2451,7 +2389,11 @@ public partial class SettingsWindow : Window
             _bridge.SetDotMode(enabled);
             SyncLivePreviewIsland(animate: true);
         });
-        LivePreviewStage.Click += (_, _) => PlayLivePreviewPulse();
+        LivePreviewStage.Click += (_, _) =>
+        {
+            SetPreviewSky(!_previewNight, animate: true);
+            PlayLivePreviewPulse();
+        };
         ResetPositionButton.Click += (_, _) =>
         {
             _bridge.ResetPosition();
@@ -2535,6 +2477,16 @@ public partial class SettingsWindow : Window
         FilesCustomUnitButton.Click += (_, _) => ToggleCustomRetentionUnit(isClipboard: false);
 
         ContentScroll.PreviewMouseWheel += OnContentScrollPreviewMouseWheel;
+        ContentScroll.ScrollChanged += (_, e) =>
+        {
+            if (!_smoothScrollHooked || !ReferenceEquals(e.OriginalSource, ContentScroll)) return;
+            if (Math.Abs(e.VerticalOffset - _scrollTargetOffset) > 1.0 && Math.Abs(e.VerticalChange) > 0.01)
+            {
+                StopSmoothScroll();
+                return;
+            }
+            PageShift.Y = e.VerticalOffset - _visualScrollOffset;
+        };
         ContentScroll.PreviewMouseDown += (_, _) => StopSmoothScroll();
 
         // Page 3: 音乐与歌词
@@ -3298,13 +3250,17 @@ public partial class SettingsWindow : Window
 
         if (!_smoothScrollHooked)
         {
-            _scrollTargetOffset = ContentScroll.VerticalOffset;
+            if (_pageSwapActive) EndPageTransition();
+            _visualScrollOffset = _scrollTargetOffset = ContentScroll.VerticalOffset;
+            CacheMovingSurface(_pages[_activeTab]);
             _scrollLastTicks = Stopwatch.GetTimestamp();
             CompositionTarget.Rendering += OnSmoothScrollRendering;
             _smoothScrollHooked = true;
         }
 
         _scrollTargetOffset = Math.Clamp(_scrollTargetOffset - (e.Delta * 0.85), 0.0, maxScroll);
+        // Commit one layout offset per wheel input, not one per animation frame.
+        ContentScroll.ScrollToVerticalOffset(_scrollTargetOffset);
         e.Handled = true;
     }
 
@@ -3325,8 +3281,7 @@ public partial class SettingsWindow : Window
 
         var maxScroll = ContentScroll.ScrollableHeight;
         _scrollTargetOffset = Math.Clamp(_scrollTargetOffset, 0.0, maxScroll);
-        var current = ContentScroll.VerticalOffset;
-        var diff = _scrollTargetOffset - current;
+        var diff = _scrollTargetOffset - _visualScrollOffset;
 
         if (Math.Abs(diff) < 0.35 || maxScroll <= 0.5)
         {
@@ -3335,8 +3290,9 @@ public partial class SettingsWindow : Window
             return;
         }
 
-        var alpha = 1.0 - Math.Exp(-18.0 * dt);
-        ContentScroll.ScrollToVerticalOffset(current + (diff * alpha));
+        var alpha = 1.0 - Math.Exp(-22.0 * dt);
+        _visualScrollOffset += diff * alpha;
+        PageShift.Y = ContentScroll.VerticalOffset - _visualScrollOffset;
     }
 
     private void StopSmoothScroll()
@@ -3345,6 +3301,8 @@ public partial class SettingsWindow : Window
         CompositionTarget.Rendering -= OnSmoothScrollRendering;
         _smoothScrollHooked = false;
         _scrollLastTicks = 0;
+        PageShift.Y = 0;
+        if (!_pageSwapActive && _activeTab >= 0) _pages[_activeTab].CacheMode = null;
     }
 
     private void SyncCustomRetentionControls(bool forceText)
@@ -4357,11 +4315,32 @@ public partial class SettingsWindow : Window
         }
     }
 
+    private void SetPreviewSky(bool night, bool animate)
+    {
+        _previewNight = night;
+        var from = NightStage.Opacity;
+        var to = night ? 1.0 : 0.0;
+        NightStage.BeginAnimation(OpacityProperty, null);
+        NightStage.Opacity = to;
+        SkyCaption.Text = night ? Loc.Pick("NIGHTFALL", "夜幕") : Loc.Pick("DAYLIGHT", "白昼");
+        if (!animate || !IsLoaded || MotionPreferences.IsReducedMotion || Math.Abs(from - to) < .001) return;
+        NightStage.BeginAnimation(OpacityProperty, new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(510))
+        {
+            EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+            FillBehavior = FillBehavior.Stop
+        });
+    }
+
     private void SyncLivePreviewIsland(bool animate)
     {
         var theme = _bridge.SurfaceTheme;
         var dotMode = _bridge.Config.DotMode;
         var isLight = theme == SurfaceThemeMode.Light;
+        if (_lastPreviewTheme != theme || !animate)
+        {
+            SetPreviewSky(_lastPreviewTheme == theme ? _previewNight : isLight, animate);
+            _lastPreviewTheme = theme;
+        }
 
         PreviewMiniIsland.Background = isLight ? PreviewLightIslandBg : PreviewDarkIslandBg;
         PreviewMiniIsland.BorderBrush = isLight ? PreviewLightIslandBorder : PreviewDarkIslandBorder;

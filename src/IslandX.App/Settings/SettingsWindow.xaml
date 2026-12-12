@@ -5,8 +5,8 @@
         Title="Shima Settings"
         Width="810" Height="668"
         WindowStyle="None"
-        AllowsTransparency="True"
-        Background="{x:Null}"
+        AllowsTransparency="False"
+        Background="#FFF6F4EC"
         ResizeMode="NoResize"
         ShowInTaskbar="True"
         WindowStartupLocation="CenterScreen"
@@ -17,6 +17,10 @@
     <!-- 自绘无边框窗口，采用与岛体同源的 G3 连续曲率 Squircle 轮廓（见 .cs 的 UpdateShape），
          全面承袭官网 shima.miruku.tech 的常驻暖米黄宣纸质感（#F6F4EC）、衬线大标题、
          弹簧滑动导航、错峰卡片浮入与通用页实时互动迷你岛舞台。 -->
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="0" GlassFrameThickness="0" ResizeBorderThickness="0" CornerRadius="9" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
 
     <Window.Resources>
 
@@ -351,13 +355,7 @@
                                     <ColumnDefinition Width="*"/>
                                 </Grid.ColumnDefinitions>
 
-                                <Border x:Name="AccentBar"
-                                        Width="3" Height="15"
-                                        CornerRadius="1.5"
-                                        Background="#FF141413"
-                                        VerticalAlignment="Center"
-                                        Margin="0,0,9,0"
-                                        Opacity="0"/>
+                                <Border Width="12" IsHitTestVisible="False"/>
 
                                 <TextBlock x:Name="Glyph"
                                            Grid.Column="1"
@@ -383,7 +381,6 @@
                                 <Setter Property="Foreground" Value="#FF141413"/>
                             </MultiTrigger>
                             <Trigger Property="IsChecked" Value="True">
-                                <Setter TargetName="AccentBar" Property="Opacity" Value="1"/>
                                 <Setter TargetName="Glyph" Property="Foreground" Value="#FF141413"/>
                                 <Setter Property="Foreground" Value="#FF141413"/>
                                 <Setter Property="FontWeight" Value="SemiBold"/>
@@ -1192,15 +1189,22 @@
                             <Border.CacheMode>
                                 <BitmapCache RenderAtScale="2"/>
                             </Border.CacheMode>
-                            <Border.Effect>
-                                <DropShadowEffect Color="#141413" BlurRadius="8" ShadowDepth="1.5" Direction="270" Opacity="0.06"/>
-                            </Border.Effect>
+
                             <Border.RenderTransform>
                                 <TransformGroup>
                                     <ScaleTransform x:Name="NavActivePillScale" ScaleX="1" ScaleY="1"/>
                                     <TranslateTransform x:Name="NavActivePillShift" Y="0"/>
                                 </TransformGroup>
                             </Border.RenderTransform>
+                            <Border Width="3" Height="20" HorizontalAlignment="Left" Margin="7,0,0,0" CornerRadius="1.5">
+                                <Border.Background>
+                                    <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+                                        <GradientStop Color="#FFF7AB56" Offset="0"/>
+                                        <GradientStop Color="#FFF05B78" Offset=".56"/>
+                                        <GradientStop Color="#FF479B92" Offset="1"/>
+                                    </LinearGradientBrush>
+                                </Border.Background>
+                            </Border>
                         </Border>
 
                         <StackPanel x:Name="NavStack"
@@ -1300,17 +1304,14 @@
                           VerticalAlignment="Center"
                           Margin="26,4,12,0"
                           ClipToBounds="True">
-                        <!-- 灵动岛同款旧标题快照层（转场结束即收起释放，常态零开销） -->
-                        <Image x:Name="HeaderTransitionLayer"
-                               Stretch="None"
-                               HorizontalAlignment="Left"
-                               VerticalAlignment="Top"
-                               IsHitTestVisible="False"
-                               Visibility="Collapsed">
-                            <Image.RenderTransform>
-                                <TranslateTransform x:Name="HeaderTransitionShift" Y="0"/>
-                            </Image.RenderTransform>
-                        </Image>
+                        <StackPanel x:Name="HeaderTransitionLayer" IsHitTestVisible="False" Visibility="Collapsed">
+                            <StackPanel.RenderTransform>
+                                <TranslateTransform x:Name="HeaderTransitionShift"/>
+                            </StackPanel.RenderTransform>
+                            <TextBlock x:Name="LeavingEyebrow" Style="{StaticResource PageEyebrowStyle}" Margin="0,0,0,2"/>
+                            <TextBlock x:Name="LeavingTitle" Style="{StaticResource PageTitleStyle}"/>
+                            <TextBlock x:Name="LeavingSubtitle" Style="{StaticResource PageSubtitleStyle}" Margin="0,2,0,0"/>
+                        </StackPanel>
 
                         <StackPanel x:Name="PageHeaderTitleStack">
                             <StackPanel.RenderTransform>
@@ -1375,39 +1376,32 @@
                     </Grid>
                 </Grid>
 
-                <Border Grid.Row="1" Height="1" Background="#FFE6E3D7" Margin="26,0,26,0"/>
+                    <Grid Grid.Row="1" Margin="26,0,26,0" ClipToBounds="True" IsHitTestVisible="False">
+                        <Border Height="1" Background="#FFE6E3D7"/>
+                        <Rectangle x:Name="Horizon" Height="1" Width="210" HorizontalAlignment="Left" Opacity="0">
+                            <Rectangle.Fill>
+                                <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                    <GradientStop Color="#00FF8241" Offset="0"/>
+                                    <GradientStop Color="#FFF9A642" Offset="0.30"/>
+                                    <GradientStop Color="#FFEF557B" Offset="0.56"/>
+                                    <GradientStop Color="#FF428F88" Offset="0.78"/>
+                                    <GradientStop Color="#00428F88" Offset="1"/>
+                                </LinearGradientBrush>
+                            </Rectangle.Fill>
+                            <Rectangle.RenderTransform><TranslateTransform x:Name="HorizonShift"/></Rectangle.RenderTransform>
+                        </Rectangle>
+                    </Grid>
 
-                <!-- 页面内容视口（灵动岛同款 SpringValue 快照交叉淡化 + 反向错位滑移） -->
+                <!-- 页面内容视口（保留前一页的视觉树，直接合成上下切换） -->
                 <Grid x:Name="PageViewport"
                       Grid.Row="2"
                       ClipToBounds="True">
-                    <Image x:Name="PageTransitionLayer"
-                           Stretch="None"
-                           HorizontalAlignment="Left"
-                           VerticalAlignment="Top"
-                           RenderTransformOrigin="0.5,0.42"
-                           IsHitTestVisible="False"
-                           Visibility="Collapsed">
-                        <Image.RenderTransform>
-                            <TransformGroup>
-                                <ScaleTransform x:Name="PageTransitionScale" ScaleX="1" ScaleY="1"/>
-                                <TranslateTransform x:Name="PageTransitionShift" Y="0"/>
-                            </TransformGroup>
-                        </Image.RenderTransform>
-                    </Image>
-
                     <ScrollViewer x:Name="ContentScroll"
                                   Focusable="False"
                                   VerticalScrollBarVisibility="Auto"
                                   HorizontalScrollBarVisibility="Disabled"
                                   RenderTransformOrigin="0.5,0.42"
                                   Padding="26,12,22,12">
-                        <ScrollViewer.RenderTransform>
-                            <TransformGroup>
-                                <ScaleTransform x:Name="ContentScrollScale" ScaleX="1" ScaleY="1"/>
-                                <TranslateTransform x:Name="ContentScrollShift" Y="0"/>
-                            </TransformGroup>
-                        </ScrollViewer.RenderTransform>
                         <Grid x:Name="PagesHost" MaxWidth="920">
                             <Grid.RenderTransform>
                                 <TranslateTransform x:Name="PageShift"/>
@@ -1419,7 +1413,7 @@
                             <!-- 官网同款半暖米 / 半深夜实时互动迷你岛预览舞台（点击或按回车/空格会弹性呼吸，实时反映主题与灵动点） -->
                             <Button x:Name="LivePreviewStage"
                                     Style="{StaticResource PreviewStageButton}"
-                                    Height="68"
+                                    Height="92"
                                     Margin="0,0,0,10"
                                     AutomationProperties.Name="Interactive island preview">
                                 <Grid>
@@ -1427,27 +1421,40 @@
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="*"/>
                                     </Grid.ColumnDefinitions>
-                                    <Border Grid.Column="0" Background="#FFECE8DC" CornerRadius="13,0,0,13"/>
-                                    <Border Grid.Column="1" Background="#FF171614" CornerRadius="0,13,13,0"/>
-
-                                    <TextBlock Grid.Column="0"
-                                               Text="DAYLIGHT"
-                                               FontFamily="{StaticResource MonoFont}"
-                                               FontSize="9"
-                                               Foreground="#705E5D59"
-                                               HorizontalAlignment="Left"
-                                               VerticalAlignment="Bottom"
-                                               Margin="12,0,0,7"
-                                               IsHitTestVisible="False"/>
-                                    <TextBlock Grid.Column="1"
-                                               Text="NIGHTFALL"
-                                               FontFamily="{StaticResource MonoFont}"
-                                               FontSize="9"
-                                               Foreground="#66FAF9F5"
-                                               HorizontalAlignment="Right"
-                                               VerticalAlignment="Bottom"
-                                               Margin="0,0,12,7"
-                                               IsHitTestVisible="False"/>
+                                    <Border Grid.ColumnSpan="2" CornerRadius="13" IsHitTestVisible="False">
+                                        <Border.Background>
+                                            <ImageBrush Stretch="UniformToFill" AlignmentY="Center">
+                                                <ImageBrush.ImageSource>
+                                                    <BitmapImage UriSource="/IslandX;component/Art/Day.jpg" DecodePixelWidth="1170"/>
+                                                </ImageBrush.ImageSource>
+                                            </ImageBrush>
+                                        </Border.Background>
+                                    </Border>
+                                    <Border x:Name="NightStage" Grid.ColumnSpan="2" CornerRadius="13" IsHitTestVisible="False" Opacity="0">
+                                        <Border.Background>
+                                            <ImageBrush Stretch="UniformToFill" AlignmentY="Center">
+                                                <ImageBrush.ImageSource>
+                                                    <BitmapImage UriSource="/IslandX;component/Art/Night.jpg" DecodePixelWidth="1170"/>
+                                                </ImageBrush.ImageSource>
+                                            </ImageBrush>
+                                        </Border.Background>
+                                    </Border>
+                                    <Border Grid.ColumnSpan="2" CornerRadius="13" IsHitTestVisible="False">
+                                        <Border.Background>
+                                            <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
+                                                <GradientStop Color="#590F1420" Offset="0"/>
+                                                <GradientStop Color="#00151B2B" Offset=".38"/>
+                                                <GradientStop Color="#00151B2B" Offset=".62"/>
+                                                <GradientStop Color="#590F1420" Offset="1"/>
+                                            </LinearGradientBrush>
+                                        </Border.Background>
+                                    </Border>
+                                    <TextBlock x:Name="SkyCaption" Text="DAYLIGHT" FontFamily="{StaticResource MonoFont}"
+                                               Foreground="#FFFFFFFF" FontWeight="SemiBold" FontSize="10" Margin="14,0,0,10"
+                                               HorizontalAlignment="Left" VerticalAlignment="Bottom" IsHitTestVisible="False"/>
+                                    <TextBlock Text="☀  /  ☾" FontFamily="Segoe UI Symbol" Foreground="White" FontSize="15"
+                                               Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Bottom"
+                                               Margin="0,0,14,8" IsHitTestVisible="False"/>
 
                                     <!-- 中央浮动的迷你实时灵动岛 -->
                                     <Border x:Name="PreviewMiniIsland"
