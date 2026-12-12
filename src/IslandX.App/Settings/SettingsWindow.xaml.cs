@@ -393,6 +393,7 @@ public partial class SettingsWindow : Window
     private void CommitPendingInput()
     {
         if (LyricOffsetBox.IsKeyboardFocusWithin) CommitLyricOffset();
+        else if (LyricOffsetHeadphoneBox.IsKeyboardFocusWithin) CommitLyricOffset(headphone: true);
         else if (LatBox.IsKeyboardFocusWithin || LonBox.IsKeyboardFocusWithin || RegionBox.IsKeyboardFocusWithin) CommitLocation();
         else if (ClipCustomRetentionBox.IsKeyboardFocusWithin) CommitCustomRetention(isClipboard: true);
         else if (FilesCustomRetentionBox.IsKeyboardFocusWithin) CommitCustomRetention(isClipboard: false);
@@ -931,9 +932,12 @@ public partial class SettingsWindow : Window
         WeatherBox.IsChecked = c.WeatherEnabled;
 
         var clampedOffset = Math.Clamp(c.LyricOffsetMs, -1000, 1000);
+        var clampedHeadphoneOffset = Math.Clamp(c.LyricOffsetHeadphoneMs, -1000, 1000);
         _syncingOffset = true;
         LyricOffsetSlider.Value = clampedOffset;
         LyricOffsetBox.Text = clampedOffset.ToString();
+        LyricOffsetHeadphoneSlider.Value = clampedHeadphoneOffset;
+        LyricOffsetHeadphoneBox.Text = clampedHeadphoneOffset.ToString();
         _syncingOffset = false;
 
         BuildSegmentStrips();
@@ -1009,6 +1013,13 @@ public partial class SettingsWindow : Window
             {
                 LyricOffsetSlider.Value = clampedOffset;
                 LyricOffsetBox.Text = clampedOffset.ToString();
+            }
+
+            var clampedHeadphoneOffset = Math.Clamp(c.LyricOffsetHeadphoneMs, -1000, 1000);
+            if (forceFields || !LyricOffsetHeadphoneBox.IsKeyboardFocusWithin)
+            {
+                LyricOffsetHeadphoneSlider.Value = clampedHeadphoneOffset;
+                LyricOffsetHeadphoneBox.Text = clampedHeadphoneOffset.ToString();
             }
 
             if (_langSeg is not null && _langSeg.Current != Loc.Current)
@@ -1249,6 +1260,7 @@ public partial class SettingsWindow : Window
         LyricTranslationLabelText.Text = Loc.Settings.LyricTranslationShortLabel;
         LyricTranslationHintText.Text = Loc.Settings.LyricTranslationCardHint;
         LyricOffsetLabelText.Text = Loc.Settings.LyricOffsetShortLabel;
+        LyricOffsetHeadphoneLabelText.Text = Loc.Settings.LyricOffsetHeadphoneLabel;
         LyricOffsetHintText.Text = Loc.Settings.LyricOffsetCardHint;
 
         // Page 4: 天气与位置
@@ -1423,6 +1435,12 @@ public partial class SettingsWindow : Window
             LyricOffsetBox,
             Loc.Pick($"{Loc.Settings.LyricOffsetShortLabel} (ms)", $"{Loc.Settings.LyricOffsetShortLabel}（毫秒）"));
         AutomationProperties.SetHelpText(LyricOffsetBox, Loc.Settings.LyricOffsetCardHint);
+        AutomationProperties.SetName(LyricOffsetHeadphoneSlider, Loc.Settings.LyricOffsetHeadphoneLabel);
+        AutomationProperties.SetHelpText(LyricOffsetHeadphoneSlider, Loc.Settings.LyricOffsetCardHint);
+        AutomationProperties.SetName(
+            LyricOffsetHeadphoneBox,
+            Loc.Pick($"{Loc.Settings.LyricOffsetHeadphoneLabel} (ms)", $"{Loc.Settings.LyricOffsetHeadphoneLabel}（毫秒）"));
+        AutomationProperties.SetHelpText(LyricOffsetHeadphoneBox, Loc.Settings.LyricOffsetCardHint);
 
         // Page 4: 天气与位置
         AutomationProperties.SetName(WeatherBox, Loc.Settings.WeatherLabel);
@@ -2546,6 +2564,24 @@ public partial class SettingsWindow : Window
             e.Handled = true;
         };
 
+        LyricOffsetHeadphoneSlider.ValueChanged += (_, _) =>
+        {
+            if (_loading || _syncingOffset) return;
+
+            var ms = (int)Math.Round(LyricOffsetHeadphoneSlider.Value);
+            _syncingOffset = true;
+            LyricOffsetHeadphoneBox.Text = ms.ToString();
+            _syncingOffset = false;
+            _bridge.SetLyricOffsetHeadphone(ms);
+        };
+        LyricOffsetHeadphoneBox.LostFocus += (_, _) => CommitLyricOffset(headphone: true);
+        LyricOffsetHeadphoneBox.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter) return;
+            CommitLyricOffset(headphone: true);
+            e.Handled = true;
+        };
+
         // Page 4: 天气与位置
         Toggle(WeatherBox, enabled =>
         {
@@ -2913,27 +2949,34 @@ public partial class SettingsWindow : Window
         e.Handled = true;
     }
 
-    private void CommitLyricOffset()
+    private void CommitLyricOffset(bool headphone = false)
     {
         if (_loading) return;
 
-        if (int.TryParse(LyricOffsetBox.Text.Trim(), out var ms))
+        var slider = headphone ? LyricOffsetHeadphoneSlider : LyricOffsetSlider;
+        var box = headphone ? LyricOffsetHeadphoneBox : LyricOffsetBox;
+        var saved = headphone ? _bridge.Config.LyricOffsetHeadphoneMs : _bridge.Config.LyricOffsetMs;
+
+        if (int.TryParse(box.Text.Trim(), out var ms))
         {
             ms = Math.Clamp(ms, -1000, 1000);
             _syncingOffset = true;
-            LyricOffsetSlider.Value = ms;
-            LyricOffsetBox.Text = ms.ToString();
+            slider.Value = ms;
+            box.Text = ms.ToString();
             _syncingOffset = false;
 
-            if (ms != _bridge.Config.LyricOffsetMs)
-                _bridge.SetLyricOffset(ms);
+            if (ms != saved)
+            {
+                if (headphone) _bridge.SetLyricOffsetHeadphone(ms);
+                else _bridge.SetLyricOffset(ms);
+            }
         }
         else
         {
-            var current = Math.Clamp(_bridge.Config.LyricOffsetMs, -1000, 1000);
+            var current = Math.Clamp(saved, -1000, 1000);
             _syncingOffset = true;
-            LyricOffsetSlider.Value = current;
-            LyricOffsetBox.Text = current.ToString();
+            slider.Value = current;
+            box.Text = current.ToString();
             _syncingOffset = false;
         }
     }

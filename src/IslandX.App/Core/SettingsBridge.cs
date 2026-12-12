@@ -132,8 +132,11 @@ public sealed class SettingsBridge
     public required Action<bool> SetLyrics { get; init; }
     public required Action<LyricTranslationMode> SetLyricTranslation { get; init; }
 
-    /// <summary>歌词偏移（毫秒）。正数延后、负数提前。</summary>
+    /// <summary>扬声器下的歌词偏移（毫秒）。正数延后、负数提前。</summary>
     public required Action<int> SetLyricOffset { get; init; }
+
+    /// <summary>耳机 / AirPods 下的歌词偏移（毫秒）。正数延后、负数提前。</summary>
+    public Action<int> SetLyricOffsetHeadphone { get; init; } = _ => { };
 
     public required Action<bool> SetWeather { get; init; }
 

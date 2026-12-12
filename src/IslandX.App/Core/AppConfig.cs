@@ -250,12 +250,24 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     public LyricTranslationMode LyricTranslation { get; set; } = LyricTranslationMode.Both;
 
     /// <summary>
-    /// 歌词偏移（毫秒）。**正数 = 歌词延后**，负数 = 提前。
-    /// 默认 0：保持内置的 170ms 换句前瞻（MediaSessionProvider.LyricLeadMs），
-    /// 让换句过渡动画在人声发音前提前起跑，唱出的瞬间新句正好清晰就位。
-    /// 觉得早可往右加（正数延后），觉得慢可往左拉（负数更提前）。
+    /// 扬声器（及其他非耳机输出）下的歌词偏移（毫秒）。**正数 = 歌词延后**，负数 = 提前。
+    /// 默认 0：网易云上报位置领先出声的固定量已由 MediaSessionProvider.NeteasePipelineLeadMs 扣掉。
+    /// 觉得早可往右加（正数延后），觉得慢可往左拉（负数提前）。
     /// </summary>
     public int LyricOffsetMs { get; set; } = 0;
+
+    /// <summary>
+    /// 耳机 / AirPods 输出下的歌词偏移（毫秒），含义同 <see cref="LyricOffsetMs"/>。
+    /// 蓝牙链路在混音器之后还有一段软件测不到的延迟，默认 200 是估计值，用户可自行微调。
+    /// 输出设备在扬声器与耳机间切换时自动改用对应的值。
+    /// </summary>
+    public int LyricOffsetHeadphoneMs { get; set; } = DefaultLyricOffsetHeadphoneMs;
+
+    public const int DefaultLyricOffsetHeadphoneMs = 200;
+
+    /// <summary>按当前输出是否为耳机 / AirPods 挑出生效的歌词偏移。</summary>
+    public int ResolveLyricOffsetMs(bool headphoneActive) =>
+        headphoneActive ? LyricOffsetHeadphoneMs : LyricOffsetMs;
 
     /// <summary>灵动点模式。</summary>
     public bool DotMode { get; set; }
@@ -830,6 +842,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         if (!IsValidSalt(AgyAccountKeySalt))
             AgyAccountKeySalt = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
         LyricOffsetMs = Math.Clamp(LyricOffsetMs, -1000, 1000);
+        LyricOffsetHeadphoneMs = Math.Clamp(LyricOffsetHeadphoneMs, -1000, 1000);
 
         if (!Enum.IsDefined(ClipboardRetention))
             ClipboardRetention = ClipboardRetentionMode.FiveHours;
@@ -944,6 +957,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 LyricsEnabled = false;
                 LyricTranslation = LyricTranslationMode.Both;
                 LyricOffsetMs = 0;
+                LyricOffsetHeadphoneMs = DefaultLyricOffsetHeadphoneMs;
                 break;
 
             case SettingsSection.Weather:
@@ -1485,6 +1499,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             WeatherRegion = WeatherRegion,
             LyricTranslation = LyricTranslation,
             LyricOffsetMs = LyricOffsetMs,
+            LyricOffsetHeadphoneMs = LyricOffsetHeadphoneMs,
             DotMode = DotMode,
             MonitorTarget = MonitorTarget,
             TargetMonitorDeviceName = TargetMonitorDeviceName,
@@ -1552,6 +1567,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         if (ShouldCopy(nameof(WeatherRegion))) WeatherRegion = source.WeatherRegion;
         if (ShouldCopy(nameof(LyricTranslation))) LyricTranslation = source.LyricTranslation;
         if (ShouldCopy(nameof(LyricOffsetMs))) LyricOffsetMs = source.LyricOffsetMs;
+        if (ShouldCopy(nameof(LyricOffsetHeadphoneMs))) LyricOffsetHeadphoneMs = source.LyricOffsetHeadphoneMs;
         if (ShouldCopy(nameof(DotMode))) DotMode = source.DotMode;
         if (ShouldCopy(nameof(MonitorTarget))) MonitorTarget = source.MonitorTarget;
         if (ShouldCopy(nameof(TargetMonitorDeviceName))) TargetMonitorDeviceName = source.TargetMonitorDeviceName;

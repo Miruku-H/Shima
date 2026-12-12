@@ -2262,6 +2262,31 @@
                                                        VerticalAlignment="Center"
                                                        Margin="6,0,0,0"/>
                                         </Grid>
+                                        <TextBlock x:Name="LyricOffsetHeadphoneLabelText" Text="Lyric offset · Headphones / AirPods"
+                                                   Style="{StaticResource RowLabel}" Margin="0,12,0,0"/>
+                                        <Grid Margin="0,8,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="70"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Slider x:Name="LyricOffsetHeadphoneSlider"
+                                                    Style="{StaticResource DarkSlider}"
+                                                    Minimum="-1000" Maximum="1000"
+                                                    SmallChange="50" LargeChange="100"
+                                                    TickFrequency="50"/>
+                                            <TextBox x:Name="LyricOffsetHeadphoneBox" Grid.Column="1"
+                                                     Margin="10,0,0,0"
+                                                     FontFamily="{StaticResource MonoFont}"
+                                                     TextAlignment="Center"
+                                                     VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="ms"
+                                                       FontFamily="{StaticResource MonoFont}"
+                                                       FontSize="11.5"
+                                                       Foreground="#FF78766F"
+                                                       VerticalAlignment="Center"
+                                                       Margin="6,0,0,0"/>
+                                        </Grid>
                                         <TextBlock x:Name="LyricOffsetHintText" Style="{StaticResource Hint}"
                                                    Text="Lyrics early → slide right (+); too late → slide left (−)."/>
                                     </StackPanel>

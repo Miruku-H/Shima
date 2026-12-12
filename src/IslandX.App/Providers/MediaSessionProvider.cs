@@ -135,8 +135,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     } = LyricTranslationMode.Both;
 
     /// <summary>
-    /// 歌词偏移（毫秒）。正数延后、负数提前。由 App 从配置注入，设置页可实时改。
-    /// 默认 0 保持 LyricLeadMs 前瞻，换句在人声唱出瞬间清晰就位。
+    /// 歌词偏移（毫秒）。正数延后、负数提前。由 App 按当前输出设备（扬声器 / 耳机）
+    /// 从配置里挑对应的那个值注入，设置页可实时改。
     /// </summary>
     public int LyricOffsetMs
     {
@@ -160,13 +160,16 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private const int TitleHoldMs = 1500;
 
     /// <summary>
-    /// 歌词前瞻。查询位置时加上这个偏移，整句的切换时刻因此比真实时间戳**早**这么多。
+    /// 网易云上报位置领先实际出声的毫秒数，查询歌词时扣掉。
     ///
-    /// 目的是让退场动画提前发生：换句过渡约 200ms，提前 170ms 起步，
-    /// 新句完全显形的时刻才大致对准时间戳。不提前的话人是先听到下一句、
-    /// 再看到岛上开始动，慢半拍。
+    /// 2026-12-11 实测：用本地 flac 原文件的包络与网易云音频会话的峰值电平做互相关，
+    /// InfLink 上报（经本类外推）的位置稳定领先混音器出声约 275ms
+    /// （8 段各约 14s，260～295ms，相关系数最高 0.96）。
+    /// 早先这里反而再加 170ms 前瞻，是建立在"上报位置 = 正在出声"的错误前提上，
+    /// 两者叠加让换句比人声早将近半秒，所以前瞻已去掉。
+    /// 只对网易云生效：其他播放器没有实测数据，不乱补。
     /// </summary>
-    private const int LyricLeadMs = 170;
+    internal const int NeteasePipelineLeadMs = 275;
 
     /// <summary>
     /// 发布间隔。歌词开启时必须细得多 —— 500ms 一次的话切句时刻最多偏半秒，
@@ -3679,7 +3682,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
             var (lyric, lyricSub) = CurrentLyric(
                 lyrics, ref lines, title, searchArtist, album, cachedDuration, genre,
-                trackChangedAt, position, lastValidPosition, timerElapsed);
+                trackChangedAt, position, lastValidPosition, timerElapsed, sourceAppId);
 
             if (lines is not null)
             {
@@ -3774,7 +3777,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         DateTimeOffset trackChangedAt,
         TimeSpan? reported,
         TimeSpan? lastValidPosition,
-        TimeSpan timerElapsed)
+        TimeSpan timerElapsed,
+        string? sourceAppId)
     {
         if (lyrics is null)
         {
@@ -3820,10 +3824,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
 
         // 真实 timeline 优先；没有就用 3s 容错平滑值或自己数的秒兜底。
-        // 加上前瞻：整句的切换因此比真实时间戳早 LyricLeadMs，
-        // 退场动画得以提前起步，新句显形时才对准时间戳。
+        // 再扣掉播放器上报领先出声的固定量与用户（按输出设备）设定的偏移。
         var effective = reported ?? (lastValidPosition ?? timerElapsed);
-        var position = effective + TimeSpan.FromMilliseconds(LyricLeadMs - LyricOffsetMs);
+        var position = ComputeLyricQueryPosition(effective, sourceAppId, LyricOffsetMs);
         var source = reported is not null ? "smtc" : (lastValidPosition is not null ? "smooth" : "timer");
 
         var line = Lyrics.LineAt(lines, position);
@@ -3836,6 +3839,19 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
         return (main, sub);
     }
+
+    /// <summary>该播放器上报位置领先实际出声的固定毫秒数；没有实测数据的播放器返回 0。</summary>
+    internal static int SourcePipelineLeadMs(string? sourceAppId) =>
+        sourceAppId is not null && sourceAppId.Contains("cloudmusic", StringComparison.OrdinalIgnoreCase)
+            ? NeteasePipelineLeadMs
+            : 0;
+
+    /// <summary>
+    /// 纯函数：拿去查歌词的位置 = 播放位置 − 播放器固定领先量 − 用户偏移（正数延后）。
+    /// 结果可以为负（开头一小段），<see cref="Lyrics.LineAt"/> 会当作前奏处理。
+    /// </summary>
+    internal static TimeSpan ComputeLyricQueryPosition(TimeSpan effective, string? sourceAppId, int offsetMs) =>
+        effective - TimeSpan.FromMilliseconds(SourcePipelineLeadMs(sourceAppId) + offsetMs);
 
     /// <summary>
     /// 维护内置计时器。每次发布都要调 —— 它靠"上一次是不是在播"来识别暂停与恢复。

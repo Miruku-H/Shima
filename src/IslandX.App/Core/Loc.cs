@@ -422,13 +422,14 @@ public static class Loc
             "Automatically translates foreign tracks without extra requests.",
             "外语歌自动显示译文，中文歌自动跳过。");
         public static string LyricOffsetLabel => Pick("Lyric timing offset (ms)", "歌词偏移");
-        public static string LyricOffsetShortLabel => Pick("Lyric timing offset", "歌词时间偏移");
+        public static string LyricOffsetShortLabel => Pick("Lyric offset · Speakers", "歌词偏移 · 扬声器");
+        public static string LyricOffsetHeadphoneLabel => Pick("Lyric offset · Headphones / AirPods", "歌词偏移 · 耳机 / AirPods");
         public static string LyricOffsetHint => Pick(
             "Drag right to delay lyrics, or left to show them earlier.",
             "歌词偏早向右拉（延后），偏慢向左拉（提前）。");
         public static string LyricOffsetCardHint => Pick(
-            "Drag right to delay (+), or left to advance (−).",
-            "歌词偏早向右拉（延后），偏慢向左拉（提前）。");
+            "Switches automatically with the output device. Early → drag right (+); late → drag left (−).",
+            "随输出设备自动切换。歌词偏早向右拉（延后），偏慢向左拉（提前）。");
 
         // Page 4: 天气与位置
         public static string SectionWeather => Pick("Weather", "天气");

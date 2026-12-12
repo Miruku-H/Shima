@@ -423,6 +423,12 @@ public partial class App : Application
         // 音频输出一键切换（扬声器 ↔ AirPods）与实时麦克风占用检测（零 NuGet CoreAudio）
         var audioDevice = new AudioDeviceService(airPods);
         _audioDevice = audioDevice;
+        // 扬声器 ↔ 耳机切换时歌词偏移跟着换（蓝牙链路有额外延迟）
+        audioDevice.OutputChanged += _ =>
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (!_isExiting) ApplyActiveLyricOffset();
+            });
         audioDevice.Start();
         island.BindAudioDevice(audioDevice);
 
@@ -666,7 +672,14 @@ public partial class App : Application
                 // 写盘与"通知设置页/托盘全量刷新"防抖到拖动停下 —— 逐刻度 NotifyChanged
                 // 会让设置窗口每一格都整页重同步一遍。
                 if (_config is not null) _config.LyricOffsetMs = ms;
-                if (_media is not null) _media.LyricOffsetMs = ms;   // 立刻生效，不用等下一首
+                ApplyActiveLyricOffset();   // 立刻生效，不用等下一首
+                ScheduleLyricOffsetCommit();
+            },
+
+            SetLyricOffsetHeadphone = ms =>
+            {
+                if (_config is not null) _config.LyricOffsetHeadphoneMs = ms;
+                ApplyActiveLyricOffset();
                 ScheduleLyricOffsetCommit();
             },
 
@@ -1078,7 +1091,7 @@ public partial class App : Application
         var media = new MediaSessionProvider
         {
             TranslationMode = config.LyricTranslation,
-            LyricOffsetMs = config.LyricOffsetMs,
+            LyricOffsetMs = ResolveActiveLyricOffset(config),
         };
         media.SetIgnoreBrowserMedia(config.IgnoreBrowserMedia);
         if (config.LyricsEnabled) media.SetLyricsEnabled(true);
@@ -1536,7 +1549,7 @@ public partial class App : Application
                 liveMedia.SetIgnoreBrowserMedia(config.IgnoreBrowserMedia);
                 liveMedia.SetLyricsEnabled(config.LyricsEnabled);
                 liveMedia.TranslationMode = config.LyricTranslation;
-                liveMedia.LyricOffsetMs = config.LyricOffsetMs;
+                liveMedia.LyricOffsetMs = ResolveActiveLyricOffset(config);
             }
         }
         else
@@ -1679,7 +1692,7 @@ public partial class App : Application
                     if (config.MediaEnabled)
                         media.SetLyricsEnabled(config.LyricsEnabled);
                     media.TranslationMode = config.LyricTranslation;
-                    media.LyricOffsetMs = config.LyricOffsetMs;
+                    media.LyricOffsetMs = ResolveActiveLyricOffset(config);
                 }
                 break;
 
@@ -2244,6 +2257,16 @@ public partial class App : Application
             Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
         }
         catch { /* 打不开就算了，不值得为此弹错误框 */ }
+    }
+
+    /// <summary>当前输出设备下生效的歌词偏移：耳机 / AirPods 与扬声器各用各的值。</summary>
+    private int ResolveActiveLyricOffset(AppConfig config) =>
+        config.ResolveLyricOffsetMs(_audioDevice?.CurrentOutput.IsAirPodsActive ?? false);
+
+    private void ApplyActiveLyricOffset()
+    {
+        if (_config is { } config && _media is { } media)
+            media.LyricOffsetMs = ResolveActiveLyricOffset(config);
     }
 
     /// <summary>
