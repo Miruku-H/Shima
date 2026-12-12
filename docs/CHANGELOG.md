@@ -2,16 +2,32 @@
 
 本文件记录 **Shima**（基于开源项目 [fttawa/IslandX](https://github.com/fttawa/IslandX) MIT 版本演进）的主要新增能力、界面迭代与工程改进。
 
-## Unreleased
+## v1.3.0 — 2026-12-12
 
-- 时钟展开后显示本地秒数、日期、UTC 偏移和系统时区，支持夏令时、半小时时区和 45 分钟时区。修复回拨导致的重复整点提醒。
-- 扬声器与耳机支持独立歌词偏移。改进同名曲版本匹配、逐行翻译、跨曲拖动、切歌提示和最近播放历史。
-- 修复历史文件暂时被锁时的覆盖问题。剪贴板与文件中转站分别保留各自的期限，清理失败可以重试，自动粘贴会核对目标窗口和内容。
-- 省电设置按电源计划恢复，改进低电提醒、耳机摘戴与电量过期、音频输出、USB、网络和下载目录通知。
-- 修正 AGY 多账号提醒、隐藏与别名刷新、未写完的额度文件、等长上下文更新和任务解析。改进降雨时间、强度判断和位置切换。
-- 设置页增加保存失败提示、重试和分享副本导出，改进读屏、减少动画、全屏让位与跨屏恢复。
-- 更新等待新进程完成启动，限制网络停滞时间。发布产物先进入草稿，核验流程见 [发布说明](RELEASING.md)。
-- 官网重新设计中英文界面、移动端与八种互动演示。
+展开时钟即可查看秒数、本地日期、UTC 偏移与时区城市。Shima 使用 Windows 的时区设置，无需定位。音乐与歌词页现在可以分别调节扬声器和耳机的歌词偏移，切换输出设备时自动切换。
+
+### 桌面交互
+
+- 时钟支持夏令时以及半小时、45 分钟偏移。修复小幅回拨后重复报时的问题。
+- 拖动进度条时切歌会取消这次跳转。改进同名歌曲的歌词、译文、封面和播放历史匹配。
+- AirPods 自动续播会核对原来的播放器、曲目和输出设备。耳机来源变化时重新识别佩戴状态，过期电量不再当作实时读数。
+- 改进多屏全屏避让、跟随光标、隐藏时的渲染开销、读屏操作和系统减少动画支持。
+
+### 数据与系统
+
+- 剪贴板和文件中转站的保留时间互不影响。自动粘贴前会检查目标窗口和内容。修复历史文件被占用时覆盖旧记录的问题，清理失败可以重试。
+- 设置保存失败时给出提示。新增分享副本导出，省略位置、显示器与账号信息。
+- 省电阈值按原电源计划恢复。改进低电量提醒、音频输出切换、USB 插拔、网络切换和下载完成提示。
+- AGY 任务浮层与上下文提醒更易查看，修复多账号提醒、隐藏与别名刷新、额度文件短暂写入不完整以及等长上下文更新的问题。
+- 降雨时间和强度按当前这段雨计算。切换位置后取消旧请求，减少定位指示误报。
+
+### 更新与官网
+
+- 更新清单启用 Ed25519 签名校验。更新程序会等待新版完成启动，并限制网络停滞时间。
+- [新版官网](https://shima.miruku.tech/) 提供中英文界面、八种互动演示和备用下载链接。
+- 本次提供 Windows x64 单文件程序。源码构建支持 Windows ARM64，更新程序会检查架构。
+
+<!-- notesEn: The expanded clock now shows seconds, date, UTC offset and the local time zone without requesting location access. Set separate lyric offsets for headphones and speakers. AirPods resume playback only in the original session. This release improves media seeking, clipboard and file retention, AGY account and context updates, multi-monitor behavior, power plan recovery and accessibility. Settings can be exported as a shareable copy. Updates verify signed manifests and wait for the new app to start. Explore eight interactive demos on the redesigned bilingual website. This release includes a Windows x64 executable. Native ARM64 builds are available from source. -->
 
 ## v1.2.4 — 2026-12-08
 
