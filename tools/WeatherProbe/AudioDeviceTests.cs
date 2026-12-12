@@ -2,6 +2,8 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Threading;
+using System.Windows.Controls;
+using IslandX.Contracts;
 using IslandX;
 using IslandX.Core;
 using IslandX.Interop;
@@ -384,7 +386,8 @@ public static class AudioDeviceTests
                     try
                     {
                         win.BindAudioDevice(svc);
-                        bool initialGlyphOk = win.AudioOutputGlyph.Text == "\uE767";
+                        bool initialGlyphOk = win.AudioOutputGlyph.Text == "\uE7F6"
+                            && win.AudioOutputButton.ToolTip?.ToString()?.Contains(airpods.FriendlyName) == true;
 
                         var clickSw = Stopwatch.StartNew();
                         win.ClickAudioOutputButtonForTest();
@@ -434,9 +437,11 @@ public static class AudioDeviceTests
                         bool recovered = PumpDispatcherUntil(() => !win.IsAudioSwitchingForTest, timeoutMs: 5000);
                         uiExceptionRecoveredOk = recovered
                             && !win.IsAudioSwitchingForTest
-                            && win.AudioOutputGlyph.Text == "\uE767"
+                            && win.AudioOutputGlyph.Text == "\uE7F6"
                             && win.IsMilestoneBannerActive
                             && win.MilestoneBannerText.Contains(Loc.IsZh ? "切换失败" : "switch failed");
+
+                        CheckMusicVolume(Check, initial, switched);
                     }
                     finally
                     {
@@ -489,6 +494,9 @@ public static class AudioDeviceTests
             var nonZeroEnergy = spec4.Any(v => v > 0.01f);
 
             // 验证多帧处理零托管堆分配（仅单次 ProcessFloatSamplesForTest 零 GC）
+            // Warm tiered compilation and FFT buffers outside the measured interval.
+            for (var warm = 0; warm < 64; warm++)
+                pulse.ProcessFloatSamplesForTest(tone, channels: 1);
             var beforeBytes = GC.GetAllocatedBytesForCurrentThread();
             for (var i = 0; i < 16; i++)
                 pulse.ProcessFloatSamplesForTest(tone, channels: 1);
@@ -526,6 +534,94 @@ public static class AudioDeviceTests
             "名称分类错误");
     }
 
+    private static void CheckMusicVolume(Action<string, bool, string> check, AudioOutputState initial, AudioOutputState switched)
+    {
+        // 本测试所有读写都走合成端点。阻塞首次写入，检查 UI 可继续操作且中间拖动值会合并。
+        using var writing = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var volume = 47;
+        var muted = 0;
+        var writes = 0;
+        var mta = true;
+        using var device = new AudioDeviceService(
+            () => (true, switched.CurrentName, switched), initial,
+            volumeOverride: (percent, mute) =>
+            {
+                mta &= Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA;
+                if (percent.HasValue && Interlocked.Increment(ref writes) == 1)
+                {
+                    writing.Set();
+                    release.Wait(3000);
+                }
+                if (percent.HasValue) Volatile.Write(ref volume, percent.Value);
+                if (mute.HasValue) Volatile.Write(ref muted, mute.Value ? 1 : 0);
+                return new(volume, muted != 0);
+            });
+        var win = new IslandWindow();
+        try
+        {
+            win.BindAudioDevice(device);
+            win.SnapExpandedActivityForTest(new IslandActivity
+            {
+                Id = "media:test", ProviderId = "media", Title = "Audio", HasTransportControls = true, Progress = 0.5,
+            });
+            var live = win.MusicVolume;
+            var level = (Slider)live.Template.FindName("Level", live);
+            var mute = (Button)live.Template.FindName("Mute", live);
+            var label = (TextBlock)live.Template.FindName("Percent", live);
+            var ready = PumpDispatcherUntil(() => level.IsEnabled && label.Text == "47%");
+            level.Value = 18;
+            var started = writing.Wait(1500);
+            for (var i = 19; i <= 95; i++) level.Value = i;
+            var preview = label.Text == "95%" && volume == 47 && writes == 1;
+            release.Set();
+            var done = PumpDispatcherUntil(() => Volatile.Read(ref volume) == 95);
+            check("音乐卡系统音量在 MTA 串行处理，拖动即时预览并合并到末值",
+                ready && started && preview && done && mta && writes == 2 && label.Text == "95%",
+                $"ready={ready}, started={started}, preview={preview}, actual={volume}, writes={writes}, mta={mta}");
+
+            mute.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var silent = PumpDispatcherUntil(() => Volatile.Read(ref muted) == 1 && Equals(mute.Content, "\uE74F"));
+            mute.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            var restored = PumpDispatcherUntil(() => Volatile.Read(ref muted) == 0 && !Equals(mute.Content, "\uE74F"));
+            check("喇叭静音与取消静音保留音量，播放键与切换输出共存",
+                silent && restored && volume == 95 && win.AudioOutputButton.Visibility == Visibility.Visible
+                && new[] { win.PrevButton, win.PlayButton, win.NextButton }.All(b => b.Visibility == Visibility.Visible && b.IsEnabled),
+                $"silent={silent}, restored={restored}, volume={volume}");
+
+            Volatile.Write(ref volume, 28);
+            win.ClickAudioOutputButtonForTest();
+            var rebound = PumpDispatcherUntil(() => !win.IsAudioSwitchingForTest && label.Text == "28%");
+            check("切换默认设备后重读音量", rebound, $"label={label.Text}");
+            win.SnapExpandedActivityForTest(new IslandActivity { Id = "power:test", ProviderId = "power", Title = "Battery" });
+            check("可切换耳机时电池卡仍不显示播放、音量及输出设备按钮",
+                win.AudioOutputButton.Visibility == Visibility.Collapsed && live.Visibility == Visibility.Collapsed
+                && win.TransportPanel.Visibility == Visibility.Collapsed, "电池卡存在媒体控件");
+
+            win.RenderRecentMediaForTest([new RecentMediaItem { Title = "History" }]);
+            var recent = (Slider)win.RecentMusicVolume.Template.FindName("Level", win.RecentMusicVolume);
+            var idle = PumpDispatcherUntil(() => recent.IsEnabled && recent.Value == 28);
+            recent.Value = 42;
+            var recentWrite = PumpDispatcherUntil(() => Volatile.Read(ref volume) == 42);
+            win.RenderRecentMediaForTest([]);
+            var empty = (Slider)win.EmptyMusicVolume.Template.FindName("Level", win.EmptyMusicVolume);
+            empty.Value = 17;
+            check("无播放时历史播放器与空态均可调整系统音量",
+                idle && recentWrite && PumpDispatcherUntil(() => Volatile.Read(ref volume) == 17),
+                $"idle={idle}, recent={recentWrite}, volume={volume}");
+
+            using var unavailable = new AudioDeviceService(() => (false, null, null));
+            win.BindAudioDevice(unavailable);
+            check("无端点时音量控件禁用，合成设备不会访问真实端点",
+                !empty.IsEnabled && unavailable.CreateMusicVolume() is null, $"enabled={empty.IsEnabled}");
+        }
+        finally
+        {
+            release.Set();
+            win.Close();
+        }
+    }
+
     private static void CheckVolumeCallbacks(Action<string, bool, string> check)
     {
         using var provider = new VolumeProvider();
@@ -534,11 +630,11 @@ public static class AudioDeviceTests
         var buffer = Marshal.AllocHGlobal(Marshal.SizeOf<AudioInterop.AudioVolumeNotificationData>());
         try
         {
-            void Notify(AudioInterop.IAudioEndpointVolumeCallback callback, float volume, bool muted = false)
+            void Notify(AudioInterop.IAudioEndpointVolumeCallback callback, float volume, bool muted = false, Guid context = default)
             {
                 Marshal.StructureToPtr(new AudioInterop.AudioVolumeNotificationData
                 {
-                    MasterVolume = volume, Muted = muted,
+                    MasterVolume = volume, Muted = muted, EventContext = context,
                 }, buffer, false);
                 callback.OnNotify(buffer);
             }
@@ -549,6 +645,7 @@ public static class AudioDeviceTests
             Notify(quiet, 0.45f);
             var current = provider.BindForTest(Environment.TickCount64 - 1000);
             Notify(current, 0.82f);
+            Notify(current, 0.21f, context: MusicVolumeService.EventContext);
             Notify(old, 0.23f);
             Notify(quiet, 0f, muted: true);
             provider.Stop();

@@ -739,7 +739,7 @@ public partial class IslandWindow : Window
         _collapseTimer.Tick += (_, _) =>
         {
             _collapseTimer.Stop();
-            if (_hovering || _isMusicSeeking || _draggingOut || _agyTasksPopoverOpen)
+            if (_hovering || _isMusicSeeking || _draggingVolume is not null || _draggingOut || _agyTasksPopoverOpen)
             {
                 _collapseTimer.Start();
                 return;
@@ -900,6 +900,7 @@ public partial class IslandWindow : Window
         if (_updateBannerActive)
             UpdateView.DisplayLanguage = Loc.Current;
 
+        RenderMusicVolume(_musicVolumeState);
         if (_audioDevice is { } audioDev)
             UpdateAudioOutputVisuals(audioDev.CurrentOutput);
 
@@ -2744,8 +2745,6 @@ public partial class IslandWindow : Window
                 ? LineStackingStrategy.BlockLineHeight
                 : LineStackingStrategy.MaxHeight;
 
-            AudioOutputDivider.Margin = new Thickness(8, 0, 8, 0);
-
             ProgressArea.Margin = media ? new Thickness(0, 12, 0, 0) : new Thickness(0, 6, 0, 0);
             ProgressHitTarget.Height = media ? 20 : 15;
             ProgressVisualLayer.Height = media ? 12 : 15;
@@ -2775,9 +2774,6 @@ public partial class IslandWindow : Window
             {
                 _expandedMediaHasProgress = hasProgress;
                 MediaControlsRow.Margin = new Thickness(0, hasProgress ? 4 : 12, 0, 0);
-                ExpandedActionsRow.HorizontalAlignment = hasProgress
-                    ? HorizontalAlignment.Center
-                    : HorizontalAlignment.Left;
                 TransportPanel.Margin = new Thickness(0);
             }
         }
@@ -3436,7 +3432,7 @@ public partial class IslandWindow : Window
         WireAdaptiveTransportButtonHover(PrevButton);
         WireAdaptiveTransportButtonHover(PlayButton);
         WireAdaptiveTransportButtonHover(NextButton);
-        WireAdaptiveTransportButtonHover(AudioOutputButton);
+        WireMusicVolume();
 
         WireProgressSeekInteractions();
         WireWeatherSettingsButtonInteractions();
@@ -4155,6 +4151,7 @@ public partial class IslandWindow : Window
             && !_airpodsActive
             && !showAgyQuota
             && !showRecentMedia;
+        SyncMusicVolume(showRecentMedia || (showExpandedStandard && IsLiveMediaActivity));
         if (showExpandedStandard && ExpandedTitleMarquee.Visibility == Visibility.Visible)
             ExpandedTitleMarquee.Resume();
         else
@@ -6221,6 +6218,7 @@ public partial class IslandWindow : Window
         PrevGlyph.Foreground = glyphBrush;
         PlayPauseGlyph.Foreground = glyphBrush;
         NextGlyph.Foreground = glyphBrush;
+        ApplyMusicVolumeColors(glyphBrush);
         AudioOutputDivider.Background = LerpFrozenBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x1E, 0x00, 0x00, 0x00), t);
         if (_audioDevice is not null) UpdateAudioOutputVisuals(_audioDevice.CurrentOutput);
         else AudioOutputGlyph.Foreground = glyphBrush;
@@ -6229,6 +6227,8 @@ public partial class IslandWindow : Window
         ApplySingleTransportButtonBackground(PlayButton, PlayButton.IsMouseOver);
         ApplySingleTransportButtonBackground(NextButton, NextButton.IsMouseOver);
         ApplySingleTransportButtonBackground(AudioOutputButton, AudioOutputButton.IsMouseOver);
+        ApplySingleTransportButtonBackground(RecentAudioOutputButton, RecentAudioOutputButton.IsMouseOver);
+        ApplySingleTransportButtonBackground(EmptyAudioOutputButton, EmptyAudioOutputButton.IsMouseOver);
     }
 
     private void ApplySingleTransportButtonBackground(Border btn, bool hovered)

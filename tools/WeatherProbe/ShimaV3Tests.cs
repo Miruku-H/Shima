@@ -819,14 +819,6 @@ internal static class ShimaV3Tests
                 FlushUi(DispatcherPriority.Background);
                 var batOn = power.BuildPeek()! with { Subtitle = "Charging · User AirPods: L 90%  R 85%" };
                 win.SnapExpandedActivityForTest(batOn);
-                win.PrevButton.Visibility = Visibility.Collapsed;
-                win.PlayButton.Visibility = Visibility.Collapsed;
-                win.NextButton.Visibility = Visibility.Collapsed;
-                win.AudioOutputDivider.Visibility = Visibility.Collapsed;
-                win.AudioOutputGlyph.Text = "\uE7F6";
-                win.AudioOutputGlyph.Foreground = new SolidColorBrush(Color.FromRgb(0x60, 0xA5, 0xFA));
-                win.AudioOutputButton.Visibility = Visibility.Visible;
-                win.TransportPanel.Visibility = Visibility.Visible;
                 win.RefreshPowerSaverUiForTest();
                 SaveIslandShot("10-battery-powersaver-icon-only.png", win.IslandBody, 560, 140, 480, 184, darkDesktop: false, refreshProgress: true);
 

@@ -44,6 +44,85 @@
             <Setter Property="VerticalAlignment" Value="Center"/>
             <Setter Property="IsHitTestVisible" Value="False"/>
         </Style>
+        <!-- 音乐卡与空闲播放器共用相同的音量控件。整条轨道都可点击拖动。 -->
+        <ControlTemplate x:Key="VolumeSegment" TargetType="RepeatButton">
+            <Border Background="{TemplateBinding Background}" Height="4" CornerRadius="2"/>
+        </ControlTemplate>
+        <ControlTemplate x:Key="MusicVolumeLayout" TargetType="Control">
+            <Grid Height="32" Background="Transparent">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="28"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="36"/>
+                </Grid.ColumnDefinitions>
+                <Button x:Name="Mute" FontFamily="{StaticResource IconFont}" FontSize="15"
+                        Foreground="{TemplateBinding Foreground}" Cursor="Hand">
+                    <Button.Template>
+                        <ControlTemplate TargetType="Button">
+                            <Border x:Name="Circle" Background="Transparent" CornerRadius="14" Height="28">
+                                <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                            </Border>
+                            <ControlTemplate.Triggers>
+                                <Trigger Property="IsMouseOver" Value="True">
+                                    <Setter TargetName="Circle" Property="Background" Value="#30808080"/>
+                                </Trigger>
+                                <Trigger Property="IsPressed" Value="True">
+                                    <Setter TargetName="Circle" Property="Opacity" Value="0.65"/>
+                                </Trigger>
+                            </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                    </Button.Template>
+                </Button>
+                <Slider x:Name="Level" Grid.Column="1" Minimum="0" Maximum="100" SmallChange="1" LargeChange="5"
+                        IsSnapToTickEnabled="True" TickFrequency="1" Cursor="Hand"
+                        Foreground="{TemplateBinding Foreground}" Background="{TemplateBinding Background}">
+                    <Slider.Template>
+                        <ControlTemplate TargetType="Slider">
+                            <Grid Background="Transparent">
+                                <Border Background="{TemplateBinding Background}" CornerRadius="2" Height="4"/>
+                                <Track x:Name="PART_Track">
+                                    <Track.DecreaseRepeatButton>
+                                        <RepeatButton Template="{StaticResource VolumeSegment}" Focusable="False"
+                                                      Background="{TemplateBinding Foreground}"/>
+                                    </Track.DecreaseRepeatButton>
+                                    <Track.Thumb>
+                                        <Thumb Width="10" Height="10" Background="{TemplateBinding Foreground}">
+                                            <Thumb.Template>
+                                                <ControlTemplate TargetType="Thumb">
+                                                    <Ellipse Fill="{TemplateBinding Background}"/>
+                                                </ControlTemplate>
+                                            </Thumb.Template>
+                                        </Thumb>
+                                    </Track.Thumb>
+                                    <Track.IncreaseRepeatButton>
+                                        <RepeatButton Template="{StaticResource VolumeSegment}" Focusable="False"/>
+                                    </Track.IncreaseRepeatButton>
+                                </Track>
+                            </Grid>
+                        </ControlTemplate>
+                    </Slider.Template>
+                </Slider>
+                <TextBlock x:Name="Percent" Grid.Column="2" FontFamily="{StaticResource UiFont}"
+                           Foreground="{TemplateBinding Foreground}" FontSize="11" Opacity="0.85"
+                           HorizontalAlignment="Center" VerticalAlignment="Center" Typography.NumeralAlignment="Tabular"/>
+            </Grid>
+        </ControlTemplate>
+        <Style x:Key="MusicVolumeHost" TargetType="Control">
+            <Setter Property="Template" Value="{StaticResource MusicVolumeLayout}"/>
+            <Setter Property="Foreground" Value="#F2FFFFFF"/>
+            <Setter Property="Background" Value="#4DFFFFFF"/>
+            <Setter Property="Focusable" Value="False"/>
+        </Style>
+        <Style x:Key="AudioSwitchButton" TargetType="Border" BasedOn="{StaticResource TransportButton}">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Visibility" Value="Collapsed"/>
+        </Style>
+        <Style x:Key="AudioSwitchCircle" TargetType="Border" BasedOn="{StaticResource TransportCircle}">
+            <Setter Property="Width" Value="28"/>
+            <Setter Property="Height" Value="28"/>
+            <Setter Property="CornerRadius" Value="14"/>
+        </Style>
     </Window.Resources>
 
     <!-- 根容器不设 Background：透明区域不参与命中测试，鼠标可穿透到下方窗口 -->
@@ -878,26 +957,31 @@
                                            Typography.NumeralAlignment="Tabular"/>
                             </Grid>
 
-                            <!-- 居中播控：|< 切上一条历史 / ▶ 恢复或冷启动播放当前曲目 / >| 切下一条历史 -->
-                            <StackPanel Orientation="Horizontal"
-                                        HorizontalAlignment="Center"
-                                        Margin="0,8,0,0">
+                            <!-- 历史曲目播控、系统音量与输出设备 -->
+                            <DockPanel Margin="0,8,0,0">
                                 <Border x:Name="RecentPrevButton" Style="{StaticResource TransportButton}">
                                     <Border Style="{StaticResource TransportCircle}">
                                         <TextBlock x:Name="RecentPrevGlyph" Text="&#xE892;" Style="{StaticResource TransportGlyph}"/>
                                     </Border>
                                 </Border>
-                                <Border x:Name="RecentPlayButton" Style="{StaticResource TransportButton}" Margin="8,0,0,0">
+                                <Border x:Name="RecentPlayButton" Style="{StaticResource TransportButton}">
                                     <Border Style="{StaticResource TransportCircle}">
                                         <TextBlock x:Name="RecentPlayGlyph" Text="&#xE768;" Style="{StaticResource TransportGlyph}" Margin="1.5,0,0,0"/>
                                     </Border>
                                 </Border>
-                                <Border x:Name="RecentNextButton" Style="{StaticResource TransportButton}" Margin="8,0,0,0">
+                                <Border x:Name="RecentNextButton" Style="{StaticResource TransportButton}">
                                     <Border Style="{StaticResource TransportCircle}">
                                         <TextBlock x:Name="RecentNextGlyph" Text="&#xE893;" Style="{StaticResource TransportGlyph}"/>
                                     </Border>
                                 </Border>
-                            </StackPanel>
+                                <Border Width="1" Height="16" Margin="4,0" Background="#40808080"/>
+                                <Border x:Name="RecentAudioOutputButton" DockPanel.Dock="Right" Style="{StaticResource AudioSwitchButton}">
+                                    <Border Style="{StaticResource AudioSwitchCircle}">
+                                        <TextBlock x:Name="RecentAudioOutputGlyph" Style="{StaticResource TransportGlyph}" FontSize="14"/>
+                                    </Border>
+                                </Border>
+                                <Control x:Name="RecentMusicVolume" Style="{StaticResource MusicVolumeHost}"/>
+                            </DockPanel>
                         </StackPanel>
                     </Grid>
 
@@ -966,6 +1050,14 @@
                                 </StackPanel>
                             </StackPanel>
                         </Border>
+                        <DockPanel Width="276" Margin="0,8,0,0">
+                            <Border x:Name="EmptyAudioOutputButton" DockPanel.Dock="Right" Style="{StaticResource AudioSwitchButton}">
+                                <Border Style="{StaticResource AudioSwitchCircle}">
+                                    <TextBlock x:Name="EmptyAudioOutputGlyph" Style="{StaticResource TransportGlyph}" FontSize="14"/>
+                                </Border>
+                            </Border>
+                            <Control x:Name="EmptyMusicVolume" Style="{StaticResource MusicVolumeHost}"/>
+                        </DockPanel>
                     </StackPanel>
 
                     <!-- 兼容占位（已升级为播放器样式，仅保留命名避免外部测试/引用破坏） -->
@@ -1436,8 +1528,20 @@
                                                TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
 
-                                <!-- 传输控件独立成行居中 + 音频输出一键切换 + 电量卡节电开关 + 天气设置引导按钮 -->
+                                <!-- 播放键、系统音量与输出设备同排，电池和天气卡保留各自独立操作。 -->
                                 <Grid x:Name="MediaControlsRow">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Control x:Name="MusicVolume" Grid.Column="1" Visibility="Collapsed"
+                                             Style="{StaticResource MusicVolumeHost}"/>
+                                    <Border x:Name="AudioOutputButton" Grid.Column="2" Style="{StaticResource AudioSwitchButton}">
+                                        <Border Style="{StaticResource AudioSwitchCircle}">
+                                            <TextBlock x:Name="AudioOutputGlyph" FontSize="14" Style="{StaticResource TransportGlyph}"/>
+                                        </Border>
+                                    </Border>
                                     <StackPanel x:Name="ExpandedActionsRow"
                                                 Orientation="Horizontal"
                                                 HorizontalAlignment="Left"
@@ -1450,12 +1554,12 @@
                                                     <TextBlock x:Name="PrevGlyph" Text="&#xE892;" Style="{StaticResource TransportGlyph}"/>
                                                 </Border>
                                             </Border>
-                                            <Border x:Name="PlayButton" Style="{StaticResource TransportButton}" Margin="8,0,0,0">
+                                            <Border x:Name="PlayButton" Style="{StaticResource TransportButton}">
                                                 <Border Style="{StaticResource TransportCircle}">
                                                     <TextBlock x:Name="PlayPauseGlyph" Style="{StaticResource TransportGlyph}"/>
                                                 </Border>
                                             </Border>
-                                            <Border x:Name="NextButton" Style="{StaticResource TransportButton}" Margin="8,0,0,0">
+                                            <Border x:Name="NextButton" Style="{StaticResource TransportButton}">
                                                 <Border Style="{StaticResource TransportCircle}">
                                                     <TextBlock x:Name="NextGlyph" Text="&#xE893;" Style="{StaticResource TransportGlyph}"/>
                                                 </Border>
@@ -1463,18 +1567,9 @@
                                             <Border x:Name="AudioOutputDivider"
                                                     Width="1" Height="16"
                                                     Background="#24FFFFFF"
-                                                    Margin="8,0,8,0"
+                                                    Margin="4,0"
                                                     VerticalAlignment="Center"
                                                     Visibility="Collapsed"/>
-                                            <Border x:Name="AudioOutputButton"
-                                                    Style="{StaticResource TransportButton}"
-                                                    Visibility="Collapsed">
-                                                <Border Style="{StaticResource TransportCircle}">
-                                                    <TextBlock x:Name="AudioOutputGlyph"
-                                                               Text="&#xE767;"
-                                                               Style="{StaticResource TransportGlyph}"/>
-                                                </Border>
-                                            </Border>
                                         </StackPanel>
 
                                         <Border x:Name="PowerSaverButton"

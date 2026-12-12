@@ -504,6 +504,11 @@ internal static class V2IslandTests
                         .TransformBounds(new Rect(win.ProgressTrack.RenderSize));
                     var timeBounds = win.MediaTimelineLabels.TransformToAncestor(win.ExpandedContent)
                         .TransformBounds(new Rect(win.MediaTimelineLabels.RenderSize));
+                    var volumeLevel = (Slider)win.MusicVolume.Template.FindName("Level", win.MusicVolume);
+                    var volumeBounds = win.MusicVolume.TransformToAncestor(win.ExpandedContent)
+                        .TransformBounds(new Rect(win.MusicVolume.RenderSize));
+                    var nextBounds = win.NextButton.TransformToAncestor(win.ExpandedContent)
+                        .TransformBounds(new Rect(win.NextButton.RenderSize));
                     var controlsBounds = win.MediaControlsRow.TransformToAncestor(win.ExpandedContent)
                         .TransformBounds(new Rect(win.MediaControlsRow.RenderSize));
 
@@ -570,7 +575,10 @@ internal static class V2IslandTests
                         && win.MediaElapsedText.FontSize >= 11 && win.ProgressTipText.FontSize >= 11
                         && win.MediaElapsedText.Text == "01:24" && win.MediaRemainingText.Text == "-02:24"
                         && ReferenceEquals(win.ExpandedActionsRow.Parent, win.MediaControlsRow)
-                        && ReferenceEquals(win.AudioOutputButton.Parent, win.TransportPanel)
+                        && ReferenceEquals(win.AudioOutputButton.Parent, win.MediaControlsRow)
+                        && win.MusicVolume.Visibility == Visibility.Visible && volumeLevel.ActualWidth >= 55
+                        && nextBounds.Right <= volumeBounds.Left && volumeBounds.Right <= infoBounds.Right + 0.1
+                        && volumeBounds.Top >= timeBounds.Bottom
                         && tipNoOverlap;
 
                     win.SnapExpandedActivityForTest(MakeBatteryActivity());
@@ -991,6 +999,18 @@ internal static class V2IslandTests
                 win.SnapExpandedActivityForTest(MakeMediaActivity("Midnight City", "M83", 84.0 / 228.0, coverImg));
                 ForceLayout(win.IslandBody, 560, 140);
                 win.SimulateProgressHoverForTest(true, immediate: true);
+                using var simulatedDevice = new AudioDeviceService(
+                    () => (false, null, null),
+                    new AudioOutputState("demo", "Speakers", false, true, "phones", "Headphones", true),
+                    volumeOverride: (_, _) => new MusicVolumeState(62, false));
+                win.BindAudioDevice(simulatedDevice);
+                var demoLevel = (Slider)win.MusicVolume.Template.FindName("Level", win.MusicVolume);
+                for (int wait = 0; wait < 50 && !demoLevel.IsEnabled; wait++)
+                {
+                    Thread.Sleep(5);
+                    FlushUi(DispatcherPriority.Background);
+                }
+                ForceLayout(win.IslandBody, 560, win.CanvasHeight);
                 SaveShot("04-music-hover-seek-dark.png", win.IslandBody, 560, win.CanvasHeight, 480, 224, darkDesktopBackdrop: false, refreshProgress: true);
 
                 win.SetLightSurfaceForTest(true, immediate: true);

@@ -259,7 +259,7 @@ if (args.Contains("--startmenu"))
     Console.WriteLine("=== 开始菜单注册往返（会真的写一次，测完恢复原状）===");
 
     var lnkPath = System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.Programs), "IslandX.lnk");
+        Environment.GetFolderPath(Environment.SpecialFolder.Programs), StartMenu.LinkName);
 
     byte[]? backup = System.IO.File.Exists(lnkPath)
         ? System.IO.File.ReadAllBytes(lnkPath)
@@ -274,7 +274,7 @@ if (args.Contains("--startmenu"))
     Console.WriteLine($"  写入              : {(ok ? "成功" : "失败")}");
 
     var link = System.IO.Path.Combine(
-        Environment.GetFolderPath(Environment.SpecialFolder.Programs), "IslandX.lnk");
+        Environment.GetFolderPath(Environment.SpecialFolder.Programs), StartMenu.LinkName);
     Console.WriteLine($"  文件是否存在      : {System.IO.File.Exists(link)}");
     Console.WriteLine($"  IsRegistered 回读 : {StartMenu.IsRegistered}");
     Console.WriteLine($"  应指向            : {Environment.ProcessPath}");
@@ -1633,21 +1633,12 @@ static bool RunPowerAndRecentMediaUiTests(string? shotDir)
                 win.BindViews(views);
                 FlushUi(System.Windows.Threading.DispatcherPriority.Background);
 
-                // 1) Battery OFF with AirPods output button
+                // 1) Battery OFF with no audio controls
                 var batteryOff = power.BuildPeek()! with
                 {
                     Subtitle = "Charging · User AirPods: L 100%  R 100%",
                 };
                 win.SnapExpandedActivityForTest(batteryOff);
-                // 模拟已连 AirPods 音频切换钮（匹配参考图 1）
-                win.PrevButton.Visibility = Visibility.Collapsed;
-                win.PlayButton.Visibility = Visibility.Collapsed;
-                win.NextButton.Visibility = Visibility.Collapsed;
-                win.AudioOutputDivider.Visibility = Visibility.Collapsed;
-                win.AudioOutputGlyph.Text = "\uE7F6";
-                win.AudioOutputGlyph.Foreground = new SolidColorBrush(Color.FromRgb(0x60, 0xA5, 0xFA));
-                win.AudioOutputButton.Visibility = Visibility.Visible;
-                win.TransportPanel.Visibility = Visibility.Visible;
                 win.RefreshPowerSaverUiForTest();
 
                 var offOk = win.PowerSaverButton.Visibility == Visibility.Visible
@@ -1655,7 +1646,7 @@ static bool RunPowerAndRecentMediaUiTests(string? shotDir)
                     && win.PowerSaverButton.Height == 34.0
                     && ReferenceEquals(win.PowerSaverButton.Child, win.PowerSaverGlyph)
                     && Equals(win.PowerSaverButton.ToolTip, Loc.Island.PowerSaverTooltipOff)
-                    && win.PowerSaverButton.Margin.Left == 8
+                    && win.PowerSaverButton.Margin.Left == 0 && win.AudioOutputButton.Visibility == Visibility.Collapsed
                     && win.ProgressFill.Background is SolidColorBrush pfOff && pfOff.Color == Color.FromArgb(0xE0, 0xFF, 0xFF, 0xFF);
 
                 if (!string.IsNullOrWhiteSpace(shotDir))
@@ -1673,14 +1664,6 @@ static bool RunPowerAndRecentMediaUiTests(string? shotDir)
                     Subtitle = "Charging · Energy Saver · User AirPods: L 100%  R 100%",
                 };
                 win.SnapExpandedActivityForTest(batteryOn);
-                win.PrevButton.Visibility = Visibility.Collapsed;
-                win.PlayButton.Visibility = Visibility.Collapsed;
-                win.NextButton.Visibility = Visibility.Collapsed;
-                win.AudioOutputDivider.Visibility = Visibility.Collapsed;
-                win.AudioOutputGlyph.Text = "\uE7F6";
-                win.AudioOutputGlyph.Foreground = new SolidColorBrush(Color.FromRgb(0x60, 0xA5, 0xFA));
-                win.AudioOutputButton.Visibility = Visibility.Visible;
-                win.TransportPanel.Visibility = Visibility.Visible;
                 win.RefreshPowerSaverUiForTest();
 
                 var onOk = toggledOn
@@ -1892,14 +1875,6 @@ static bool RunPowerAndRecentMediaUiTests(string? shotDir)
                         };
                         win.SetToolbarOpenInstantForTest(false);
                         win.SnapExpandedActivityForTest(batteryOnZh);
-                        win.PrevButton.Visibility = Visibility.Collapsed;
-                        win.PlayButton.Visibility = Visibility.Collapsed;
-                        win.NextButton.Visibility = Visibility.Collapsed;
-                        win.AudioOutputDivider.Visibility = Visibility.Collapsed;
-                        win.AudioOutputGlyph.Text = "\uE7F6";
-                        win.AudioOutputGlyph.Foreground = new SolidColorBrush(Color.FromRgb(0x60, 0xA5, 0xFA));
-                        win.AudioOutputButton.Visibility = Visibility.Visible;
-                        win.TransportPanel.Visibility = Visibility.Visible;
                         win.RefreshPowerSaverUiForTest();
 
                         var zhBatteryOk = Equals(win.PowerSaverButton.ToolTip, Loc.Island.PowerSaverTooltipOn);

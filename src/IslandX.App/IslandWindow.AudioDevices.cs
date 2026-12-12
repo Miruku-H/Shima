@@ -84,11 +84,15 @@ public partial class IslandWindow
 
     private void WireAudioOutputInteraction()
     {
-        AudioOutputButton.MouseLeftButtonUp += (_, e) =>
+        foreach (var button in new[] { AudioOutputButton, RecentAudioOutputButton, EmptyAudioOutputButton })
         {
-            e.Handled = true;
-            TriggerAudioOutputToggle();
-        };
+            WireAdaptiveTransportButtonHover(button);
+            button.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                TriggerAudioOutputToggle();
+            };
+        }
     }
 
     // ================= 音频输出一键切换 =================
@@ -107,11 +111,13 @@ public partial class IslandWindow
             {
                 if (_isClosed || !ReferenceEquals(service, _audioDevice)) return;
                 UpdateAudioOutputVisuals(service.CurrentOutput);
+                SyncMusicVolume(_musicVolumeActive, rebind: true);
             });
         };
 
         service.OutputChanged += _audioOutputChangedHandler;
         UpdateAudioOutputVisuals(service.CurrentOutput);
+        SyncMusicVolume(_musicVolumeActive, rebind: true);
     }
 
     private void UnbindAudioDevice()
@@ -121,25 +127,27 @@ public partial class IslandWindow
 
         _audioOutputChangedHandler = null;
         _audioDevice = null;
+        SyncMusicVolume(_musicVolumeActive, rebind: true);
     }
 
     private void UpdateAudioOutputVisuals(AudioOutputState state)
     {
         var light = _lightSurface.Current > 0.5;
-        AudioOutputGlyph.Text = state.IsAirPodsActive ? "\uE7F6" : "\uE767";
-        AudioOutputGlyph.Foreground = state.IsAirPodsActive
+        // 耳机图标始终用于切换设备，当前耳机正在输出时高亮；喇叭仅用于静音。
+        AudioOutputGlyph.Text = RecentAudioOutputGlyph.Text = EmptyAudioOutputGlyph.Text = "\uE7F6";
+        AudioOutputGlyph.Foreground = RecentAudioOutputGlyph.Foreground = EmptyAudioOutputGlyph.Foreground = state.IsAirPodsActive
             ? (light ? LightAudioAirPodsAccentBrush : AudioAirPodsAccentBrush)
             : (light ? LightSplitDefaultGlyphBrush : SplitDefaultGlyphBrush);
 
-        AudioOutputButton.ToolTip = Loc.Island.AudioOutputTooltip(state.CurrentName, state.TargetName, state.CanSwitch);
+        AudioOutputButton.ToolTip = RecentAudioOutputButton.ToolTip = EmptyAudioOutputButton.ToolTip =
+            Loc.Island.AudioOutputTooltip(state.CurrentName, state.TargetName, state.CanSwitch);
 
         UpdateTransportAndAudioOutputVisibility();
     }
 
     private void UpdateTransportAndAudioOutputVisibility()
     {
-        var hasTransport = _activity?.HasTransportControls == true;
-        var isPower = string.Equals(_activity?.ProviderId, "power", StringComparison.Ordinal);
+        var hasTransport = IsLiveMediaActivity || _activity?.HasTransportControls == true;
         var canSwitchAudio = _audioDevice?.CurrentOutput.CanSwitch == true;
 
         var transportVis = hasTransport ? Visibility.Visible : Visibility.Collapsed;
@@ -147,17 +155,13 @@ public partial class IslandWindow
         PlayButton.Visibility = transportVis;
         NextButton.Visibility = transportVis;
 
-        var showAudioBtn = (hasTransport || isPower) && canSwitchAudio;
-        AudioOutputDivider.Visibility = (hasTransport && canSwitchAudio)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        AudioOutputButton.Visibility = showAudioBtn
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-
-        TransportPanel.Visibility = (hasTransport || showAudioBtn)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        TransportPanel.Visibility = transportVis;
+        AudioOutputDivider.Visibility = MusicVolume.Visibility = IsLiveMediaActivity
+            ? Visibility.Visible : Visibility.Collapsed;
+        AudioOutputButton.Visibility = IsLiveMediaActivity && canSwitchAudio
+            ? Visibility.Visible : Visibility.Collapsed;
+        RecentAudioOutputButton.Visibility = EmptyAudioOutputButton.Visibility = canSwitchAudio
+            ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>STA 测试辅助：模拟点击音频输出一键切换按钮。</summary>

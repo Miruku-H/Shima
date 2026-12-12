@@ -329,6 +329,8 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
                 if (notifyData == IntPtr.Zero) return 0;
 
                 var data = Marshal.PtrToStructure<AudioInterop.AudioVolumeNotificationData>(notifyData);
+                // 音乐卡已即时显示音量，拖动时不重复弹出系统音量活动。
+                if (data.EventContext == MusicVolumeService.EventContext) return 0;
                 owner.OnVolumeChanged(this, data.Muted, data.MasterVolume);
             }
             catch { /* 回调不能让异常逃逸到 COM */ }

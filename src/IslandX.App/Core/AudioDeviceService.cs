@@ -62,6 +62,7 @@ public sealed class AudioDeviceService : IDisposable
 
     private readonly AirPodsService? _airPods;
     private readonly Func<(bool Success, string? SwitchedToName, AudioOutputState? UpdatedOutput)>? _toggleOutputOverride;
+    private readonly Func<int?, bool?, MusicVolumeState>? _volumeOverride;
     private readonly object _lifecycleLock = new();
     private readonly object _stateLock = new();
 
@@ -89,13 +90,19 @@ public sealed class AudioDeviceService : IDisposable
     internal AudioDeviceService(
         Func<(bool Success, string? SwitchedToName, AudioOutputState? UpdatedOutput)> toggleOutputOverride,
         AudioOutputState? initialOutput = null,
-        AirPodsService? airPods = null)
+        AirPodsService? airPods = null,
+        Func<int?, bool?, MusicVolumeState>? volumeOverride = null)
     {
         _airPods = airPods;
+        _volumeOverride = volumeOverride;
         _toggleOutputOverride = toggleOutputOverride ?? throw new ArgumentNullException(nameof(toggleOutputOverride));
         if (initialOutput is not null)
             _currentOutput = initialOutput;
     }
+
+    // 合成端点即使未提供音量模拟器，也绝不回退到真实设备。
+    internal MusicVolumeService? CreateMusicVolume() =>
+        _toggleOutputOverride is not null && _volumeOverride is null ? null : new(_volumeOverride);
 
     public AudioOutputState CurrentOutput
     {
