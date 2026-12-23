@@ -26,7 +26,7 @@ internal static class Program
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         app.Resources["IconFont"] = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
         app.Resources["UiFont"] = new FontFamily("Microsoft YaHei UI, Segoe UI");
-        if (args is ["--shots", var directory])
+        if (args is ["--shots" or "--catalog", var directory])
         {
             _shots = Path.GetFullPath(directory);
             Directory.CreateDirectory(_shots);
@@ -34,9 +34,13 @@ internal static class Program
         try
         {
             Loc.SetLanguage(UiLanguage.Zh);
+            if (args is ["--catalog" or "--community", ..])
+                SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(app.Dispatcher));
             if (args is ["--bench", var seconds]) return ManagedProbe.Benchmark(int.Parse(seconds));
             if (args is ["--live"]) { ManagedProbe.Live(root); return 0; }
             if (args is ["--managed"]) { ManagedProbe.Tests(root); return 0; }
+            if (args is ["--community"]) { CommunityTests.Run(root); return 0; }
+            if (args is ["--catalog", ..]) { CommunityTests.Live(root); SettingsTests.Run(root, explorer:true); return 0; }
             SepTests.Run();
             Integration(root);
             IslandTests.Run();
@@ -44,6 +48,7 @@ internal static class Program
             SettingsTests.Run(root);
             Console.WriteLine("PASS Wave 1 · SEP / host / island / settings");
             ManagedProbe.Tests(root);
+            CommunityTests.Run(root);
             return 0;
         }
         catch (Exception error)

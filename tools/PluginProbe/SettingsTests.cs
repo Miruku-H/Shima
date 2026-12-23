@@ -14,7 +14,7 @@ namespace PluginProbe;
 
 internal static class SettingsTests
 {
-    public static void Run(string root)
+    public static void Run(string root, bool explorer = false)
     {
         foreach (var background in new[] { "#FAF9F5", "#F6F4EC", "#F3F0E6", "#EFECE2" })
         {
@@ -94,6 +94,28 @@ internal static class SettingsTests
             Check(!page.MonitorSwitch.IsChecked!.Value && !plugins.Monitor.Enabled, "Live monitor starts off");
             Until(() => Math.Abs(win.NavPillYForTest - win.NavPlugins.TranslatePoint(default, win.NavStack).Y) < .1
                 && Math.Abs(win.PageShift.Y) < .1, "Plugin navigation reached its final position");
+            Check(!page.Explore.IsExpanded && !page.DeveloperOptions.IsExpanded, "Explorer defaults closed");
+            if (explorer)
+            {
+                page.Explore.IsExpanded = true;
+                Until(() => page.Reload.IsEnabled && page.Available.Children.Count > 0, "Explore signed catalog", 100000);
+                page.DeveloperOptions.IsExpanded = true;
+                win.ContentScroll.ScrollToBottom();
+                Drain();
+                Check(page.ImportOptions.Children.Count > 0 && page.SafetyStatus.Text.Contains("上次核验"),
+                    "ZIP import and policy date");
+                Save(win.RenderRoot, "explore-zh");
+                var item = plugins.Community.Catalog.Official.First();
+                var dialog = new CompanionConsent(item) { Owner = win };
+                dialog.ContentRendered += (_, _) =>
+                {
+                    Check(dialog.Cancel.IsKeyboardFocused, "curated confirmation focuses Cancel");
+                    Save(dialog.Surface, "package-zh");
+                    dialog.DialogResult = false;
+                };
+                dialog.ShowDialog();
+                return;
+            }
             Save(win.RenderRoot, "quota-settings");
             void CancelConsent(string name)
             {

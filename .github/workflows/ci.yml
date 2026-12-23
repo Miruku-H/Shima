@@ -40,6 +40,9 @@ jobs:
       - name: Run WeatherProbe self-tests
         run: dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release --no-build -- --selftest
 
+      - name: Exercise signed plugin catalogs, archive boundaries and rollback
+        run: dotnet run --project tools/PluginProbe/PluginProbe.csproj -c Release --no-build -- --community
+
       - name: Run AirPodsProbe tests
         run: dotnet run --project tools/AirPodsProbe/AirPodsProbe.csproj -c Release --no-build
 
