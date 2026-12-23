@@ -36,6 +36,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
     internal Guid SessionId { get; } = Guid.NewGuid();
     internal int Pending { get { lock (_gate) return _posted ? 1 : 0; } }
     internal bool Ready { get { lock (_gate) return _negotiated != null && !_ended; } }
+    internal bool Failed { get { lock (_gate) return _ended || _disposed; } }
     internal long Received => Interlocked.Read(ref _seq);
     internal int Invalid { get; private set; }
     internal bool InFlight { get { lock (_gate) return _pendingId != null; } }
@@ -196,9 +197,11 @@ internal sealed class StdioJsonRpcTransport : IDisposable
                         offered.Intersect(result.GetProperty(field).EnumerateArray()
                             .Select(item => item.GetString() ?? throw new JsonException())).ToArray();
                     _blocks = Intersect("blocks", Blocks);
+                    var slots = Intersect("slots", _allowed.Slots);
+                    Require(slots.Contains("expanded_card"));
                     _negotiated = _allowed with
                     {
-                        Slots = [.. Intersect("slots", _allowed.Slots)],
+                        Slots = [.. slots],
                         Actions = [.. Intersect("actions", _allowed.Actions)]
                     };
                     if (_suspended) Send("lifecycle.suspend", new { });
@@ -221,7 +224,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
         {
             case "state.upsert":
                 var s = ParseSnapshot(Encoding.UTF8.GetBytes(p.GetRawText()), permission);
-                Require(s.ActivityId == "codex-main" && s.Seq > _seq && s.ObservedAt >= _observed &&
+                Require((_allowed.Id != CodexPackage.Id || s.ActivityId == "codex-main") && s.Seq > _seq && s.ObservedAt >= _observed &&
                     s.ObservedAt <= DateTimeOffset.UtcNow.AddSeconds(5));
                 s = s with { Blocks = s.Blocks.Where(b => _blocks.Contains(b switch
                 {

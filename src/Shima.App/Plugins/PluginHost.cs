@@ -20,6 +20,7 @@ internal sealed class PluginHost : IDisposable
     private bool _suspended;
     public PluginStateStore Store { get; } = new();
     internal CodexMonitor Monitor { get; }
+    internal CommunityManager Community { get; }
     public SampleMode Mode { get; private set; } = SampleMode.Dual;
     public bool Enabled => _source is not null;
     public bool StorageError { get; private set; }
@@ -33,10 +34,13 @@ internal sealed class PluginHost : IDisposable
         _expiry = new DispatcherTimer(DispatcherPriority.Normal, dispatcher);
         _expiry.Tick += (_, _) => Publish();
         Monitor = new(dispatcher, Store, _sample.Root, () => Updated?.Invoke());
+        Community = new(_sample.Root, dispatcher, Store);
+        Community.Changed += () => Updated?.Invoke();
         Store.RetryRequested += id =>
         {
             if (id == CodexPackage.Id) Monitor.Retry();
             else if (id == QuotaSample.Id) _source?.Refresh();
+            else Community.Retry(id);
         };
         Loc.Changed += LanguageChanged;
     }
@@ -45,6 +49,7 @@ internal sealed class PluginHost : IDisposable
     public void Start() => Run(() =>
     {
         Monitor.Start();
+        _ = Community.Start();
         if (_sample.Authorized()) Attach();
     });
 
@@ -66,6 +71,7 @@ internal sealed class PluginHost : IDisposable
     public void ChooseRight(string? id) => Run(() =>
     {
         if (id is not null && Store.Find(id) is null) return;
+        Community.SetRight(id);
         Monitor.SetRight(id == CodexPackage.Id);
         if (CheckAuthorization()) _sample.SaveDisplay(Mode, id == QuotaSample.Id);
         Store.SetRight(id);
@@ -155,6 +161,7 @@ internal sealed class PluginHost : IDisposable
 
     public void SetDesktopSuspended(bool suspended)
     {
+        Community.Suspend(suspended);
         Monitor.Suspend(suspended);
         _suspended = suspended;
         _expiry.Stop();
@@ -226,6 +233,7 @@ internal sealed class PluginHost : IDisposable
         if (_power != null) _power.Changed -= PowerChanged;
         _power = null;
         Loc.Changed -= LanguageChanged;
+        Community.Dispose();
         Monitor.Dispose();
         Stop();
         Updated = null;

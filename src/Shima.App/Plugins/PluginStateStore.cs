@@ -1,7 +1,7 @@
 namespace Shima.Plugins;
 
 internal sealed record PluginView(string Id, string Name, string Source, PluginSnapshot? Snapshot,
-    PluginFreshness Freshness, string? PackageDirectory = null, DateTimeOffset? LastObservedAt = null, string? Status = null);
+    PluginFreshness Freshness, string? PackageDirectory = null, DateTimeOffset? LastObservedAt = null, string? Status = null, bool AllowRetry = true);
 
 // Owned by the UI dispatcher. Only this projection is exposed to the island.
 // A plugin never gets an IIslandProvider, scheduler weight, pin or fallback position.
@@ -38,7 +38,7 @@ internal sealed class PluginStateStore
     private static bool SameVisual(PluginView a, PluginView b)
     {
         if (a.Name != b.Name || a.Source != b.Source || a.Freshness != b.Freshness ||
-            a.Status != b.Status || a.PackageDirectory != b.PackageDirectory) return false;
+            a.AllowRetry != b.AllowRetry || a.Status != b.Status || a.PackageDirectory != b.PackageDirectory) return false;
         if (a.Freshness != PluginFreshness.Fresh && a.LastObservedAt != b.LastObservedAt) return false;
         if (a.Snapshot is not { } x || b.Snapshot is not { } y) return a.Snapshot == b.Snapshot;
         return x.Summary == y.Summary && x.RightSplit == y.RightSplit && x.Blocks.Length == y.Blocks.Length &&

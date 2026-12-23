@@ -143,7 +143,7 @@ internal static class SepPayloadValidator
         }
     }
 
-    private static ImmutableArray<string> Strings(JsonElement array)
+    internal static ImmutableArray<string> Strings(JsonElement array)
     {
         var items = array.EnumerateArray().Select(item => item.GetString() ?? throw new JsonException()).ToImmutableArray();
         Require(items.Distinct().Count() == items.Length);
@@ -161,7 +161,7 @@ internal static class SepPayloadValidator
     }
 
     private static readonly Regex ReservedTrust = new(
-        @"官方精选|已审阅|未经审核|本地开发|official\s*pick|reviewed|unverified|local\s*development",
+        @"官方精选|已审阅|未经(?:官方)?审核|本地开发|official\s*pick|reviewed|unverified|local\s*development",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string? Optional(JsonElement node, string key, int limit = 256) =>

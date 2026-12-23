@@ -132,11 +132,12 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
         _age.Visibility = _age.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         _age.Foreground = _source.Foreground = Muted;
         _source.Text = $"{view.Name}  ·  {view.Source}";
-        if (changed || _footer.Children.Count != (stale ? 3 : 2))
+        var retry = stale && view.AllowRetry;
+        if (changed || _footer.Children.Count != (retry ? 3 : 2))
         {
             _footer.Children.Clear();
             _footer.Children.Add(_age);
-            if (stale) _footer.Children.Add(Command(view.Id == CodexPackage.Id
+            if (retry) _footer.Children.Add(Command(view.Id == CodexPackage.Id
                 ? Loc.Pick("Refresh", "立即刷新") : Loc.Pick("Check again", "重新检查"), view.Id, _retry));
             _footer.Children.Add(_source);
         }
