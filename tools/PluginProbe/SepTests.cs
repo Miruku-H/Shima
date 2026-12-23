@@ -47,6 +47,8 @@ internal static class SepTests
         Assert(Parse(Frame.PadRight(65536)).Summary == "ok", "64 KiB inclusive");
         Reject(() => Parse(Frame.Replace("ok", "官方精选")), "reserved trust claim");
         Reject(() => Parse(Frame.Replace("ok", "Reviewed")), "reserved trust claim en");
+        foreach (var text in new[] { "previewed", "3 PRs reviewed", "unverified", "2 unverified tasks" })
+            Assert(Parse(Frame.Replace("ok", text)).Summary == text, "ordinary text " + text);
         Assert(Parse(Frame.Replace("900", "1")).LeaseSeconds == 30 &&
             Parse(Frame.Replace("900", "4000")).LeaseSeconds == 3600, "lease clamp");
         var unknown = Parse(Card("""{"type":"future"},{"type":"actions","items":[{"kind":"external"},{"kind":"invoke","id":"refresh"}]}"""));

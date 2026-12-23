@@ -14,10 +14,14 @@ internal static class SafePluginArchiveExtractor
     internal static bool ValidName(string path) => path.Length is > 0 and <= 200 && path.Split('/').All(part =>
         Regex.IsMatch(part, @"\A[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}\z") && !part.EndsWith('.') && !Device.IsMatch(part));
 
-    internal static byte[] SmallFile(string path, int limit = SepPayloadValidator.MaxBytes)
+    internal static byte[] SmallFile(string path, int limit = SepPayloadValidator.MaxBytes) =>
+        SmallFile(path, out _, limit);
+
+    internal static byte[] SmallFile(string path, out DateTime written, int limit = SepPayloadValidator.MaxBytes)
     {
         PluginLocalPath.Check(path);
         using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        written = File.GetLastWriteTimeUtc(file.SafeFileHandle);
         if (file.Length <= 0 || file.Length > limit) throw new InvalidDataException("File size.");
         var bytes = new byte[file.Length];
         file.ReadExactly(bytes);
@@ -38,7 +42,7 @@ internal static class SafePluginArchiveExtractor
         try
         {
             using var archive = new ZipArchive(new MemoryStream(zip, false), ZipArchiveMode.Read);
-            if (archive.Entries.Count is < 1 or > MaxEntries || (info.Entry == null && archive.Entries.Count != 1))
+            if (archive.Entries.Count is < 1 or > MaxEntries || (info.Map != null && archive.Entries.Count != 1))
                 throw new InvalidDataException("Entry count.");
             int total = 0;
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -47,6 +51,8 @@ internal static class SafePluginArchiveExtractor
             {
                 var directory = entry.FullName.EndsWith('/');
                 string name = directory ? entry.FullName[..^1] : entry.FullName;
+                if (info.Entry == null && !directory && name != "shima-plugin.json" && !PluginIconLoader.IsPngPath(name))
+                    throw new InvalidDataException("Snapshot packages only support PNG icons.");
                 int type = (entry.ExternalAttributes >> 16) & 0xf000;
                 if (!ValidName(name) || !paths.Add(name) || (entry.ExternalAttributes & (int)FileAttributes.ReparsePoint) != 0 ||
                     type != 0 && type != (directory ? 0x4000 : 0x8000) || entry.Length > MaxBytes - total)

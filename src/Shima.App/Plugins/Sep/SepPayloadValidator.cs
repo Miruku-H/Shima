@@ -157,11 +157,13 @@ internal static class SepPayloadValidator
             !value.Any(c => char.IsControl(c) || c is >= '\u202A' and <= '\u202E' or >= '\u2066' and <= '\u2069'));
         // Trust labels are reserved for host-owned controls, including in the editable offline fixture.
         Require(!ReservedTrust.IsMatch(value));
+        if (key is not ("summary" or "content"))
+            Require(!string.Equals(value.Trim(), "unverified", StringComparison.OrdinalIgnoreCase));
         return value;
     }
 
     private static readonly Regex ReservedTrust = new(
-        @"官方精选|已审阅|未经(?:官方)?审核|本地开发|official\s*pick|reviewed|unverified|local\s*development",
+        @"官方精选|已审阅|未经(?:官方)?审核|本地开发|\b(?:official\s*pick|local\s*development)\b|^\s*reviewed\s*$",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string? Optional(JsonElement node, string key, int limit = 256) =>

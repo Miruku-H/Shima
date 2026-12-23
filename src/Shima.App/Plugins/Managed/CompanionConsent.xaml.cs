@@ -31,9 +31,9 @@ internal partial class CompanionConsent : Window
         ContentRendered += (_, _) => Keyboard.Focus(Cancel);
     }
 
-    internal CompanionConsent(PackageInfo item) : this()
+    internal CompanionConsent(PackageInfo item, bool installed = false, string? source = null) : this()
     {
-        Title = Heading.Text = Pick("Install and enable ", "安装并启用 ") + item.Name + "？";
+        Title = Heading.Text = (installed ? Pick("Enable ", "启用 ") : Pick("Install and enable ", "安装并启用 ")) + item.Name + "？";
         HostHeading.Text = Pick("Package and permissions", "软件包与权限");
         Publisher.Text = item.Badge + "  ·  " + item.Pin.Repository + "  /  " + item.Pin.Version;
         var permission = string.Join(" · ", item.Contract.Slots.Concat(item.Contract.Actions).Select(x => x switch
@@ -53,10 +53,12 @@ internal partial class CompanionConsent : Window
         else
         {
             ProcessHeading.Text = Pick("One local file", "仅限一个本机文件");
+            var file = installed ? Pick("Selected file · ", "已选择文件 · ") + source :
+                Pick("Choose the file next.", "下一步选择数据文件。");
             Boundary.Text = item.Map is {} map ?
                 Pick("Read only · ", "只读 · ") + string.Join(".", map.Fields) + $"  ({map.Min}–{map.Max} {map.Unit})\n" +
-                    Pick("No script, network or actions. Choose the file in the next step.", "无脚本、联网或按钮。下一步选择数据文件。")
-                : Pick("Read one local SEP snapshot. Choose the file next.", "只读本机 SEP 快照。下一步选择数据文件。");
+                    Pick("No script, network or actions. ", "无脚本、联网或按钮。") + file
+                : Pick("Read one local SEP snapshot. ", "只读本机 SEP 快照。") + file;
         }
     }
 

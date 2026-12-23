@@ -24,8 +24,7 @@ internal sealed class PackageSession(PackageInfo info, string directory, string 
         _expiry.Tick += (_, _) =>
         {
             _expiry.Stop();
-            if (info.Map != null) Retry();
-            else Publish();
+            Publish();
         };
         if (!authorized()) throw new UnauthorizedAccessException();
         if (info.Entry != null)
@@ -81,9 +80,11 @@ internal sealed class PackageSession(PackageInfo info, string directory, string 
     private PluginSnapshot Read()
     {
         CheckLocal(source!);
-        var bytes = SmallFile(source!);
-        return info.Map?.Read(bytes, Interlocked.Increment(ref _seq), info.Contract.Slots.Contains("right_split"))
-            ?? SepPayloadValidator.ParseSnapshot(bytes, info.Contract);
+        var bytes = SmallFile(source!, out var written);
+        if (info.Map == null) return SepPayloadValidator.ParseSnapshot(bytes, info.Contract);
+        // A retry, resume or spurious watcher event does not create a new observation.
+        return info.Map.Read(bytes, Interlocked.Increment(ref _seq), info.Contract.Slots.Contains("right_split"))
+            with { ObservedAt = written };
     }
 
     internal void Activate()
@@ -137,7 +138,7 @@ internal sealed class PackageSession(PackageInfo info, string directory, string 
                 var next = await Task.Run(Read);
                 if (!_disposed && _lease.TryAccept(next)) _last = next;
             }
-            catch (Exception e) when (PluginCatalog.Expected(e)) { _last = null; }
+            catch (Exception e) when (PluginCatalog.Expected(e)) { /* Preserve the last valid observation until its lease expires. */ }
             Publish();
             if (_again) await Task.Delay(100);
         } while (_again && !_disposed && !_paused);

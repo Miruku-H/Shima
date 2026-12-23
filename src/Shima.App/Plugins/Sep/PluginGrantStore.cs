@@ -27,24 +27,29 @@ internal sealed class PluginGrantStore(string? root = null)
         lock (Sync)
         {
             PluginLocalPath.Check(_path);
-            var grants = Read();
+            var grants = Read(forUpdate: true);
             if (enabled) grants[instanceId] = new Grant(source, packageDigest);
-            else grants.Remove(instanceId);
-            AtomicFile.WriteText(_path, JsonSerializer.Serialize(grants));
+            else if (!grants.Remove(instanceId)) return;
+            var serialized = JsonSerializer.Serialize(grants);
+            if (System.Text.Encoding.UTF8.GetByteCount(serialized) > 64 * 1024) throw new IOException("Grant store full.");
+            AtomicFile.WriteText(_path, serialized);
         }
     }
 
-    private Dictionary<string, Grant> Read()
+    private Dictionary<string, Grant> Read(bool forUpdate = false)
     {
         try
         {
             PluginLocalPath.Check(_path);
             using var file = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-            if (file.Length > 64 * 1024) return [];
+            if (file.Length > 64 * 1024) throw new IOException("Grant store full.");
             return JsonSerializer.Deserialize<Dictionary<string, Grant>>(file,
-                new JsonSerializerOptions { AllowDuplicateProperties = false, MaxDepth = 3 }) ?? [];
+                new JsonSerializerOptions { AllowDuplicateProperties = false, MaxDepth = 3 }) ?? throw new JsonException();
         }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        catch (FileNotFoundException) { return []; }
+        catch (DirectoryNotFoundException) { return []; }
+        catch (JsonException ex) when (forUpdate) { throw new IOException("Invalid grant store.", ex); }
+        catch (Exception ex) when (!forUpdate && ex is JsonException or IOException or UnauthorizedAccessException)
         {
             return [];
         }

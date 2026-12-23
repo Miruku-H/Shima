@@ -17,6 +17,11 @@ internal static class CommunityTests
     private static SignedFeed Feed(string key) => Fixture.GetProperty(key).Deserialize<SignedFeed>(PackageLock.Json)!;
     private static PluginCatalog Catalog(string root) => new(root, Fixture.GetProperty("key").GetBytesFromBase64());
     private static byte[] Zip => Fixture.GetProperty("zip").GetBytesFromBase64();
+    private static void PumpFor(int milliseconds)
+    {
+        var deadline = Environment.TickCount64 + milliseconds;
+        Until(() => Environment.TickCount64 >= deadline, "watcher settled");
+    }
     private static void Wait(Task task)
     {
         Until(() => task.IsCompleted, "operation completed", 100000);
@@ -58,6 +63,15 @@ internal static class CommunityTests
             """{"kind":"stdio","protocolMajor":1,"entry":{"win-x64":"demo.exe","win-arm64":"demo.exe"}}""");
         pin = pin with { Manifest = node.ToJsonString() };
         Check(!pin.Inspect(false).CanInstall, "unreviewed executable is source only");
+        node["id"] = "snapshot-test";
+        node["runtime"] = System.Text.Json.Nodes.JsonNode.Parse("""{"kind":"file-snapshot","dataVersion":1}""");
+        var snapshot = original with { Manifest = node.ToJsonString() };
+        var icons = Archive(snapshot.Manifest, ["img/demo.png"]);
+        var installed = SafePluginArchiveExtractor.Install(root, Bound(snapshot, icons).Inspect(true), icons);
+        Check(File.Exists(Path.Combine(installed,"img","demo.png")), "snapshot accepts packaged PNG");
+        var extra = Archive(snapshot.Manifest, ["extra.exe"]);
+        Reject(() => SafePluginArchiveExtractor.Install(root, Bound(snapshot, extra).Inspect(true), extra),
+            "snapshot package rejects unrelated executables");
         void Bad(string[] paths, string label, int? flags = null, bool large = false)
         {
             var bytes = Archive(pin.Manifest, ["demo.exe", .. paths], flags, large);
@@ -97,6 +111,31 @@ internal static class CommunityTests
         var pin = item.Pin;
         Check(!catalog.Eligible(item), "missing revocation list blocks installs");
         catalog.LoadRevocations(Feed("current"));
+        var locked = Catalog(root);
+        var persisted = Path.Combine(root, "plugin-catalog", "revocations");
+        using (File.Open(persisted, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            locked.Load();
+            Check(!locked.Known, "startup lock leaves policy unknown");
+            Reject(() => locked.LoadRevocations(Feed("rollback")), "locked revocations fail closed");
+        }
+        Reject(() => locked.LoadRevocations(Feed("rollback")), "unlocked disk high water mark rechecked");
+        foreach (var ip in new[] { "10.1.2.3", "127.0.0.1", "169.254.1.2", "172.16.0.1", "192.168.1.1", "::1",
+            "fc00::1", "fe80::1", "::ffff:127.0.0.1", "2001:db8::1" })
+            Check(!PluginCatalog.PublicAddress(System.Net.IPAddress.Parse(ip)), "non-public destination rejected");
+        Check(PluginCatalog.PublicAddress(System.Net.IPAddress.Parse("8.8.8.8")), "global IPv4 permitted");
+        Reject(() => PluginCatalog.Package(item, "https://8.8.8.8/"), "literal prefix refused before download");
+        var direct = new Uri(item.Pin.Download);
+        var asset = new Uri("https://release-assets.githubusercontent.com/github-production-release-asset/fixture");
+        Check(PluginCatalog.BuiltInOrigin(direct, false, 0) && PluginCatalog.BuiltInOrigin(asset, false, 1) &&
+            !PluginCatalog.BuiltInOrigin(asset, true, 1) && !PluginCatalog.BuiltInOrigin(direct, true, 0) &&
+            !PluginCatalog.BuiltInOrigin(new Uri("https://github.com.example.org/"), false, 0) &&
+            !PluginCatalog.BuiltInOrigin(new Uri("https://example.org/"), false, 1),
+            "custom downloads and arbitrary redirects cannot reuse built-in transport");
+        Check((pin with { Manifest = pin.Manifest.Replace("1.6.0", "1.5.1") }).Inspect(true).CanInstall,
+            "older minimum accepted");
+        Reject(() => (pin with { Manifest = pin.Manifest.Replace("1.6.0", "9.9.9") }).Inspect(true), "future minimum");
+
         Reject(() => catalog.LoadRevocations(Feed("rollback")), "old signed list rejected");
         Check(catalog.Eligible(item) && item.Official, "pinned version and arch");
         var source = Path.Combine(parent,"selected.json");
@@ -120,7 +159,18 @@ internal static class CommunityTests
         using (var manager = Manager(catalog))
         {
             Reject(() => Wait(manager.Install(item, [1,2], source)), "bad ZIP digest");
+            var missing = Path.Combine(parent, "not-found.json");
+            Reject(() => Wait(manager.Install(item, Zip, missing)), "missing input fails trial");
+            Check(!File.Exists(Path.Combine(root, "plugin-grants.json")) &&
+                !File.Exists(Path.Combine(root, "plugin-catalog", pin.Sha256 + ".proof")) &&
+                !File.Exists(Path.Combine(root, "plugin-catalog", "active", item.Id + ".json")),
+                "failed preparation never creates a grant, proof or receipt");
+            Wait(manager.Install(community, Zip, source));
+            Wait(manager.Remove(item.Id, true));
+            var legacy = Path.Combine(root, "plugin-catalog", "locks", item.Id, item.Pin.Version);
+            AtomicFile.WriteText(legacy, community.Source + "\n" + pin.Sha256);
             Wait(manager.Install(item, Zip, source));
+            Check(manager.Running(item.Id), "different source installs same ID after uninstall");
             Check(store.Find(item.Id)?.Snapshot?.RightSplit?.RingValue == .74, "signed package -> selected local value");
             AtomicFile.WriteText(source, """{"task":{"progress":73}}""");
             Until(() => store.Find(item.Id)?.Snapshot?.RightSplit?.RingValue == .73, "atomic source refresh");
@@ -136,14 +186,37 @@ internal static class CommunityTests
                 new[]{backup,share}.All(p => !File.ReadAllText(p).Contains(item.Id) && !File.ReadAllText(p).Contains(pin.Sha256)) &&
                 config.TryImportFromJson(File.ReadAllText(backup),out _), "backup restore and share contain no grants or plugin IDs");
         }
+        // Simulate exit after preparing a new version and persisting its grant, before committing the receipt.
+        var current = new InstalledPlugin(pin, true, source);
+        var orphan = new InstalledPlugin(other with { Version = "1.2.3", Tag = "v1.2.3",
+            Manifest = other.Manifest.Replace("1.0.0","1.2.3"), Sha256 = new string('a', 64) }, false, source);
+        var journal = Path.Combine(root, "plugin-catalog", "trial.json");
+        AtomicFile.WriteText(journal, JsonSerializer.Serialize(new { Previous = current, Candidate = orphan }, PackageLock.Json));
+        var interruptedGrants = new PluginGrantStore(root);
+        interruptedGrants.SetGranted(orphan.GrantId, orphan.GrantSource, orphan.Pin.Sha256, true);
         var offline = Catalog(root);
         using (var manager = Manager(offline))
         {
             Wait(manager.Start(false));
             Check(manager.Running(item.Id), "offline restart rechecks signed proof");
+            Check(!File.Exists(journal) && !interruptedGrants.IsGranted(orphan.GrantId,orphan.GrantSource,orphan.Pin.Sha256),
+                "receipt selects prior version and discards interrupted grant");
             Reject(() => offline.LoadRevocations(Feed("rollback")), "persisted high water mark");
             offline.LoadRevocations(Feed("expired"));
             Check(manager.Running(item.Id) && !offline.Eligible(item), "expired list blocks new installs only");
+            var installed = manager.Installed.Single();
+            Wait(manager.Remove(item.Id, false));
+            Wait(manager.Enable(installed));
+            Check(manager.Running(item.Id), "offline enable reuses verified local archive");
+            var stamp = store.Find(item.Id)?.Snapshot?.ObservedAt;
+            manager.Retry(item.Id);
+            PumpFor(150);
+            Check(stamp != null && store.Find(item.Id)?.Snapshot?.ObservedAt == stamp, "unchanged local file cannot renew lease");
+            AtomicFile.WriteText(source, "{}");
+            manager.Retry(item.Id);
+            PumpFor(200);
+            Check(store.Find(item.Id)?.Snapshot?.RightSplit?.Text == "73%", "failed read keeps current lease");
+            AtomicFile.WriteText(source, """{"task":{"progress":73}}""");
             offline.LoadRevocations(Feed("blocked"));
             Check(!manager.Running(item.Id) && store.Find(item.Id)==null, "revoked session immediately removed");
             Reject(() => offline.LoadRevocations(Feed("forget")), "new list cannot forget revoked digest");
@@ -172,12 +245,17 @@ internal static class CommunityTests
             var wrong = Path.Combine(parent, "bad.json");
             File.WriteAllText(wrong,"{}");
             Reject(() => Wait(manager.Install(upgrade.Community.Single(),zip,wrong)), "interrupted trial");
-            Check(File.Exists(Path.Combine(sandbox,"plugins",item.Id,"1.1.0","shima-plugin.json")),
-                "verified new package reached trial");
+            var trial = new InstalledPlugin(Bound(next,zip), false, wrong);
+            Check(!File.Exists(Path.Combine(sandbox,"plugins",item.Id,"1.1.0","shima-plugin.json")) &&
+                !File.Exists(Path.Combine(sandbox,"plugin-catalog",trial.Pin.Sha256+".zip")) &&
+                !new PluginGrantStore(sandbox).IsGranted(trial.GrantId,trial.GrantSource,trial.Pin.Sha256),
+                "failed trial leaves no grant or package");
             Check(manager.Running(item.Id) && manager.Installed.Single().Pin.Version=="1.0.0" &&
                 store.Find(item.Id)?.Snapshot?.RightSplit?.Text=="73%", "authorized old version restored");
             Wait(manager.Install(upgrade.Community.Single(),zip,source));
             Check(manager.Running(item.Id) && manager.Installed.Single().Pin.Version=="1.1.0","successful atomic upgrade");
+            Check(!Directory.Exists(Path.Combine(sandbox, "plugins", item.Id, "1.0.0")) &&
+                !File.Exists(Path.Combine(sandbox,"plugin-catalog",pin.Sha256+".zip")), "old package cleaned up");
             File.Delete(Path.Combine(sandbox,"plugin-grants.json"));
             Until(() => !manager.Running(item.Id), "external grant deletion stops session");
         }

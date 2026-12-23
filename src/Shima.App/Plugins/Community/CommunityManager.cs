@@ -60,6 +60,8 @@ internal sealed class CommunityManager : IDisposable
 
     private string Receipt(string id) => Local("plugin-catalog", "active", id + ".json");
     private string Zip(InstalledPlugin row) => Local("plugin-catalog", row.Pin.Sha256 + ".zip");
+    private string TrialFile => Local("plugin-catalog", "trial.json");
+    private sealed record Trial(InstalledPlugin? Previous, InstalledPlugin Candidate);
     private string RightFile => Local("plugin-catalog", "right");
 
     internal async Task Start(bool online = true)
@@ -68,6 +70,8 @@ internal sealed class CommunityManager : IDisposable
         {
             if (!Directory.Exists(Local("plugin-catalog"))) return;
             Catalog.Load();
+            try { RecoverTrial(); }
+            catch (Exception e) when (Expected(e)) { CleanupPending = true; }
             if (File.Exists(RightFile)) _right = File.ReadAllText(RightFile);
             var dir = Local("plugin-catalog", "active");
             if (!Directory.Exists(dir)) return;
@@ -148,6 +152,64 @@ internal sealed class CommunityManager : IDisposable
         if (_live.Remove(id, out var previous)) previous.Dispose();
     }
 
+    // Grants and receipts live in separate files. Record both sides first, then use
+    // the atomic receipt replacement as the commit point, including after a crash.
+    private void RecoverTrial()
+    {
+        Trial trial;
+        try { trial = Decode<Trial>(SmallFile(TrialFile, 1024 * 1024)); }
+        catch (FileNotFoundException) { return; }
+        catch (DirectoryNotFoundException) { return; }
+        var next = trial.Candidate;
+        var id = next.Info.Id;
+        if (!next.Info.CanInstall || trial.Previous is { } previous &&
+            (!previous.Info.CanInstall || previous.Info.Id != id)) throw new InvalidDataException();
+        InstalledPlugin? active;
+        try { active = Decode<InstalledPlugin>(SmallFile(Receipt(id), 512 * 1024)); }
+        catch (FileNotFoundException) { active = null; }
+        catch (DirectoryNotFoundException) { active = null; }
+        if (active != next && active != trial.Previous) throw new InvalidDataException();
+        var unused = active == next ? trial.Previous : next;
+        if (unused != null)
+        {
+            if (unused.GrantId != active?.GrantId)
+                Grant(unused, false);
+            if (unused.Pin.Version != active?.Pin.Version)
+            {
+                var dir = Local("plugins", id, unused.Pin.Version);
+                if (Directory.Exists(dir)) Directory.Delete(dir, true);
+            }
+            if (unused.Pin.Sha256 != active?.Pin.Sha256) DeleteArchive(unused);
+        }
+        var pending = Zip(next) + ".pending";
+        PluginLocalPath.Check(pending);
+        File.Delete(pending);
+        File.Delete(TrialFile);
+    }
+
+    private void DeleteArchive(InstalledPlugin row)
+    {
+        File.Delete(Zip(row));
+        File.Delete(Local("plugin-catalog", row.Pin.Sha256 + ".proof"));
+    }
+
+    private string CheckVersionLock(PackageInfo item, string identity)
+    {
+        var source = PackageLock.Digest(System.Text.Encoding.UTF8.GetBytes(item.Source));
+        var pin = Local("plugin-catalog", "locks", source, item.Id, item.Pin.Version);
+        var legacy = Local("plugin-catalog", "locks", item.Id, item.Pin.Version);
+        foreach (var path in new[] { pin, legacy })
+        {
+            string saved;
+            try { saved = System.Text.Encoding.UTF8.GetString(SmallFile(path)); }
+            catch (FileNotFoundException) { continue; }
+            catch (DirectoryNotFoundException) { continue; }
+            if (path == legacy && !saved.StartsWith(item.Source + "\n", StringComparison.Ordinal)) continue;
+            if (saved != identity) throw new InvalidDataException("Replaced version.");
+        }
+        return pin;
+    }
+
     internal async Task Install(PackageInfo item, byte[] bytes, string? selectedFile)
     {
         await _gate.WaitAsync();
@@ -168,54 +230,85 @@ internal sealed class CommunityManager : IDisposable
             if (old == null && _installed.Count >= 64) throw new InvalidDataException();
             if (old != null && (old.Info.Source != item.Source ||
                 Version.Parse(old.Pin.Version) > Version.Parse(item.Pin.Version))) throw new InvalidDataException("Source or downgrade.");
-            string pin = Local("plugin-catalog", "locks", id, item.Pin.Version);
+            RecoverTrial();
             string identity = item.Source + "\n" + item.Pin.Sha256;
-            if (File.Exists(pin) && File.ReadAllText(pin) != identity) throw new InvalidDataException("Replaced version.");
-            await Task.Run(() => SafePluginArchiveExtractor.Install(_root, item, bytes));
-            if (_disposed || !Catalog.Eligible(item)) throw new InvalidDataException();
-            AtomicFile.WriteText(pin, identity);
-            Catalog.SaveProof(item);
-            var archive = Zip(next);
-            string tmp = archive + "." + Guid.NewGuid().ToString("N");
+            string pin = CheckVersionLock(item, identity);
+            if (old?.Pin.Version == item.Pin.Version && old.Pin.Sha256 != item.Pin.Sha256)
+                throw new InvalidDataException("Replaced version.");
+            if (bytes.Length != item.Pin.ByteSize || PackageLock.Digest(bytes) != item.Pin.Sha256)
+                throw new InvalidDataException("Package digest.");
+            AtomicFile.WriteText(TrialFile, JsonSerializer.Serialize(new Trial(old, next), PackageLock.Json));
             try
             {
+                await Task.Run(() => SafePluginArchiveExtractor.Install(_root, item, bytes));
+                if (_disposed || !Catalog.Eligible(item)) throw new InvalidDataException();
+                AtomicFile.WriteText(pin, identity);
+                Catalog.SaveProof(item);
+                var archive = Zip(next);
+                var tmp = archive + ".pending";
+                PluginLocalPath.Check(tmp);
                 await File.WriteAllBytesAsync(tmp, bytes);
                 File.Move(tmp, archive, true);
+                Watch();
+                var wasRunning = Running(id);
+                Stop(id);
+                try { await Activate(next, trial: true); }
+                catch
+                {
+                    if (wasRunning && old != null && Authorized(old)) await Activate(old, false);
+                    throw;
+                }
             }
-            finally { File.Delete(tmp); }
-            if (_disposed || !Catalog.Eligible(item)) throw new InvalidDataException();
-            Watch();
-            var wasRunning = Running(id);
-            Grant(next, true);
-            Stop(id);
-            try { await Activate(next, true); }
-            catch
+            finally
             {
-                if (old?.GrantId != next.GrantId || !wasRunning) Grant(next, false);
-                if (wasRunning && old != null && Authorized(old)) await Activate(old, false);
-                throw;
+                try { RecoverTrial(); }
+                catch (Exception e) when (Expected(e)) { CleanupPending = true; }
             }
-            if (old != null && old.GrantId != next.GrantId) Grant(old, false);
         }
         finally { _gate.Release(); Changed?.Invoke(); }
     }
 
-    private async Task Activate(InstalledPlugin row, bool trial)
+    internal async Task Enable(InstalledPlugin row)
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            RecoverTrial();
+            var id = row.Info.Id;
+            if (!_installed.TryGetValue(id, out var current) || current != row || Running(id))
+                throw new InvalidDataException();
+            await Activate(row, trial: false, enable: true);
+        }
+        finally { _gate.Release(); Changed?.Invoke(); }
+    }
+
+    private async Task Activate(InstalledPlugin row, bool trial, bool enable = false)
     {
         var info = row.Info;
         Catalog.CheckProof(info);
         var directory = await Task.Run(() => SafePluginArchiveExtractor.Install(_root, info, SmallFile(Zip(row), PackageLock.MaxArchive)));
-        if (!Authorized(row)) throw new UnauthorizedAccessException();
+        bool preparing = trial || enable;
+        bool Allowed() => preparing
+            ? !_disposed && !Catalog.Revoked(row.Pin.Sha256) && (!trial || Catalog.Eligible(info))
+            : Authorized(row);
+        if (!Allowed()) throw new UnauthorizedAccessException();
         var data = Local("plugin-data", info.Id);
         Directory.CreateDirectory(data);
         var session = new PackageSession(info, directory, data, row.SourceFile, _store, _dispatcher,
-            () => Authorized(row), () => { Stop(info.Id); Changed?.Invoke(); });
+            Allowed, () => { Stop(info.Id); Changed?.Invoke(); });
         _pending.Add(row.Pin.Sha256, session);
         try
         {
             await session.Prepare(_suspended);
-            if (!session.Healthy || !Authorized(row) || trial && !Catalog.Eligible(info)) throw new InvalidDataException();
-            if (trial) AtomicFile.WriteText(Receipt(info.Id), JsonSerializer.Serialize(row, PackageLock.Json));
+            if (!session.Healthy || !Allowed()) throw new InvalidDataException();
+            if (preparing)
+            {
+                Catalog.CheckProof(info);
+                Grant(row, true);
+                preparing = false;
+                if (!Authorized(row)) throw new UnauthorizedAccessException();
+                if (trial) AtomicFile.WriteText(Receipt(info.Id), JsonSerializer.Serialize(row, PackageLock.Json));
+            }
             _installed[info.Id] = row;
             _live[info.Id] = session;
             session.Activate();
@@ -230,6 +323,7 @@ internal sealed class CommunityManager : IDisposable
         await _gate.WaitAsync();
         try
         {
+            RecoverTrial();
             if (!_installed.TryGetValue(id, out var row)) return;
             Stop(id);
             Grant(row, false);
@@ -241,7 +335,7 @@ internal sealed class CommunityManager : IDisposable
             {
                 foreach (var dir in new[] { Local("plugins", id), Local("plugin-data", id) })
                     if (Directory.Exists(dir)) Directory.Delete(dir, true);
-                File.Delete(Zip(row));
+                DeleteArchive(row);
                 File.Delete(Receipt(id));
                 _installed.Remove(id);
             }

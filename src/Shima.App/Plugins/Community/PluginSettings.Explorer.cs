@@ -88,8 +88,8 @@ internal partial class PluginSettings
             var controls = new WrapPanel { IsEnabled = !_working };
             if (manager.Running(info.Id))
                 controls.Children.Add(Command(Pick("Disable", "停用"), () => RunExplorer(() => manager.Remove(info.Id, false))));
-            else if (catalog.Eligible(info))
-                controls.Children.Add(Command(Pick("Enable", "启用"), () => InstallFrom(info, false)));
+            else if (!catalog.Revoked(row.Pin.Sha256))
+                controls.Children.Add(Command(Pick("Enable", "启用"), () => EnableInstalled(row)));
             controls.Children.Add(Command(Pick("Uninstall", "卸载"), () => RunExplorer(() => manager.Remove(info.Id, true))));
             block.Children.Add(controls);
             var card = new Border { Child = block, Margin = new Thickness(0, 10, 0, 0) };
@@ -133,9 +133,9 @@ internal partial class PluginSettings
     {
         if (!IsLoaded || _requested) return;
         _requested = true;
-        RefreshCatalog(sender, e);
+        RunExplorer(() => Manager!.Catalog.Refresh());
     }
-    private void RefreshCatalog(object sender, RoutedEventArgs e) => RunExplorer(() => Manager!.Catalog.Refresh());
+    private void RefreshCatalog(object sender, RoutedEventArgs e) => RunExplorer(() => Manager!.Catalog.Refresh(force: true));
 
     private async void RunExplorer(Func<Task> work)
     {
@@ -156,6 +156,15 @@ internal partial class PluginSettings
         }
         finally { _working = false; DrawCatalog(); }
     }
+
+    private void EnableInstalled(InstalledPlugin row) => RunExplorer(async () =>
+    {
+        if (Window.GetWindow(this) is not Settings.SettingsWindow owner) return;
+        owner.ModalDimOverlay.Visibility = Visibility.Visible;
+        try { if (new CompanionConsent(row.Info, true, row.SourceFile) { Owner = owner }.ShowDialog() != true) return; }
+        finally { owner.ModalDimOverlay.Visibility = Visibility.Collapsed; }
+        if (IsLoaded) await Manager!.Enable(row);
+    });
 
     private void InstallFrom(PackageInfo info, bool offline) => RunExplorer(async () =>
     {

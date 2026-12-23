@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
@@ -23,9 +24,16 @@ internal sealed record PackageLock(string Repository, long RepoId, long OwnerId,
     internal string Origin => $"github:{OwnerId}/{RepoId}/{Repository}/{SubDir}";
     internal string Download => $"https://github.com/{Repository}/releases/download/{Tag}/{Asset}";
     internal bool Locked => !Paused && ReleaseId > 0 && AssetId > 0 && ByteSize is > 0 and <= MaxArchive &&
-        Regex.IsMatch(Sha256, @"\A[a-f0-9]{64}\z") && Regex.IsMatch(Asset, @"\A[\w.-]{1,120}\.zip\z") &&
+        Regex.IsMatch(Sha256, @"\A[a-f0-9]{64}\z") && Regex.IsMatch(Asset, @"\A[a-zA-Z0-9_.-]{1,120}\.zip\z") &&
         (Tag == Version || Tag == "v" + Version);
     internal static string Digest(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
+
+    private static readonly Version CurrentVersion = typeof(PackageLock).Assembly.GetName().Version!;
+    private static void CheckMinimum(string minimum)
+    {
+        Require(Regex.IsMatch(minimum, @"\A[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}\z"));
+        if (System.Version.Parse(minimum) > CurrentVersion) throw new NotSupportedException("Newer host required.");
+    }
 
     internal PackageInfo Inspect(bool official)
     {
@@ -42,8 +50,8 @@ internal sealed record PackageLock(string Repository, long RepoId, long OwnerId,
             var id = Text(root, "id", 32);
             Require(root.GetProperty("schemaVersion").GetInt32() == 1 &&
                 Regex.IsMatch(id, @"\A[a-z0-9][a-z0-9-]{1,31}\z") && SafePluginArchiveExtractor.ValidName(id) &&
-                id is not (CodexPackage.Id or QuotaSample.Id) && Text(root, "version") == Version &&
-                Text(root, "minShimaVersion") == "1.6.0");
+                id is not (CodexPackage.Id or QuotaSample.Id) && Text(root, "version") == Version);
+            CheckMinimum(Text(root, "minShimaVersion"));
             var runtime = root.GetProperty("runtime");
             var kind = Text(runtime, "kind");
             var author = root.GetProperty("author");
@@ -119,8 +127,8 @@ internal sealed record LocalMapping(string[] Fields, double Min, double Max, str
         Require(value >= Min && value <= Max);
         double ratio = (value - Min) / (Max - Min);
         var label = Fields[^1];
-        var text = value.ToString("G6") + Unit;
+        var text = value.ToString("G6", CultureInfo.InvariantCulture) + Unit;
         return new PluginSnapshot("local", seq, DateTimeOffset.UtcNow, 300, $"{label} {text}",
-            right && text.Length <= 16 ? new(text, "normal", ratio) : null, [new PluginProgress(label, ratio, text, "normal")]);
+            right && text.Length <= 16 ? new(text, "neutral", ratio) : null, [new PluginProgress(label, ratio, text, "neutral")]);
     });
 }
