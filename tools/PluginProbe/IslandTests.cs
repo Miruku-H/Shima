@@ -146,6 +146,8 @@ internal static class IslandTests
                 store.SetRight("one");
                 Check(island.ClickToolbarViewForTest("plugins") && island.PluginCardOpen,
                     "Toolbar opens live card");
+                Check(!island.CanFollowCursorJumpNow() && island.RevealFromActivation(false) && island.PluginCardOpen,
+                    "activation preserves plugin card on current display");
                 var card = (DeclarativeCardRenderer)island.PluginContent.Content;
                 ProgressBar Bar()
                 {
@@ -159,10 +161,22 @@ internal static class IslandTests
                     scheduler.Peek()?.ProviderId == (state == "clock" ? "clock" : "media"), state + " live delta; main unchanged");
                 Check(!island.OfferPluginNotice("one", "self", "same"), "own notice suppressed");
                 Check(island.ClickToolbarViewForTest("plugins") && !island.PluginCardOpen, "Toolbar toggles card closed");
+                Check(island.CurrentVisualState != IslandVisualState.Expanded, "no latent expansion after activation");
                 store.Upsert(Sample("one", ++seq, .72));
                 Check(!island.PluginCardOpen && bar.Value == .73, "unsubscribe on close");
             }
 
+            var agy = new Source("agy-quota");
+            scheduler.Register(agy);
+            agy.Emit(new IslandActivity { Id = "agy", ProviderId = "agy-quota", Title = "AGY",
+                MainSlotWeight = IslandSlotWeights.MediaPlaying });
+            island.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
+            island.OpenPluginCard();
+            Check(scheduler.Peek()?.ProviderId == "agy-quota" && island.PluginCardOpen && !island.IsAgyQuotaCardVisible,
+                "plugin overlay does not expose underlying quota card");
+            island.Collapse();
+            agy.Emit(null);
+            island.Dispatcher.Invoke(() => { }, DispatcherPriority.ApplicationIdle);
             Check(island.PluginSplitShown, "fresh right split restored");
             store.Upsert(Sample("one", ++seq, .72) with { Freshness = PluginFreshness.Stale });
             Check(!island.PluginSplitShown, "stale right split hidden");

@@ -1383,6 +1383,7 @@ public partial class IslandWindow : Window
         && !_isMusicSeeking
         && _shelfMode is null
         && !_airpodsActive
+        && !PluginCardOpen
         && !IsAgyQuotaCardVisible
         && !IsRecentMediaCardVisible
         && !_agyTasksPopoverOpen;
@@ -4274,6 +4275,7 @@ public partial class IslandWindow : Window
             || _toolbarOpen
             || _islandBodyPressed
             || _pressedTransportButton is not null
+            || PluginCardOpen
             || _shelfMode is not null)
         {
             return true;
@@ -4383,7 +4385,7 @@ public partial class IslandWindow : Window
         Reposition();
         WindowInterop.ReassertTopmost(this);
 
-        if (_activity is not null && !_expanded && !_airpodsActive && _shelfMode is null && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible)
+        if (_activity is not null && !_expanded && !PluginCardOpen && !_airpodsActive && _shelfMode is null && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible)
         {
             _expanded = true;
             ApplyState(animate: true);
@@ -7143,7 +7145,7 @@ public partial class IslandWindow : Window
 
     private bool IsViewingProvider(string ownerProviderId)
     {
-        if (string.IsNullOrEmpty(ownerProviderId)) return false;
+        if (PluginCardOpen || string.IsNullOrEmpty(ownerProviderId)) return false;
 
         if (string.Equals(ownerProviderId, Providers.AgyQuotaProvider.ProviderKey, StringComparison.Ordinal))
         {

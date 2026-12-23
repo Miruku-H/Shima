@@ -151,6 +151,7 @@ public partial class IslandWindow
     private void ClosePluginCard()
     {
         UnsubscribePluginCard();
+        _expanded = false;
         _hoverAutoExpandSuppressedUntilLeave = _hovering;
         ApplyState(animate: true);
         if (_toolbarOpen) RefreshToolbarStates();

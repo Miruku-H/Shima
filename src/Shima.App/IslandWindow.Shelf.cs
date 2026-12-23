@@ -530,7 +530,8 @@ public partial class IslandWindow
     /// </summary>
     private void MaybeShrinkShelfCanvas()
     {
-        if (_shelfMode is not null || IsAgyQuotaCardVisible) return;
+        if (_shelfMode is not null || IsAgyQuotaCardVisible || PluginCardOpen) return;
+        if (!_pluginCardOpacity.IsAtRest || _pluginCardOpacity.Current > 0.004) return;
         if (_canvasHeight <= BodyCanvasHeight + 0.5) return;
         if (!_height.IsAtRest) return;
         if (!_shelfOpacity.IsAtRest || _shelfOpacity.Current > 0.004) return;

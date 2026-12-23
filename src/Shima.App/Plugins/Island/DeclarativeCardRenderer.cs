@@ -148,7 +148,8 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
         if (i < _rows.Children.Count)
         {
             var row = (FrameworkElement)_rows.Children[i];
-            if (!force && Equals(row.Tag, block)) return;
+            if (!force && (Equals(row.Tag, block) || row.Tag is PluginActions before &&
+                block is PluginActions after && before.Items.SequenceEqual(after.Items))) return;
             if (!force && row is ProgressRow progress && block is PluginProgress value)
             {
                 progress.Update(value, Light);

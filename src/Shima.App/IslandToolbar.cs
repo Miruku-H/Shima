@@ -276,7 +276,7 @@ public partial class IslandWindow
             Toolbar.MouseLeave += (_, _) =>
             {
                 ScheduleToolbarClose();
-                if (_expanded && !_hovering && !_isMusicSeeking && _draggingVolume is null && _shelfMode is null)
+                if (_expanded && !PluginCardOpen && !_hovering && !_isMusicSeeking && _draggingVolume is null && _shelfMode is null)
                     ScheduleAutoCollapse(LeaveCollapseDelay);
             };
         }

@@ -357,7 +357,7 @@
                        Text="← / → Navigate · Esc Close"
                        FontFamily="{StaticResource UiFont}"
                        FontSize="11"
-                       Foreground="#FF8B8981"
+                       Foreground="#FF69675F"
                        VerticalAlignment="Center"/>
 
             <StackPanel Grid.Column="1" Orientation="Horizontal">

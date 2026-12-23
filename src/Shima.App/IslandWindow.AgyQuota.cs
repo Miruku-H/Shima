@@ -315,6 +315,7 @@ public partial class IslandWindow
         && _shelfMode is null
         && !_airpodsActive
         && !_recentMediaActive
+        && !PluginCardOpen
         && IsAgyQuotaActivity;
 
     /// <summary>当前展开卡片渲染的 1-based 账号索引（无多账号数据时为 0）。</summary>

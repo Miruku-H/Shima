@@ -97,6 +97,14 @@ internal static class HotkeyTests
                 imported.DotHotkey == cfg.ExpandHotkey && imported.GetHotkey(HotkeyKind.Files) == cfg.GetHotkey(HotkeyKind.Files) &&
                 imported.GetHotkey(HotkeyKind.Plugins) == cfg.GetHotkey(HotkeyKind.Plugins) &&
                 kinds.All(k => island.HotkeyLabel(k) == imported.GetHotkey(k)), "swap and per-action import rollback");
+            var swap = new AppConfig { PersistencePathOverride = cfg.PersistencePathOverride };
+            foreach (var kind in kinds) swap.SetHotkey(kind, imported.GetHotkey(kind));
+            swap.SetHotkey(HotkeyKind.Plugins, imported.GetHotkey(HotkeyKind.Files));
+            swap.SetHotkey(HotkeyKind.Files, blocked);
+            var conflict = App.ApplyImportedHotkeys(swap, imported, island);
+            Program.Check(conflict != null && swap.GetHotkey(HotkeyKind.Files) == null &&
+                swap.GetHotkey(HotkeyKind.Plugins) == imported.GetHotkey(HotkeyKind.Files) &&
+                kinds.All(k => island.HotkeyLabel(k) == swap.GetHotkey(k)), "failed swap never persists a duplicate binding");
             var cleared = imported.GetHotkey(HotkeyKind.Settings)!;
             Program.Check(island.TrySetHotkey(HotkeyKind.Settings, "") == "" &&
                 island.HotkeyLabel(HotkeyKind.Settings) is null && peer.TrySetHotkey(HotkeyKind.Settings, cleared) == cleared,

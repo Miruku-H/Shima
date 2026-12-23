@@ -1674,11 +1674,7 @@ public partial class SettingsWindow : Window
     private void RefreshHotkeyIfIdle(HotkeyKind kind)
     {
         if (_awaitingTest == kind) return;
-        var label = HotkeyText(kind);
-        if (BoxOf(kind).Text != label)
-        {
-            ShowHotkey(kind);
-        }
+        ShowHotkey(kind);
     }
 
     /// <summary>坐标用不变文化格式化。跟着系统区域走会写出 "45,80" 这种用逗号做小数点的值。</summary>

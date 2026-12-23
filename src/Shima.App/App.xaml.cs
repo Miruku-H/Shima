@@ -2088,7 +2088,8 @@ public partial class App : Application
         bool Apply(HotkeyKind kind, string text)
         {
             if (!Core.Hotkey.TryParse(text, out var mods, out var key, out _)) return false;
-            return hasWindow ? island.TrySetHotkey(kind, text) is not null : claims.Add((mods, key));
+            if (claims.Contains((mods, key)) || hasWindow && island.TrySetHotkey(kind, text) is null) return false;
+            return claims.Add((mods, key));
         }
 
         // Release before applying swaps. Prioritize unchanged bindings in partial imports.
@@ -2105,14 +2106,8 @@ public partial class App : Application
         foreach (var (kind, requested) in failures)
         {
             var previous = preImportSnapshot.GetHotkey(kind);
-            // A saved key can already be inactive because another app owns it.
-            // Preserve that explicit preference even if Windows still cannot register it.
-            if (Core.Hotkey.TryParse(previous, out _, out _, out _))
-            {
-                Apply(kind, previous!);
-                config.SetHotkey(kind, previous);
-            }
-            else config.SetHotkey(kind, null);
+            // A swap may already have assigned this key to a different action.
+            config.SetHotkey(kind, previous != null && Apply(kind, previous) ? previous : null);
             warnings.Add(Loc.Settings.ImportConfigHotkeyConflictItem(
                 Core.Hotkey.DisplayName(kind), requested.Trim(), island.HotkeyLabel(kind) ?? Loc.Settings.HotkeyNone));
         }
