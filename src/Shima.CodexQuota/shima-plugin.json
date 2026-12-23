@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "codex-quota",
+  "version": "1.0.0",
+  "minShimaVersion": "1.6.0",
+  "name": { "zh": "Codex 额度监控", "en": "Codex quota monitor" },
+  "summary": { "zh": "显示本机 Codex 客户端的剩余额度", "en": "Show quota from the local Codex client" },
+  "author": { "name": "Shima" },
+  "runtime": {
+    "kind": "stdio",
+    "protocolMajor": 1,
+    "entry": { "win-x64": "Shima.CodexQuota.exe", "win-arm64": "Shima.CodexQuota.exe" }
+  },
+  "slots": ["right_split", "expanded_card", "transient_notice"],
+  "permissions": { "actions": ["invoke"] }
+}

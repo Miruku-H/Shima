@@ -1,0 +1,24 @@
+<Project>
+  <!-- The Windows inbox CLR runs this standalone AnyCPU executable. Only the reviewed
+       bytes are embedded. No runtime, app server or third-party package is bundled. -->
+  <PropertyGroup>
+    <QuotaFramework>$(SystemRoot)\Microsoft.NET\Framework64\v4.0.30319</QuotaFramework>
+    <QuotaOutput>$(MSBuildProjectDirectory)\obj\quota\$(Configuration)\$(RuntimeIdentifier)</QuotaOutput>
+  </PropertyGroup>
+  <ItemGroup>
+    <QuotaSource Include="$(MSBuildThisFileDirectory)*.cs" />
+    <EmbeddedResource Include="$(QuotaOutput)\Shima.CodexQuota.exe" LogicalName="Shima.Plugins.CodexQuota" />
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)shima-plugin.json" LogicalName="Shima.Plugins.CodexManifest" />
+  </ItemGroup>
+  <Target Name="BuildCodexQuota" BeforeTargets="PrepareForBuild"
+          Inputs="@(QuotaSource);$(MSBuildThisFileFullPath)" Outputs="$(QuotaOutput)\Shima.CodexQuota.exe">
+    <MakeDir Directories="$(QuotaOutput)" />
+    <ItemGroup>
+      <QuotaReference Include="mscorlib;System;System.Core;System.Xml;System.Xml.Linq;System.Runtime.Serialization;System.Web.Extensions" />
+    </ItemGroup>
+    <Csc TargetType="Exe" Platform="AnyCPU" NoStandardLib="true" NoConfig="true"
+         OutputAssembly="$(QuotaOutput)\Shima.CodexQuota.exe" Sources="@(QuotaSource)"
+         References="@(QuotaReference->'$(QuotaFramework)\%(Identity).dll')"
+         TreatWarningsAsErrors="true" Deterministic="true" Optimize="true" LangVersion="latest" CodePage="65001" />
+  </Target>
+</Project>

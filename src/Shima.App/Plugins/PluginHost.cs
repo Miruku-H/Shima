@@ -4,7 +4,7 @@ using Shima.Core;
 
 namespace Shima.Plugins;
 
-// Wave 1 accepts one pinned, read-only sample. Nothing in AppConfig can start a source.
+// Each pinned source has its own lifetime. Nothing in AppConfig can start a source.
 internal sealed class PluginHost : IDisposable
 {
     private readonly Dispatcher _dispatcher;
@@ -15,9 +15,11 @@ internal sealed class PluginHost : IDisposable
     private PluginFreshnessTracker _tracker = new();
     private PluginSnapshot? _latest;
     private int _generation;
+    private SystemPowerStateService? _power;
     private bool _disposed;
     private bool _suspended;
     public PluginStateStore Store { get; } = new();
+    internal CodexMonitor Monitor { get; }
     public SampleMode Mode { get; private set; } = SampleMode.Dual;
     public bool Enabled => _source is not null;
     public bool StorageError { get; private set; }
@@ -30,13 +32,19 @@ internal sealed class PluginHost : IDisposable
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Shima"));
         _expiry = new DispatcherTimer(DispatcherPriority.Normal, dispatcher);
         _expiry.Tick += (_, _) => Publish();
-        Store.RetryRequested += _ => _source?.Refresh();
+        Monitor = new(dispatcher, Store, _sample.Root, () => Updated?.Invoke());
+        Store.RetryRequested += id =>
+        {
+            if (id == CodexPackage.Id) Monitor.Retry();
+            else if (id == QuotaSample.Id) _source?.Refresh();
+        };
         Loc.Changed += LanguageChanged;
     }
 
-    private void LanguageChanged(UiLanguage _) => Publish();
+    private void LanguageChanged(UiLanguage _) { Publish(); Monitor.LanguageChanged(); }
     public void Start() => Run(() =>
     {
+        Monitor.Start();
         if (_sample.Authorized()) Attach();
     });
 
@@ -57,8 +65,9 @@ internal sealed class PluginHost : IDisposable
 
     public void ChooseRight(string? id) => Run(() =>
     {
-        if (!CheckAuthorization() || (id is not null && Store.Find(id) is null)) return;
-        _sample.SaveDisplay(Mode, id == QuotaSample.Id);
+        if (id is not null && Store.Find(id) is null) return;
+        Monitor.SetRight(id == CodexPackage.Id);
+        if (CheckAuthorization()) _sample.SaveDisplay(Mode, id == QuotaSample.Id);
         Store.SetRight(id);
     });
 
@@ -93,7 +102,7 @@ internal sealed class PluginHost : IDisposable
         if (!CheckAuthorization()) return;
         _source.Start();
         Publish();
-        Store.SetRight(right ? QuotaSample.Id : null);
+        if (right && Store.RightId == null) Store.SetRight(QuotaSample.Id);
     }
 
     private FileSystemWatcher Watch(string directory, string name)
@@ -130,8 +139,23 @@ internal sealed class PluginHost : IDisposable
         return false;
     }
 
+    internal void BindPower(SystemPowerStateService power)
+    {
+        if (_power != null) _power.Changed -= PowerChanged;
+        _power = power;
+        _power.Changed += PowerChanged;
+        SetDesktopSuspended(power.DesktopPaused);
+    }
+
+    private void PowerChanged(VisualPauseReason previous, VisualPauseReason current)
+    {
+        bool paused = (current & VisualPauseReason.Desktop) != 0;
+        if (((previous & VisualPauseReason.Desktop) != 0) != paused) SetDesktopSuspended(paused);
+    }
+
     public void SetDesktopSuspended(bool suspended)
     {
+        Monitor.Suspend(suspended);
         _suspended = suspended;
         _expiry.Stop();
         if (suspended || !CheckAuthorization()) return;
@@ -199,7 +223,10 @@ internal sealed class PluginHost : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        if (_power != null) _power.Changed -= PowerChanged;
+        _power = null;
         Loc.Changed -= LanguageChanged;
+        Monitor.Dispose();
         Stop();
         Updated = null;
     }

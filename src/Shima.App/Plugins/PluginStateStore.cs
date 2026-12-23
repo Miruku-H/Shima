@@ -1,7 +1,7 @@
 namespace Shima.Plugins;
 
 internal sealed record PluginView(string Id, string Name, string Source, PluginSnapshot? Snapshot,
-    PluginFreshness Freshness, string? PackageDirectory = null, DateTimeOffset? LastObservedAt = null);
+    PluginFreshness Freshness, string? PackageDirectory = null, DateTimeOffset? LastObservedAt = null, string? Status = null);
 
 // Owned by the UI dispatcher. Only this projection is exposed to the island.
 // A plugin never gets an IIslandProvider, scheduler weight, pin or fallback position.
@@ -14,6 +14,8 @@ internal sealed class PluginStateStore
     public event Action<string>? Changed;
     public event Action<string>? RetryRequested;
     public event Action? SettingsRequested;
+    public event Action<string, string, string>? Notice;
+    internal void Offer(string id, string key, string text) => Notice?.Invoke(id, key, text);
     public void OpenSettings() => SettingsRequested?.Invoke();
     public void Retry(string id)
     {
@@ -36,10 +38,12 @@ internal sealed class PluginStateStore
     private static bool SameVisual(PluginView a, PluginView b)
     {
         if (a.Name != b.Name || a.Source != b.Source || a.Freshness != b.Freshness ||
-            a.PackageDirectory != b.PackageDirectory) return false;
+            a.Status != b.Status || a.PackageDirectory != b.PackageDirectory) return false;
         if (a.Freshness != PluginFreshness.Fresh && a.LastObservedAt != b.LastObservedAt) return false;
         if (a.Snapshot is not { } x || b.Snapshot is not { } y) return a.Snapshot == b.Snapshot;
-        return x.Summary == y.Summary && x.RightSplit == y.RightSplit && x.Blocks.SequenceEqual(y.Blocks);
+        return x.Summary == y.Summary && x.RightSplit == y.RightSplit && x.Blocks.Length == y.Blocks.Length &&
+            x.Blocks.Zip(y.Blocks).All(pair => pair.First is PluginActions left && pair.Second is PluginActions right
+                ? left.Items.SequenceEqual(right.Items) : pair.First == pair.Second);
     }
 
     public void Remove(string id)

@@ -45,6 +45,8 @@ internal static class SepTests
         Reject(() => SepPayloadValidator.ParseSnapshot(Bytes(Add(""" "rightSplit":{"text":"1"} """)),
             manifest with { Slots = ["expanded_card"] }), "undeclared right");
         Assert(Parse(Frame.PadRight(65536)).Summary == "ok", "64 KiB inclusive");
+        Reject(() => Parse(Frame.Replace("ok", "官方精选")), "reserved trust claim");
+        Reject(() => Parse(Frame.Replace("ok", "Reviewed")), "reserved trust claim en");
         Assert(Parse(Frame.Replace("900", "1")).LeaseSeconds == 30 &&
             Parse(Frame.Replace("900", "4000")).LeaseSeconds == 3600, "lease clamp");
         var unknown = Parse(Card("""{"type":"future"},{"type":"actions","items":[{"kind":"external"},{"kind":"invoke","id":"refresh"}]}"""));

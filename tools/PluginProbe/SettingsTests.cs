@@ -91,6 +91,31 @@ internal static class SettingsTests
             var page = Panel();
             Check(!page.Manage.IsExpanded && !page.EnabledSwitch.IsChecked!.Value && !win.ResetPageButton.IsVisible,
                 "Plugin defaults are off, managed separately");
+            Check(!page.MonitorSwitch.IsChecked!.Value && !plugins.Monitor.Enabled, "Live monitor starts off");
+            Until(() => Math.Abs(win.NavPillYForTest - win.NavPlugins.TranslatePoint(default, win.NavStack).Y) < .1
+                && Math.Abs(win.PageShift.Y) < .1, "Plugin navigation reached its final position");
+            Save(win.RenderRoot, "quota-settings");
+            void CancelConsent(string name)
+            {
+                bool focused = false, columns = false;
+                win.Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+                {
+                    var prompt = Application.Current.Windows.OfType<CompanionConsent>().Single();
+                    try
+                    {
+                        focused = prompt.Cancel.IsKeyboardFocused && prompt.Owner == win && win.ModalDimOverlay.IsVisible;
+                        columns = prompt.LeftPane.ActualWidth > 100 && prompt.RightPane.ActualWidth > 100
+                            && prompt.HostHeading.Text.Length > 0 && prompt.Boundary.Text.Length > 0;
+                        Save(prompt.Surface, name);
+                    }
+                    finally { prompt.DialogResult = false; }
+                });
+                page.MonitorSwitch.IsChecked = true;
+                Drain();
+                Check(focused && columns && page.MonitorSwitch.IsChecked == false && !win.ModalDimOverlay.IsVisible
+                    && !plugins.Monitor.Enabled && !plugins.Monitor.Installed, name + " cancel focus, boundary columns, no grant");
+            }
+            CancelConsent("consent-zh");
             var help = (Button)page.HelpHost.Content;
             Check(help.ActualWidth == 28 && help.ActualHeight == 28 &&
                 AutomationProperties.GetName(help).Length > 1, "Named 28 DIP target");
@@ -109,6 +134,7 @@ internal static class SettingsTests
             Loc.SetLanguage(UiLanguage.En);
             Drain();
             page = Panel();
+            CancelConsent("consent-en");
             Check(page.SampleTitle.Text.Contains("sample") && page.Manage.IsExpanded, "English labels preserve drawer state");
             win.Width = 640;
             win.Height = 480;

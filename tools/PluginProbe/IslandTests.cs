@@ -57,6 +57,29 @@ internal static class IslandTests
             Capture("island-dual-light", false);
             island.Collapse();
             Capture("island-split-light", true);
+            store.Remove(QuotaSample.Id);
+            var live = ManagedProbe.CardFixture();
+            var projection = new PluginView(CodexPackage.Id, CodexMonitor.Name, CodexMonitor.Attribution,
+                live, PluginFreshness.Fresh, LastObservedAt: live.ObservedAt);
+            store.Upsert(projection);
+            store.SetRight(CodexPackage.Id);
+            island.OpenPluginCard();
+            Capture("quota-light-fixture", true);
+            island.SetLightSurfaceForTest(false, immediate: true);
+            Capture("quota-dark-fixture", false);
+            island.Collapse();
+            Capture("quota-split-fixture", true);
+            Check(island.PluginSplitShown && island.PluginSplitText.Text == "74%", "managed projection capsule");
+            store.Upsert(projection with { Freshness = PluginFreshness.Stale });
+            Capture("quota-stale-split", true);
+            Check(!island.PluginSplitShown, "stale managed projection removes capsule");
+            island.OpenPluginCard();
+            Capture("quota-stale-fixture", true);
+            store.Upsert(projection with { Freshness = PluginFreshness.Expired, Snapshot = null });
+            Capture("quota-expired-fixture", false);
+            store.Upsert(projection with { Freshness = PluginFreshness.Expired, Snapshot = null, Status = "已自动暂停" });
+            Capture("quota-paused-fixture", false);
+            store.Remove(CodexPackage.Id);
         }
         finally
         {

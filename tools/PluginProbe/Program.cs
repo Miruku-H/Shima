@@ -17,7 +17,10 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        Console.OutputEncoding = new System.Text.UTF8Encoding(false);
         AppConfig.BlockDefaultPathWritesForTests = true;
+        if (args is ["--worker", var mode]) return ManagedProbe.Worker(mode);
+        if (args is ["--victim"]) return ManagedProbe.Victim();
         var root = Path.Combine(Path.GetTempPath(), "Shima-PluginProbe-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -31,12 +34,16 @@ internal static class Program
         try
         {
             Loc.SetLanguage(UiLanguage.Zh);
+            if (args is ["--bench", var seconds]) return ManagedProbe.Benchmark(int.Parse(seconds));
+            if (args is ["--live"]) { ManagedProbe.Live(root); return 0; }
+            if (args is ["--managed"]) { ManagedProbe.Tests(root); return 0; }
             SepTests.Run();
             Integration(root);
             IslandTests.Run();
             HotkeyTests.Run();
             SettingsTests.Run(root);
             Console.WriteLine("PASS Wave 1 · SEP / host / island / settings");
+            ManagedProbe.Tests(root);
             return 0;
         }
         catch (Exception error)

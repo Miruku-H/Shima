@@ -15,21 +15,35 @@ public partial class IslandWindow
     private double _pluginCardHeight = ExpandedHeight;
     private PluginRightSplit? _pluginSplitValue;
     private bool _showPluginSplit;
+    internal bool HasActiveAnimationForTest => AnyAnimationActive();
     internal bool PluginCardOpen => _pluginId is not null;
     internal bool PluginSplitShown => _showPluginSplit;
+
+    internal void AttachPlugins(PluginHost host)
+    {
+        host.BindPower(_powerState);
+        AttachPlugins(host.Store);
+    }
 
     internal void AttachPlugins(PluginStateStore store)
     {
         DetachPlugins();
         _plugins = store;
         store.Changed += UpdatePluginSlot;
+        store.Notice += OnPluginNotice;
         UpdatePluginSlot("");
     }
+
+    private void OnPluginNotice(string id, string key, string text) => OfferPluginNotice(id, key, text);
 
     private void DetachPlugins()
     {
         UnsubscribePluginCard();
-        if (_plugins is not null) _plugins.Changed -= UpdatePluginSlot;
+        if (_plugins is not null)
+        {
+            _plugins.Changed -= UpdatePluginSlot;
+            _plugins.Notice -= OnPluginNotice;
+        }
         _plugins = null;
         _pluginNotices.ClearPending();
     }

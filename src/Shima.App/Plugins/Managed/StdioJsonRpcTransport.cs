@@ -1,0 +1,311 @@
+using System.Collections.Immutable;
+using System.IO;
+using System.Text;
+using System.Text.Json;
+using System.Threading.Channels;
+using System.Windows.Threading;
+using static Shima.Plugins.SepPayloadValidator;
+
+namespace Shima.Plugins;
+
+internal enum RpcFault { Invalid, Overflow, Throttled, Timeout, Exit, Startup }
+internal sealed record RpcUpdate(PluginSnapshot? Snapshot = null, string? Status = null,
+    bool Clear = false, string? Notice = null, RpcFault? Fault = null);
+
+internal sealed class StdioJsonRpcTransport : IDisposable
+{
+    private readonly PluginProcessManager _child;
+    private readonly Dispatcher _dispatcher;
+    private readonly Action<Guid, RpcUpdate> _deliver;
+    private readonly object _gate = new();
+    private readonly Channel<object> _controls = Channel.CreateBounded<object>(16);
+    private readonly Timer _handshake, _action;
+    private readonly PluginManifest _allowed;
+    private PluginManifest? _negotiated;
+    private static readonly string[] Blocks = ["header", "progress_bar", "text", "actions"];
+    private string[] _blocks = [];
+    private string? _pendingId;
+    private int _request;
+    private long _actionDeadline;
+    private long _seq = -1;
+    private DateTimeOffset _observed;
+    private bool _disposed, _suspended, _posted, _ended;
+    private RpcUpdate? _latest;
+    private long _second = Environment.TickCount64;
+    private int _frames, _limits;
+    internal Guid SessionId { get; } = Guid.NewGuid();
+    internal int Pending { get { lock (_gate) return _posted ? 1 : 0; } }
+    internal bool Ready { get { lock (_gate) return _negotiated != null && !_ended; } }
+    internal long Received => Interlocked.Read(ref _seq);
+    internal int Invalid { get; private set; }
+    internal bool InFlight { get { lock (_gate) return _pendingId != null; } }
+
+    // Allowed already intersects the reviewed manifest with the instance grant.
+    internal StdioJsonRpcTransport(PluginProcessManager child, Dispatcher dispatcher, PluginManifest allowed,
+        Action<Guid, RpcUpdate> deliver, bool suspended = false, bool english = false)
+    {
+        _child = child;
+        _dispatcher = dispatcher;
+        _allowed = allowed;
+        _deliver = deliver;
+        _suspended = suspended;
+        _handshake = new Timer(_ =>
+        {
+            lock (_gate) if (_negotiated == null) End(RpcFault.Timeout);
+        }, null, 5000, Timeout.Infinite);
+        _action = new Timer(ExpireAction);
+        Send("initialize", new { protocolMajors = new[] { 1 }, slots = allowed.Slots, blocks = Blocks,
+            actions = allowed.Actions, sessionId = SessionId, suspended, language = english ? "en" : "zh" }, "h1");
+        // Anonymous Windows pipe handles are synchronous. Keep both readers off the UI and thread pool.
+        Worker(() => _child.Error.CopyTo(Stream.Null, 4096));
+        Worker(Read);
+        _ = Task.Run(WriteAsync);
+        // Do not rely solely on EOF: an adapter may exit while its descendant still owns a pipe.
+        try
+        {
+            child.Process.Exited += (_, _) => End(RpcFault.Exit);
+            child.Process.EnableRaisingEvents = true;
+        }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        { End(RpcFault.Exit); }
+    }
+
+    private void Worker(Action work) => Task.Factory.StartNew(() =>
+    {
+        try { work(); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException) { End(RpcFault.Exit); }
+    }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
+
+    private async Task WriteAsync()
+    {
+        try
+        {
+            await foreach (var command in _controls.Reader.ReadAllAsync())
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(command);
+                _child.Input.Write(bytes);
+                _child.Input.WriteByte(10);
+            }
+        }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException) { End(RpcFault.Exit); }
+    }
+
+    private bool Send(string method, object parameters, string? id = null)
+    {
+        object message = id == null ? new { jsonrpc = "2.0", method, @params = parameters } :
+            new { jsonrpc = "2.0", method, @params = parameters, id };
+        if (_controls.Writer.TryWrite(message)) return true;
+        End(RpcFault.Overflow);
+        return false;
+    }
+
+    internal void Suspend(bool value)
+    {
+        lock (_gate)
+        {
+            if (_suspended == value || _disposed || _ended) return;
+            _suspended = value;
+            if (_latest != null) _latest = _latest with { Notice = null };
+            if (_negotiated != null) Send(value ? "lifecycle.suspend" : "lifecycle.resume", new { });
+            if (!value && _latest != null) Post();
+        }
+    }
+
+    internal void SetLanguage(bool english)
+    {
+        lock (_gate)
+        {
+            if (!_disposed && !_ended && _negotiated != null)
+                Send("lifecycle.language", new { language = english ? "en" : "zh" });
+        }
+    }
+
+    private void ExpireAction(object? state)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _pendingId == null) return;
+            var delay = _actionDeadline - Environment.TickCount64;
+            if (delay <= 0) _pendingId = null;
+            else _action.Change(delay, Timeout.Infinite);
+        }
+    }
+
+    internal bool Refresh()
+    {
+        lock (_gate)
+        {
+            if (_suspended || _disposed || _ended || _pendingId != null ||
+                _negotiated?.Actions.Contains("invoke") != true || !_blocks.Contains("actions")) return false;
+            _pendingId = "a" + ++_request;
+            _actionDeadline = Environment.TickCount64 + 5000;
+            _action.Change(5000, Timeout.Infinite);
+            return Send("action.invoke", new { actionId = "refresh" }, _pendingId);
+        }
+    }
+
+    private void Read()
+    {
+        byte[] buffer = new byte[4096], frame = new byte[MaxBytes];
+        int used = 0, count;
+        while ((count = _child.Output.Read(buffer)) > 0)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (buffer[i] != 10)
+                {
+                    if (used >= frame.Length) { End(RpcFault.Overflow); return; }
+                    frame[used++] = buffer[i];
+                    continue;
+                }
+                long now = Environment.TickCount64;
+                if (now - _second >= 1000) { _second = now; _frames = 0; }
+                if (++_frames > 256)
+                {
+                    if (++_limits >= 10) { End(RpcFault.Throttled); return; }
+                }
+                else
+                {
+                    _limits = 0;
+                    try { Parse(frame[..used], Handle); }
+                    catch (JsonException) { Invalid++; }
+                }
+                used = 0;
+            }
+        }
+        End(RpcFault.Exit);
+    }
+
+    private bool Handle(JsonElement root)
+    {
+        Require(Text(root, "jsonrpc") == "2.0");
+        if (root.TryGetProperty("sessionId", out var session)) Require(session.GetGuid() == SessionId);
+        if (root.TryGetProperty("id", out var id))
+        {
+            Require(!root.TryGetProperty("method", out _) && !root.TryGetProperty("params", out _));
+            var success = root.TryGetProperty("result", out var result);
+            Require(success != root.TryGetProperty("error", out var error));
+            if (!success) { _ = error.GetProperty("code").GetInt32(); Text(error, "message"); }
+            lock (_gate)
+            {
+                if (_ended || _disposed) return false;
+                if (_negotiated == null)
+                {
+                    Require(id.ValueEquals("h1") && success && result.GetProperty("protocolMajor").GetInt32() == 1);
+                    string[] Intersect(string field, IEnumerable<string> offered) =>
+                        offered.Intersect(result.GetProperty(field).EnumerateArray()
+                            .Select(item => item.GetString() ?? throw new JsonException())).ToArray();
+                    _blocks = Intersect("blocks", Blocks);
+                    _negotiated = _allowed with
+                    {
+                        Slots = [.. Intersect("slots", _allowed.Slots)],
+                        Actions = [.. Intersect("actions", _allowed.Actions)]
+                    };
+                    if (_suspended) Send("lifecycle.suspend", new { });
+                    _handshake.Change(Timeout.Infinite, Timeout.Infinite);
+                }
+                else
+                {
+                    Require(_pendingId != null && id.ValueEquals(_pendingId));
+                    _pendingId = null;
+                    _action.Change(Timeout.Infinite, Timeout.Infinite);
+                }
+            }
+            return true;
+        }
+        Require(!root.TryGetProperty("result", out _) && !root.TryGetProperty("error", out _));
+        var permission = _negotiated ?? throw new JsonException();
+        var p = root.GetProperty("params");
+        if (p.TryGetProperty("sessionId", out var token)) Require(token.GetGuid() == SessionId);
+        switch (Text(root, "method"))
+        {
+            case "state.upsert":
+                var s = ParseSnapshot(Encoding.UTF8.GetBytes(p.GetRawText()), permission);
+                Require(s.ActivityId == "codex-main" && s.Seq > _seq && s.ObservedAt >= _observed &&
+                    s.ObservedAt <= DateTimeOffset.UtcNow.AddSeconds(5));
+                s = s with { Blocks = s.Blocks.Where(b => _blocks.Contains(b switch
+                {
+                    PluginHeader => "header", PluginProgress => "progress_bar", PluginText => "text",
+                    PluginActions => "actions", _ => ""
+                })).ToImmutableArray() };
+                _observed = s.ObservedAt;
+                Interlocked.Exchange(ref _seq, s.Seq);
+                Queue(new(s));
+                break;
+            case "state.clear":
+                _observed = default;
+                Queue(new(Clear: true));
+                break;
+            case "state.status":
+                var status = Text(p, "code");
+                Require(status is "missing" or "login" or "unsupported" or "retry");
+                Queue(new(Status: status, Clear: status != "retry"));
+                break;
+            case "notice.show":
+                Require(permission.Slots.Contains("transient_notice"));
+                Queue(new(Notice: Text(p, "noticeId", 64)));
+                break;
+            default: throw new JsonException();
+        }
+        return true;
+    }
+
+    private void Queue(RpcUpdate update)
+    {
+        lock (_gate)
+        {
+            if (_disposed || _ended || (_suspended && update.Notice != null)) return;
+            if (!update.Clear && _latest != null)
+                update = new(update.Snapshot ?? _latest.Snapshot,
+                    update.Snapshot != null ? null : update.Status ?? _latest.Status, _latest.Clear,
+                    update.Notice ?? _latest.Notice);
+            _latest = update;
+            if (!_suspended || update.Clear) Post();
+        }
+    }
+
+    private void Post()
+    {
+        if (_posted) return;
+        _posted = true;
+        _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            RpcUpdate? update;
+            lock (_gate)
+            {
+                _posted = false;
+                if (_disposed || (_suspended && !_ended && _latest?.Clear != true)) return;
+                update = _latest;
+                _latest = null;
+            }
+            if (update != null) _deliver(SessionId, update);
+        });
+    }
+
+    private void End(RpcFault fault)
+    {
+        lock (_gate)
+        {
+            if (_ended || _disposed) return;
+            _ended = true;
+            _latest = new(Fault: fault);
+            Post();
+        }
+        _child.Dispose();
+    }
+
+    public void Dispose()
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _latest = null;
+            _pendingId = null;
+            _handshake.Dispose();
+            _action.Dispose();
+            _controls.Writer.TryComplete();
+        }
+        _child.Dispose();
+    }
+}

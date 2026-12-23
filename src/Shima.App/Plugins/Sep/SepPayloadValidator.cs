@@ -8,7 +8,7 @@ internal static class SepPayloadValidator
 {
     internal const int MaxBytes = 64 * 1024;
 
-    public static PluginManifest ParseManifest(byte[] data) => Parse(data, root =>
+    public static PluginManifest ParseManifest(byte[] data, bool managed = false) => Parse(data, root =>
     {
         Require(root.GetProperty("schemaVersion").GetInt32() == 1);
         var id = Text(root, "id", 32);
@@ -16,7 +16,14 @@ internal static class SepPayloadValidator
         var version = Text(root, "version", 32);
         Require(Regex.IsMatch(version, @"\A[0-9]+\.[0-9]+\.[0-9]+\z"));
         var runtime = root.GetProperty("runtime");
-        Require(Text(runtime, "kind") == "file-snapshot" && runtime.GetProperty("dataVersion").GetInt32() == 1);
+        if (managed)
+        {
+            Require(id == CodexPackage.Id && version == CodexPackage.Version && Text(runtime, "kind") == "stdio" &&
+                runtime.GetProperty("protocolMajor").GetInt32() == 1);
+            var entries = runtime.GetProperty("entry");
+            foreach (var rid in new[] { "win-x64", "win-arm64" }) Require(Text(entries, rid) == CodexPackage.Entry);
+        }
+        else Require(Text(runtime, "kind") == "file-snapshot" && runtime.GetProperty("dataVersion").GetInt32() == 1);
         foreach (var key in new[] { "zh", "en" })
         {
             Text(root.GetProperty("name"), key, 64);
@@ -26,7 +33,7 @@ internal static class SepPayloadValidator
         Require(!slots.IsEmpty && slots.All(s => s is "expanded_card" or "right_split" or "transient_notice"));
         var actions = Strings(root.GetProperty("permissions").GetProperty("actions"));
         // File snapshots are read-only. A manifest cannot grant itself actions.
-        Require(actions.IsEmpty);
+        Require(managed ? actions is ["invoke"] : actions.IsEmpty);
         return new PluginManifest(id, version, slots, actions);
     });
 
@@ -96,7 +103,7 @@ internal static class SepPayloadValidator
             Text(root, "summary"), right, blocks.ToImmutable());
     });
 
-    private static T Parse<T>(byte[] data, Func<JsonElement, T> parse)
+    internal static T Parse<T>(byte[] data, Func<JsonElement, T> parse)
     {
         Require(data.Length is > 0 and <= MaxBytes);
         try
@@ -143,13 +150,19 @@ internal static class SepPayloadValidator
         return items;
     }
 
-    private static string Text(JsonElement node, string key, int limit = 256)
+    internal static string Text(JsonElement node, string key, int limit = 256)
     {
         var value = node.GetProperty(key).GetString() ?? throw new JsonException();
         Require(value.Length <= limit && !string.IsNullOrWhiteSpace(value) &&
             !value.Any(c => char.IsControl(c) || c is >= '\u202A' and <= '\u202E' or >= '\u2066' and <= '\u2069'));
+        // Trust labels are reserved for host-owned controls, including in the editable offline fixture.
+        Require(!ReservedTrust.IsMatch(value));
         return value;
     }
+
+    private static readonly Regex ReservedTrust = new(
+        @"官方精选|已审阅|未经审核|本地开发|official\s*pick|reviewed|unverified|local\s*development",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string? Optional(JsonElement node, string key, int limit = 256) =>
         node.TryGetProperty(key, out _) ? Text(node, key, limit) : null;
@@ -166,7 +179,7 @@ internal static class SepPayloadValidator
         return value;
     }
 
-    private static void Require(bool condition)
+    internal static void Require(bool condition)
     {
         if (!condition) throw new JsonException("Invalid SEP v1 payload.");
     }

@@ -10,14 +10,26 @@ namespace Shima.Settings
     {
         private void MountPluginSettings()
         {
-            var wasExpanded = PluginSettingsHost.Children.OfType<Plugins.PluginSettings>().FirstOrDefault()?.Manage.IsExpanded;
+            var previous = PluginSettingsHost.Children.OfType<Plugins.PluginSettings>().FirstOrDefault();
             PluginSettingsHost.Children.Clear();
             var help = CreateHelpButton(Pick("About the Codex sample", "了解 Codex 额度样例"),
                 Pick("This sample reads one local file. It never runs a separate program or accesses your Codex account. Show Plugins under Features → Right-click toolbar layout to open the card from the island.",
                     "样例只读取一个本机文件，不启动其他程序，也不访问你的 Codex 账户。在「功能 → 右键工具栏布局」中打开「插件」，即可从岛上查看卡片。"));
-            var panel = new Plugins.PluginSettings(_bridge.Plugins, help);
-            panel.Manage.IsExpanded = wasExpanded == true;
+            var liveHelp = CreateHelpButton(Pick("About Codex quota monitor", "了解 Codex 额度监控"),
+                Pick("Uses the local Codex client every five minutes. A reminder appears when remaining quota drops to 15%. Show Plugins under Features → Right-click toolbar layout.",
+                    "通过本机 Codex 客户端每 5 分钟读取一次，剩余额度降至 15% 时提醒。在「功能 → 右键工具栏布局」打开「插件」后，可从岛上查看卡片。"));
+            var panel = new Plugins.PluginSettings(_bridge.Plugins, help, liveHelp, ConfirmCompanion);
+            panel.Manage.IsExpanded = previous?.Manage.IsExpanded == true;
+            panel.MonitorManage.IsExpanded = previous?.MonitorManage.IsExpanded == true;
             PluginSettingsHost.Children.Add(panel);
+        }
+
+        private bool ConfirmCompanion()
+        {
+            if (_isClosed) return false;
+            ModalDimOverlay.Visibility = Visibility.Visible;
+            try { return new Plugins.CompanionConsent { Owner = this }.ShowDialog() == true; }
+            finally { if (!_isClosed) ModalDimOverlay.Visibility = Visibility.Collapsed; }
         }
     }
 }
@@ -29,10 +41,22 @@ namespace Shima.Plugins
         private readonly PluginHost? _host;
         private bool _sync;
         private string?[] _rightIds = [];
-        public PluginSettings(PluginHost? host, Button help)
+        private readonly Func<bool> _confirm;
+        public PluginSettings(PluginHost? host, Button help, Button liveHelp, Func<bool> confirm)
         {
             InitializeComponent();
             _host = host;
+            _confirm = confirm;
+            MonitorHelp.Content = liveHelp;
+            MonitorTitle.Text = CodexMonitor.Name;
+            TrustLabel.Text = CodexMonitor.Attribution;
+            MonitorHint.Text = Pick("Show ChatGPT Codex quota and reset times from the local Codex client.",
+                "通过本机 Codex 客户端查看 ChatGPT Codex 剩余额度和重置时间。");
+            MonitorManage.Header = Pick("Manage", "管理");
+            MonitorOrigin.Text = Pick("Publisher · Shima", "发布者 · Shima") + "  " + CodexPackage.Version;
+            RefreshMonitor.Content = Pick("Refresh", "立即刷新");
+            RemoveMonitor.Content = Pick("Uninstall", "卸载");
+            AutomationProperties.SetName(MonitorSwitch, CodexMonitor.Name);
             HelpHost.Content = help;
             RightLabel.Text = Pick("Right capsule", "右侧微胶囊");
             RightHint.Text = Pick("Choose one plugin. Alerts and lyrics take priority.", "可常驻一个插件。系统提醒和歌词出现时会暂时让位。");
@@ -47,6 +71,8 @@ namespace Shima.Plugins
             StorageWarning.Text = Pick("Local storage unavailable. Check file permissions before retrying.", "无法访问本机样例文件，请检查文件权限后重试。");
             if (SystemParameters.HighContrast)
             {
+                Trust.Background = MonitorIcon.Background = SystemColors.WindowBrush;
+                TrustLabel.Foreground = ((TextBlock)MonitorIcon.Child).Foreground = SystemColors.WindowTextBrush;
                 Badge.Background = Icon.Background = SystemColors.WindowBrush;
                 BadgeText.Foreground = ((TextBlock)Icon.Child).Foreground = SystemColors.WindowTextBrush;
             }
@@ -80,6 +106,15 @@ namespace Shima.Plugins
             _sync = true;
             try
             {
+                var monitor = _host?.Monitor;
+                MonitorSwitch.IsEnabled = monitor != null;
+                MonitorSwitch.IsChecked = monitor?.Enabled == true;
+                MonitorStatus.Text = monitor?.Status ?? "";
+                MonitorStatus.Visibility = MonitorStatus.Text == Pick("Disabled", "已停用") ? Visibility.Collapsed : Visibility.Visible;
+                MonitorTime.Text = Pick("Last success · ", "上次成功 · ") +
+                    (monitor?.LastSuccess?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "—");
+                RefreshMonitor.IsEnabled = monitor?.Enabled == true;
+                RemoveMonitor.IsEnabled = monitor?.Installed == true;
                 var store = _host?.Store;
                 var view = store?.Find(QuotaSample.Id);
                 var enabled = view is not null;
@@ -111,6 +146,20 @@ namespace Shima.Plugins
             }
             finally { _sync = false; }
         }
+
+        private void ToggleMonitor(object sender, RoutedEventArgs e)
+        {
+            if (_sync || _host == null) return;
+            if (MonitorSwitch.IsChecked == true)
+            {
+                if (_confirm()) _host.Monitor.Start(confirmed: true);
+                Refresh();
+            }
+            else _host.Monitor.Disable();
+        }
+
+        private void RequestRefresh(object sender, RoutedEventArgs e) => _host?.Monitor.Retry();
+        private void Uninstall(object sender, RoutedEventArgs e) => _host?.Monitor.Disable(uninstall: true);
 
         private void Toggle(object sender, RoutedEventArgs e)
         {

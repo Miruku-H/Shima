@@ -1103,8 +1103,7 @@ public partial class App : Application
         island.CanOpenShelfFromHotkey = mode => mode == ShelfMode.Clipboard
             ? IsEffectiveProviderEnabled("clipboard") : _config?.ShelfEnabled == true;
         _plugins.Store.SettingsRequested += () => SettingsWindowHost.Show(bridge, SettingsNavigationTarget.Plugins);
-        island.AttachPlugins(_plugins.Store);
-        island.DesktopSuspensionChanged += _plugins.SetDesktopSuspended;
+        island.AttachPlugins(_plugins);
         _plugins.Start();
 
         await Dispatcher.Yield(DispatcherPriority.Background);
@@ -2443,7 +2442,6 @@ public partial class App : Application
             island.VisualSuspensionChanged -= OnVisualSuspensionChanged;
             island.AudioDemandChanged -= OnAudioDemandChanged;
             island.DesktopSuspensionChanged -= Settings.SettingsWindowHost.SetDesktopSuspended;
-            if (_plugins is not null) island.DesktopSuspensionChanged -= _plugins.SetDesktopSuspended;
         }
         _plugins?.Dispose();
         _audioIdleSuspendTimer?.Stop();

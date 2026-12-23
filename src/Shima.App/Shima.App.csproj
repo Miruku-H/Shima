@@ -80,4 +80,5 @@
     </AssemblyAttribute>
   </ItemGroup>
 
+  <Import Project="../Shima.CodexQuota/Adapter.targets" />
 </Project>

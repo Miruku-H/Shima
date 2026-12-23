@@ -12,6 +12,39 @@
             </StackPanel>
         </Border>
         <TextBlock x:Name="InstalledLabel" Style="{DynamicResource SectionTitle}"/>
+        <Border Style="{DynamicResource Card}" Margin="0,0,0,10">
+            <StackPanel>
+                <DockPanel>
+                    <CheckBox DockPanel.Dock="Right" x:Name="MonitorSwitch" Style="{DynamicResource CompactSwitch}"
+                              Checked="ToggleMonitor" Unchecked="ToggleMonitor"/>
+                    <ContentControl DockPanel.Dock="Right" x:Name="MonitorHelp" Margin="4,0,10,0" VerticalAlignment="Center"/>
+                    <Border x:Name="MonitorIcon" DockPanel.Dock="Left" Style="{DynamicResource ModuleIconBadge}" Background="#EFECE2">
+                        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE9D9;"
+                                   HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="17" Foreground="#594425"/>
+                    </Border>
+                    <StackPanel>
+                        <TextBlock x:Name="MonitorTitle" Style="{DynamicResource RowLabel}" TextWrapping="Wrap"/>
+                        <Border x:Name="Trust" Background="#EFECE2" CornerRadius="6" HorizontalAlignment="Left"
+                                Margin="0,4,0,0" Padding="7,2">
+                            <TextBlock x:Name="TrustLabel" TextWrapping="Wrap" FontSize="11" FontWeight="Medium" Foreground="#594425"/>
+                        </Border>
+                    </StackPanel>
+                </DockPanel>
+                <TextBlock x:Name="MonitorHint" Style="{DynamicResource Hint}" Margin="0,10,0,0"/>
+                <TextBlock x:Name="MonitorStatus" Style="{DynamicResource Hint}" Margin="0,5,0,0"
+                           AutomationProperties.LiveSetting="Polite"/>
+                <Expander x:Name="MonitorManage" Style="{DynamicResource InlineDrawer}">
+                    <StackPanel>
+                        <TextBlock x:Name="MonitorOrigin" Style="{DynamicResource Hint}"/>
+                        <TextBlock x:Name="MonitorTime" Style="{DynamicResource Hint}"/>
+                        <WrapPanel Margin="0,9,0,0">
+                            <Button x:Name="RefreshMonitor" Style="{DynamicResource CompactPillButton}" Margin="0,0,8,4" Click="RequestRefresh"/>
+                            <Button x:Name="RemoveMonitor" Style="{DynamicResource CompactDangerPillButton}" Margin="0,0,0,4" Click="Uninstall"/>
+                        </WrapPanel>
+                    </StackPanel>
+                </Expander>
+            </StackPanel>
+        </Border>
         <Border Style="{DynamicResource Card}">
             <StackPanel>
                 <Grid>

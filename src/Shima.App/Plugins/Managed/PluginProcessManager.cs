@@ -1,0 +1,138 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.IO;
+using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Security.Principal;
+using Microsoft.Win32.SafeHandles;
+
+namespace Shima.Plugins;
+
+// The job is never inheritable. Windows applies both lists before any child code can run.
+internal sealed class PluginProcessManager : IDisposable
+{
+    private readonly SafeFileHandle _job;
+    internal AnonymousPipeServerStream Input { get; }
+    internal AnonymousPipeServerStream Output { get; }
+    internal AnonymousPipeServerStream Error { get; }
+    internal Process Process { get; }
+
+    internal static bool Elevated
+    {
+        get
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+    }
+
+    internal PluginProcessManager(string executable, string directory, string fixedArguments = "")
+    {
+        if (Elevated) throw new UnauthorizedAccessException();
+        if (!Path.IsPathFullyQualified(executable) || !Path.IsPathFullyQualified(directory))
+            throw new ArgumentException("Absolute paths required.");
+        _job = CreateJobObjectW(0, null);
+        try
+        {
+            Check(!_job.IsInvalid);
+            Input = new(PipeDirection.Out, HandleInheritability.Inheritable);
+            Output = new(PipeDirection.In, HandleInheritability.Inheritable);
+            Error = new(PipeDirection.In, HandleInheritability.Inheritable);
+            Process = Launch(executable, directory, fixedArguments);
+            Input.DisposeLocalCopyOfClientHandle();
+            Output.DisposeLocalCopyOfClientHandle();
+            Error.DisposeLocalCopyOfClientHandle();
+        }
+        catch
+        {
+            Dispose();
+            throw;
+        }
+    }
+
+    private unsafe Process Launch(string path, string directory, string arguments)
+    {
+        // JOBOBJECT_EXTENDED_LIMIT_INFORMATION, x64 / arm64.
+        const uint KillOnJobClose = 0x2000, UseStdHandles = 0x100;
+        const uint ExtendedStartupInfoPresent = 0x80000, NoWindow = 0x8000000;
+        const int HandleList = 0x20002, JobList = 0x2000D;
+        if (IntPtr.Size != 8) throw new PlatformNotSupportedException();
+        var limits = new JobLimits { Flags = KillOnJobClose };
+        Check(SetInformationJobObject(_job, 9, ref limits, (uint)sizeof(JobLimits)));
+        nuint size = 0;
+        InitializeProcThreadAttributeList(0, 2, 0, ref size);
+        Check(size > 0);
+        nint list = Marshal.AllocHGlobal(checked((int)size));
+        bool initialized = false;
+        try
+        {
+            Check(initialized = InitializeProcThreadAttributeList(list, 2, 0, ref size));
+            nint job = _job.DangerousGetHandle();
+            nint* handles = stackalloc nint[] { Input.ClientSafePipeHandle.DangerousGetHandle(),
+                Output.ClientSafePipeHandle.DangerousGetHandle(), Error.ClientSafePipeHandle.DangerousGetHandle() };
+            Check(UpdateProcThreadAttribute(list, 0, HandleList, handles, 3 * (nuint)sizeof(nint), 0, 0));
+            Check(UpdateProcThreadAttribute(list, 0, JobList, &job, (nuint)sizeof(nint), 0, 0));
+            var startup = new StartupInfoEx
+            {
+                Size = (uint)sizeof(StartupInfoEx), Flags = UseStdHandles,
+                Input = handles[0], Output = handles[1], Error = handles[2], Attributes = list
+            };
+            var command = ("\"" + path + "\" " + arguments + "\0").ToCharArray();
+            Check(CreateProcessW(path, command, 0, 0, true, ExtendedStartupInfoPresent | NoWindow,
+                0, directory, ref startup, out var child));
+            try { return Process.GetProcessById(child.ProcessId); }
+            finally { CloseHandle(child.Thread); CloseHandle(child.Handle); }
+        }
+        finally
+        {
+            if (initialized) DeleteProcThreadAttributeList(list);
+            Marshal.FreeHGlobal(list);
+            GC.KeepAlive(this);
+        }
+    }
+
+    private static void Check(bool ok)
+    {
+        if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error());
+    }
+
+    public void Dispose()
+    {
+        _job.Dispose(); // Also releases any blocked pipe readers/writers, including grandchildren.
+        Input?.Dispose();
+        Output?.Dispose();
+        Error?.Dispose();
+        Process?.Dispose();
+    }
+
+    [StructLayout(LayoutKind.Explicit, Size = 144)]
+    private struct JobLimits { [FieldOffset(16)] public uint Flags; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct StartupInfoEx
+    {
+        public uint Size;
+        public nint Reserved, Desktop, Title;
+        public uint X, Y, Width, Height, Columns, Rows, Fill, Flags;
+        public ushort Show, ReservedSize;
+        public nint ReservedData, Input, Output, Error, Attributes;
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ProcessInfo { public nint Handle, Thread; public int ProcessId, ThreadId; }
+
+    private const string Kernel = "kernel32.dll";
+    [DllImport(Kernel, SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern SafeFileHandle CreateJobObjectW(nint attributes, string? name);
+    [DllImport(Kernel, SetLastError = true)]
+    private static extern bool SetInformationJobObject(SafeFileHandle job, int type, ref JobLimits limits, uint length);
+    [DllImport(Kernel, SetLastError = true)]
+    private static extern bool InitializeProcThreadAttributeList(nint list, int count, int flags, ref nuint size);
+    [DllImport(Kernel, SetLastError = true)]
+    private static extern unsafe bool UpdateProcThreadAttribute(nint list, int flags, nint key, void* value, nuint size, nint old, nint returned);
+    [DllImport(Kernel)]
+    private static extern void DeleteProcThreadAttributeList(nint list);
+    [DllImport(Kernel, SetLastError = true, CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern bool CreateProcessW(string path, [In, Out] char[] command, nint processAttributes,
+        nint threadAttributes, bool inherit, uint flags, nint environment, string directory, ref StartupInfoEx info, out ProcessInfo child);
+    [DllImport(Kernel)]
+    private static extern bool CloseHandle(nint handle);
+}

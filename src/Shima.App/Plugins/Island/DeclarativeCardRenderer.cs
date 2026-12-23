@@ -15,7 +15,7 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
     private readonly WrapPanel _tabs = new();
     private readonly StackPanel _rows = new();
     private readonly TextBlock _source = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
-    private readonly TextBlock _age = new() { FontSize = 12 };
+    private readonly TextBlock _age = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel _footer = new() { Margin = new Thickness(0, 10, 0, 0) };
     private (string Id, string Name)[] _entries = [];
     private string? _selected;
@@ -120,9 +120,11 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
         var index = 0;
         if (sample is { Blocks.Length: > 0 })
         {
-            foreach (var block in sample.Blocks) Patch(index++, block, changed);
+            foreach (var block in sample.Blocks)
+                if (!stale || block is not PluginActions) Patch(index++, block, changed);
+            if (view.Status != null) Patch(index++, new PluginText(view.Status, true), changed);
         }
-        else Patch(index++, new PluginText(sample?.Summary ?? Loc.Pick("No current data", "暂无有效数据"), false), changed);
+        else Patch(index++, new PluginText(view.Status ?? sample?.Summary ?? Loc.Pick("No current data", "暂无有效数据"), false), changed);
         while (_rows.Children.Count > index) _rows.Children.RemoveAt(index);
 
         var time = (view.LastObservedAt ?? view.Snapshot?.ObservedAt)?.ToLocalTime().ToString("g");
@@ -134,7 +136,8 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
         {
             _footer.Children.Clear();
             _footer.Children.Add(_age);
-            if (stale) _footer.Children.Add(Command(Loc.Pick("Check again", "重新检查"), view.Id, _retry));
+            if (stale) _footer.Children.Add(Command(view.Id == CodexPackage.Id
+                ? Loc.Pick("Refresh", "立即刷新") : Loc.Pick("Check again", "重新检查"), view.Id, _retry));
             _footer.Children.Add(_source);
         }
     }

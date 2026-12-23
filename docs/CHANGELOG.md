@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+- **Codex 额度监控**
+  - 可选启用当前用户权限的伴生程序，通过本机 Codex 客户端读取各时间窗剩余额度与重置时间，支持手动刷新、低额提醒和过期隐藏。首次启用需确认，停用时终止进程并清除显示。
+  - Optional Codex quota monitoring uses a reviewed companion running as the current user. It displays remaining quota and reset times, warns when quota runs low and hides stale values. Disabling it ends the process and clears the card.
+
 - **设置与插件预览**
   - 右键工具栏默认隐藏插件入口。快捷键移到「功能」页底部，七项操作默认均不绑定，保留已有自定义组合。设置页文字统一使用界面字体。
   - 天气移到「功能」页。定位与手动坐标、歌词微调、词库选择和备份操作按需展开。
