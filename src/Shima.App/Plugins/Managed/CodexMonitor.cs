@@ -14,7 +14,7 @@ internal sealed class PluginCircuit(TimeProvider clock)
         var now = clock.GetTimestamp();
         while (_exits.TryPeek(out var old) && clock.GetElapsedTime(old, now).TotalSeconds > 60) _exits.Dequeue();
         _exits.Enqueue(now);
-        return fault == RpcFault.Throttled || _exits.Count >= 3;
+        return fault is RpcFault.Throttled or RpcFault.Invalid || _exits.Count >= 3;
     }
 }
 

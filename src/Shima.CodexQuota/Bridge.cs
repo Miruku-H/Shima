@@ -18,11 +18,13 @@ internal sealed class Bridge
     private long? _reset;
     public bool Incompatible { get; private set; }
 
-    public Bridge(bool english, Action<string, object> notify, Action<object> send)
+    public Bridge(bool english, Action<string, object> notify, Action<object> send, Quota? quota = null)
     {
         _send = send;
         _notify = notify;
-        _quota = new Quota(english, notify);
+        _quota = quota ?? new Quota(english, notify);
+        _quota.Baseline();
+        _quota.SetLanguage(english);
     }
 
     private void Request(string method, object parameters, DateTimeOffset now)

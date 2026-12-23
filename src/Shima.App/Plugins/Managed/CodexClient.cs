@@ -46,7 +46,7 @@ internal static class CodexClient
             var data = new TrustData
             {
                 Size = (uint)sizeof(TrustData), Ui = 2, UnionChoice = 1, File = (nint)(&file),
-                Flags = 0x1000 // cache-only URL retrieval
+                Revocation = 1, Flags = 0x1000 // WTD_REVOKE_WHOLECHAIN, cache-only URL retrieval
             };
             data.Action = 1; // WTD_STATEACTION_VERIFY
             try

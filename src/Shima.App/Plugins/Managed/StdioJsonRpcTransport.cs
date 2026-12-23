@@ -14,7 +14,7 @@ internal sealed record RpcUpdate(PluginSnapshot? Snapshot = null, string? Status
 
 internal sealed class StdioJsonRpcTransport : IDisposable
 {
-    private readonly PluginProcessManager _child;
+    private readonly JobBoundProcess _child;
     private readonly Dispatcher _dispatcher;
     private readonly Action<Guid, RpcUpdate> _deliver;
     private readonly object _gate = new();
@@ -32,17 +32,30 @@ internal sealed class StdioJsonRpcTransport : IDisposable
     private bool _disposed, _suspended, _posted, _ended;
     private RpcUpdate? _latest;
     private long _second = Environment.TickCount64;
-    private int _frames, _limits;
+    private int _frames, _invalid;
+    private readonly ViolationWindow _limits = new(), _malformed = new();
+
+    // Only the reader mutates each window. At most ten timestamps are needed.
+    internal sealed class ViolationWindow
+    {
+        private readonly Queue<long> _hits = new();
+        internal bool Hit(long now)
+        {
+            while (_hits.TryPeek(out var first) && now - first >= 60_000) _hits.Dequeue();
+            _hits.Enqueue(now);
+            return _hits.Count >= 10;
+        }
+    }
     internal Guid SessionId { get; } = Guid.NewGuid();
     internal int Pending { get { lock (_gate) return _posted ? 1 : 0; } }
     internal bool Ready { get { lock (_gate) return _negotiated != null && !_ended; } }
     internal bool Failed { get { lock (_gate) return _ended || _disposed; } }
     internal long Received => Interlocked.Read(ref _seq);
-    internal int Invalid { get; private set; }
+    internal int Invalid => Volatile.Read(ref _invalid);
     internal bool InFlight { get { lock (_gate) return _pendingId != null; } }
 
     // Allowed already intersects the reviewed manifest with the instance grant.
-    internal StdioJsonRpcTransport(PluginProcessManager child, Dispatcher dispatcher, PluginManifest allowed,
+    internal StdioJsonRpcTransport(JobBoundProcess child, Dispatcher dispatcher, PluginManifest allowed,
         Action<Guid, RpcUpdate> deliver, bool suspended = false, bool english = false)
     {
         _child = child;
@@ -163,13 +176,16 @@ internal sealed class StdioJsonRpcTransport : IDisposable
                 if (now - _second >= 1000) { _second = now; _frames = 0; }
                 if (++_frames > 256)
                 {
-                    if (++_limits >= 10) { End(RpcFault.Throttled); return; }
+                    if (_limits.Hit(now)) { End(RpcFault.Throttled); return; }
                 }
                 else
                 {
-                    _limits = 0;
                     try { Parse(frame[..used], Handle); }
-                    catch (JsonException) { Invalid++; }
+                    catch (JsonException)
+                    {
+                        Interlocked.Increment(ref _invalid);
+                        if (_malformed.Hit(now)) { End(RpcFault.Invalid); return; }
+                    }
                 }
                 used = 0;
             }

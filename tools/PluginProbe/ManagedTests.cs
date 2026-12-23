@@ -17,12 +17,41 @@ internal static partial class ManagedProbe
     internal static void Tests(string root)
     {
         Loc.SetLanguage(UiLanguage.Zh);
+        Reconnection();
         Mapping();
         Sampling();
         Storage(Path.Combine(root, "quota 子目录"));
         Transport();
         KillTest();
         Console.WriteLine("PASS Wave 2 · adapter / transport / grants / Job Object");
+    }
+
+    private static void Reconnection()
+    {
+        var retry = new ReconnectSchedule();
+        var now = DateTimeOffset.UtcNow;
+        Check(retry.Delay(now, false) == Timeout.Infinite, "missing client waits for intervention");
+        foreach (int seconds in new[] { 30, 60, 120, 240, 300, 300 })
+        {
+            retry.Failed(now);
+            Check(retry.Delay(now, false) == seconds * 1000 && retry.Delay(now.AddSeconds(seconds), false) == 0 &&
+                retry.Delay(now.AddSeconds(seconds), true) == Timeout.Infinite, "reconnect deadline " + seconds);
+        }
+        retry.Connected();
+        retry.Failed(now);
+        Check(retry.Delay(now, false) == 30000, "successful recovery resets backoff");
+        using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(
+            new string('x', 2 * 1024 * 1024 + 1) + "\n{\"value\":\"" + new string('a', 100000) + "\"}\n"));
+        Check(ServerInput.Read(stream, true)?.Element("value")?.Value.Length == 100000, "oversize discarded, next large frame read");
+        stream.Position = 0;
+        bool rejected = false;
+        try { ServerInput.Read(stream, false); }
+        catch (InvalidDataException) { rejected = true; }
+        Check(rejected, "host frame cap preserved");
+        var hits = new StdioJsonRpcTransport.ViolationWindow();
+        Check(Enumerable.Range(0, 9).All(i => !hits.Hit(i)) && hits.Hit(1000) && !hits.Hit(61000),
+            "violations accumulate across seconds and expire");
+        Check(new PluginCircuit(TimeProvider.System).Record(RpcFault.Invalid), "invalid frame circuit opens");
     }
 
     private static XElement Read(object data)
@@ -72,6 +101,10 @@ internal static partial class ManagedProbe
             snapshot.Blocks.OfType<PluginProgress>().First().ValueText?.Contains(
                 DateTimeOffset.FromUnixTimeSeconds(reset).ToLocalTime().ToString("MM-dd HH:mm")) == true,
             "multi-bucket selection, remaining fraction, durations and local reset");
+        var fallback = new { rateLimitsByLimitId = (object?)null, rateLimits = new { limitId = "codex",
+            primary = new { usedPercent = 26.5, windowDurationMins = 300.0 } } };
+        Check(quota.Publish(Read(fallback), now) && snapshot?.RightSplit?.Text == "73.5%" &&
+            snapshot.Summary.Contains("5 小时"), "null bucket fallback, fractional percentage");
         Check(!quota.Publish(Read(new { rateLimitsByLimitId = new { other = Bucket(90) }, rateLimits = Bucket(50) }), now)
             && !Send(Bucket(50, id: "other")), "no fallback across buckets");
         Check(Send(Bucket(100, 45)) && snapshot?.Summary.Contains("45 分钟剩余 0% · 已用完") == true &&
@@ -85,6 +118,8 @@ internal static partial class ManagedProbe
         Send(Bucket(79, reset: reset));
         Send(Bucket(86, reset: reset));
         Check(alerts == 2, "21 to 14 re-arms");
+        Send(Bucket(88, reset: reset + 1));
+        Check(alerts == 2, "reset jitter does not re-arm");
         Send(Bucket(88, reset: reset + 300));
         Check(alerts == 3, "new cycle re-arms");
         quota.Baseline();
@@ -227,11 +262,18 @@ internal static partial class ManagedProbe
 
     private static void Transport()
     {
+        if (PluginProcessManager.Elevated)
+        {
+            bool refused = false;
+            try { using var process = new PluginProcessManager(Environment.ProcessPath!, AppContext.BaseDirectory, "--worker silent"); }
+            catch (UnauthorizedAccessException) { refused = true; }
+            Check(refused, "elevated host rejects plugin launch");
+        }
         var dispatcher = Dispatcher.CurrentDispatcher;
         var updates = new List<RpcUpdate>();
         void Deliver(Guid _, RpcUpdate update) => updates.Add(update);
         foreach (var (mode, expected) in new[] { ("overflow", RpcFault.Overflow), ("timeout", RpcFault.Timeout),
-            ("throttle", RpcFault.Throttled) })
+            ("invalid", RpcFault.Invalid), ("throttle", RpcFault.Throttled) })
         {
             updates.Clear();
             var child = Child(mode);

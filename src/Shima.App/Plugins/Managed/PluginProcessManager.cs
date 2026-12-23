@@ -8,8 +8,31 @@ using Microsoft.Win32.SafeHandles;
 
 namespace Shima.Plugins;
 
+internal sealed class PluginProcessManager(string executable, string directory, string fixedArguments = "")
+    : JobBoundProcess(RequireStandardUser(executable), directory, fixedArguments)
+{
+    private static string RequireStandardUser(string executable) =>
+        Elevated ? throw new UnauthorizedAccessException() : executable;
+
+    [DllImport("advapi32.dll", SetLastError = true)]
+    private static extern bool GetTokenInformation(SafeAccessTokenHandle token, int informationClass,
+        out int value, int size, out int returned);
+
+    internal static bool Elevated
+    {
+        get
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            const int TokenElevation = 20;
+            return !GetTokenInformation(identity.AccessToken, TokenElevation, out var elevated, sizeof(int), out _) ||
+                elevated != 0 || new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+    }
+
+}
+
 // The job is never inheritable. Windows applies both lists before any child code can run.
-internal sealed class PluginProcessManager : IDisposable
+internal abstract class JobBoundProcess : IDisposable
 {
     private readonly SafeFileHandle _job;
     internal AnonymousPipeServerStream Input { get; }
@@ -17,18 +40,8 @@ internal sealed class PluginProcessManager : IDisposable
     internal AnonymousPipeServerStream Error { get; }
     internal Process Process { get; }
 
-    internal static bool Elevated
+    protected JobBoundProcess(string executable, string directory, string fixedArguments)
     {
-        get
-        {
-            using var identity = WindowsIdentity.GetCurrent();
-            return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
-        }
-    }
-
-    internal PluginProcessManager(string executable, string directory, string fixedArguments = "")
-    {
-        if (Elevated) throw new UnauthorizedAccessException();
         if (!Path.IsPathFullyQualified(executable) || !Path.IsPathFullyQualified(directory))
             throw new ArgumentException("Absolute paths required.");
         _job = CreateJobObjectW(0, null);

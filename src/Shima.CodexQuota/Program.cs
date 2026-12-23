@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.Serialization.Json;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Web.Script.Serialization;
@@ -22,21 +22,17 @@ internal static class Program
     private static bool _english, _paused;
     private static int _generation;
 
-    // Deliberately avoid object deserialization / type resolvers on both inputs.
-    private static XElement Read(Stream input)
+    private static readonly ReconnectSchedule Retry = new();
+    private static readonly Quota SessionQuota = new(false, (method, data) =>
     {
-        using var buffer = new MemoryStream();
-        int b;
-        while ((b = input.ReadByte()) >= 0 && b != 10)
-        {
-            if (buffer.Length >= 65536) throw new InvalidDataException();
-            buffer.WriteByte((byte)b);
-        }
-        if (b < 0) return null;
-        using var reader = JsonReaderWriterFactory.CreateJsonReader(buffer.ToArray(),
-            new XmlDictionaryReaderQuotas { MaxDepth = 16, MaxStringContentLength = 65536 });
-        return XElement.Load(reader);
-    }
+        if (method == "state.upsert") Retry.Connected();
+        Notify(method, data);
+    });
+
+    [DllImport("kernel32.dll")]
+    private static extern IntPtr GetStdHandle(int kind);
+    [DllImport("kernel32.dll")]
+    private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
 
     private static void Drain(Stream input, int source)
     {
@@ -45,7 +41,7 @@ internal static class Program
             try
             {
                 using var stream = new BufferedStream(input);
-                while (Read(stream) is XElement data) Messages.Add(Tuple.Create(source, data));
+                while (ServerInput.Read(stream, source != 0) is XElement data) Messages.Add(Tuple.Create(source, data));
             }
             catch (Exception e) when (e is IOException or XmlException or InvalidDataException or ObjectDisposedException)
             { /* Only signal disconnection. No input is logged. */ }
@@ -70,6 +66,7 @@ internal static class Program
     private static void Connect()
     {
         if (_paused || _bridge != null) return;
+        Retry.Cancel();
         if (string.IsNullOrEmpty(_path) || !File.Exists(_path))
         {
             Notify("state.status", new { code = "missing" });
@@ -88,7 +85,7 @@ internal static class Program
             catch (Exception e) when (e is IOException or ObjectDisposedException) { }
         }) { IsBackground = true }.Start();
         Drain(_server.StandardOutput.BaseStream, ++_generation);
-        _bridge = new Bridge(_english, Notify, data => _server.StandardInput.WriteLine(Writer.Serialize(data)));
+        _bridge = new Bridge(_english, Notify, data => _server.StandardInput.WriteLine(Writer.Serialize(data)), SessionQuota);
         _bridge.Initialize(DateTimeOffset.UtcNow);
     }
 
@@ -122,9 +119,12 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        // A grandchild must never keep the host's control pipes alive.
+        foreach (var kind in new[] { -10, -11, -12 })
+            if (!SetHandleInformation(GetStdHandle(kind), 1, 0)) return 1;
         Console.OutputEncoding = new UTF8Encoding(false);
         var host = new BufferedStream(Console.OpenStandardInput());
-        var init = Read(host);
+        var init = ServerInput.Read(host, false);
         if ((string)init?.Element("method") != "initialize") return 1;
         _path = args.Length == 1 ? args[0] : null;
         _english = (string)init.Element("params")?.Element("language") == "en";
@@ -141,7 +141,14 @@ internal static class Program
             try
             {
                 if (connect) { connect = false; Connect(); }
-                var delay = _bridge == null ? Timeout.Infinite :
+                var now = DateTimeOffset.UtcNow;
+                if (_bridge == null && Retry.Delay(now, _paused) == 0)
+                {
+                    // A desktop update can move the executable. Let the host rediscover and verify it.
+                    if (!File.Exists(_path)) return 1;
+                    Connect();
+                }
+                var delay = _bridge == null ? Retry.Delay(now, _paused) :
                     (int)Math.Min(300000, Math.Max(0, Math.Ceiling((_bridge.Deadline - DateTimeOffset.UtcNow).TotalMilliseconds)));
                 if (Messages.TryTake(out var item, delay))
                 {
@@ -162,7 +169,9 @@ internal static class Program
             catch (Exception e) when (e is IOException or Win32Exception or InvalidOperationException)
             {
                 Stop();
-                Notify("state.status", new { code = e is Win32Exception ? "missing" : "retry" });
+                var missing = e is Win32Exception { NativeErrorCode: 2 or 3 or 193 };
+                if (!missing) Retry.Failed(DateTimeOffset.UtcNow);
+                Notify("state.status", new { code = missing ? "missing" : "retry" });
             }
         }
     }

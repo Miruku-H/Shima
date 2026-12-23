@@ -16,8 +16,14 @@ internal static partial class ManagedProbe
 {
     private static readonly PluginManifest Allowed = new("codex-quota", "1.0.0",
         ["right_split", "expanded_card", "transient_notice"], ["invoke"]);
-    private static PluginProcessManager Child(string mode) => new(Environment.ProcessPath!,
-        AppContext.BaseDirectory, "--worker " + mode);
+    // Hosted Windows runners can be elevated. Only the probe itself can be a
+    // fixture worker. Production plugin launch still requires a standard user.
+    private sealed class FixtureProcess(string mode)
+        : JobBoundProcess(Environment.ProcessPath!, AppContext.BaseDirectory, "--worker " + mode);
+
+    private static JobBoundProcess Child(string mode) => PluginProcessManager.Elevated
+        ? new FixtureProcess(mode)
+        : new PluginProcessManager(Environment.ProcessPath!, AppContext.BaseDirectory, "--worker " + mode);
 
     internal static int Victim()
     {
@@ -56,6 +62,8 @@ internal static partial class ManagedProbe
             Thread.Sleep(15000);
         }
         Console.WriteLine("""{"jsonrpc":"2.0","id":"h1","result":{"protocolMajor":1,"slots":["right_split","expanded_card","transient_notice"],"blocks":["header","text","progress_bar","actions"],"actions":["invoke"]}}""");
+        if (mode == "invalid")
+            for (int n = 0; n < 10; n++) Console.WriteLine("[]");
         if (mode == "malformed")
         {
             Console.WriteLine("[]");
@@ -82,7 +90,8 @@ internal static partial class ManagedProbe
             }
         if (mode == "throttle")
         {
-            for (int n = 0; n < 2000; n++) Console.WriteLine("[]");
+            for (int n = 0; n < 2000; n++)
+                Console.WriteLine("""{"jsonrpc":"2.0","method":"state.clear","params":{}}""");
         }
         if (mode == "malformed")
         {

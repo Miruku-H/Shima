@@ -38,18 +38,19 @@ internal sealed class Quota
     private string T(string en, string zh) => _english ? en : zh;
     internal static bool Present(XElement? e) => e != null && (string?)e.Attribute("type") != "null";
 
-    private static long? Number(XElement? e) =>
+    private static double? Number(XElement? e) =>
         (string?)e?.Attribute("type") == "number" &&
-        long.TryParse(e?.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : null;
+        double.TryParse(e?.Value, NumberStyles.Float, CultureInfo.InvariantCulture, out var n) &&
+        !double.IsNaN(n) && !double.IsInfinity(n) ? n : null;
 
-    private bool Crossed(string key, long? reset, int left)
+    private bool Crossed(string key, long? reset, double left)
     {
         if (!_windows.TryGetValue(key, out var cycle))
         {
             _windows[key] = new Window { Reset = reset, Armed = left > 15 };
             return false;
         }
-        if (reset.HasValue && cycle.Reset.HasValue && reset > cycle.Reset) cycle.Armed = true;
+        if (reset.HasValue && cycle.Reset.HasValue && reset > cycle.Reset + 60) cycle.Armed = true;
         cycle.Reset = reset ?? cycle.Reset;
         if (left >= 20) cycle.Armed = true;
         if (!cycle.Armed || left > 15) return false;
@@ -60,9 +61,10 @@ internal sealed class Quota
     public bool Publish(XElement response, DateTimeOffset now)
     {
         var buckets = response.Element("rateLimitsByLimitId");
-        var bucket = buckets != null ? buckets.Element("codex") : response.Element("rateLimits");
+        var hasBuckets = Present(buckets);
+        var bucket = hasBuckets ? buckets!.Element("codex") : response.Element("rateLimits");
         var id = (string?)bucket?.Element("limitId");
-        if (!Present(bucket) || (buckets == null ? id != "codex" : !string.IsNullOrEmpty(id) && id != "codex"))
+        if (!Present(bucket) || (!hasBuckets ? id != "codex" : !string.IsNullOrEmpty(id) && id != "codex"))
             return false;
         var rows = new List<object> { new { type = "header", icon = "gauge", title = T("Codex quota", "Codex 额度") } };
         var summaries = new List<string>();
@@ -82,7 +84,8 @@ internal sealed class Quota
                 _ => T("Quota", "额度")
             };
             var used = Number(item?.Element("usedPercent"));
-            var reset = Number(item?.Element("resetsAt"));
+            var seconds = Number(item?.Element("resetsAt"));
+            long? reset = seconds is > 0 and <= 253402300799 ? (long)seconds.Value : null;
             string when = "";
             if (reset is > 0 and <= 253402300799)
             {
@@ -97,8 +100,8 @@ internal sealed class Quota
                 rows.Add(new { type = "text", content = missing });
                 continue;
             }
-            int left = 100 - (int)used.Value;
-            var percent = left + "%";
+            var left = 100 - used.Value;
+            var percent = left.ToString("0.##", CultureInfo.InvariantCulture) + "%";
             var remaining = left == 0 ? T("0% · Used up", "0% · 已用完") : percent;
             var text = label + T(" remaining", "剩余");
             var tone = left == 0 ? "danger" : left <= 15 ? "warning" : "ok";

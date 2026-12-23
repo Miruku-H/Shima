@@ -18,6 +18,7 @@
     <EmbeddedResource Include="CommunityFixtures.json" LogicalName="CommunityFixtures" />
     <ProjectReference Include="..\..\src\Shima.App\Shima.App.csproj" />
     <Compile Include="../../src/Shima.CodexQuota/Quota.cs" Link="Adapter/Quota.cs" />
+    <Compile Include="../../src/Shima.CodexQuota/ServerInput.cs" Link="Adapter/ServerInput.cs" />
     <Compile Include="../../src/Shima.CodexQuota/Bridge.cs" Link="Adapter/Bridge.cs" />
   </ItemGroup>
 
