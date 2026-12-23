@@ -4,6 +4,11 @@
 
 ## Unreleased
 
+### v1.6.0 插件开发版 · Plugins in development
+
+- 修复插件卡片意外收起、导入快捷键冲突与额度监控断线。已安装的插件可离线重新启用，未更新的本地数据按文件时间过期。试启成功后才保存运行许可，升级中断可回退。
+- Plugin cards now stay open on reactivation. Shortcut imports resolve conflicts, and quota monitoring reconnects after interruptions. Installed plugins can be enabled offline. Local data expires based on file timestamps. Only successful trials save permissions, and interrupted upgrades recover on restart.
+
 - **精选目录与社区发现**
   - 在插件页底部按需展开社区选项。支持精选签名包、仅限一个本机文件的只读 JSON 模板、离线 ZIP 校验及升级回退。未经官方审核的社区程序只展示来源，撤回清单过期时暂停新增安装与升级。
   - Discover signed picks and read-only local JSON templates in Plugins. ZIP imports and upgrades verify the locked package and revocation list. Unreviewed community executables are listed for reference only.
