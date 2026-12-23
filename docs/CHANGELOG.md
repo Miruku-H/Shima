@@ -4,6 +4,10 @@
 
 ## Unreleased
 
+- **精选目录与社区发现**
+  - 在插件页底部按需展开社区选项。支持精选签名包、仅限一个本机文件的只读 JSON 模板、离线 ZIP 校验及升级回退。未经官方审核的社区程序只展示来源，撤回清单过期时暂停新增安装与升级。
+  - Discover signed picks and read-only local JSON templates in Plugins. ZIP imports and upgrades verify the locked package and revocation list. Unreviewed community executables are listed for reference only.
+
 - **Codex 额度监控**
   - 可选启用当前用户权限的伴生程序，通过本机 Codex 客户端读取各时间窗剩余额度与重置时间，支持手动刷新、低额提醒和过期隐藏。首次启用需确认，停用时终止进程并清除显示。
   - Optional Codex quota monitoring uses a reviewed companion running as the current user. It displays remaining quota and reset times, warns when quota runs low and hides stale values. Disabling it ends the process and clears the card.

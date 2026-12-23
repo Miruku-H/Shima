@@ -31,5 +31,34 @@ internal partial class CompanionConsent : Window
         ContentRendered += (_, _) => Keyboard.Focus(Cancel);
     }
 
+    internal CompanionConsent(PackageInfo item) : this()
+    {
+        Title = Heading.Text = Pick("Install and enable ", "安装并启用 ") + item.Name + "？";
+        HostHeading.Text = Pick("Package and permissions", "软件包与权限");
+        Publisher.Text = item.Badge + "  ·  " + item.Pin.Repository + "  /  " + item.Pin.Version;
+        var permission = string.Join(" · ", item.Contract.Slots.Concat(item.Contract.Actions).Select(x => x switch
+        {
+            "right_split" => Pick("Right capsule", "右侧微胶囊"),
+            "expanded_card" => Pick("Card", "展开卡片"),
+            "transient_notice" => Pick("Alerts", "提醒横幅"),
+            _ => Pick("Refresh", "刷新")
+        }));
+        Limits.Text = permission + "\n" + Pick("Entry", "入口") + " · " + (item.Entry ?? "JSON") +
+            "\n" + Pick("Directory", "目录") + " · /" + item.Pin.SubDir + "\nSHA-256 · " + item.Pin.Sha256;
+        if (item.Entry != null)
+        {
+            Boundary.Text = Pick($"A program from {item.Author} will run as you. It can access your files and the internet. Shima limits card placement, alerts and actions, and ends the process on exit.",
+                $"将运行来自 {item.Author} 的独立程序。它运行在当前用户权限下，可能读取你能访问的文件并联网。Shima 限制卡片位置、提醒与动作，退出时结束程序。");
+        }
+        else
+        {
+            ProcessHeading.Text = Pick("One local file", "仅限一个本机文件");
+            Boundary.Text = item.Map is {} map ?
+                Pick("Read only · ", "只读 · ") + string.Join(".", map.Fields) + $"  ({map.Min}–{map.Max} {map.Unit})\n" +
+                    Pick("No script, network or actions. Choose the file in the next step.", "无脚本、联网或按钮。下一步选择数据文件。")
+                : Pick("Read one local SEP snapshot. Choose the file next.", "只读本机 SEP 快照。下一步选择数据文件。");
+        }
+    }
+
     private void Approve(object sender, RoutedEventArgs e) => DialogResult = true;
 }

@@ -83,5 +83,28 @@
                            AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
         </Border>
+        <StackPanel x:Name="ExtraInstalled"/>
+        <Border Style="{DynamicResource Card}" Margin="0,10,0,0">
+            <Expander x:Name="Explore" Style="{DynamicResource InlineDrawer}" Expanded="OpenExplorer">
+                <StackPanel>
+                    <TextBlock x:Name="SafetyStatus" Style="{DynamicResource Hint}" TextWrapping="Wrap"/>
+                    <WrapPanel Margin="0,8,0,4">
+                        <Button x:Name="Reload" Style="{DynamicResource CompactPillButton}" Click="RefreshCatalog"/>
+                        <Button x:Name="DeveloperLink" Margin="8,0,0,0" Style="{DynamicResource CompactPillButton}" Click="DeveloperSite"/>
+                    </WrapPanel>
+                    <TextBlock x:Name="ExplorerFeedback" Style="{DynamicResource Hint}" TextWrapping="Wrap"
+                               AutomationProperties.LiveSetting="Polite"/>
+                    <StackPanel x:Name="Available"/>
+                    <Expander x:Name="DeveloperOptions" Style="{DynamicResource InlineDrawer}">
+                        <StackPanel>
+                            <TextBlock x:Name="PrefixHint" Style="{DynamicResource Hint}" TextWrapping="Wrap"/>
+                            <TextBox x:Name="Prefix" Margin="0,6,0,8" MaxLength="240" Padding="8,5"/>
+                            <TextBlock x:Name="ImportHint" Style="{DynamicResource Hint}" TextWrapping="Wrap"/>
+                            <WrapPanel x:Name="ImportOptions"/>
+                        </StackPanel>
+                    </Expander>
+                </StackPanel>
+            </Expander>
+        </Border>
     </StackPanel>
 </UserControl>

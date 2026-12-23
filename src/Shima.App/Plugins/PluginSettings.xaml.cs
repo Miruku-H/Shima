@@ -21,6 +21,7 @@ namespace Shima.Settings
             var panel = new Plugins.PluginSettings(_bridge.Plugins, help, liveHelp, ConfirmCompanion);
             panel.Manage.IsExpanded = previous?.Manage.IsExpanded == true;
             panel.MonitorManage.IsExpanded = previous?.MonitorManage.IsExpanded == true;
+            panel.Explore.IsExpanded = previous?.Explore.IsExpanded == true;
             PluginSettingsHost.Children.Add(panel);
         }
 
@@ -47,6 +48,7 @@ namespace Shima.Plugins
             InitializeComponent();
             _host = host;
             _confirm = confirm;
+            InitializeExplorer();
             MonitorHelp.Content = liveHelp;
             MonitorTitle.Text = CodexMonitor.Name;
             TrustLabel.Text = CodexMonitor.Attribution;
