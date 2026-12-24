@@ -1,6 +1,6 @@
 # Changelog
 
-本文件记录 **Shima**（基于开源项目 [fttawa/IslandX](https://github.com/fttawa/IslandX) MIT 版本演进）的主要新增能力、界面迭代与工程改进。
+本文件记录 **Shima** 的主要新增能力、界面迭代与工程改进。
 
 ## Unreleased
 
