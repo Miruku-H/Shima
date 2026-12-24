@@ -7,6 +7,43 @@ namespace Shima.Core;
 /// </summary>
 public static class Hotkey
 {
+    /// <summary>持久化的语言无关规范标识：右键双击灵动岛。</summary>
+    public const string IslandRightDoubleClickToken = "IslandRightDoubleClick";
+
+    public static bool IsIslandRightDoubleClick(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return false;
+        var trimmed = text.Trim();
+        return trimmed.Equals(IslandRightDoubleClickToken, StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("MouseRightDoubleClick", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("DoubleRightClick", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("RightDoubleClick", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("Double Right-Click Island", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("Double Right-Click", StringComparison.OrdinalIgnoreCase)
+            || trimmed.Equals("右键双击灵动岛", StringComparison.Ordinal)
+            || trimmed.Equals("右键双击", StringComparison.Ordinal);
+    }
+
+    public static bool TryParseSpecial(string? text, out string canonical)
+    {
+        if (IsIslandRightDoubleClick(text))
+        {
+            canonical = IslandRightDoubleClickToken;
+            return true;
+        }
+
+        canonical = "";
+        return false;
+    }
+
+    public static string FormatDisplay(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return string.Empty;
+        return IsIslandRightDoubleClick(text)
+            ? Loc.Settings.HotkeyIslandRightDoubleClick
+            : text;
+    }
+
     public static string DisplayName(HotkeyKind kind) => kind switch
     {
         HotkeyKind.Expand => Loc.Settings.HotkeyExpandLabel,

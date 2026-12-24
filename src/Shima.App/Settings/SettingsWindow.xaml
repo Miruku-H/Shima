@@ -2237,6 +2237,13 @@
                             <Expander x:Name="HotkeysDrawer" Style="{StaticResource InlineDrawer}">
                                 <StackPanel>
                                     <TextBlock x:Name="HotkeysCardHintText" Style="{StaticResource Hint}" Margin="0,0,0,8"/>
+                                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,8">
+                                        <TextBlock x:Name="HotkeySpecialKeysLabel" Style="{StaticResource Hint}" Margin="0,0,8,0" VerticalAlignment="Center"/>
+                                        <Button x:Name="HotkeyRightDoubleClickButton" Style="{StaticResource CompactPillButton}"
+                                                Focusable="False" Padding="11,4" MinHeight="26" VerticalAlignment="Center"/>
+                                        <TextBlock x:Name="HotkeySpecialHintText" Style="{StaticResource Hint}" Margin="10,0,0,0"
+                                                   VerticalAlignment="Center" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
+                                    </WrapPanel>
                                     <Grid Margin="0,4">
                                         <Grid.ColumnDefinitions>
                                             <ColumnDefinition Width="*"/>
@@ -2245,7 +2252,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="ExpandHotkeyLabelText" Style="{StaticResource RowLabel}" TextWrapping="Wrap" Margin="0,0,10,0"/>
                                         <TextBox x:Name="ExpandHotkeyBox" Grid.Column="1" IsReadOnly="True" TextAlignment="Center"
-                                                 InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
+                                                 ContextMenu="{x:Null}" InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
                                         <Button x:Name="ClearExpandHotkeyButton" Grid.Column="2" Style="{StaticResource CompactPillButton}" Margin="10,0,0,0"/>
                                     </Grid>
                                     <TextBlock x:Name="ExpandHotkeyStatus" Style="{StaticResource Hint}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
@@ -2257,7 +2264,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="DotHotkeyLabelText" Style="{StaticResource RowLabel}" TextWrapping="Wrap" Margin="0,0,10,0"/>
                                         <TextBox x:Name="DotHotkeyBox" Grid.Column="1" IsReadOnly="True" TextAlignment="Center"
-                                                 InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
+                                                 ContextMenu="{x:Null}" InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
                                         <Button x:Name="ClearDotHotkeyButton" Grid.Column="2" Style="{StaticResource CompactPillButton}" Margin="10,0,0,0"/>
                                     </Grid>
                                     <TextBlock x:Name="DotHotkeyStatus" Style="{StaticResource Hint}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
@@ -2269,7 +2276,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="ClipboardHotkeyLabelText" Style="{StaticResource RowLabel}" TextWrapping="Wrap" Margin="0,0,10,0"/>
                                         <TextBox x:Name="ClipboardHotkeyBox" Grid.Column="1" IsReadOnly="True" TextAlignment="Center"
-                                                 InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
+                                                 ContextMenu="{x:Null}" InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
                                         <Button x:Name="ClearClipboardHotkeyButton" Grid.Column="2" Style="{StaticResource CompactPillButton}" Margin="10,0,0,0"/>
                                     </Grid>
                                     <TextBlock x:Name="ClipboardHotkeyStatus" Style="{StaticResource Hint}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
@@ -2281,7 +2288,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="FilesHotkeyLabelText" Style="{StaticResource RowLabel}" TextWrapping="Wrap" Margin="0,0,10,0"/>
                                         <TextBox x:Name="FilesHotkeyBox" Grid.Column="1" IsReadOnly="True" TextAlignment="Center"
-                                                 InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
+                                                 ContextMenu="{x:Null}" InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
                                         <Button x:Name="ClearFilesHotkeyButton" Grid.Column="2" Style="{StaticResource CompactPillButton}" Margin="10,0,0,0"/>
                                     </Grid>
                                     <TextBlock x:Name="FilesHotkeyStatus" Style="{StaticResource Hint}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
@@ -2293,7 +2300,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="PluginsHotkeyLabelText" Style="{StaticResource RowLabel}" TextWrapping="Wrap" Margin="0,0,10,0"/>
                                         <TextBox x:Name="PluginsHotkeyBox" Grid.Column="1" IsReadOnly="True" TextAlignment="Center"
-                                                 InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
+                                                 ContextMenu="{x:Null}" InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
                                         <Button x:Name="ClearPluginsHotkeyButton" Grid.Column="2" Style="{StaticResource CompactPillButton}" Margin="10,0,0,0"/>
                                     </Grid>
                                     <TextBlock x:Name="PluginsHotkeyStatus" Style="{StaticResource Hint}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
@@ -2305,7 +2312,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="SettingsHotkeyLabelText" Style="{StaticResource RowLabel}" TextWrapping="Wrap" Margin="0,0,10,0"/>
                                         <TextBox x:Name="SettingsHotkeyBox" Grid.Column="1" IsReadOnly="True" TextAlignment="Center"
-                                                 InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
+                                                 ContextMenu="{x:Null}" InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
                                         <Button x:Name="ClearSettingsHotkeyButton" Grid.Column="2" Style="{StaticResource CompactPillButton}" Margin="10,0,0,0"/>
                                     </Grid>
                                     <TextBlock x:Name="SettingsHotkeyStatus" Style="{StaticResource Hint}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>
@@ -2317,7 +2324,7 @@
                                         </Grid.ColumnDefinitions>
                                         <TextBlock x:Name="HideHotkeyLabelText" Style="{StaticResource RowLabel}" TextWrapping="Wrap" Margin="0,0,10,0"/>
                                         <TextBox x:Name="HideHotkeyBox" Grid.Column="1" IsReadOnly="True" TextAlignment="Center"
-                                                 InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
+                                                 ContextMenu="{x:Null}" InputMethod.IsInputMethodEnabled="False" Cursor="Hand"/>
                                         <Button x:Name="ClearHideHotkeyButton" Grid.Column="2" Style="{StaticResource CompactPillButton}" Margin="10,0,0,0"/>
                                     </Grid>
                                     <TextBlock x:Name="HideHotkeyStatus" Style="{StaticResource Hint}" Visibility="Collapsed" AutomationProperties.LiveSetting="Polite"/>

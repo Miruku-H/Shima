@@ -190,10 +190,11 @@ public partial class IslandWindow
         });
         WireRecentTransportButton(RecentNextButton, () => StepRecentPlayerTrack(+1));
 
+        RecentPlayerPanel.MouseRightButtonDown += (_, e) => OnIslandSurfaceRightButtonDown(e.GetPosition(this));
         RecentPlayerPanel.MouseRightButtonUp += (_, e) =>
         {
             e.Handled = true;
-            ToggleToolbar();
+            OnIslandSurfaceRightButtonUp(e.GetPosition(this), fromHoverZone: false, allowBannerDismiss: false);
         };
     }
 
@@ -219,10 +220,11 @@ public partial class IslandWindow
             RefreshRecentNavButtonOpacity();
             if (wasPressed) onClick();
         };
+        button.MouseRightButtonDown += (_, e) => OnIslandSurfaceRightButtonDown(e.GetPosition(this));
         button.MouseRightButtonUp += (_, e) =>
         {
             e.Handled = true;
-            ToggleToolbar();
+            OnIslandSurfaceRightButtonUp(e.GetPosition(this), fromHoverZone: false, allowBannerDismiss: false);
         };
     }
 

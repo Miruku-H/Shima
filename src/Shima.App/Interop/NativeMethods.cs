@@ -404,4 +404,6 @@ internal static partial class NativeMethods
         uint dwFlags,
         [Out] char[] lpExeName,
         ref uint lpdwSize);
+    [LibraryImport("user32.dll")]
+    internal static partial uint GetDoubleClickTime();
 }

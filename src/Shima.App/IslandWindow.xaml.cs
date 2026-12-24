@@ -3632,10 +3632,11 @@ public partial class IslandWindow : Window
             e.Handled = true;
             HandleHoverZoneLeftClick();
         };
+        HoverZone.MouseRightButtonDown += (_, e) => OnIslandSurfaceRightButtonDown(e.GetPosition(this));
         HoverZone.MouseRightButtonUp += (_, e) =>
         {
             e.Handled = true;
-            HandleHoverZoneRightClick();
+            OnIslandSurfaceRightButtonUp(e.GetPosition(this), fromHoverZone: true);
         };
 
         IslandBody.MouseEnter += (_, _) => OnPointerEnter(fromZone: false);
@@ -3649,6 +3650,7 @@ public partial class IslandWindow : Window
 
         IslandBody.MouseLeftButtonDown += (_, _) =>
         {
+            CancelPendingIslandRightClick();
             _islandBodyPressed = true;
         };
 
@@ -3671,26 +3673,12 @@ public partial class IslandWindow : Window
             ToggleExpanded();
         };
 
-        // 右键弹工具栏。左键是展开／收起，两者互不干扰
+        // 右键弹工具栏；若用户绑定了「右键双击灵动岛」快捷键，双击触发该操作、单击延后 240ms 正常弹工具栏。
+        IslandBody.MouseRightButtonDown += (_, e) => OnIslandSurfaceRightButtonDown(e.GetPosition(this));
         IslandBody.MouseRightButtonUp += (_, e) =>
         {
             e.Handled = true;
-            if (_welcomeActive) return;
-            if (_updateBannerActive) StopUpdateAvailableAnimation(applyState: true, invokeOnDone: true);
-            if (_bootGreetingActive) DismissBootGreeting(applyState: true);
-            if (_dotMode)
-            {
-                _dotHoverEngaged = true;
-                _dotCollapseStartedMs = null;
-                _dotLeaveTimer.Stop();
-                ApplyState(animate: true);
-            }
-#if DEBUG
-            _rightClicks++;
-#endif
-            Diag.Log("=== 岛体收到右键 ===");
-            Diag.Timed("整个右键处理", ToggleToolbar, warnMs: 100);
-            Diag.Log("=== 右键处理返回 ===");
+            OnIslandSurfaceRightButtonUp(e.GetPosition(this), fromHoverZone: false);
         };
 
         // 传输控件必须同时跟踪按下与松手（并在按下时吞掉事件），防止：
@@ -3758,17 +3746,7 @@ public partial class IslandWindow : Window
 
     private void HandleHoverZoneRightClick()
     {
-        if (_welcomeActive) return;
-        if (_updateBannerActive) StopUpdateAvailableAnimation(applyState: true, invokeOnDone: true);
-        if (_bootGreetingActive) DismissBootGreeting(applyState: true);
-        if (_dotMode)
-        {
-            _dotHoverEngaged = true;
-            _dotCollapseStartedMs = null;
-            _dotLeaveTimer.Stop();
-            ApplyState(animate: true);
-        }
-        ToggleToolbar();
+        OnIslandSurfaceRightButtonUp(new Point(0, 0), fromHoverZone: true);
     }
 
     internal void SimulateHoverZoneLeftClickForTest() => HandleHoverZoneLeftClick();
@@ -5532,6 +5510,7 @@ public partial class IslandWindow : Window
             _dotLeaveTimer.Stop();
             _dotHoverEngaged = false;
             _collapseTimer.Stop();
+            CancelPendingIslandRightClick();
             _expanded = false;
             CancelMusicSeek();
             if (_toolbarOpen) SetToolbarOpen(false);
@@ -5589,6 +5568,7 @@ public partial class IslandWindow : Window
         {
             if (_powerState.DesktopPaused)
             {
+                CancelPendingIslandRightClick();
                 _guardTimer.Stop();
                 SetRenderingSuspended(true);
                 ClearDesktopNotifications();

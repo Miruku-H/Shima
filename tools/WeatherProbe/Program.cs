@@ -76,6 +76,15 @@ if (args.Contains("--agyquota"))
     return WeatherProbe.AgyQuotaTests.Run() ? 0 : 2;
 }
 
+if (args.Contains("--right-dbl-hotkey"))
+{
+    var idx = Array.IndexOf(args, "--right-dbl-hotkey");
+    var shotPath = idx >= 0 && idx + 1 < args.Length && !args[idx + 1].StartsWith("--", StringComparison.Ordinal)
+        ? args[idx + 1]
+        : null;
+    return WeatherProbe.MouseRightDoubleClickHotkeyTests.Run(shotPath) ? 0 : 2;
+}
+
 if (args.Contains("--priority"))
 {
     return WeatherProbe.PriorityAndMilestonesTests.Run() ? 0 : 2;
@@ -480,6 +489,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("UpdateUiTests", () => WeatherProbe.UpdateUiTests.Run().Item2 == 0),
         ("V12FeaturesTests", () => WeatherProbe.V12FeaturesTests.Run().Item2 == 0),
         ("Wave3FeaturesTests", () => WeatherProbe.Wave3FeaturesTests.Run().Item2 == 0),
+        ("MouseRightDoubleClickHotkeyTests", () => WeatherProbe.MouseRightDoubleClickHotkeyTests.Run()),
     };
 
     var realCfgPath = AppConfig.DefaultFilePath;

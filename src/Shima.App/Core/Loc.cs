@@ -724,8 +724,22 @@ public static class Loc
 
         // 功能页 · 快捷键
         public static string HotkeysCardHint => Pick(
-            "Shortcuts are optional. Select a field, press a combination with Ctrl, Alt or Win, then try it again to test.",
-            "默认不设快捷键。点选输入框，按下含 Ctrl、Alt 或 Win 的组合键，再按一次即可测试。");
+            "Shortcuts are optional. Select a field, press a combination with Ctrl, Alt or Win, or click a special trigger below, then try it again to test.",
+            "默认不设快捷键。点选输入框，按下含 Ctrl、Alt 或 Win 的组合键，或点击下方特殊键填入，再试一次即可测试。");
+        public static string HotkeySpecialKeysLabel => Pick("Special trigger:", "特殊键：");
+        public static string HotkeyIslandRightDoubleClick => Pick("Double Right-Click Island", "右键双击灵动岛");
+        public static string HotkeyRightDoubleClickTooltip => Pick(
+            "Select a shortcut field below, then click here to bind double right-clicking the island",
+            "先点选下方要设置的快捷键输入框，再点此填入「右键双击灵动岛」");
+        public static string HotkeySelectFieldFirst => Pick(
+            "Select a shortcut field below first, then click Double Right-Click Island.",
+            "请先点选下方一项输入框，再点「右键双击灵动岛」。");
+        public static string HotkeyAlreadyAssigned(string trigger, string actionName) => Pick(
+            $"{trigger} is already used by \"{actionName}\". Clear it first.",
+            $"{trigger} 已被「{actionName}」使用，请先清除原绑定。");
+        public static string HotkeyAwaitingRightDoubleClick(string trigger) => Pick(
+            $"Set to {trigger} — double right-click the island now to verify it fires",
+            $"已设为 {trigger} —— 现在右键双击一下灵动岛，验证真的能用");
         public static string ResetHotkeys => Pick("Reset all shortcuts", "重置全部快捷键");
         public static string ResetHotkeysHint => Pick("Remove all shortcut bindings.", "清除所有快捷键绑定。");
         public static string ClearHotkey => Pick("Clear", "清除");
@@ -734,7 +748,7 @@ public static class Loc
         public static string HotkeyRestoreFailed => Pick("Couldn’t save or restore the shortcut. Set it again.", "保存失败，原绑定未能恢复，请重新设置。");
         public static string HotkeyExpandLabel => Pick("Expand / Collapse", "展开 / 收起");
         public static string HotkeyDotLabel => Pick("Dot mode", "灵动点模式");
-        public static string HotkeyBoxTooltip => Pick("Click here, then press a key combination", "点这里，然后按组合键");
+        public static string HotkeyBoxTooltip => Pick("Click here, then press a key combination or click a special trigger", "点这里，然后按组合键或点上方特殊键");
         public static string HotkeyNone => Pick("(None)", "（无）");
         public static string HotkeyNeedModifier => Pick("Include at least one of Ctrl / Alt / Win (Shift alone would block capital letters)", "至少要带一个 Ctrl / Alt / Win（只带 Shift 会吞掉全局的大写输入）");
         public static string HotkeyUnsupportedKey => Pick("This key is not supported — try another", "这个键不支持，换一个");

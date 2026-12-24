@@ -6,6 +6,10 @@
 
 ### v1.6.0 插件开发版 · Plugins in development
 
+- **快捷键新增「右键双击灵动岛」特殊键触发**：
+  - 设置页「快捷键」抽屉新增专用特殊键按钮「右键双击灵动岛」（无需靠右键录入识别），点选任意操作输入框后一键填入并支持冲突提示与中英显示；未绑定时单次右键灵动岛保持 0ms 即刻呼出工具栏，绑定后右键双击灵动岛零闪烁直达对应操作（单次右键延后 240ms 照常呼出工具栏，长按/拖拽/三连击自动过滤，零全局钩子、零 Raw Input、0% 空闲开销）。
+  - **Double right-click island special shortcut trigger**: added a dedicated "Double Right-Click Island" special trigger button in Settings → Shortcuts (avoiding awkward right-click capture), with conflict detection and bilingual labels; unbound single right-click stays instant (0ms), while binding triggers the assigned action on island right-double-click with zero toolbar flicker (single right-click opens the toolbar after 240ms; holds, drags, and triple-clicks are filtered cleanly with zero global hooks and 0% idle overhead).
+
 - 修复插件卡片意外收起、导入快捷键冲突与额度监控断线。已安装的插件可离线重新启用，未更新的本地数据按文件时间过期。试启成功后才保存运行许可，升级中断可回退。
 - Plugin cards now stay open on reactivation. Shortcut imports resolve conflicts, and quota monitoring reconnects after interruptions. Installed plugins can be enabled offline. Local data expires based on file timestamps. Only successful trials save permissions, and interrupted upgrades recover on restart.
 
