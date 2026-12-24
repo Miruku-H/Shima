@@ -1,0 +1,29 @@
+name: Star notify
+
+on:
+  watch:
+    types: [started]
+
+permissions: {}
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send email via Resend
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          NOTIFY_EMAIL: ${{ secrets.STAR_NOTIFY_EMAIL }}
+          STARGAZER: ${{ github.event.sender.login }}
+          PROFILE: ${{ github.event.sender.html_url }}
+          STARS: ${{ github.event.repository.stargazers_count }}
+        run: |
+          payload=$(jq -n \
+            --arg to "$NOTIFY_EMAIL" \
+            --arg subject "⭐ Shima 新 star：$STARGAZER（共 $STARS）" \
+            --arg text "$STARGAZER 刚刚 star 了 Shima，当前共 $STARS 个 star。\n主页：$PROFILE\n仓库：https://github.com/Miruku-H/Shima" \
+            '{from: "Shima <onboarding@resend.dev>", to: [$to], subject: $subject, text: $text}')
+          curl -sS --fail-with-body -X POST https://api.resend.com/emails \
+            -H "Authorization: Bearer $RESEND_API_KEY" \
+            -H "Content-Type: application/json" \
+            -d "$payload"
