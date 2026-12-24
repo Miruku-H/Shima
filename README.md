@@ -21,7 +21,7 @@
 
 ⭐ 如果 Shima 对你有用，欢迎点个 Star，这是对独立开发者最直接的支持，也能帮更多人发现它。
 
-基于 [fttawa/IslandX](https://github.com/fttawa/IslandX)（MIT）深度演进的开源版本 · by Miruku
+Windows 灵动岛 · 开源 · by Miruku
 
 <br/>
 
@@ -211,7 +211,7 @@ Shima 常驻屏幕顶部中央，还原 iOS 原生灵动岛流体质感（iOS-st
   </tr>
 </table>
 
-## 与上游 IslandX 的主要差异
+## Shima 的主要增量
 
 | 维度 | 上游 `fttawa/IslandX` | 本项目 `Miruku-H/Shima` |
 |---|---|---|
