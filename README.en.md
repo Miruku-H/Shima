@@ -21,7 +21,7 @@
 
 If Shima is useful to you, a ⭐ on GitHub means a lot and helps others find it.
 
-An open-source evolution of [fttawa/IslandX](https://github.com/fttawa/IslandX) (MIT) · by Miruku
+An open-source Dynamic Island for Windows · by Miruku
 
 <br/>
 
@@ -211,7 +211,7 @@ These 2× screenshots come from Shima’s Windows UI. Tracks, lyrics, device sta
   </tr>
 </table>
 
-## How Shima Differs from Upstream IslandX
+## What Shima Adds
 
 | Area | Upstream `fttawa/IslandX` | `Miruku-H/Shima` |
 |---|---|---|
