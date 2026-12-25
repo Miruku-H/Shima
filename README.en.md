@@ -37,16 +37,16 @@ Shima brings an **iOS-style fluid Dynamic Island** to the top center of your Win
 > - **Lyrics & weather are off by default**: For privacy, live lyrics (multi-source engine querying AMLL TTML DB / `music.163.com` / LRCLIB with per-source toggles) and weather/rain forecasts never connect automatically. To enable lyrics on first run, **right-click the system tray icon → Settings → Music & Lyrics → enable Show live lyrics** (and **Features → Weather** for forecasts).
 > - **Tune audio & lyric latency to your most comfortable timing**: Every player, pair of Bluetooth headphones, and listener feels sync slightly differently — open **Settings → Music & Lyrics** anytime to toggle adaptive calibration and independently drag the Speaker / Headphone offset sliders until lyrics land on your personal sweet spot (early → drag right, late → drag left).
 
-## Shima 2.0.0 preview
+## Shima 2.0.0
 
-> These screenshots show the 2.0.0 development build. Public downloads and in-app updates still offer [v1.5.1](../../releases/latest).
+[Download installer](https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima-Setup.exe) · [Download portable app](https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima.exe) · [Release notes and checksums](https://github.com/Miruku-H/Shima/releases/tag/v2.0.0)
 
 - **Settings → Plugins** previews five optional tools, all off by default. Switch Japanese lyrics between furigana and romaji, trim memory from the clock or a separate card, set a break interval, and keep local tasks and notes.
 - **Codex quota** shows remaining 5-hour and 7-day limits, reset times and usage trends. Set short aliases, hide accounts, and receive low-quota and recovery alerts. Sign in and switch accounts in Codex.
 - **Right-click toolbar** tiles can stand alone or share a Plugins group. Tiles wrap to fit. Pin one plugin on the right. Lyrics and system alerts take priority.
 - **Community plugins** — Open Plugins → Explore community and developer options. The first curated template, Local progress, reads `task.progress` from a local [JSON file](https://github.com/Miruku-H/shima-plugin-template/blob/main/example.json) you select. Offline ZIP imports require the same verification. Unreviewed executables are listed for reference only. See the [starter and validator](https://github.com/Miruku-H/shima-plugin-template) and [curated registry](https://github.com/Miruku-H/shima-plugins-registry).
 
-## What's New in v1.5.1
+## Previous release · v1.5.1
 
 - **Windows installer + portable build & Brotli compressed updates** — Introduces a bilingual current-user installer (`Shima-Setup.exe`, no admin required, Start Menu & Windows Apps uninstall integration, preserves settings by default) while keeping the standalone portable `Shima.exe`; in-app auto-updates now prefer Brotli-compressed `Shima.exe.br` (~70 MB) with dual SHA-256 verification and automatic raw `.exe` fallback
 - **Instant Hover Auto-Expand, tray Hide Island switch & NetEase SMTC guide** — Adds an optional **Hover Auto-Expand** toggle in Settings → General (0ms expand on enter, 0ms collapse on leave), replaces tray shelf pills with a session-only **Hide Island** switch (0% idle CPU while hidden without quitting Shima), and adds an on-demand 3-step animated NetEase Cloud Music SMTC setup guide in Music & Lyrics
