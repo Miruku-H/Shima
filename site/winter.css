@@ -1,0 +1,269 @@
+/* Winter artwork sits under the navigation and the image viewer. */
+.winter-sky {
+  position: fixed;
+  inset: 0;
+  z-index: 48;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.winter-switch,
+.winter-star,
+.winter-cabin {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  color: inherit;
+  -webkit-tap-highlight-color: transparent;
+}
+:is(.winter-switch, .winter-star, .winter-cabin):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+  border-radius: 50%;
+}
+.winter-switch {
+  flex: none;
+  width: 42px;
+  height: 44px;
+  margin: 0 -8px;
+  color: #92622e;
+  position: relative;
+}
+.x-night .winter-switch {
+  color: #f3d8a4;
+}
+.winter-switch svg {
+  width: 24px;
+  height: 24px;
+}
+.winter-switch[aria-pressed="false"] {
+  color: var(--gray);
+}
+.winter-switch[aria-pressed="false"]::after {
+  content: "";
+  position: absolute;
+  width: 26px;
+  height: 1.5px;
+  background: currentColor;
+  transform: rotate(-45deg);
+}
+.winter-sprig {
+  position: absolute;
+  z-index: 4;
+  top: 0;
+  left: 0;
+  width: min(28vw, 450px);
+  aspect-ratio: 400 / 335;
+  pointer-events: none;
+  transform-origin: 0 0;
+}
+.winter-sprig.is-right {
+  right: 0;
+  left: auto;
+}
+.winter-sprig canvas {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+.winter-sprig.is-right canvas {
+  transform: scaleX(-1);
+}
+.winter-star {
+  position: absolute;
+  width: 21%;
+  height: 29%;
+  pointer-events: auto;
+  transform-origin: 50% var(--pivot);
+  touch-action: manipulation;
+}
+.winter-star::before,
+.winter-star::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  background: linear-gradient(#926127, #f9d58d 82%, #af6d27);
+}
+.winter-star::before {
+  width: 1px;
+  top: var(--pivot);
+  bottom: 88%;
+}
+.winter-star::after {
+  top: 6%;
+  width: 6%;
+  height: 5%;
+  border-radius: 50%;
+  transform: translateX(-50%);
+}
+.winter-star svg {
+  overflow: visible;
+  width: 100%;
+  height: 100%;
+  filter: drop-shadow(0 3px 4px #6c411e33);
+}
+.x-night .winter-star svg {
+  filter: drop-shadow(0 0 9px #ffba5280);
+}
+.winter-star:is(:hover, :focus-visible, .is-lit) svg {
+  filter: drop-shadow(0 0 10px #ffb645) brightness(1.15);
+}
+.winter-bulb {
+  position: absolute;
+  border-radius: 100%;
+  background: #fffeed;
+  box-shadow:
+    0 0 2px 1px #ffdc80,
+    0 0 7px 3px #ffb43d99,
+    0 0 15px 5px #f992213d;
+  width: 1.18%;
+  aspect-ratio: 1;
+  transform: translate(-50%, -50%);
+}
+.winter-village {
+  position: relative;
+  isolation: isolate;
+  height: clamp(135px, 16vw, 276px);
+  margin-top: 28px;
+  overflow: hidden;
+}
+.winter-village canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+.winter-cabin {
+  position: absolute;
+  min-width: 40px;
+  min-height: 44px;
+  transform: translate(-50%, -100%);
+}
+.winter-cabin:focus-visible {
+  color: #da9233;
+  border-radius: 12px;
+}
+.winter-active .x-foot {
+  padding-bottom: 0;
+}
+.winter-active .x-demo-rail {
+  position: relative;
+  z-index: 5;
+}
+.winter-active .x-eyebrow::before {
+  content: "";
+  display: inline-block;
+  width: 13px;
+  height: 13px;
+  margin-right: 9px;
+  vertical-align: -1px;
+  background: linear-gradient(115deg, #a66e33 32%, #ffd589 55%, #b47e3d 80%);
+  clip-path: polygon(
+    50% 0,
+    58% 33%,
+    81% 19%,
+    67% 42%,
+    100% 50%,
+    67% 58%,
+    81% 81%,
+    58% 67%,
+    50% 100%,
+    42% 67%,
+    19% 81%,
+    33% 58%,
+    0% 50%,
+    33% 42%,
+    19% 19%,
+    42% 33%
+  );
+}
+@media (prefers-reduced-motion: no-preference) {
+  .winter-active .winter-bulb {
+    animation: winter-candle 3.7s ease-in-out infinite alternate;
+  }
+  @keyframes winter-candle {
+    from {
+      opacity: 0.52;
+    }
+    to {
+      opacity: 1;
+    }
+  }
+  .winter-switch svg {
+    transition: transform 0.7s cubic-bezier(0.18, 0.8, 0.26, 1);
+  }
+  .winter-switch:hover svg {
+    transform: rotate(120deg);
+  }
+}
+@media (max-width: 1150px) {
+  .winter-sprig {
+    width: 23vw;
+  }
+}
+@media (max-width: 820px) {
+  .winter-sprig {
+    width: 25vw;
+  }
+}
+@media (max-width: 640px) {
+  .winter-active .x-hero {
+    padding-top: clamp(62px, 15vw, 82px);
+  }
+  .winter-sprig {
+    width: 32vw;
+  }
+  .winter-star {
+    min-width: 34px;
+    min-height: 36px;
+  }
+  .winter-star.is-small {
+    display: none;
+  }
+  .winter-switch {
+    margin: 0 -3px;
+    width: 38px;
+  }
+  .winter-switch svg {
+    width: 21px;
+    height: 21px;
+  }
+}
+@media (max-width: 540px) {
+  .winter-active .x-hero {
+    padding-top: clamp(91px, 24vw, 108px);
+  }
+  .winter-sprig {
+    width: min(32vw, 138px);
+  }
+}
+@media (max-width: 375px) {
+  .winter-active .x-nav .x-nav__in {
+    padding-inline: 7px;
+    gap: 3px;
+  }
+  .winter-active .x-nav .x-brand {
+    font-size: 15px;
+  }
+  .winter-active .x-nav .x-lang {
+    width: 76px;
+  }
+  .winter-active .x-nav .x-pill-btn {
+    padding-inline: 8px;
+  }
+  .winter-switch {
+    margin: 0;
+    width: 32px;
+  }
+}
+@media print {
+  .winter-sky,
+  .winter-sprig,
+  .winter-switch,
+  .winter-village {
+    display: none;
+  }
+}

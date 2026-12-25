@@ -1641,24 +1641,17 @@
         .x-faq__q { font-size:19px; padding-block:16px; }
         .x-faq__a { font-size:15px; }
       }
-
-      /* Christmas ornaments are confined to the hero margins. */
-      .x-december .x-demo-rail { position:relative; z-index:5; }
-      .x-snowbank { position:absolute; bottom:calc(100% - 12px); left:0; width:100%; height:230px; z-index:3; pointer-events:none; }
-      .yuletide { display:none; }
-      .x-december .yuletide { display:block; position:absolute; inset:0 0 auto; height:450px; pointer-events:none; overflow:hidden; }
-      .yuletide svg { position:absolute; width:min(18vw,260px); top:-1px; left:1%; }
-      .yuletide svg + svg { left:auto; right:1%; transform:scaleX(-1); }
-      .yuletide .glint { animation:twinkle 3s ease-in-out infinite alternate; }
-      .yuletide i { position:absolute; top:-12px; border-radius:50%; background:#fff; box-shadow:0 0 5px #fff; animation:flurry 9s linear infinite; }
-      @keyframes flurry { 0% {opacity:0} 14%,60% {opacity:.9} 100% {transform:translate(22px,445px);opacity:0} }
-      @keyframes twinkle { to {opacity:.55} }
-      @media(max-width:640px) { .yuletide svg {width:16vw} }
-      @media(prefers-reduced-motion:reduce) { .yuletide i {display:none} .yuletide .glint {animation:none} }
     </style>
     <script>
       (function (d) {
-        if (d.getMonth() === 11 && d.getDate() >= 15) document.documentElement.classList.add("x-december");
+        if (d.getMonth() !== 11 || d.getDate() < 15) return;
+        var style = document.createElement("link");
+        style.rel = "stylesheet";
+        style.href = "/winter.css?v=20261225";
+        document.head.appendChild(style);
+        var winter = document.createElement("script");
+        winter.src = "/winter.js?v=20261225";
+        document.head.appendChild(winter);
       })(new Date());
     </script>
   </head>
@@ -1697,39 +1690,6 @@
       <main class="main">
         <!-- 1 HERO -->
         <section class="x-hero" id="hero">
-          <div class="yuletide" aria-hidden="true">
-            <svg viewBox="0 0 240 275" fill="none">
-              <defs>
-                <radialGradient id="cranberry" cx=".3" cy=".23" r=".82">
-                  <stop stop-color="#ff9581"/><stop offset=".4" stop-color="#c53339"/><stop offset=".86" stop-color="#831525"/><stop offset="1" stop-color="#aa3941"/>
-                </radialGradient>
-                <linearGradient id="gilt"><stop stop-color="#b87723"/><stop offset=".48" stop-color="#ffdf94"/><stop offset="1" stop-color="#b67930"/></linearGradient>
-                <path id="spark" d="M0-32 5-6 23 0 5 5 0 32-5 5-23 0-5-6Z" fill="url(#gilt)"/>
-              </defs>
-              <g id="festoon">
-                <path d="M36 0V103M113 0V174M196 0V67" stroke="#b38441" stroke-width="1.4"/>
-                <use href="#spark" x="36" y="133"/>
-                <use href="#spark" x="196" y="97"/>
-                <circle cx="113" cy="210" r="34" fill="url(#cranberry)"/>
-                <path d="M106 178v-10h14v10" fill="url(#gilt)"/>
-                <path stroke="#ffe3ad" stroke-width="1.6" d="M81 200q32 12 64 0M81 220q32 12 64 0M80 209l10 7 11-5 12 9 12-9 11 5 10-7"/>
-                <path fill="#235447" d="M113 174Q80 166 77 141l14 6 2-9 11 17 6-5ZM114 174q32-4 42-27l-15 4 1-10-16 13-3-7Z"/>
-                <g fill="#b62c32" stroke="#f09571"><circle cx="106" cy="166" r="5"/><circle cx="119" cy="165" r="5"/><circle cx="113" cy="158" r="5"/></g>
-                <g class="glint" fill="#fffae3"><path d="M36 116l3 14 10 3-10 2-3 15-3-15-10-2 10-3Z"/><circle cx="96" cy="192" r="4"/><circle cx="57" cy="201" r="3"/><circle cx="162" cy="75" r="3"/></g>
-              </g>
-            </svg>
-            <svg viewBox="0 0 240 275"><use href="#festoon" fill="none"/></svg>
-          </div>
-          <script>
-            if (document.documentElement.classList.contains("x-december") && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
-              var ornaments = document.querySelector(".yuletide");
-              for (var flake = 0; flake < 42; flake++) {
-                var snow = document.createElement("i"), diameter = 2 + flake % 4;
-                snow.style.cssText = "left:" + ((flake % 2 ? 76 : 0) + Math.random()*23) + "%;width:" + diameter + "px;height:" + diameter + "px;animation-duration:" + (7 + flake%6) + "s;animation-delay:-" + Math.random()*12 + "s";
-                ornaments.appendChild(snow);
-              }
-            }
-          </script>
           <div class="x-hero__copy x-wrap">
             <div class="x-chips">
               <span class="x-chip">Windows 10 / 11</span>
@@ -1761,90 +1721,6 @@
               <button type="button" data-show="battery" data-i="tourBattery" aria-pressed="false">电池</button>
             </div>
             <div class="x-scr" id="scr">
-              <script>
-                (function (screen) {
-                  if (!document.documentElement.classList.contains("x-december")) return;
-                  var canvas = document.createElement("canvas"), ctx = canvas.getContext("2d");
-                  if (!ctx) return;
-                  canvas.className = "x-snowbank";
-                  canvas.setAttribute("aria-hidden", "true");
-                  screen.appendChild(canvas);
-                  var calm = matchMedia("(prefers-reduced-motion: reduce)");
-                  var w, h = 230, rim = h - 12, flakes, depth, limit;
-                  var visible = true, frame = 0, last = 0;
-                  function reset() {
-                    var ratio = Math.min(2, devicePixelRatio || 1);
-                    w = screen.clientWidth;
-                    canvas.width = Math.round(w * ratio);
-                    canvas.height = h * ratio;
-                    ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
-                    depth = []; limit = []; flakes = [];
-                    for (var x = 0; x <= w; x += 2) {
-                      var edge = Math.min(x, w - x);
-                      var peak = w > 800 && edge < w * .21 ? 18 : w < 650 ? 7 : 11;
-                      var drift = peak * (.72 + .15 * Math.sin(x / 35) + .09 * Math.cos(x / 12) + .04 * Math.sin(x / 5));
-                      limit.push(drift);
-                      depth.push(drift * (calm.matches ? 1 : .33));
-                    }
-                    for (var i = 0; i < w / 13; i++) {
-                      flakes.push({ x: Math.random() * w, y: Math.random() * rim, r: 1 + Math.random() * 1.8, phase: i * 9 });
-                    }
-                    paint(0, 0);
-                    resume();
-                  }
-                  function paint(time, dt) {
-                    ctx.clearRect(0, 0, w, h);
-                    ctx.fillStyle = "#fff";
-                    if (!calm.matches) flakes.forEach(function (p) {
-                      p.y += dt * (32 + p.r * 18);
-                      p.x += dt * 13 * Math.sin(time / 780 + p.phase);
-                      var index = Math.round(p.x / 2);
-                      if (p.y >= rim - (depth[index] || 0)) {
-                        // Spread each landing into a soft mound with a bounded height.
-                        for (var j = Math.max(0, index - 14); j <= Math.min(depth.length - 1, index + 14); j++) {
-                          var dx = (j - index) / 7;
-                          depth[j] = Math.min(limit[j], depth[j] + p.r * .62 * Math.exp(-dx * dx));
-                        }
-                        p.x = Math.random() * w; p.y = 0;
-                      }
-                      ctx.globalAlpha = Math.min(.92, p.y / 90) * (Math.abs(p.x - w / 2) < 265 ? .42 : 1);
-                      ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
-                    });
-                    ctx.globalAlpha = 1;
-                    var ice = ctx.createLinearGradient(0, rim - 5, 0, rim + 9);
-                    ice.addColorStop(0, "#ffffff"); ice.addColorStop(.62, "#edf6ff"); ice.addColorStop(1, "#adc6df");
-                    ctx.fillStyle = ice; ctx.strokeStyle = "rgba(131,160,193,.38)";
-                    ctx.beginPath();
-                    for (var i = 0; i < depth.length; i++) {
-                      var x = i * 2, end = Math.min(x, w - x);
-                      ctx.lineTo(x, rim - depth[i] + 8 * Math.exp(-end / 6));
-                    }
-                    for (var x = w; x >= 0; x -= 2) {
-                      var edge = Math.min(x, w - x);
-                      ctx.lineTo(x, rim + 4 + Math.sin(x / 16) + 3 * Math.pow(Math.max(0, Math.cos(x / 19)), 8) + 5 * Math.exp(-edge / 9));
-                    }
-                    ctx.closePath(); ctx.fill(); ctx.stroke();
-                  }
-                  function run(t) {
-                    frame = 0;
-                    if (!visible || calm.matches || document.hidden) return;
-                    if (t - last >= 33) {
-                      paint(t, Math.min(.06, (t - last) / 1000)); last = t;
-                    }
-                    resume();
-                  }
-                  function resume() {
-                    if (visible && !frame && !calm.matches && !document.hidden) frame = requestAnimationFrame(run);
-                  }
-                  if (window.IntersectionObserver) new IntersectionObserver(function (entries) {
-                    visible = entries[0].isIntersecting; resume();
-                  }).observe(canvas);
-                  document.addEventListener("visibilitychange", resume);
-                  window.addEventListener("resize", function () { if (w !== screen.clientWidth) reset(); });
-                  if (calm.addEventListener) calm.addEventListener("change", reset);
-                  reset();
-                })(document.currentScript.parentElement);
-              </script>
               <div class="x-scr__in" id="scr-in">
                 <div class="x-wall" id="hero-wall">
                   <img class="x-scr__wall x-scr__day" src="/shima-hero-day-hd.webp" alt="海岛上的双塔教堂，白昼映在清澈浅滩，夜晚银河横过海面" id="hero-img" fetchpriority="high" />
