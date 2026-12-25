@@ -367,7 +367,9 @@ internal static class PluginPreviewSchematics
         if (!romaji) primaryLine.Inlines.Add(new Run("（ふゆ）") { Foreground = mintBrush });
         primaryLine.Inlines.Add(new Run("の寒") { Foreground = primaryBrush, FontWeight = FontWeights.Medium });
         if (!romaji) primaryLine.Inlines.Add(new Run("（さむ）") { Foreground = mintBrush });
-        primaryLine.Inlines.Add(new Run("さが溶けた") { Foreground = primaryBrush, FontWeight = FontWeights.Medium });
+        primaryLine.Inlines.Add(new Run("さが溶") { Foreground = primaryBrush, FontWeight = FontWeights.Medium });
+        if (!romaji) primaryLine.Inlines.Add(new Run("（と）") { Foreground = mintBrush });
+        primaryLine.Inlines.Add(new Run("けた") { Foreground = primaryBrush, FontWeight = FontWeights.Medium });
 
         var secondaryLine = new TextBlock
         {

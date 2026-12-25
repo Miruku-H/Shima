@@ -187,7 +187,12 @@ internal static class SettingsTests
 
             static bool HasPreviewText(DependencyObject root, string text)
             {
-                if (root is TextBlock block && block.Text.Contains(text, StringComparison.Ordinal)) return true;
+                if (root is TextBlock block)
+                {
+                    // The lyric uses individually colored runs, which can be split by formatting marks in Text.
+                    var content = string.Concat(block.Inlines.OfType<System.Windows.Documents.Run>().Select(run => run.Text));
+                    if (content.Contains(text, StringComparison.Ordinal)) return true;
+                }
                 for (int i = 0; i < VisualTreeHelper.GetChildrenCount(root); ++i)
                     if (HasPreviewText(VisualTreeHelper.GetChild(root, i), text)) return true;
                 return false;
@@ -195,7 +200,10 @@ internal static class SettingsTests
             plugins.JapaneseStudy.SetMode(JapaneseStudyMode.Romaji);
             plugins.Sedentary.SetIntervalMinutes(37);
             Drain();
-            Check(HasPreviewText(page.GetBuiltInPreviewElementForTest(JapaneseStudyPlugin.Id)!, "Fuyu no"),
+            const string original = "冬の寒さが溶けた";
+            const string romaji = "Fuyu no samusa ga toketa";
+            var romanPreview = page.GetBuiltInPreviewElementForTest(JapaneseStudyPlugin.Id)!;
+            Check(HasPreviewText(romanPreview, original) && HasPreviewText(romanPreview, romaji),
                 "Japanese preview follows the Romaji setting");
             Check(HasPreviewText(page.GetBuiltInPreviewElementForTest(SedentaryReminderPlugin.Id)!, "/ 37"),
                 "Break preview follows the custom interval");
@@ -204,6 +212,11 @@ internal static class SettingsTests
             plugins.JapaneseStudy.SetMode(JapaneseStudyMode.Furigana);
             plugins.Sedentary.SetIntervalMinutes(SedentaryReminderPlugin.DefaultIntervalMinutes);
             Drain();
+
+            const string annotated = "冬（ふゆ）の寒（さむ）さが溶（と）けた";
+            Check(JapaneseFurigana.FormatCompact(original, null, romaji, JapaneseStudyMode.Furigana).Line == annotated
+                && HasPreviewText(page.GetBuiltInPreviewElementForTest(JapaneseStudyPlugin.Id)!, annotated),
+                "Japanese preview matches the compact lyric, including the reading of 溶");
 
             // Embedded-only RAM Cleaner (default) must NOT show the standalone "plugins" toolbar banner
             page.RamSwitch.IsChecked = true;
