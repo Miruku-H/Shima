@@ -1,20 +1,20 @@
 {
-  "version": "2.0.0",
-  "tag": "v2.0.0",
-  "publishedAt": "2026-12-25T00:54:43Z",
-  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v2.0.0",
-  "notesZh": "Shima 2.0 新增五款可选插件。用 Codex 卡片查看 5 小时和 7 天额度、重置时间与本地用量。日语注音、内存清理、久坐提醒和待办速记也可以按需开启。右键工具栏支持独立格子与分组，快捷键支持双击右键。",
-  "notesEn": "Shima 2.0 adds five optional plugins. Check Codex limits, reset times and local usage, annotate Japanese lyrics, trim memory, schedule breaks and keep quick notes. Give a plugin its own tile, group it with others or assign a double right-click shortcut.",
-  "exeSha256": "b5ac685d36097690e8129341aee5510d4f22e334f067694f6d23523ec17dbbd5",
-  "exeSize": 205487067,
-  "brSha256": "6203d2f233e7dfeb5296cbc6ecd35f247e9bbc0d2b52458855739c653b9e930a",
-  "brSize": 75275891,
-  "setupSha256": "cb4847ace56858187aad2cbbda32ac596e1f0a1156ed913fb3966b439893c202",
-  "setupSize": 59690743,
+  "version": "2.0.1",
+  "tag": "v2.0.1",
+  "publishedAt": "2026-12-25T14:25:45Z",
+  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v2.0.1",
+  "notesZh": "Shima 2.0.1 修复双屏混合 DPI 托盘菜单宽度裁切与重定向用户目录插件开关失效，新增设置页零依赖模糊搜索（Ctrl+K / Ctrl+F）与灵动点「仅点击灵动点展开」子选项；圣诞帽开关改为仅 12 月 24–25 日显示，并补齐日语注音预览中「溶（と）」的缺失假名。",
+  "notesEn": "Shima 2.0.1 fixes mixed-DPI tray menu width clipping and plugin toggles on redirected user profile directories, adds zero-dependency fuzzy search in Settings (Ctrl+K / Ctrl+F) and a Dot Mode click-only expand sub-option, limits the Christmas hat toggle to Dec 24–25 only, and restores the missing furigana reading on 溶 in the Japanese settings preview.",
+  "exeSha256": "7c5e84119a52ae85e79ddc8fa0136191747a7a7c4f4767499a6a3a03ff9b006c",
+  "exeSize": 205609947,
+  "brSha256": "224124607618b87329da53a8a900b3e658bf0740fa081db368fb225591cacceb",
+  "brSize": 75370633,
+  "setupSha256": "e35a5801d3ced34a238a5220bdb33d8323a71fd252840e7d3aeb72156fecadff",
+  "setupSize": 59709152,
   "urls": [
-    "https://shima.miruku.tech/download/v2.0.0/Shima.exe.br",
-    "https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima.exe.br",
-    "https://shima.miruku.tech/download/v2.0.0/Shima.exe",
-    "https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima.exe"
+    "https://shima.miruku.tech/download/v2.0.1/Shima.exe.br",
+    "https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima.exe.br",
+    "https://shima.miruku.tech/download/v2.0.1/Shima.exe",
+    "https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima.exe"
   ]
 }
