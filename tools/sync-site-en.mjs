@@ -248,6 +248,8 @@ enHtml = mustReplace(
 
 // 6. Localize static image alt texts and sim-agy button
 const altPairs = [
+  ['src="/codex-dark-zh.png?v=200"', 'src="/codex-dark-en.png?v=200"'],
+  ['alt="Codex 额度与重置时间"', 'alt="Codex quota and reset times"'],
   [
     'alt="海岛上的双塔教堂，白昼映在清澈浅滩，夜晚银河横过海面"',
     'alt="A twin-spired island cathedral above sunlit shallows by day and beneath the Milky Way at night"',
@@ -263,7 +265,7 @@ const altPairs = [
   ['alt="Antigravity 双池额度卡片"', 'alt="Antigravity dual-pool quota card"'],
   ['alt="Antigravity 上下文窗口与任务清单进度（深色岛）"', 'alt="Antigravity context window usage &amp; task checklist progress (dark island)"'],
   ['alt="Antigravity 上下文窗口与任务清单进度（浅色岛）"', 'alt="Antigravity context window usage &amp; task checklist progress (light island)"'],
-  ['src="/settings-general-zh.png?v=150"', 'src="/settings-general-en.png?v=150"'],
+  ['src="/settings-general-zh.png?v=200"', 'src="/settings-general-en.png?v=200"'],
   ['alt="剪贴板历史卡片"', 'alt="Clipboard history card"'],
   ['alt="文件中转站"', 'alt="Temporary file shelf"'],
   ['alt="分体隐私指示点"', 'alt="Separate camera, microphone and location privacy dots"'],

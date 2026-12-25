@@ -1537,6 +1537,20 @@
       .x-statement.en { max-width: 28em; }
       #rose-showcase .x-lead, .x-rose-desc, .x-section-title { text-wrap:balance; }
       #rose-showcase .x-rose-desc { font:14px/1.65 var(--ui); max-width:42em; }
+      #settings .plugin-intro { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.12fr); gap:clamp(20px,4vw,56px); max-width:900px; margin:0 auto 36px; align-items:center; background:color-mix(in srgb,var(--cream) 85%,transparent); border:1px solid var(--hair); border-radius:24px; padding:clamp(18px,3vw,36px); backdrop-filter:blur(18px); }
+      #settings .plugin-intro h3 { margin:0 0 12px; font:500 clamp(23px,2.4vw,29px)/1.25 var(--serif); }
+      #settings .plugin-intro p { margin:0; font:400 15px/1.72 var(--ui); color:color-mix(in srgb,var(--ink) 75%,var(--gray)); }
+      #settings .plugin-intro p + p { margin-top:10px; }
+      #settings .plugin-intro figure { margin:0; text-align:center; min-width:0; }
+      #settings .plugin-intro img { display:block; width:100%; margin:auto; height:auto; }
+      #settings .plugin-intro figcaption { display:flex; flex-wrap:wrap; align-items:center; justify-content:center; gap:8px; margin-top:8px; }
+      #settings #quota-tone { cursor:pointer; min-height:40px; padding:0 12px; color:var(--ink); background:var(--cream-2); border:1px solid var(--hair); border-radius:20px; font:500 13px var(--ui); }
+      #settings #quota-tone:hover { border-color:var(--gray); }
+      @media (max-width:820px) {
+        #settings .plugin-intro { grid-template-columns:1fr; max-width:540px; margin-bottom:24px; }
+        #settings-tabs { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); width:100%; border-radius:20px; }
+        #settings-tabs button { font-size:13px; padding-inline:4px; border-radius:16px; }
+      }
       #settings .x-set-stage { min-height:0; }
       #settings .x-set-stage:not(.is-tray) img { aspect-ratio:auto 1692 / 1408; }
       #settings .x-set-stage.is-tray { min-height:min(560px,85vw); }
@@ -2043,14 +2057,27 @@
         <section class="x-sec" id="settings">
           <div class="x-wrap">
             <div class="x-section-title">
-              <p class="x-eyebrow" data-i="setEy">设置</p>
-              <h2 class="x-h2" data-i="setH">调整外观、歌词和快捷键</h2>
+              <p class="x-eyebrow" data-i="setEy">Shima 2.0.0 预览</p>
+              <h2 class="x-h2" data-i="setH">设置与插件</h2>
+            </div>
+            <div class="plugin-intro" id="plugins">
+              <div>
+                <h3 data-i="pluginsTitle">五款插件，按需开启</h3>
+                <p data-i="pluginsTools">给日语歌词标上假名或罗马音，在时钟里清理内存，定时提醒自己起身，或在岛上记一条待办。每个插件都能先看预览，再决定是否开启。</p>
+                <p data-i="pluginsQuota">启用 Codex 额度监控后，右键打开卡片就能看到剩余额度、重置时间和用量预估。可为不同账号设置本机别名。</p>
+              </div>
+              <figure>
+                <img id="quota-preview" src="/codex-dark-zh.png?v=200" alt="Codex 额度与重置时间" loading="lazy" width="1120" height="496" />
+                <figcaption><span class="x-mono" data-i="quotaExample">Codex · 演示数据</span><button id="quota-tone" type="button" aria-controls="quota-preview" data-i="quotaTone">查看浅色卡片</button></figcaption>
+              </figure>
             </div>
             <div class="x-set-tabs">
               <div class="x-seg" role="tablist" aria-label="Settings showcase" id="settings-tabs">
-                <button type="button" role="tab" aria-pressed="true" data-settab="general" data-i="stGen">通用与外观</button>
+                <button type="button" role="tab" aria-pressed="true" data-settab="general" data-i="stGen">通用</button>
+                <button type="button" role="tab" aria-pressed="false" data-settab="features" data-i="stFeatures">功能</button>
                 <button type="button" role="tab" aria-pressed="false" data-settab="music" data-i="stMus">音乐与歌词</button>
-                <button type="button" role="tab" aria-pressed="false" data-settab="about" data-i="stAbt">关于与反馈</button>
+                <button type="button" role="tab" aria-pressed="false" data-settab="plugins" data-i="stPlugins">插件</button>
+                <button type="button" role="tab" aria-pressed="false" data-settab="about" data-i="stAbt">关于与数据</button>
                 <button type="button" role="tab" aria-pressed="false" data-settab="tray" data-i="stTray">托盘菜单</button>
               </div>
             </div>
@@ -2058,11 +2085,11 @@
               <div class="x-tilt__in x-shot" style="max-width: 900px; margin: 0 auto; padding: 0; overflow: hidden">
                 <div style="display: flex; gap: 7px; padding: 12px 14px; border-bottom: 1px solid var(--hair)" aria-hidden="true"><i style="width: 10px; height: 10px; border-radius: 50%; background: var(--hair)"></i><i style="width: 10px; height: 10px; border-radius: 50%; background: var(--hair)"></i><i style="width: 10px; height: 10px; border-radius: 50%; background: var(--hair)"></i></div>
                 <div class="x-set-stage" id="settings-stage">
-                  <img id="settings-img" src="/settings-general-zh.png?v=150" alt="Shima 设置中心，常规页" loading="lazy" />
+                  <img id="settings-img" src="/settings-general-zh.png?v=200" alt="Shima 设置中心，常规页" loading="lazy" />
                 </div>
               </div>
             </div>
-            <p class="x-mono" style="text-align: center; margin-top: 24px" data-i="setCap">右键单击系统托盘里的 Shima 图标，打开设置。点击上方标签可预览各个页面。</p>
+            <p class="x-mono" style="text-align: center; margin-top: 24px" data-i="setCap">这里展示的是 2.0.0 预览版。当前公开下载和应用内更新仍为 1.5.1。</p>
           </div>
         </section>
 
@@ -2314,11 +2341,18 @@
           pr2P: "Lyrics and weather are off by default. Enabling either lets Shima query the relevant service. Update checks use a digitally signed release manifest and can be disabled separately.",
           pr3T: "Antigravity data",
           pr3P: "Shima reads usage and task progress locally. It does not read passwords or access tokens. Account aliases let you switch profiles without displaying email addresses.",
-          stGen: "Appearance",
+          stGen: "General",
+          stFeatures: "Features",
+          stPlugins: "Plugins",
+          pluginsTitle: "Five optional plugins",
+          pluginsTools: "Add furigana or romaji to Japanese lyrics, trim memory from the clock, set break reminders or jot down tasks. Preview each card before turning it on.",
+          pluginsQuota: "Enable Codex quota monitoring and open the card from the right-click toolbar to see remaining limits, reset times and usage estimates. Give each account a local alias.",
+          quotaExample: "Codex · Example data",
+          quotaTone: "Show light card",
           stMus: "Music and lyrics",
-          stAbt: "About and feedback",
+          stAbt: "About & data",
           stTray: "Tray menu",
-          setCap: "Right-click the Shima icon in the Windows system tray to open Settings. Use the tabs above to explore each screen.",
+          setCap: "These screens preview 2.0.0. Public downloads and in-app updates still offer 1.5.1.",
           dlH: "Download Shima",
           dlCap: "Windows 10 (1809 or later) or Windows 11 · x64",
           start1: "Save Shima.exe in a permanent folder and double-click to run it. Keep it there if you enable launch at startup.",
@@ -2357,8 +2391,8 @@
           dDetail: "In the Windows app, click a clipboard entry to paste it into the active window, or right-click to copy it again.",
           eDetail: "A green dot means the camera is in use, orange indicates the microphone, and blue indicates location access. Shima also shows USB and network changes and lets you toggle Energy Saver on Windows 11.",
           fDetail: "Pin Shima to one display or have it follow your pointer between monitors. Choose 90%, 100%, or 115% scale.",
-          setEy: "Settings",
-          setH: "Customize the island"
+          setEy: "Shima 2.0.0 preview",
+          setH: "Settings and plugins"
         };
         /* __ZH_INIT_START__ */
         var ZH = {};
@@ -2656,12 +2690,27 @@
         var pageLang = document.documentElement.dataset.pageLang === "en" ? "en" : "zh";
         var curSetTab = "general";
         var SET_VIEWS = {
-          general: { zh: "/settings-general-zh.png?v=150", en: "/settings-general-en.png?v=150", altZh: "Shima 设置中心 · 通用与外观", altEn: "Shima Settings · General & Appearance" },
-          music:   { zh: "/settings-music-zh.png?v=150-2",   en: "/settings-music-en.png?v=150-2",   altZh: "Shima 设置中心 · 音乐与歌词", altEn: "Shima Settings · Music & Lyrics" },
-          about:   { zh: "/settings-about-zh.png?v=150",   en: "/settings-about-en.png?v=150",   altZh: "Shima 设置 · 关于与反馈", altEn: "Shima Settings · About and feedback" },
-          tray:    { zh: "/tray-menu-zh.png?v=150",        en: "/tray-menu-en.png?v=150",        altZh: "Shima 系统托盘菜单", altEn: "Shima system tray menu", tray: true }
+          general: { zh: "/settings-general-zh.png?v=200", en: "/settings-general-en.png?v=200", altZh: "Shima 设置中心 · 通用与外观", altEn: "Shima Settings · General & Appearance" },
+          features: { zh: "/settings-features-zh.png?v=200", en: "/settings-features-en.png?v=200", altZh: "Shima 设置 · 功能", altEn: "Shima Settings · Features" },
+          plugins: { zh: "/settings-plugins-zh.png?v=200", en: "/settings-plugins-en.png?v=200", altZh: "Shima 设置 · 插件预览", altEn: "Shima Settings · Plugin previews" },
+          music:   { zh: "/settings-music-zh.png?v=200",   en: "/settings-music-en.png?v=200",   altZh: "Shima 设置中心 · 音乐与歌词", altEn: "Shima Settings · Music & Lyrics" },
+          about:   { zh: "/settings-about-zh.png?v=200",   en: "/settings-about-en.png?v=200",   altZh: "Shima 设置 · 关于与数据", altEn: "Shima Settings · About and data" },
+          tray:    { zh: "/tray-menu-zh.png?v=200",        en: "/tray-menu-en.png?v=200",        altZh: "Shima 系统托盘菜单", altEn: "Shima system tray menu", tray: true }
         };
+        var quotaLight = false;
+        function syncQuotaPreview() {
+          var img = $("#quota-preview"), button = $("#quota-tone");
+          if (!img || !button) return;
+          img.src = "/codex-" + (quotaLight ? "light-" : "dark-") + lang + ".png?v=200";
+          img.alt = lang === "en" ? "Codex quota and reset times" : "Codex 额度与重置时间";
+          button.textContent = lang === "en" ? (quotaLight ? "Show dark card" : "Show light card") : (quotaLight ? "查看深色卡片" : "查看浅色卡片");
+        }
+        $("#quota-tone").addEventListener("click", function () {
+          quotaLight = !quotaLight;
+          syncQuotaPreview();
+        });
         function syncSettingsShowcase() {
+          syncQuotaPreview();
           var img = $("#settings-img"), stage = $("#settings-stage");
           if (!img || !stage) return;
           var v = SET_VIEWS[curSetTab] || SET_VIEWS.general;
