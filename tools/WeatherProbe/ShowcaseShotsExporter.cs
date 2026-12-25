@@ -16,7 +16,7 @@ using Shima.Tray;
 namespace WeatherProbe;
 
 /// <summary>
-/// 导出 Shima v1.5.0 公开展示用 2x HiDPI 高清截图与设计工艺图（严格遵守彩蛋防剧透约定）。
+/// 导出 Shima 公开展示用 2x HiDPI 高清截图与设计工艺图（严格遵守彩蛋防剧透约定）。
 /// 全程使用离屏 RenderTargetBitmap 与 ProbeWindowIsolation，不干扰桌面且零污染用户配置。
 /// </summary>
 internal static class ShowcaseShotsExporter
@@ -26,7 +26,7 @@ internal static class ShowcaseShotsExporter
     public static bool Run(string outDir, string repoRoot)
     {
         Directory.CreateDirectory(outDir);
-        Console.WriteLine($"=== 导出 Shima v1.5.0 高清展示图 -> {outDir} ===");
+        Console.WriteLine($"=== 导出 Shima v{UpdateService.GetCurrentAppVersion()} 高清展示图 -> {outDir} ===");
 
         AppConfig.BlockDefaultPathWritesForTests = true;
         var prevLang = Loc.Current;
@@ -502,7 +502,7 @@ internal static class ShowcaseShotsExporter
 
             var latestSnap = new UpdateSnapshot(
                 Status: UpdateStatus.UpToDate,
-                CurrentVersion: "1.5.0",
+                CurrentVersion: UpdateService.GetCurrentAppVersion(),
                 AvailableUpdate: null,
                 BytesReceived: 0,
                 TotalBytes: 0,
@@ -578,6 +578,16 @@ internal static class ShowcaseShotsExporter
                 sw.SelectTabForTest(0);
                 record($"settings-general-{suf}.png",
                     RenderControlToPng(sw.RenderRoot, Path.Combine(outDir, $"settings-general-{suf}.png"), sw.Width, sw.Height, pad: 18, darkBackdrop: true));
+
+                // Render real production tabs with isolated preferences and no connected accounts.
+                foreach (var (index, tab) in new[] { (1, "features"), (3, "plugins") })
+                {
+                    sw.SelectTabForTest(index);
+                    FlushUi(DispatcherPriority.Loaded);
+                    sw.SelectTabForTest(index);
+                    var file = $"settings-{tab}-{suf}.png";
+                    record(file, RenderControlToPng(sw.RenderRoot, Path.Combine(outDir, file), sw.Width, sw.Height, pad: 18, darkBackdrop: true));
+                }
 
                 // Tab 2: Music & Lyrics (AMLL / LRCLIB + Adaptive Headphone Latency + Timing Banner)
                 sw.SelectTabForTest(2);
@@ -859,7 +869,7 @@ internal static class ShowcaseShotsExporter
             var gold = new SolidColorBrush(Color.FromRgb(0xC9, 0x9B, 0x45));
 
             dc.DrawEllipse(gold, null, new Point(148, 104), 5, 5);
-            var ey = new FormattedText("MIT OPEN SOURCE · WINDOWS 10 / 11 · v1.5.0", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, mono, 14, muted, 1.0);
+            var ey = new FormattedText($"MIT OPEN SOURCE · WINDOWS 10 / 11 · v{UpdateService.GetCurrentAppVersion()}", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, mono, 14, muted, 1.0);
             dc.DrawText(ey, new Point(162, 95));
 
             var title = new FormattedText("Shima 島", System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, serif, 76, ink, 1.0);
