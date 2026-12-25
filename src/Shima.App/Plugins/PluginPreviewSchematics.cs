@@ -73,10 +73,8 @@ internal static class PluginPreviewSchematics
     private static readonly Brush EmeraldFill = Frozen(0xFF, 0x34, 0xC7, 0x59);
     private static readonly Brush TealFill = Frozen(0xFF, 0x34, 0xD3, 0x99);
     private static readonly Brush EmeraldPulse = Frozen(0xFF, 0x10, 0xB9, 0x81);
-    private static readonly Brush EmeraldHalo = Frozen(0x2B, 0x10, 0xB9, 0x81);
     private static readonly Brush EmeraldChipBg = Frozen(0x26, 0x10, 0xB9, 0x81);
     private static readonly Brush EmeraldChipBorder = Frozen(0x58, 0x34, 0xD3, 0x99);
-    private static readonly Brush SampleBadgeBg = Frozen(0x26, 0x34, 0xD3, 0x99);
     private static readonly Brush AmberDot = Frozen(0xFF, 0xF5, 0x9E, 0x0B);
     private static readonly Brush AmberText = Frozen(0xFF, 0xFC, 0xD3, 0x4D);
     private static readonly Brush AmberChipBg = Frozen(0x28, 0xF5, 0x9E, 0x0B);
@@ -112,7 +110,9 @@ internal static class PluginPreviewSchematics
     internal static FrameworkElement CreateBuiltInPreview(
         string pluginId,
         PluginPreviewMode mode,
-        bool ramClockOnly = false)
+        bool ramClockOnly = false,
+        JapaneseStudyMode studyMode = JapaneseStudyMode.Furigana,
+        int intervalMinutes = SedentaryReminderPlugin.DefaultIntervalMinutes)
     {
         var hc = SystemParameters.HighContrast;
         var normalized = (pluginId ?? string.Empty).Trim();
@@ -124,7 +124,7 @@ internal static class PluginPreviewSchematics
         {
             case JapaneseStudyPlugin.Id:
             case "japanese-study":
-                body = BuildJapaneseStudyIsland(hc);
+                body = BuildJapaneseStudyIsland(hc, studyMode);
                 break;
 
             case RamCleanerPlugin.Id:
@@ -136,13 +136,8 @@ internal static class PluginPreviewSchematics
                 body = BuildCodexQuotaIsland(hc);
                 break;
 
-            case QuotaSample.Id:
-            case "quota-sample":
-                body = BuildQuotaSampleIsland(hc);
-                break;
-
             case SedentaryReminderPlugin.Id:
-                body = BuildSedentaryIsland(hc);
+                body = BuildSedentaryIsland(hc, intervalMinutes);
                 break;
 
             case QuickNotesPlugin.Id:
@@ -234,10 +229,9 @@ internal static class PluginPreviewSchematics
         Grid.SetColumn(pill, 1);
         header.Children.Add(pill);
 
-        var centerHost = new Grid { HorizontalAlignment = HorizontalAlignment.Center };
-        centerHost.Children.Add(body);
+        var centerHost = new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = body };
 
-        var hint = BuildToolbarHint(mode, hc);
+        var hint = BuildToolbarHint(pluginId, mode, hc);
 
         var stack = new StackPanel();
         stack.Children.Add(header);
@@ -328,7 +322,7 @@ internal static class PluginPreviewSchematics
         };
     }
 
-    private static FrameworkElement BuildJapaneseStudyIsland(bool hc)
+    private static FrameworkElement BuildJapaneseStudyIsland(bool hc, JapaneseStudyMode studyMode)
     {
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
@@ -368,13 +362,16 @@ internal static class PluginPreviewSchematics
         };
         var primaryBrush = hc ? SystemColors.ControlTextBrush : IslandPrimaryFg;
         var mintBrush = hc ? SystemColors.HighlightBrush : MintFg;
-        primaryLine.Inlines.Add(new Run("冬の寒さ") { Foreground = primaryBrush, FontWeight = FontWeights.Medium });
-        primaryLine.Inlines.Add(new Run("（さむさ）") { Foreground = mintBrush, FontWeight = FontWeights.SemiBold });
-        primaryLine.Inlines.Add(new Run("が溶けた") { Foreground = primaryBrush, FontWeight = FontWeights.Medium });
+        var romaji = studyMode == JapaneseStudyMode.Romaji;
+        primaryLine.Inlines.Add(new Run("冬") { Foreground = primaryBrush, FontWeight = FontWeights.Medium });
+        if (!romaji) primaryLine.Inlines.Add(new Run("（ふゆ）") { Foreground = mintBrush });
+        primaryLine.Inlines.Add(new Run("の寒") { Foreground = primaryBrush, FontWeight = FontWeights.Medium });
+        if (!romaji) primaryLine.Inlines.Add(new Run("（さむ）") { Foreground = mintBrush });
+        primaryLine.Inlines.Add(new Run("さが溶けた") { Foreground = primaryBrush, FontWeight = FontWeights.Medium });
 
         var secondaryLine = new TextBlock
         {
-            Text = Pick("Winter's chill melted", "冬日寒意已消融"),
+            Text = romaji ? "Fuyu no samusa ga toketa" : Pick("Winter's chill melted", "冬日寒意已消融"),
             FontFamily = UiFont,
             FontSize = 9,
             Foreground = hc ? SystemColors.ControlTextBrush : IslandSecondaryFg,
@@ -484,7 +481,7 @@ internal static class PluginPreviewSchematics
         });
         btnContent.Children.Add(new TextBlock
         {
-            Text = Pick("Clean RAM", "清理内存"),
+            Text = Pick("RAM 68% · Clean", "内存 68% · 清理"),
             FontFamily = UiFont,
             FontSize = 10,
             FontWeight = FontWeights.Medium,
@@ -531,7 +528,7 @@ internal static class PluginPreviewSchematics
         });
         titleCluster.Children.Add(new TextBlock
         {
-            Text = Pick("RAM Cleaner", "内存清理"),
+            Text = RamCleanerPlugin.Name,
             FontFamily = UiFont,
             FontSize = 11,
             FontWeight = FontWeights.Medium,
@@ -578,7 +575,7 @@ internal static class PluginPreviewSchematics
 
         bottomRow.Children.Add(new TextBlock
         {
-            Text = Pick("No UAC · Safe trim", "零提权 · 安全整理"),
+            Text = Pick("Physical memory", "物理内存占用"),
             FontFamily = UiFont,
             FontSize = 9,
             Foreground = hc ? SystemColors.ControlTextBrush : IslandMutedFg,
@@ -610,233 +607,36 @@ internal static class PluginPreviewSchematics
 
     private static FrameworkElement BuildCodexQuotaIsland(bool hc)
     {
-        var stack = new StackPanel();
-
-        // Top row: pulse + Codex Quota + Team pill | GPT-6.3 chip
-        var header = new Grid();
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var leftHeader = new StackPanel
+        // The production view receives only fixed values. No monitor, account store or timer.
+        if (hc)
         {
-            Orientation = Orientation.Horizontal,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var pulseHost = new Grid { Width = 10, Height = 10, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 5, 0) };
-        pulseHost.Children.Add(new Ellipse
-        {
-            Width = 10,
-            Height = 10,
-            Fill = hc ? SystemColors.ControlDarkBrush : EmeraldHalo,
-        });
-        pulseHost.Children.Add(new Ellipse
-        {
-            Width = 5.5,
-            Height = 5.5,
-            Fill = hc ? SystemColors.HighlightBrush : EmeraldPulse,
-        });
-        leftHeader.Children.Add(pulseHost);
-        leftHeader.Children.Add(new TextBlock
-        {
-            Text = "Codex Quota",
-            FontFamily = UiFont,
-            FontSize = 11,
-            FontWeight = FontWeights.Medium,
-            Foreground = hc ? SystemColors.ControlTextBrush : IslandPrimaryFg,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        leftHeader.Children.Add(new Border
-        {
-            Background = hc ? SystemColors.ControlBrush : IslandChipBg,
-            CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(5, 0.5, 5, 1),
-            Margin = new Thickness(6, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = "Team",
-                FontFamily = UiFont,
-                FontSize = 8.8,
-                FontWeight = FontWeights.Medium,
-                Foreground = hc ? SystemColors.ControlTextBrush : IslandSecondaryFg,
-            },
-        });
-        header.Children.Add(leftHeader);
-
-        var modelChip = new Border
-        {
-            Background = hc ? SystemColors.ControlBrush : IslandChipBg,
-            BorderBrush = hc ? SystemColors.ControlDarkBrush : IslandChipBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(6, 1, 6, 1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = "GPT-6.3",
-                FontFamily = UiFont,
-                FontSize = 8.8,
-                FontWeight = FontWeights.Medium,
-                Foreground = hc ? SystemColors.ControlTextBrush : IslandPrimaryFg,
-            },
-        };
-        Grid.SetColumn(modelChip, 1);
-        header.Children.Add(modelChip);
-        stack.Children.Add(header);
-
-        // Middle row: 2 side-by-side quota pool sub-cards
-        var pools = new Grid { Margin = new Thickness(0, 6.5, 0, 6.5) };
-        pools.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        pools.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
-        pools.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        var pool5h = BuildQuotaSubCard("5h", 84, hc ? SystemColors.HighlightBrush : EmeraldFill, hc);
-        var pool7d = BuildQuotaSubCard("7d", 62, hc ? SystemColors.HighlightBrush : EmeraldFill, hc);
-        Grid.SetColumn(pool7d, 2);
-        pools.Children.Add(pool5h);
-        pools.Children.Add(pool7d);
-        stack.Children.Add(pools);
-
-        // Bottom row: multi-account pill switcher
-        var footer = new Grid();
-        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        footer.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        var switcherTrack = new Border
-        {
-            Background = hc ? SystemColors.ControlBrush : IslandSegmentBg,
-            BorderBrush = hc ? SystemColors.ControlDarkBrush : IslandSegmentBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(2, 1.5, 2, 1.5),
-        };
-        var switcherPanel = new StackPanel { Orientation = Orientation.Horizontal };
-
-        var activeAcctContent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        activeAcctContent.Children.Add(new Ellipse
-        {
-            Width = 4.5,
-            Height = 4.5,
-            Fill = hc ? SystemColors.HighlightTextBrush : EmeraldFill,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 4, 0),
-        });
-        activeAcctContent.Children.Add(new TextBlock
-        {
-            Text = Pick("Main", "主号"),
-            FontFamily = UiFont,
-            FontSize = 9.2,
-            FontWeight = FontWeights.Medium,
-            Foreground = hc ? SystemColors.HighlightTextBrush : IslandPrimaryFg,
-        });
-        switcherPanel.Children.Add(new Border
-        {
-            Background = hc ? SystemColors.HighlightBrush : IslandSegmentActiveBg,
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(7, 1.5, 7, 1.5),
-            Child = activeAcctContent,
-        });
-        switcherPanel.Children.Add(new TextBlock
-        {
-            Text = Pick("Alt", "副号"),
-            FontFamily = UiFont,
-            FontSize = 9,
-            Foreground = hc ? SystemColors.ControlTextBrush : IslandMutedFg,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(7, 0, 6, 0),
-        });
-        switcherTrack.Child = switcherPanel;
-        footer.Children.Add(switcherTrack);
-
-        var resetHint = new TextBlock
-        {
-            Text = Pick("Resets in 2h", "2 小时后重置"),
-            FontFamily = UiFont,
-            FontSize = 8.6,
-            Foreground = hc ? SystemColors.ControlTextBrush : IslandMutedFg,
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        Grid.SetColumn(resetHint, 1);
-        footer.Children.Add(resetHint);
-        stack.Children.Add(footer);
-
-        return CreateIslandShell(332, 15, new Thickness(11, 8, 11, 8), hc, stack);
+            var stack = new StackPanel();
+            stack.Children.Add(new TextBlock { Text = CodexMonitor.Name, Foreground = SystemColors.ControlTextBrush });
+            var row = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(0, 6, 0, 0) };
+            row.Children.Add(BuildQuotaSubCard(Pick("5 hours", "5 小时"), 74, SystemColors.HighlightBrush, true));
+            row.Children.Add(BuildQuotaSubCard(Pick("7 days", "7 天"), 61, SystemColors.HighlightBrush, true));
+            stack.Children.Add(row);
+            return CreateIslandShell(320, 15, new Thickness(12, 8, 12, 9), true, stack);
+        }
+        var now = new DateTimeOffset(2026, 12, 23, 14, 12, 0, TimeSpan.Zero);
+        var snapshot = new PluginSnapshot("preview", 1, now.AddMinutes(-2), 900, "Codex", null, []);
+        CodexQuotaData.Attach(snapshot, new CodexQuotaData([
+            new("primary", 300, null, 74, now.AddMinutes(138)),
+            new("secondary", 10080, null, 61, now.AddDays(5).AddHours(3))
+        ], snapshot.ObservedAt));
+        var view = new PluginView(CodexPackage.Id, CodexMonitor.Name, CodexMonitor.Attribution,
+            snapshot, PluginFreshness.Fresh, LastObservedAt: snapshot.ObservedAt);
+        var card = new CodexQuotaCardView(_ => { }, _ => { }) { Width = 400, IsHitTestVisible = false };
+        card.Update(view, [view], light: false, now);
+        card.Height = card.MeasureContentHeight(400);
+        var shell = CreateIslandShell(440, 24, new Thickness(19, 16, 19, 16), false, card);
+        return new Viewbox { Width = 328, Stretch = Stretch.Uniform, Child = shell, IsHitTestVisible = false };
     }
 
-    private static FrameworkElement BuildQuotaSampleIsland(bool hc)
+    private static FrameworkElement BuildSedentaryIsland(bool hc, int intervalMinutes)
     {
-        var stack = new StackPanel();
-
-        var header = new Grid();
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-
-        var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        left.Children.Add(new Border
-        {
-            Background = hc ? SystemColors.HighlightBrush : SampleBadgeBg,
-            CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(5.5, 1, 5.5, 1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
-            {
-                Text = Pick("Sample", "样例"),
-                FontFamily = UiFont,
-                FontSize = 9.2,
-                FontWeight = FontWeights.Medium,
-                Foreground = hc ? SystemColors.HighlightTextBrush : MintFg,
-            },
-        });
-        left.Children.Add(new TextBlock
-        {
-            Text = Pick("Codex Sample", "Codex 样例"),
-            FontFamily = UiFont,
-            FontSize = 11,
-            FontWeight = FontWeights.Medium,
-            Foreground = hc ? SystemColors.ControlTextBrush : IslandPrimaryFg,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(6, 0, 0, 0),
-        });
-        header.Children.Add(left);
-
-        var readOnlyLabel = new TextBlock
-        {
-            Text = Pick("Read-only", "只读"),
-            FontFamily = UiFont,
-            FontSize = 8.8,
-            Foreground = hc ? SystemColors.ControlTextBrush : IslandMutedFg,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        Grid.SetColumn(readOnlyLabel, 1);
-        header.Children.Add(readOnlyLabel);
-        stack.Children.Add(header);
-
-        var pools = new Grid { Margin = new Thickness(0, 6.5, 0, 6) };
-        pools.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        pools.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(6) });
-        pools.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        var sample5h = BuildQuotaSubCard("5h", 72, hc ? SystemColors.HighlightBrush : TealFill, hc);
-        var sample7d = BuildQuotaSubCard("7d", 45, hc ? SystemColors.HighlightBrush : TealFill, hc);
-        Grid.SetColumn(sample7d, 2);
-        pools.Children.Add(sample5h);
-        pools.Children.Add(sample7d);
-        stack.Children.Add(pools);
-
-        stack.Children.Add(new TextBlock
-        {
-            Text = Pick("Offline demo data", "离线模拟数据"),
-            FontFamily = UiFont,
-            FontSize = 8.8,
-            Foreground = hc ? SystemColors.ControlTextBrush : IslandMutedFg,
-        });
-
-        return CreateIslandShell(316, 15, new Thickness(11, 8, 11, 8), hc, stack);
-    }
-
-    private static FrameworkElement BuildSedentaryIsland(bool hc)
-    {
+        var target = Math.Clamp(intervalMinutes, SedentaryReminderPlugin.MinIntervalMinutes, SedentaryReminderPlugin.MaxIntervalMinutes);
+        var elapsedMinutes = Math.Min(target - 1, (int)Math.Round(target * 0.84));
         var stack = new StackPanel();
 
         var header = new Grid();
@@ -854,7 +654,7 @@ internal static class PluginPreviewSchematics
         });
         left.Children.Add(new TextBlock
         {
-            Text = Pick("Stand-up reminder", "久坐提醒"),
+            Text = SedentaryReminderPlugin.Name,
             FontFamily = UiFont,
             FontSize = 11,
             FontWeight = FontWeights.Medium,
@@ -865,7 +665,7 @@ internal static class PluginPreviewSchematics
 
         var elapsed = new TextBlock
         {
-            Text = Pick("42 / 45 min focused", "已专注 42 / 45 分钟"),
+            Text = Pick($"{elapsedMinutes} / {target} min", $"{elapsedMinutes} / {target} 分钟"),
             FontFamily = UiFont,
             FontSize = 9.2,
             FontWeight = FontWeights.Medium,
@@ -876,7 +676,7 @@ internal static class PluginPreviewSchematics
         header.Children.Add(elapsed);
         stack.Children.Add(header);
 
-        var bar = BuildProgressBar(93, hc ? SystemColors.HighlightBrush : AmberDot, hc, height: 5);
+        var bar = BuildProgressBar((int)Math.Round(100d * elapsedMinutes / target), hc ? SystemColors.HighlightBrush : AmberDot, hc, height: 5);
         bar.Margin = new Thickness(0, 7.5, 0, 8);
         stack.Children.Add(bar);
 
@@ -902,7 +702,7 @@ internal static class PluginPreviewSchematics
             Padding = new Thickness(8.5, 2, 8.5, 2),
             Child = new TextBlock
             {
-                Text = Pick("Take a break", "休息一下"),
+                Text = Pick("Took a break  ·  +10 min", "已休息  ·  推迟 10 分钟"),
                 FontFamily = UiFont,
                 FontSize = 9.5,
                 FontWeight = FontWeights.Medium,
@@ -933,6 +733,12 @@ internal static class PluginPreviewSchematics
             Padding = new Thickness(2, 1.5, 2, 1.5),
         };
         var segPanel = new StackPanel { Orientation = Orientation.Horizontal };
+        segPanel.Children.Add(new TextBlock
+        {
+            Text = Pick("All (3)", "全部 (3)"), FontFamily = UiFont, FontSize = 9.5,
+            Foreground = hc ? SystemColors.ControlTextBrush : IslandMutedFg,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(7, 0, 8, 0)
+        });
         segPanel.Children.Add(new Border
         {
             Background = hc ? SystemColors.HighlightBrush : IslandSegmentActiveBg,
@@ -940,7 +746,7 @@ internal static class PluginPreviewSchematics
             Padding = new Thickness(8, 1.5, 8, 1.5),
             Child = new TextBlock
             {
-                Text = Pick("To-do", "待办"),
+                Text = Pick("Todos (2)", "待办 (2)"),
                 FontFamily = UiFont,
                 FontSize = 9.5,
                 FontWeight = FontWeights.Medium,
@@ -949,7 +755,7 @@ internal static class PluginPreviewSchematics
         });
         segPanel.Children.Add(new TextBlock
         {
-            Text = Pick("Notes", "便签"),
+            Text = Pick("Notes (1)", "便签 (1)"),
             FontFamily = UiFont,
             FontSize = 9.5,
             Foreground = hc ? SystemColors.ControlTextBrush : IslandMutedFg,
@@ -1282,7 +1088,7 @@ internal static class PluginPreviewSchematics
         };
     }
 
-    private static FrameworkElement BuildToolbarHint(PluginPreviewMode mode, bool hc)
+    private static FrameworkElement BuildToolbarHint(string pluginId, PluginPreviewMode mode, bool hc)
     {
         if (mode == PluginPreviewMode.ClockEmbedded)
         {
@@ -1338,24 +1144,15 @@ internal static class PluginPreviewSchematics
                 ? SystemColors.HighlightBrush
                 : (isDedicated ? MiniBarDedicatedBorder : MiniBarHubBorder),
             BorderThickness = new Thickness(1),
-            Child = isDedicated
-                ? new Ellipse
-                {
-                    Width = 5,
-                    Height = 5,
-                    Fill = hc ? SystemColors.HighlightTextBrush : MintFg,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                }
-                : new TextBlock
-                {
-                    Text = "\uEA86",
-                    FontFamily = IconFont,
-                    FontSize = 8.5,
-                    Foreground = hc ? SystemColors.HighlightTextBrush : IslandPrimaryFg,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center,
-                },
+            Child = new TextBlock
+            {
+                Text = isDedicated ? App.ToolbarCatalog.BuiltInPluginGlyph(pluginId) : "\uEA86",
+                FontFamily = IconFont,
+                FontSize = 8.5,
+                Foreground = hc ? SystemColors.HighlightTextBrush : IslandPrimaryFg,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+            },
         };
         dotsPanel.Children.Add(activeCell);
 

@@ -32,7 +32,7 @@ internal sealed class SedentaryReminderPlugin : IDisposable
 
     private const double BriefIdlePauseMinutes = 2.0;
     private const double MaxSingleTickMinutes = 2.0;
-    private const int DefaultIntervalMinutes = 50;
+    internal const int DefaultIntervalMinutes = 50;
     private const int DefaultBreakResetMinutes = 5;
     private const int SnoozeStepMinutes = 10;
 

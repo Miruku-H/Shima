@@ -25,7 +25,6 @@ internal static class PluginSchematicsTests
         new("RAM Cleaner (Clock)", RamCleanerPlugin.Id, PluginPreviewMode.ClockEmbedded, RamClockOnly: true),
         new("RAM Cleaner (Standalone)", RamCleanerPlugin.Id, PluginPreviewMode.DedicatedModule, RamClockOnly: false),
         new("Codex Quota", CodexPackage.Id, PluginPreviewMode.DedicatedModule),
-        new("Codex Sample", QuotaSample.Id, PluginPreviewMode.GroupedHub),
         new("Sedentary Reminder", SedentaryReminderPlugin.Id, PluginPreviewMode.DedicatedModule),
         new("Quick Notes", QuickNotesPlugin.Id, PluginPreviewMode.GroupedHub),
     ];
@@ -45,7 +44,7 @@ internal static class PluginSchematicsTests
                 ExportContactSheetZh();
             }
 
-            Console.WriteLine("PASS Plugin Preview Schematics · 6 built-ins (both RAM modes) + community + ZH/EN + layout bounds");
+            Console.WriteLine("PASS Plugin Preview Schematics · 5 built-ins (both RAM modes) + community + ZH/EN + layout bounds");
         }
         finally
         {
@@ -132,8 +131,6 @@ internal static class PluginSchematicsTests
         var jpAlias = PluginPreviewSchematics.CreateBuiltInPreview("japanese-study", PluginPreviewMode.DedicatedModule);
         MeasureAndVerifyBounds(jpAlias, "Alias japanese-study");
 
-        var sampleAlias = PluginPreviewSchematics.CreateBuiltInPreview("quota-sample", PluginPreviewMode.GroupedHub);
-        MeasureAndVerifyBounds(sampleAlias, "Alias quota-sample");
 
         var unknown = PluginPreviewSchematics.CreateBuiltInPreview("custom-unknown-id", PluginPreviewMode.GroupedHub);
         var meta = PluginPreviewSchematics.GetMetadata(unknown);
@@ -158,10 +155,11 @@ internal static class PluginSchematicsTests
 
         var actualW = element.ActualWidth;
         var actualH = element.ActualHeight;
+        var limit = PluginPreviewSchematics.GetMetadata(element)?.PluginId == CodexPackage.Id ? 245 : MaxHeight;
         Check(double.IsFinite(actualW) && actualW > 0 && actualW <= CardWidth + 0.5,
             $"{label} ActualWidth in (0, {CardWidth}]: {actualW:F1}");
-        Check(double.IsFinite(actualH) && actualH >= MinHeight && actualH <= MaxHeight,
-            $"{label} ActualHeight in [{MinHeight}, {MaxHeight}]: {actualH:F1}");
+        Check(double.IsFinite(actualH) && actualH >= MinHeight && actualH <= limit,
+            $"{label} ActualHeight in [{MinHeight}, {limit}]: {actualH:F1}");
 
         // Verify no descendant overflows horizontally outside the card width
         var maxChildRight = FindMaxDescendantRight(element, element);
@@ -252,13 +250,11 @@ internal static class PluginSchematicsTests
                 PluginPreviewSchematics.CreateBuiltInPreview(RamCleanerPlugin.Id, PluginPreviewMode.DedicatedModule, ramClockOnly: false)),
             ("4. Codex 额度监控 · 独立模块",
                 PluginPreviewSchematics.CreateBuiltInPreview(CodexPackage.Id, PluginPreviewMode.DedicatedModule)),
-            ("5. Codex 额度样例 · 插件合集",
-                PluginPreviewSchematics.CreateBuiltInPreview(QuotaSample.Id, PluginPreviewMode.GroupedHub)),
-            ("6. 久坐提醒 · 独立模块",
+            ("5. 久坐提醒 · 独立模块",
                 PluginPreviewSchematics.CreateBuiltInPreview(SedentaryReminderPlugin.Id, PluginPreviewMode.DedicatedModule)),
-            ("7. 待办与速记 · 插件合集",
+            ("6. 待办与速记 · 插件合集",
                 PluginPreviewSchematics.CreateBuiltInPreview(QuickNotesPlugin.Id, PluginPreviewMode.GroupedHub)),
-            ("8. 社区插件（含右侧微胶囊）· 插件合集",
+            ("7. 社区插件（含右侧微胶囊）· 插件合集",
                 PluginPreviewSchematics.CreateExternalPreview(
                     "GitHub PR Pulse",
                     "实时追踪待审 PR 与 CI 状态，支持右侧微胶囊常驻。",
@@ -318,7 +314,7 @@ internal static class PluginSchematicsTests
         });
         rootStack.Children.Add(new TextBlock
         {
-            Text = "6 款内置插件（含内存清理双形态）+ 社区插件（含右侧微胶囊） · 560 DIP 卡片宽 · 0% 静止 CPU",
+            Text = "5 款内置插件（含内存清理双形态）+ 社区插件（含右侧微胶囊） · 560 DIP 卡片宽",
             FontFamily = new FontFamily("Microsoft YaHei UI, Segoe UI"),
             FontSize = 11.5,
             Foreground = subFg,

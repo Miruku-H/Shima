@@ -342,8 +342,6 @@ public partial class IslandWindow
         if (InPool(_pluginPeekId))
             return _pluginPeekId;
 
-        if (InPool(QuotaSample.Id))
-            return QuotaSample.Id;
 
         return pool[0].Id;
     }

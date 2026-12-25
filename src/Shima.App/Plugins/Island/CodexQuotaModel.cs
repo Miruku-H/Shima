@@ -156,8 +156,7 @@ internal static class CodexQuotaModelBuilder
     internal static Func<PluginView, CodexQuotaData?>? StructuredDataProvider { get; set; }
 
     internal static bool IsCodexPlugin(string? pluginId) =>
-        string.Equals(pluginId, CodexPackage.Id, StringComparison.Ordinal)
-        || string.Equals(pluginId, QuotaSample.Id, StringComparison.Ordinal);
+        string.Equals(pluginId, CodexPackage.Id, StringComparison.Ordinal);
 
     internal static CodexQuotaCardModel BuildCard(
         PluginView view,
@@ -165,13 +164,13 @@ internal static class CodexQuotaModelBuilder
         CodexMultiAccountSnapshot? parity = null,
         string? selectedAccountKey = null)
     {
-        var isSample = string.Equals(view.Id, QuotaSample.Id, StringComparison.Ordinal);
+        var isSample = view.Snapshot?.Quota?.IsSample == true;
         var observed = view.EffectiveObservedAt;
         var isExpired = view.Freshness == PluginFreshness.Expired;
         var isStale = view.Freshness == PluginFreshness.Stale;
         var activeSnapshot = isExpired ? null : view.Snapshot;
 
-        var structured = activeSnapshot is not null ? ResolveStructured(view, activeSnapshot, isSample, nowUtc) : null;
+        var structured = activeSnapshot is not null ? ResolveStructured(view, activeSnapshot, nowUtc) : null;
         if (structured is { IsSample: true }) isSample = true;
 
         var effectiveParity = !isSample && string.Equals(view.Id, CodexPackage.Id, StringComparison.Ordinal)
@@ -275,9 +274,7 @@ internal static class CodexQuotaModelBuilder
         var title = Loc.Pick("Codex Quota", "Codex 额度");
         var footer = string.Equals(view.Id, CodexPackage.Id, StringComparison.Ordinal)
             ? $"{CodexMonitor.Name} · {CodexMonitor.Attribution}"
-            : string.Equals(view.Id, QuotaSample.Id, StringComparison.Ordinal)
-                ? $"{QuotaSample.Name} · {QuotaSample.Attribution}"
-                : $"{view.Name} · {view.Source}";
+            : $"{view.Name} · {view.Source}";
         var sampleNotice = isSample
             ? Loc.Pick("Sample data only · No account access", "仅展示虚构数据 · 未连接账户")
             : null;
@@ -313,9 +310,8 @@ internal static class CodexQuotaModelBuilder
     {
         if (IsCodexPlugin(view.Id))
         {
-            var isLiveCodex = string.Equals(view.Id, CodexPackage.Id, StringComparison.Ordinal);
-            var effectiveParity = isLiveCodex ? parity : null;
-            var card = BuildCard(view, nowUtc, effectiveParity, selectedAccountKey: null);
+            var card = BuildCard(view, nowUtc, parity, selectedAccountKey: null);
+            var effectiveParity = card.IsSample ? null : parity;
             var badge = card.IsSample ? Loc.Pick("Sample", "样例") : null;
             var liveTitle = ResolveCompactCodexTitle(effectiveParity?.Telemetry);
             var hasLiveTelemetry = liveTitle is not null;
@@ -767,7 +763,7 @@ internal static class CodexQuotaModelBuilder
         return string.Empty;
     }
 
-    private static CodexQuotaData? ResolveStructured(PluginView view, PluginSnapshot snapshot, bool isSample, DateTimeOffset nowUtc)
+    private static CodexQuotaData? ResolveStructured(PluginView view, PluginSnapshot snapshot, DateTimeOffset nowUtc)
     {
         if (StructuredDataProvider?.Invoke(view) is { } provided)
             return provided;
@@ -777,9 +773,6 @@ internal static class CodexQuotaModelBuilder
 
         if (snapshot.Quota is { } quota)
             return FromQuotaCardData(quota, nowUtc);
-
-        if (isSample)
-            return BuildSampleStructuredData(snapshot);
 
         return BuildFallbackFromBlocks(snapshot);
     }
@@ -815,49 +808,6 @@ internal static class CodexQuotaModelBuilder
             ObservedAt: quota.SyncedAtUtc,
             StatusCode: statusCode,
             IsSample: quota.IsSample);
-    }
-
-    private static CodexQuotaData BuildSampleStructuredData(PluginSnapshot snapshot)
-    {
-        var progressBlocks = snapshot.Blocks.OfType<PluginProgress>().ToArray();
-        if (progressBlocks.Length == 0)
-            return new CodexQuotaData([], snapshot.ObservedAt, IsSample: true);
-
-        var builder = ImmutableArray.CreateBuilder<CodexQuotaWindowData>(progressBlocks.Length);
-        var first = progressBlocks[0];
-        builder.Add(new CodexQuotaWindowData(
-            Key: "primary",
-            DurationMinutes: 300,
-            CustomLabel: null,
-            RemainingPercent: ClampPercent(first.Value * 100.0),
-            ResetsAt: snapshot.ObservedAt.AddMinutes(138),
-            ExplicitTone: first.Tone));
-
-        if (progressBlocks.Length > 1)
-        {
-            var second = progressBlocks[1];
-            builder.Add(new CodexQuotaWindowData(
-                Key: "secondary",
-                DurationMinutes: 10080,
-                CustomLabel: null,
-                RemainingPercent: ClampPercent(second.Value * 100.0),
-                ResetsAt: ComputeNextMondayMorningLocal(snapshot.ObservedAt),
-                ExplicitTone: second.Tone));
-        }
-
-        return new CodexQuotaData(builder.ToImmutable(), snapshot.ObservedAt, IsSample: true);
-    }
-
-    private static DateTimeOffset ComputeNextMondayMorningLocal(DateTimeOffset observedUtc)
-    {
-        var local = observedUtc.ToLocalTime();
-        var daysUntilMonday = ((int)DayOfWeek.Monday - (int)local.DayOfWeek + 7) % 7;
-        if (daysUntilMonday == 0 && local.Hour >= 8)
-            daysUntilMonday = 7;
-
-        var targetDate = local.Date.AddDays(daysUntilMonday).AddHours(8);
-        var offset = TimeZoneInfo.Local.GetUtcOffset(targetDate);
-        return new DateTimeOffset(targetDate, offset).ToUniversalTime();
     }
 
     private static CodexQuotaData BuildFallbackFromBlocks(PluginSnapshot snapshot)

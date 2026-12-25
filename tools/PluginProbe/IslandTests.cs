@@ -51,7 +51,7 @@ internal static class IslandTests
         }
 
         return new PluginView(
-            isSample ? QuotaSample.Id : CodexPackage.Id,
+            CodexPackage.Id,
             isSample ? QuotaSample.Name : CodexMonitor.Name,
             isSample ? QuotaSample.Attribution : CodexMonitor.Attribution,
             snap,
@@ -90,17 +90,17 @@ internal static class IslandTests
             sample.Enable();
             var sampleSnap = SepPayloadValidator.ParseSnapshot(File.ReadAllBytes(sample.SnapshotPath), sample.Manifest);
             island.PluginClockOverrideForTest = () => sampleSnap.ObservedAt.AddSeconds(20);
-            store.Upsert(new PluginView(QuotaSample.Id, QuotaSample.Name, QuotaSample.Attribution,
+            store.Upsert(new PluginView(CodexPackage.Id, QuotaSample.Name, QuotaSample.Attribution,
                 sampleSnap, PluginFreshness.Fresh, sample.Package, sampleSnap.ObservedAt));
             island.SetLightSurfaceForTest(false, immediate: true);
-            store.SetRight(QuotaSample.Id);
+            store.SetRight(CodexPackage.Id);
             SettleFrames(island, "island-split", expectTransition: true, save: true);
             Check(island.PluginSplitShown && island.PluginSplitText.Text == "74%" &&
                 island.PluginSplit.Opacity > 0.99 && island.IsPluginSplitHitTestVisibleForTest,
                 "real sample right split visible and clickable");
 
             // Clickable right-split directly opens the right-split plugin
-            Check(island.ClickPluginSplitForTest() && island.PluginCardOpen && island.SelectedPluginIdForTest == QuotaSample.Id,
+            Check(island.ClickPluginSplitForTest() && island.PluginCardOpen && island.SelectedPluginIdForTest == CodexPackage.Id,
                 "clicking PluginSplit opens exact right-split plugin");
             SettleFrames(island, "codex-card-sample-zh-dark", expectTransition: true, save: true);
             Check(island.ActiveCodexCardForTest is { RenderedPoolColumns: 2, IsHeaderBadgeVisible: true } sampleCard &&
@@ -109,7 +109,7 @@ internal static class IslandTests
             SettleFrames(island, "island-dual-light", save: true);
             island.Collapse();
             SettleFrames(island, "island-split-light", expectTransition: true, save: true);
-            store.Remove(QuotaSample.Id);
+            store.Remove(CodexPackage.Id);
             island.PluginClockOverrideForTest = () => baseNow;
 
             // Structured 2-window Codex Quota with live countdown + exact local reset clock + burn-rate ETA
@@ -264,7 +264,6 @@ internal static class IslandTests
         {
             island.PluginClockOverrideForTest = null;
             island.ExitPluginPeek(unlockToolbar: true, applyState: false);
-            store.Remove(QuotaSample.Id);
             store.Remove(CodexPackage.Id);
             Loc.SetLanguage(original, notify: false);
             root.Delete(recursive: true);

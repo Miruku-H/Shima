@@ -32,7 +32,7 @@ internal sealed record PackageLock(string Repository, long RepoId, long OwnerId,
     internal static readonly FrozenSet<string> ReservedBuiltInIds = new[]
     {
         CodexPackage.Id,
-        QuotaSample.Id,
+        "codex-quota-sample", // Retired built-in. Never let a community package reuse its grants or data.
         JapaneseStudyPlugin.Id,
         RamCleanerPlugin.Id,
         SedentaryReminderPlugin.Id,

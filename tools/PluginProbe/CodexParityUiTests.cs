@@ -208,7 +208,8 @@ internal static class CodexParityUiTests
 
             // 6. QuotaSample ignores live parity snapshot completely
             var sampleSnap = new PluginSnapshot("sample", 1, now, 900, "Sample", null, [new PluginProgress("5h", 0.74, "74%", "ok")]);
-            var sampleView = new PluginView(QuotaSample.Id, QuotaSample.Name, QuotaSample.Attribution, sampleSnap, PluginFreshness.Fresh, LastObservedAt: now);
+            CodexQuotaData.Attach(sampleSnap, new CodexQuotaData([], now, IsSample: true));
+            var sampleView = new PluginView(CodexPackage.Id, QuotaSample.Name, QuotaSample.Attribution, sampleSnap, PluginFreshness.Fresh, LastObservedAt: now);
             var sampleCard = CodexQuotaModelBuilder.BuildCard(sampleView, now, parityReset, "2222222222222222");
             var samplePeek = CodexQuotaModelBuilder.BuildCompactPeek(sampleView, now, parityReset);
             Check(sampleCard.IsSample && !sampleCard.IsStandbyView && sampleCard.Accounts.IsDefaultOrEmpty

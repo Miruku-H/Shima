@@ -18,12 +18,9 @@ namespace Shima.Settings
         {
             var previous = PluginSettingsHost.Children.OfType<Plugins.PluginSettings>().FirstOrDefault();
             PluginSettingsHost.Children.Clear();
-            var help = CreateHelpButton(Pick("About the Codex sample", "了解 Codex 额度样例"),
-                Pick("This sample reads one local file. It never runs a separate program or accesses your Codex account. Show Plugins under Features → Right-click toolbar layout to open the card from the island.",
-                    "样例只读取一个本机文件，不启动其他程序，也不访问你的 Codex 账户。在「功能 → 右键工具栏布局」中打开「插件」，即可从岛上查看卡片。"));
             var liveHelp = CreateHelpButton(Pick("About Codex quota monitor", "了解 Codex 额度监控"),
-                Pick("Uses the local Codex client every five minutes. A reminder appears when remaining quota drops to 15%. Show Plugins under Features → Right-click toolbar layout.",
-                    "通过本机 Codex 客户端每 5 分钟读取一次，剩余额度降至 15% 时提醒。在「功能 → 右键工具栏布局」打开「插件」后，可从岛上查看卡片。"));
+                Pick("Reads quota from the local Codex client and usage from local session logs. Open the Codex tile on the right-click toolbar to see reset times and switch between saved account views.",
+                    "通过本机 Codex 客户端读取额度，从本地会话记录统计用量。右键点击灵动岛，打开 Codex 格子可查看重置时间，或切换查看已记录的账号。"));
             var jpHelp = CreateHelpButton(Pick("About Japanese Furigana", "了解日语初学者注音"),
                 Pick("Applies only to Japanese songs. Uses the song's romaji track to align and annotate kanji as 漢字（かな） on the compact pill and in the expanded study card. Chinese and English songs are never modified.",
                     "仅对日语歌曲生效。利用歌曲自带的罗马音轨自动对齐汉字并标注为「漢字（かな）」，同时支持收起态微胶囊歌词与展开态插件伴学卡。中文和英文歌曲不受影响。"));
@@ -36,9 +33,8 @@ namespace Shima.Settings
             var notesHelp = CreateHelpButton(Pick("About todos & quick notes", "了解待办与速记"),
                 Pick("Stores lightweight todos and quick sticky notes locally using Windows DPAPI encryption. Never uploaded or included in shared settings exports.",
                     "在灵动岛上随手记录待办事项与便签速记，正文经 Windows DPAPI 加密存在本机，绝不上传云端，也不会随分享配置导出。"));
-            var panel = new Plugins.PluginSettings(_bridge, help, liveHelp, jpHelp, ramHelp, sedentaryHelp, notesHelp, ConfirmCompanion,
+            var panel = new Plugins.PluginSettings(_bridge, liveHelp, jpHelp, ramHelp, sedentaryHelp, notesHelp, ConfirmCompanion,
                 previous?.ToolbarPromptActive == true);
-            panel.Manage.IsExpanded = previous?.Manage.IsExpanded == true;
             panel.MonitorManage.IsExpanded = previous?.MonitorManage.IsExpanded == true;
             panel.JpManage.IsExpanded = previous?.JpManage.IsExpanded == true;
             panel.RamManage.IsExpanded = previous?.RamManage.IsExpanded == true;
@@ -99,7 +95,9 @@ namespace Shima.Plugins
             UiLanguage Language,
             bool HighContrast,
             PluginPreviewMode Mode,
-            bool RamClockOnly);
+            bool RamClockOnly,
+            JapaneseStudyMode StudyMode,
+            int IntervalMinutes);
 
         private readonly SettingsBridge? _bridge;
         private readonly PluginHost? _host;
@@ -136,7 +134,6 @@ namespace Shima.Plugins
             JapaneseStudyPlugin.Id => JpPreviewHost.Content as FrameworkElement,
             RamCleanerPlugin.Id => RamPreviewHost.Content as FrameworkElement,
             CodexPackage.Id => MonitorPreviewHost.Content as FrameworkElement,
-            QuotaSample.Id => SamplePreviewHost.Content as FrameworkElement,
             SedentaryReminderPlugin.Id => SedentaryPreviewHost.Content as FrameworkElement,
             QuickNotesPlugin.Id => NotesPreviewHost.Content as FrameworkElement,
             _ => null,
@@ -147,7 +144,6 @@ namespace Shima.Plugins
             JapaneseStudyPlugin.Id => JpDedicatedSwitch,
             RamCleanerPlugin.Id => RamDedicatedSwitch,
             CodexPackage.Id => MonitorDedicatedSwitch,
-            QuotaSample.Id => SampleDedicatedSwitch,
             SedentaryReminderPlugin.Id => SedentaryDedicatedSwitch,
             QuickNotesPlugin.Id => NotesDedicatedSwitch,
             _ => null,
@@ -193,7 +189,7 @@ namespace Shima.Plugins
             return list;
         }
 
-        public PluginSettings(SettingsBridge? bridge, Button help, Button liveHelp, Button jpHelp, Button ramHelp, Button sedentaryHelp, Button notesHelp, Func<bool> confirm, bool preserveToolbarPrompt = false)
+        public PluginSettings(SettingsBridge? bridge, Button liveHelp, Button jpHelp, Button ramHelp, Button sedentaryHelp, Button notesHelp, Func<bool> confirm, bool preserveToolbarPrompt = false)
         {
             InitializeComponent();
             _bridge = bridge;
@@ -205,7 +201,6 @@ namespace Shima.Plugins
             MonitorHelp.Content = liveHelp;
             SedentaryHelp.Content = sedentaryHelp;
             NotesHelp.Content = notesHelp;
-            HelpHost.Content = help;
 
             if (SystemParameters.HighContrast)
             {
@@ -218,8 +213,6 @@ namespace Shima.Plugins
                 RamBadgeText.Foreground = ((TextBlock)RamIcon.Child).Foreground = SystemColors.WindowTextBrush;
                 Trust.Background = MonitorIcon.Background = SystemColors.WindowBrush;
                 TrustLabel.Foreground = ((TextBlock)MonitorIcon.Child).Foreground = SystemColors.WindowTextBrush;
-                Badge.Background = Icon.Background = SystemColors.WindowBrush;
-                BadgeText.Foreground = ((TextBlock)Icon.Child).Foreground = SystemColors.WindowTextBrush;
                 SedentaryBadge.Background = SedentaryIcon.Background = SystemColors.WindowBrush;
                 SedentaryBadgeText.Foreground = ((TextBlock)SedentaryIcon.Child).Foreground = SystemColors.WindowTextBrush;
                 NotesBadge.Background = NotesIcon.Background = SystemColors.WindowBrush;
@@ -259,13 +252,6 @@ namespace Shima.Plugins
                 button.SetResourceReference(StyleProperty, "CompactPillButton");
                 button.Click += (_, _) => _host?.JapaneseStudy.SetMode(jpMode);
                 JpModes.Children.Add(button);
-            }
-            foreach (var mode in Enum.GetValues<SampleMode>())
-            {
-                var button = new Button { Margin = new Thickness(0, 0, 6, 6), Tag = mode };
-                button.SetResourceReference(StyleProperty, "CompactPillButton");
-                button.Click += (_, _) => _host?.ShowSample(mode);
-                Samples.Children.Add(button);
             }
             _knownEnabledIds = CaptureEnabledPluginIds();
             _ = preserveToolbarPrompt;
@@ -342,13 +328,7 @@ namespace Shima.Plugins
             RightHint.Text = Pick("Choose one plugin. Alerts and lyrics take priority.", "可常驻一个插件。系统提醒和歌词出现时会暂时让位。");
             AutomationProperties.SetName(RightChoice, RightLabel.Text);
             InstalledLabel.Text = Pick("Installed", "已安装");
-            SampleTitle.Text = QuotaSample.Name;
-            AutomationProperties.SetName(EnabledSwitch, SampleTitle.Text);
-            BadgeText.Text = Pick("Built-in · Read only", "内置 · 只读");
-            Summary.Text = Pick("Preview how quota windows and stale data look on the island.", "用虚构数据预览额度进度条和过期状态，无需登录。");
-            Manage.Header = Pick("Manage", "管理");
-            Origin.Text = Pick("Source · Shima offline sample", "来源 · Shima 内置离线样例") + "  1.0.0";
-            StorageWarning.Text = Pick("Local storage unavailable. Check file permissions before retrying.", "无法访问本机样例文件，请检查文件权限后重试。");
+            StorageWarning.Text = Pick("Local storage unavailable. Check file permissions before retrying.", "无法访问本机插件文件，请检查文件权限后重试。");
 
             SedentaryTitle.Text = SedentaryReminderPlugin.Name;
             SedentaryBadgeText.Text = SedentaryReminderPlugin.Attribution;
@@ -383,7 +363,6 @@ namespace Shima.Plugins
             ApplyDedicatedRowLocalization(JpDedicatedLabel, JpDedicatedDesc, JpDedicatedSwitch, JapaneseStudyPlugin.Name, tileLabel, tileDesc);
             ApplyDedicatedRowLocalization(RamDedicatedLabel, RamDedicatedDesc, RamDedicatedSwitch, RamCleanerPlugin.Name, tileLabel, tileDesc);
             ApplyDedicatedRowLocalization(MonitorDedicatedLabel, MonitorDedicatedDesc, MonitorDedicatedSwitch, CodexMonitor.Name, tileLabel, tileDesc);
-            ApplyDedicatedRowLocalization(SampleDedicatedLabel, SampleDedicatedDesc, SampleDedicatedSwitch, QuotaSample.Name, tileLabel, tileDesc);
             ApplyDedicatedRowLocalization(SedentaryDedicatedLabel, SedentaryDedicatedDesc, SedentaryDedicatedSwitch, SedentaryReminderPlugin.Name, tileLabel, tileDesc);
             ApplyDedicatedRowLocalization(NotesDedicatedLabel, NotesDedicatedDesc, NotesDedicatedSwitch, QuickNotesPlugin.Name, tileLabel, tileDesc);
 
@@ -406,16 +385,6 @@ namespace Shima.Plugins
                     AutomationProperties.SetName(btn, label);
                 }
             }
-            foreach (var btn in Samples.Children.OfType<Button>())
-            {
-                if (btn.Tag is SampleMode mode)
-                {
-                    var label = ModeName(mode);
-                    btn.Content = label;
-                    AutomationProperties.SetName(btn, Pick("Load ", "载入") + label);
-                }
-            }
-
             ApplyExplorerLanguage();
             SyncBuiltInPreviews();
             UpdateToolbarBanner();
@@ -481,8 +450,6 @@ namespace Shima.Plugins
                 ids.Add(SedentaryReminderPlugin.Id);
             if (_host.Notes.Enabled)
                 ids.Add(QuickNotesPlugin.Id);
-            if (_host.Enabled)
-                ids.Add(QuotaSample.Id);
             return ids;
         }
 
@@ -619,8 +586,6 @@ namespace Shima.Plugins
                 MonitorDedicatedSwitch.IsEnabled = canEdit;
                 MonitorDedicatedSwitch.IsChecked = Dedicated(CodexPackage.Id);
 
-                SampleDedicatedSwitch.IsEnabled = canEdit;
-                SampleDedicatedSwitch.IsChecked = Dedicated(QuotaSample.Id);
 
                 SedentaryDedicatedSwitch.IsEnabled = canEdit;
                 SedentaryDedicatedSwitch.IsChecked = Dedicated(SedentaryReminderPlugin.Id);
@@ -639,11 +604,13 @@ namespace Shima.Plugins
             var lang = Loc.Current;
             var hc = SystemParameters.HighContrast;
             var ramClockOnly = _host?.RamCleaner.ShowStandaloneCard != true;
+            RamBadgeText.Text = ramClockOnly
+                ? Pick("Built-in · In Clock", "内置 · 时钟内嵌")
+                : Pick("Built-in · Clock + card", "内置 · 时钟与独立卡片");
 
             UpdateBuiltInPreview(JpPreviewHost, JapaneseStudyPlugin.Id, lang, hc, ramClockOnly: false);
             UpdateBuiltInPreview(RamPreviewHost, RamCleanerPlugin.Id, lang, hc, ramClockOnly: ramClockOnly);
             UpdateBuiltInPreview(MonitorPreviewHost, CodexPackage.Id, lang, hc, ramClockOnly: false);
-            UpdateBuiltInPreview(SamplePreviewHost, QuotaSample.Id, lang, hc, ramClockOnly: false);
             UpdateBuiltInPreview(SedentaryPreviewHost, SedentaryReminderPlugin.Id, lang, hc, ramClockOnly: false);
             UpdateBuiltInPreview(NotesPreviewHost, QuickNotesPlugin.Id, lang, hc, ramClockOnly: false);
         }
@@ -660,7 +627,9 @@ namespace Shima.Plugins
                 : ((_bridge?.IsPluginDedicatedInToolbar(pluginId) ?? true)
                     ? PluginPreviewMode.DedicatedModule
                     : PluginPreviewMode.GroupedHub);
-            var key = new PreviewRenderKey(lang, highContrast, mode, ramClockOnly);
+            var studyMode = pluginId == JapaneseStudyPlugin.Id ? _host?.JapaneseStudy.Mode ?? JapaneseStudyMode.Furigana : default;
+            var interval = pluginId == SedentaryReminderPlugin.Id ? _host?.Sedentary.IntervalMinutes ?? SedentaryReminderPlugin.DefaultIntervalMinutes : 0;
+            var key = new PreviewRenderKey(lang, highContrast, mode, ramClockOnly, studyMode, interval);
             if (host.Content is FrameworkElement &&
                 _builtInPreviewKeys.TryGetValue(pluginId, out var prev) &&
                 prev == key)
@@ -669,7 +638,7 @@ namespace Shima.Plugins
             }
 
             _builtInPreviewKeys[pluginId] = key;
-            host.Content = PluginPreviewSchematics.CreateBuiltInPreview(pluginId, mode, ramClockOnly);
+            host.Content = PluginPreviewSchematics.CreateBuiltInPreview(pluginId, mode, ramClockOnly, studyMode, interval);
         }
 
         private void ToggleBuiltInDedicated(string pluginId, CheckBox toggle)
@@ -690,9 +659,6 @@ namespace Shima.Plugins
         private void ToggleMonitorDedicated(object sender, RoutedEventArgs e) =>
             ToggleBuiltInDedicated(CodexPackage.Id, MonitorDedicatedSwitch);
 
-        private void ToggleSampleDedicated(object sender, RoutedEventArgs e) =>
-            ToggleBuiltInDedicated(QuotaSample.Id, SampleDedicatedSwitch);
-
         private void ToggleSedentaryDedicated(object sender, RoutedEventArgs e) =>
             ToggleBuiltInDedicated(SedentaryReminderPlugin.Id, SedentaryDedicatedSwitch);
 
@@ -703,14 +669,6 @@ namespace Shima.Plugins
         {
             JapaneseStudyMode.Romaji => Pick("Romaji", "罗马音"),
             _ => Pick("Furigana 漢字（かな）", "假名括号 漢字（かな）"),
-        };
-
-        private static string ModeName(SampleMode mode) => mode switch
-        {
-            SampleMode.Single => Pick("One window", "单窗口"),
-            SampleMode.Dual => Pick("Two windows", "双窗口"),
-            SampleMode.Missing => Pick("Missing", "缺失值"),
-            _ => Pick("Stale", "过期")
         };
 
         private void Refresh()
@@ -779,8 +737,6 @@ namespace Shima.Plugins
                 RemoveMonitor.IsEnabled = monitor?.Installed == true;
                 SyncCodexAccounts();
                 var store = _host?.Store;
-                var view = store?.Find(QuotaSample.Id);
-                var enabled = view is not null;
                 var choices = store?.Enabled ?? [];
                 var ids = choices.Select(x => x.Id).Prepend(null).ToArray();
                 if (!_rightIds.SequenceEqual(ids))
@@ -790,22 +746,7 @@ namespace Shima.Plugins
                 }
                 RightChoice.SelectedIndex = Array.IndexOf(_rightIds, store?.RightId);
                 RightChoice.IsEnabled = choices.Count > 0;
-                EnabledSwitch.IsEnabled = _host is not null;
-                EnabledSwitch.IsChecked = enabled;
-                Samples.IsEnabled = enabled;
                 StorageWarning.Visibility = _host?.StorageError == true ? Visibility.Visible : Visibility.Collapsed;
-                State.Text = view switch
-                {
-                    null => Pick("Disabled", "已停用"),
-                    { Freshness: PluginFreshness.Fresh } => Pick("Snapshot available", "快照有效"),
-                    { Freshness: PluginFreshness.Stale } => Pick("Stale · Right capsule hidden", "快照已过期，已撤下微胶囊"),
-                    { LastObservedAt: null } => Pick("Waiting for a valid snapshot", "等待有效快照"),
-                    _ => Pick("Expired · Values cleared", "快照已失效，已清除数值")
-                };
-                UpdatedAt.Text = Pick("Last updated · ", "上次更新 · ") +
-                    (view?.LastObservedAt?.ToLocalTime().ToString("MM-dd HH:mm:ss") ?? "—");
-                ModeLabel.Text = enabled ? Pick("Sample · ", "切换样例 · ") + ModeName(_host!.Mode)
-                    : Pick("Enable to try a sample", "启用后可切换样例");
                 var sedentary = _host?.Sedentary;
                 SedentarySwitch.IsEnabled = sedentary is not null;
                 SedentarySwitch.IsChecked = sedentary?.Enabled == true;
@@ -1566,16 +1507,6 @@ namespace Shima.Plugins
                 sb.Append(items[i].Index).Append(':').Append(items[i].Key).Append(':').Append(items[i].Alias);
             }
             return sb.ToString();
-        }
-
-        private void Toggle(object sender, RoutedEventArgs e)
-        {
-            if (_sync || _host == null) return;
-            var wantEnable = EnabledSwitch.IsChecked == true;
-            var wasEnabled = _host.Enabled;
-            _host.SetEnabled(wantEnable);
-            if (wantEnable && !wasEnabled && _host.Enabled)
-                OnPluginActivated();
         }
 
         private void RightChanged(object sender, SelectionChangedEventArgs e)

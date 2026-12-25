@@ -1085,30 +1085,26 @@ internal static partial class ManagedProbe
         Directory.CreateDirectory(root);
         using var host = new PluginHost(Dispatcher.CurrentDispatcher, root);
         host.Start();
-        host.SetEnabled(true);
         host.RamCleaner.SetEnabled(true);
         host.RamCleaner.SetShowStandaloneCard(true);
         host.ChooseRight(RamCleanerPlugin.Id);
         host.Sedentary.SetEnabled(true);
 
-        Until(() => host.Store.Find(QuotaSample.Id)?.Snapshot != null && host.IsExpiryTimerRunningForTest,
-            "Seam-1: sample snapshot and expiry timer active");
         Check(host.RamCleaner.IsPollTimerRunningForTest && host.Sedentary.IsTimerRunningForTest && !host.IsSuspendedForTest,
             "Seam-1: host active baseline before power transitions");
 
         using var power = new SystemPowerStateService(Dispatcher.CurrentDispatcher);
         host.BindPower(power);
 
-        // Fullscreen suspends Community, Monitor, RamCleaner, and _expiry while keeping Sedentary timer running
+        // Fullscreen suspends Community, Monitor, RamCleaner, while keeping Sedentary timer running
         power.Set(VisualPauseReason.Fullscreen, true);
         Check(host.IsSuspendedForTest
             && host.Community.IsSuspendedForTest
             && host.Monitor.IsSuspendedForTest
             && host.RamCleaner.IsSuspendedForTest
             && !host.RamCleaner.IsPollTimerRunningForTest
-            && !host.IsExpiryTimerRunningForTest
             && host.Sedentary.IsTimerRunningForTest,
-            "Seam-1: Fullscreen suspends host/Community/Monitor/RamCleaner/_expiry while Sedentary keeps counting");
+            "Seam-1: Fullscreen suspends host/Community/Monitor/RamCleaner while Sedentary keeps counting");
 
         // ManualHide combined with Fullscreen stays suspended when Fullscreen clears
         power.Set(VisualPauseReason.ManualHide, true);
@@ -1118,20 +1114,18 @@ internal static partial class ManagedProbe
             && host.Monitor.IsSuspendedForTest
             && host.RamCleaner.IsSuspendedForTest
             && !host.RamCleaner.IsPollTimerRunningForTest
-            && !host.IsExpiryTimerRunningForTest
             && host.Sedentary.IsTimerRunningForTest,
-            "Seam-1: ManualHide keeps host/Community/Monitor/RamCleaner/_expiry suspended while Sedentary keeps counting");
+            "Seam-1: ManualHide keeps host/Community/Monitor/RamCleaner suspended while Sedentary keeps counting");
 
-        // Clearing ManualHide resumes host, RamCleaner polling, and _expiry
+        // Clearing ManualHide resumes host, RamCleaner polling,
         power.Set(VisualPauseReason.ManualHide, false);
         Check(!host.IsSuspendedForTest
             && !host.Community.IsSuspendedForTest
             && !host.Monitor.IsSuspendedForTest
             && !host.RamCleaner.IsSuspendedForTest
             && host.RamCleaner.IsPollTimerRunningForTest
-            && host.IsExpiryTimerRunningForTest
             && host.Sedentary.IsTimerRunningForTest,
-            "Seam-1: clearing ManualHide resumes host, RamCleaner polling, and expiry timer");
+            "Seam-1: clearing ManualHide resumes host, RamCleaner polling");
 
         // Desktop pause (Locked) suspends host AND stops Sedentary timer
         power.Set(VisualPauseReason.Locked, true);
@@ -1347,13 +1341,12 @@ internal static partial class ManagedProbe
         Check(monitor.LastSuccess == previous, "still suspended until last desktop bit clears");
         power.Set(VisualPauseReason.DisplayOff, false);
         Until(() => monitor.LastSuccess > previous, "resume obtains one current sample", 40000);
-        host.SetEnabled(true);
-        Until(() => host.Store.Enabled.Count == 2, "live and sample coexist");
-        host.ChooseRight(QuotaSample.Id);
-        Check(host.Store.RightId == QuotaSample.Id, "sample can replace the live slot");
+        host.Notes.SetEnabled(true);
+        host.ChooseRight(QuickNotesPlugin.Id);
+        Check(host.Store.RightId == QuickNotesPlugin.Id, "notes can replace the live slot");
         host.ChooseRight(CodexPackage.Id);
-        host.SetEnabled(false);
-        Check(host.Store.RightId == CodexPackage.Id && monitor.Enabled, "sample toggle preserves live selection");
+        host.Notes.SetEnabled(false);
+        Check(host.Store.RightId == CodexPackage.Id && monitor.Enabled, "notes toggle preserves live selection");
         File.Delete(Path.Combine(root, "plugin-grants.json"));
         host.Store.Retry(CodexPackage.Id);
         Check(!monitor.Enabled && View() == null && host.Store.RightId == null, "old action checks revoked grant");

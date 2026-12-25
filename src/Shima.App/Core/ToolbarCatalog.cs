@@ -46,7 +46,6 @@ public partial class App
         private static readonly string[] CanonicalBuiltInPluginOrder =
         [
             CodexPackage.Id,
-            QuotaSample.Id,
             JapaneseStudyPlugin.Id,
             RamCleanerPlugin.Id,
             SedentaryReminderPlugin.Id,
@@ -88,7 +87,6 @@ public partial class App
         internal static string BuiltInPluginGlyph(string pluginId) => pluginId switch
         {
             CodexPackage.Id => "\uE943",           // Code </>
-            QuotaSample.Id => "\uE890",            // View / Eye
             JapaneseStudyPlugin.Id => "\uE736",    // Book
             RamCleanerPlugin.Id => "\uE945",       // LightningBolt
             SedentaryReminderPlugin.Id => "\uE916",// Stopwatch
@@ -102,7 +100,7 @@ public partial class App
         /// </summary>
         internal static bool BuiltInPluginPreferPeek(string pluginId) => pluginId switch
         {
-            CodexPackage.Id or QuotaSample.Id => true,
+            CodexPackage.Id => true,
             _ => false,
         };
 

@@ -49,7 +49,6 @@ internal static class DedicatedPluginModulesTests
             var builtIns = new[]
             {
                 CodexPackage.Id,
-                QuotaSample.Id,
                 JapaneseStudyPlugin.Id,
                 RamCleanerPlugin.Id,
                 SedentaryReminderPlugin.Id,
@@ -69,7 +68,7 @@ internal static class DedicatedPluginModulesTests
                 $"Dedicated: community fallback glyph U+{(int)fallbackGlyph[0]:X4} has zero collision");
 
             Check(App.ToolbarCatalog.BuiltInPluginPreferPeek(CodexPackage.Id)
-                && App.ToolbarCatalog.BuiltInPluginPreferPeek(QuotaSample.Id)
+                && !App.ToolbarCatalog.BuiltInPluginPreferPeek(QuotaSample.Id)
                 && !App.ToolbarCatalog.BuiltInPluginPreferPeek(QuickNotesPlugin.Id)
                 && !App.ToolbarCatalog.BuiltInPluginPreferPeek(SedentaryReminderPlugin.Id)
                 && !App.ToolbarCatalog.BuiltInPluginPreferPeek(JapaneseStudyPlugin.Id)
@@ -79,7 +78,6 @@ internal static class DedicatedPluginModulesTests
 
             Loc.SetLanguage(UiLanguage.Zh, notify: false);
             Check(Loc.ToolbarItemLabel("plugin:codex-quota") == "Codex 额度"
-                && Loc.ToolbarItemLabel("plugin:codex-quota-sample") == "Codex 样例"
                 && Loc.ToolbarItemLabel("plugin:jp-furigana") == "日语注音"
                 && Loc.ToolbarItemLabel("plugin:ram-cleaner") == "内存清理"
                 && Loc.ToolbarItemLabel("plugin:sedentary-reminder") == "久坐提醒"
@@ -91,7 +89,6 @@ internal static class DedicatedPluginModulesTests
 
             Loc.SetLanguage(UiLanguage.En, notify: false);
             Check(Loc.ToolbarItemLabel("plugin:codex-quota") == "Codex Quota"
-                && Loc.ToolbarItemLabel("plugin:codex-quota-sample") == "Codex Sample"
                 && Loc.ToolbarItemLabel("plugin:jp-furigana") == "Japanese Ruby"
                 && Loc.ToolbarItemLabel("plugin:ram-cleaner") == "RAM Cleaner"
                 && Loc.ToolbarItemLabel("plugin:sedentary-reminder") == "Stand-up Reminder"

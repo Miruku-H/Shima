@@ -78,7 +78,6 @@ public static class Loc
         "shelf:files" => Pick("File Shelf", "文件暂存"),
         "plugins" => Pick("Plugins", "插件"),
         "plugin:codex-quota" => Pick("Codex Quota", "Codex 额度"),
-        "plugin:codex-quota-sample" => Pick("Codex Sample", "Codex 样例"),
         "plugin:jp-furigana" => Pick("Japanese Ruby", "日语注音"),
         "plugin:ram-cleaner" => Pick("RAM Cleaner", "内存清理"),
         "plugin:sedentary-reminder" => Pick("Stand-up Reminder", "久坐提醒"),

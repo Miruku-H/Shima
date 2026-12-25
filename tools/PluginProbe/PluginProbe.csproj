@@ -15,6 +15,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="shima-plugin.json" LogicalName="Shima.Plugins.Sample" />
     <EmbeddedResource Include="CommunityFixtures.json" LogicalName="CommunityFixtures" />
     <ProjectReference Include="..\..\src\Shima.App\Shima.App.csproj" />
     <Compile Include="../../src/Shima.CodexQuota/Quota.cs" Link="Adapter/Quota.cs" />

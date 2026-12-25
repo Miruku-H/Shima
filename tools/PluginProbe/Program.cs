@@ -145,7 +145,7 @@ internal static class Program
         host.Start();
         cfg.ResetSection(SettingsSection.Modules);
         Check(cfg.Latitude == 12.3 && cfg.Longitude == 54.3 && cfg.WeatherRegion == "fixture" &&
-            !cfg.WeatherEnabled && !host.Enabled, "Module reset preserves location and grants nothing");
+            !cfg.WeatherEnabled && host.Store.Enabled.Count == 0, "Module reset preserves location and grants nothing");
         cfg.ToolbarOrder = ["plugins", "foreign:private", "clock"];
         cfg.ToolbarHiddenItems = ["foreign:private", "plugins"];
         cfg.Providers[QuotaSample.Id] = true;
@@ -155,67 +155,23 @@ internal static class Program
         Check(!text.Contains("foreign") && !text.Contains(QuotaSample.Id) && !text.Contains("fixture") &&
             text.Split("\"plugins\"").Length == 3, "Both toolbar arrays filtered, built-ins preserved");
         cfg.Providers.Clear();
-        host.SetEnabled(true);
-        var store = host.Store;
-        PluginView? View() => store.Find(QuotaSample.Id);
-        Until(() => View()?.Snapshot?.Blocks.OfType<PluginProgress>().Count() == 2, "Double window from atomic file");
-        host.ChooseRight(QuotaSample.Id);
-        Check(store.RightId == QuotaSample.Id, "Explicit right selection");
-        using (var second = new PluginHost(Dispatcher.CurrentDispatcher, root))
-        {
-            second.Start();
-            Until(() => second.Store.RightId == QuotaSample.Id && second.Store.Enabled.Single().Snapshot is not null,
-                "Restart restores permission and one slot");
-        }
-        host.SetDesktopSuspended(true);
-        var observed = View()!.LastObservedAt;
-        host.SetDesktopSuspended(false);
-        Loc.SetLanguage(UiLanguage.En);
-        Check(View()!.Snapshot!.Summary.Contains("remaining") && View()!.LastObservedAt == observed,
-            "Resume / language switch do not renew lease");
-        Loc.SetLanguage(UiLanguage.Zh);
-        host.ShowSample(SampleMode.Single);
-        Until(() => View()?.Snapshot?.Blocks.OfType<PluginProgress>().Count() == 1, "Single window");
-        var single = View()!.Snapshot!;
-        var file = new QuotaSample(root).SnapshotPath;
-        var valid = File.ReadAllText(file);
-        var changes = 0;
-        store.Changed += _ => changes++;
-        AtomicFile.WriteText(file, valid.Replace(single.Seq.ToString(), (single.Seq + 1).ToString()));
-        Until(() => View()?.Snapshot?.Seq == single.Seq + 1, "Renew unchanged snapshot");
-        Check(changes == 0, "No visual replay");
-        AtomicFile.WriteText(file, valid.Replace(QuotaSample.Activity, "forged")
-            .Replace(single.Seq.ToString(), (single.Seq + 2).ToString()));
-        var pause = Stopwatch.StartNew();
-        while (pause.ElapsedMilliseconds < 250) { Drain(); Thread.Sleep(10); }
-        Check(View()!.Snapshot!.Seq == single.Seq + 1 && changes == 0, "Single activity binding");
-        host.ShowSample(SampleMode.Missing);
-        Until(() => View()?.Snapshot is { RightSplit: null } snapshot && !snapshot.Blocks.OfType<PluginProgress>().Any(),
-            "Missing clears old percentages");
-        host.ShowSample(SampleMode.Stale);
-        Until(() => View() is { Freshness: PluginFreshness.Stale, Snapshot: not null }, "Stale fixture");
+        // A development build may have left a valid grant and a pinned sample behind.
+        var legacySample = new QuotaSample(root);
+        legacySample.Enable();
+        legacySample.WriteSample(SampleMode.Dual, true);
+        using var upgraded = new PluginHost(Dispatcher.CurrentDispatcher, root);
+        upgraded.Start();
+        upgraded.ChooseRight(QuotaSample.Id);
+        Drain();
+        Check(upgraded.Store.RightId is null && upgraded.Store.Find(QuotaSample.Id) is null &&
+            !CodexQuotaModelBuilder.IsCodexPlugin(QuotaSample.Id) && !upgraded.Monitor.Enabled,
+            "Upgrade ignores old sample grants and pins without granting live access");
+        Check(!typeof(PluginHost).Assembly.GetManifestResourceNames().Contains("Shima.Plugins.Sample"),
+            "The shipping app contains no debug manifest");
         var backup = Path.Combine(root, "backup.json");
         Check(cfg.TryExportToFile(backup, out _) && !File.ReadAllText(backup).Contains(QuotaSample.Id),
             "Normal backup excludes sample and grant");
-        File.Delete(Path.Combine(root, "plugin-grants.json"));
-        Until(() => !host.Enabled && store.RightId is null && View() is null, "Lost grant immediately stops source");
-        Check(cfg.TryImportFromJson(File.ReadAllText(backup), out _) && !host.Enabled,
+        Check(cfg.TryImportFromJson(File.ReadAllText(backup), out _) && upgraded.Store.Enabled.Count == 0,
             "Restoring settings cannot grant permission");
-        var lost = new QuotaSample(Path.Combine(root, "missing folder 目录"));
-        lost.Enable();
-        Directory.Delete(Path.GetDirectoryName(lost.SnapshotPath)!, recursive: true);
-        using (var missing = new PluginHost(Dispatcher.CurrentDispatcher, lost.Root))
-        {
-            missing.Start();
-            Check(!missing.Enabled && missing.StorageError && missing.Store.Enabled.Count == 0,
-                "Missing data directory cannot abort startup");
-            missing.SetEnabled(true);
-            Until(() => missing.Store.Enabled.FirstOrDefault()?.Snapshot != null, "User can re-enable after directory loss");
-        }
-        host.SetEnabled(true);
-        host.ShowSample(SampleMode.Single);
-        host.SetEnabled(false);
-        Drain();
-        Check(!host.Enabled && View() is null, "Pending read cannot revive disabled sample");
     }
 }

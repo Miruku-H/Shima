@@ -176,6 +176,8 @@
                           SelectionChanged="RightChanged"/>
             </StackPanel>
         </Border>
+        <TextBlock x:Name="StorageWarning" Style="{DynamicResource Hint}" Visibility="Collapsed"
+                   AutomationProperties.LiveSetting="Polite"/>
         <TextBlock x:Name="InstalledLabel" Style="{DynamicResource SectionTitle}"/>
         <Border Style="{DynamicResource Card}" Margin="0,0,0,10">
             <StackPanel>
@@ -388,58 +390,6 @@
                         </WrapPanel>
                     </StackPanel>
                 </Expander>
-            </StackPanel>
-        </Border>
-        <Border Style="{DynamicResource Card}">
-            <StackPanel>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <Border x:Name="Icon" Style="{DynamicResource ModuleIconBadge}" Background="#FFE2EDE6">
-                        <TextBlock FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" Text="&#xE9D9;"
-                                   HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="17"
-                                   Foreground="#FF285845"/>
-                    </Border>
-                    <StackPanel Grid.Column="1">
-                        <TextBlock x:Name="SampleTitle" Style="{DynamicResource RowLabel}" TextWrapping="Wrap"/>
-                        <Border x:Name="Badge" Background="#FFE2EDE6" CornerRadius="6" HorizontalAlignment="Left"
-                                Margin="0,4,0,0" Padding="7,2">
-                            <TextBlock x:Name="BadgeText" FontSize="11" FontWeight="Medium" Foreground="#FF285845"/>
-                        </Border>
-                    </StackPanel>
-                    <ContentControl x:Name="HelpHost" Grid.Column="2" Margin="4,0,10,0" VerticalAlignment="Center"/>
-                    <CheckBox Grid.Column="3" x:Name="EnabledSwitch" Style="{DynamicResource CompactSwitch}" Checked="Toggle" Unchecked="Toggle"/>
-                </Grid>
-                <TextBlock x:Name="Summary" Style="{DynamicResource Hint}" Margin="0,10,0,0"/>
-                <ContentPresenter x:Name="SamplePreviewHost" Focusable="False"/>
-                <Expander x:Name="Manage" Style="{DynamicResource InlineDrawer}">
-                    <StackPanel>
-                        <TextBlock x:Name="Origin" Style="{DynamicResource Hint}"/>
-                        <TextBlock x:Name="State" Style="{DynamicResource Hint}"/>
-                        <TextBlock x:Name="UpdatedAt" Style="{DynamicResource Hint}"/>
-                        <Grid x:Name="SampleDedicatedRow" Margin="0,10,0,2">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*"/>
-                                <ColumnDefinition Width="Auto"/>
-                            </Grid.ColumnDefinitions>
-                            <StackPanel Margin="0,0,12,0" VerticalAlignment="Center">
-                                <TextBlock x:Name="SampleDedicatedLabel" Style="{DynamicResource RowLabel}" TextWrapping="Wrap"/>
-                                <TextBlock x:Name="SampleDedicatedDesc" Style="{DynamicResource Hint}" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                            </StackPanel>
-                            <CheckBox Grid.Column="1" x:Name="SampleDedicatedSwitch" Style="{DynamicResource CompactSwitch}"
-                                      VerticalAlignment="Center"
-                                      Checked="ToggleSampleDedicated" Unchecked="ToggleSampleDedicated"/>
-                        </Grid>
-                        <TextBlock x:Name="ModeLabel" Style="{DynamicResource RowLabel}" Margin="0,10,0,6" TextWrapping="Wrap"/>
-                        <WrapPanel x:Name="Samples"/>
-                    </StackPanel>
-                </Expander>
-                <TextBlock x:Name="StorageWarning" Style="{DynamicResource Hint}" Visibility="Collapsed"
-                           AutomationProperties.LiveSetting="Polite"/>
             </StackPanel>
         </Border>
         <Border Style="{DynamicResource Card}" Margin="0,10,0,0">

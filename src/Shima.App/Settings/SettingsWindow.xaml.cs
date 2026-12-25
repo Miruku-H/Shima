@@ -348,13 +348,16 @@ public partial class SettingsWindow : Window
 
     /// <summary>
     /// 供自动化验收测试无动画切换页面并即时完成布局与开关视觉快照
-    /// （0=通用与外观, 1=功能模块, 2=音乐与歌词, 3=天气与位置, 4=全局热键, 5=关于 Shima）。
+    /// （0=通用与外观, 1=功能模块, 2=音乐与歌词, 3=插件, 4=关于与数据）。
     /// </summary>
     internal void SelectTabForTest(int index)
     {
         if (index < 0 || index >= _pages.Length)
             throw new ArgumentOutOfRangeException(nameof(index));
 
+        // Off-screen gallery exports never raise Loaded, where the plugin cards are mounted.
+        if (!IsLoaded && index == TabPlugins && PluginSettingsHost.Children.Count == 0)
+            MountPluginSettings();
         SwitchToTab(index, animate: false);
         // 离屏布局不触发 IsVisibleChanged，按测试实际渲染的页模拟同一可见性通知。
         if (!IsLoaded) SetLocalDataVisible(index == TabAbout);
