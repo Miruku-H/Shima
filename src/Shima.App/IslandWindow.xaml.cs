@@ -599,6 +599,7 @@ public partial class IslandWindow : Window
     private bool _bodyHover;
     private bool _hovering => _zoneHover || _bodyHover;
     private bool _dotMode;
+    private bool _dotClickOnly;
     private bool _hoverAutoExpand;
 
     /// <summary>
@@ -1382,19 +1383,41 @@ public partial class IslandWindow : Window
             : Math.Ceiling(logicalDip * scale);
     }
 
+    private double ExpectedOuterWindowWidthDip => ScaleWindowDimension(BaseWindowWidth);
+
+    private double ExpectedOuterWindowHeightDip => ScaleWindowDimension(ComputeRequiredWindowHeight(_canvasHeight));
+
     private double OuterWindowWidthDip =>
-        !double.IsNaN(Width) && Width > 0
-            ? Width
-            : (!double.IsNaN(ActualWidth) && ActualWidth > 0
-                ? ActualWidth
-                : ScaleWindowDimension(BaseWindowWidth));
+        ExpectedOuterWindowWidthDip;
 
     private double OuterWindowHeightDip =>
-        !double.IsNaN(Height) && Height > 0
-            ? Height
-            : (!double.IsNaN(ActualHeight) && ActualHeight > 0
-                ? ActualHeight
-                : ScaleWindowDimension(IdleWindowHeight));
+        ExpectedOuterWindowHeightDip;
+
+    /// <summary>
+    /// 混合 DPI 跨屏迁移时，Windows 会在 WM_DPICHANGED 建议矩形中按 newDpi/oldDpi 二次缩放窗口，
+    /// WPF 的 WmSizeChanged 可能把 Width/Height 改写成半宽或双倍宽。落屏后按权威逻辑尺寸强制对齐。
+    /// </summary>
+    internal void SyncOuterWindowDimensionsForCurrentDpi()
+    {
+        if (_isClosed) return;
+
+        var expectedWidth = ExpectedOuterWindowWidthDip;
+        if (double.IsNaN(Width) || Math.Abs(Width - expectedWidth) > 0.5)
+            Width = expectedWidth;
+
+        var expectedHeight = ExpectedOuterWindowHeightDip;
+        if (double.IsNaN(Height) || Math.Abs(Height - expectedHeight) > 0.5)
+            Height = expectedHeight;
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+        if (_isClosed) return;
+
+        SyncOuterWindowDimensionsForCurrentDpi();
+        ScheduleReposition();
+    }
 
     private void ApplyIslandScaleLayout()
     {
@@ -1544,6 +1567,8 @@ public partial class IslandWindow : Window
                 if (currentMonitor != IntPtr.Zero && target.HMonitor != IntPtr.Zero)
                     _crossMonitorRepositionGuard.Reset();
 
+                SyncOuterWindowDimensionsForCurrentDpi();
+
                 var (targetLeft, targetTop) = WindowCentering.Calculate(
                     target.WorkAreaPx,
                     winWidth,
@@ -1551,6 +1576,25 @@ public partial class IslandWindow : Window
                     target.DpiScaleY);
                 Left = targetLeft;
                 Top = targetTop;
+
+                // 若跨屏 WM_DPICHANGED 异步 SetWindowPos 把物理窗口尺寸缩偏，在已落屏（同屏）状态下补齐物理宽高与位置
+                if (currentMonitor != IntPtr.Zero
+                    && target.HMonitor != IntPtr.Zero
+                    && currentMonitor == target.HMonitor
+                    && NativeMethods.GetWindowRect(hwnd, out var actualRect))
+                {
+                    var (physLeft, physTop, physWidth, physHeight) = WindowCentering.CalculatePhysicalTopCenteredRect(
+                        target.WorkAreaPx,
+                        winWidth,
+                        OuterWindowHeightDip,
+                        target.DpiScaleX,
+                        target.DpiScaleY);
+                    if (Math.Abs(actualRect.Width - physWidth) > 2 || Math.Abs(actualRect.Height - physHeight) > 2)
+                    {
+                        _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop, physWidth, physHeight);
+                        SyncOuterWindowDimensionsForCurrentDpi();
+                    }
+                }
                 return;
             }
 
@@ -4222,6 +4266,11 @@ public partial class IslandWindow : Window
 
         if (_dotMode && !_expanded && ComputeState() != IslandVisualState.Expanded)
         {
+            if (_dotClickOnly)
+            {
+                // 仅点击展开模式：鼠标移过 68×8 细条不触发任何展开，避免误挡浏览器标签栏与关闭按钮
+                return;
+            }
             if (_dotHoverEngaged)
             {
                 if (TryExpandImmediatelyOnHover()) return;
@@ -4244,7 +4293,7 @@ public partial class IslandWindow : Window
     private void OnPointerMove()
     {
         // 常态单分支快速返回；仅在主动收回灵动点后的短冷却窗口内，若用户立刻移回核心磁吸区则及时响应
-        if (!_dotMode || _dotHoverEngaged || _expanded || _dotCollapseStartedMs is null) return;
+        if (!_dotMode || _dotClickOnly || _dotHoverEngaged || _expanded || _dotCollapseStartedMs is null) return;
         if (ComputeState() == IslandVisualState.Expanded) return;
 
         TryEngageDotHover();
@@ -4252,7 +4301,7 @@ public partial class IslandWindow : Window
 
     private void TryEngageDotHover()
     {
-        if (!_dotMode || _dotHoverEngaged || _activity is null) return;
+        if (!_dotMode || _dotClickOnly || _dotHoverEngaged || _activity is null) return;
 
         var nowMs = NowMs();
         var cursor = TryGetCursorInWindowDip();
@@ -4323,8 +4372,9 @@ public partial class IslandWindow : Window
         if (_expanded || ComputeState() == IslandVisualState.Expanded) return;
 
         // 只要右键工具栏仍开着、指针回落到岛体/工具栏、正在查看运行任务浮层/拖拽/拖动进度，
-        // 或真实光标仍在膨胀后的迟滞边界内，就继续稳住胶囊不收回，直到指针真正离开。
-        if (_toolbarOpen || _agyTasksPopoverOpen || _isMusicSeeking || _draggingOut || PointerStillInside() || IsCursorInsideCurrentDotHoverBounds())
+        // 或（非仅点击模式下）真实光标仍在膨胀后的迟滞边界内，就继续稳住胶囊不收回，直到指针真正离开。
+        if (_toolbarOpen || _agyTasksPopoverOpen || _isMusicSeeking || _draggingOut || PointerStillInside()
+            || (!_dotClickOnly && IsCursorInsideCurrentDotHoverBounds()))
         {
             _dotLeaveTimer.Start();
             return;
@@ -4334,6 +4384,20 @@ public partial class IslandWindow : Window
         _dotHoverEngaged = false;
         _dotCollapseStartedMs = NowMs();
         ApplyState(animate: true);
+    }
+
+    private bool ShouldHoldDotHoverAfterClose() =>
+        !_dotClickOnly && (_hovering || IsCursorInsideCurrentDotHoverBounds());
+
+    private void ReleaseDotHoverIfNotHeld()
+    {
+        if (!_dotMode) return;
+        _dotLeaveTimer.Stop();
+        if (!ShouldHoldDotHoverAfterClose())
+        {
+            _dotHoverEngaged = false;
+            _dotCollapseStartedMs = NowMs();
+        }
     }
 
     public void ToggleExpanded()
@@ -4361,12 +4425,7 @@ public partial class IslandWindow : Window
             if (string.Equals(_lockedView, Providers.AgyQuotaProvider.ProviderKey, StringComparison.Ordinal))
                 _lockedView = null;
             _collapseTimer.Stop();
-            if (_dotMode && !_hovering && !IsCursorInsideCurrentDotHoverBounds())
-            {
-                _dotLeaveTimer.Stop();
-                _dotHoverEngaged = false;
-                _dotCollapseStartedMs = NowMs();
-            }
+            ReleaseDotHoverIfNotHeld();
             ApplyState(animate: true);
             return;
         }
@@ -4375,12 +4434,7 @@ public partial class IslandWindow : Window
         if (_recentMediaActive)
         {
             _collapseTimer.Stop();
-            if (_dotMode && !_hovering && !IsCursorInsideCurrentDotHoverBounds())
-            {
-                _dotLeaveTimer.Stop();
-                _dotHoverEngaged = false;
-                _dotCollapseStartedMs = NowMs();
-            }
+            ReleaseDotHoverIfNotHeld();
             CloseRecentMediaCard(unlockMedia: true);
             return;
         }
@@ -4398,12 +4452,7 @@ public partial class IslandWindow : Window
         _collapseTimer.Stop();
         _hoverAutoExpandSuppressedUntilLeave = !_expanded && _hovering;
         if (!_expanded) CancelMusicSeek();
-        if (!_expanded && _dotMode && !_hovering && !IsCursorInsideCurrentDotHoverBounds())
-        {
-            _dotLeaveTimer.Stop();
-            _dotHoverEngaged = false;
-            _dotCollapseStartedMs = NowMs();
-        }
+        if (!_expanded) ReleaseDotHoverIfNotHeld();
         ApplyState(animate: true);
         // 托盘图标点击、托盘菜单或全局热键等外部展开时，指针通常不在岛体上（不会再收到 MouseLeave），
         // 启动空闲自动收起计时；若期间用户移入岛体或开始交互则立即暂停，离开后再走正常离场宽限。
@@ -4481,15 +4530,7 @@ public partial class IslandWindow : Window
         _collapseTimer.Stop();
         if (_hovering) _hoverAutoExpandSuppressedUntilLeave = true;
         CancelMusicSeek();
-        if (_dotMode)
-        {
-            _dotLeaveTimer.Stop();
-            if (!_hovering && !IsCursorInsideCurrentDotHoverBounds())
-            {
-                _dotHoverEngaged = false;
-                _dotCollapseStartedMs = NowMs();
-            }
-        }
+        ReleaseDotHoverIfNotHeld();
         if (_recentMediaActive)
         {
             CloseRecentMediaCard(unlockMedia: true);
@@ -4520,6 +4561,22 @@ public partial class IslandWindow : Window
         }
         ApplyState(animate: true);
     }
+
+    /// <summary>切换灵动点「仅点击展开」模式：开启时停用 188×36 隐形悬停感应区，仅点击 68×8 细条才展开。</summary>
+    public void SetDotClickOnly(bool enabled)
+    {
+        if (_dotClickOnly == enabled) return;
+        _dotClickOnly = enabled;
+        if (_dotMode && enabled && !_expanded && !_toolbarOpen && ComputeState() != IslandVisualState.Expanded)
+        {
+            _dotLeaveTimer.Stop();
+            _dotHoverEngaged = false;
+            _dotCollapseStartedMs = null;
+        }
+        ApplyState(animate: true);
+    }
+
+    internal bool IsDotClickOnlyForTest => _dotClickOnly;
 
     private const double ActivationBounceWidthVelocity = 420;
     private const double ActivationBounceHeightVelocity = 160;
@@ -5226,8 +5283,9 @@ public partial class IslandWindow : Window
         else _recentMediaOpacity.Configure(380, 39);
         _recentMediaOpacity.SetTarget(showRecentMedia ? 1 : 0);
 
-        SetSenseHitTargetActive(HoverZone, state == IslandVisualState.Dot
-            || (_dotMode && state == IslandVisualState.Pill && (_hovering || _dotHoverEngaged)));
+        var dotHoverEnabled = _dotMode && !_dotClickOnly;
+        SetSenseHitTargetActive(HoverZone, (dotHoverEnabled && state == IslandVisualState.Dot)
+            || (dotHoverEnabled && state == IslandVisualState.Pill && (_hovering || _dotHoverEngaged)));
         UpdateProgressThumbTarget();
         if (showExpandedStandard)
             RefreshProgress(syncSplitSpinner: false);
@@ -5447,7 +5505,8 @@ public partial class IslandWindow : Window
             && !toolbarOpen;
 
     private bool CanScheduleHoverAutoExpand()
-        => CanHoverAutoExpand(
+        => !(_dotMode && _dotClickOnly && !_dotHoverEngaged && !_expanded)
+            && CanHoverAutoExpand(
             hoverAutoExpandEnabled: _hoverAutoExpand,
             isClosed: _isClosed,
             suppressedUntilLeave: _hoverAutoExpandSuppressedUntilLeave,

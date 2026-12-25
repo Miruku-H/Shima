@@ -191,6 +191,7 @@ public partial class IslandWindow
         _lastRenderedAirPodsStatus = null;
         _airpodsDismissTimer?.Stop();
         _airpodsIconDebounceTimer?.Stop();
+        ReleaseDotHoverIfNotHeld();
         ApplyState(animate: true);
     }
 

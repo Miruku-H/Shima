@@ -110,6 +110,49 @@ internal static class UpdateUiTests
             }
         }
 
+        RunCase("圣诞帽开关默认跟随 12 月 24–25 日自动显示，可随时强制开启/关闭，且重置恢复自动", () =>
+        {
+            var dec25 = new DateTime(2026, 12, 25, 12, 0, 0);
+            var dec26 = new DateTime(2026, 12, 26, 12, 0, 0);
+            var logicOk = IslandWindow.ShouldShowChristmasHat(dec25, null)
+                && !IslandWindow.ShouldShowChristmasHat(dec26, null)
+                && !IslandWindow.ShouldShowChristmasHat(dec25, false)
+                && IslandWindow.ShouldShowChristmasHat(dec26, true);
+
+            var cfg = new AppConfig();
+            var defaultNull = cfg.ChristmasHatEnabled is null;
+            cfg.ChristmasHatEnabled = false;
+            var json = cfg.ExportToJson();
+            var imported = new AppConfig();
+            var roundTripFalse = imported.TryImportFromJson(json, out _) && imported.ChristmasHatEnabled == false;
+            cfg.ResetSection(SettingsSection.General);
+            var resetToNull = cfg.ChristmasHatEnabled is null;
+
+            var win = new IslandWindow();
+            try
+            {
+                win.SetChristmasHatPreference(false);
+                win.ShowChristmasHatForDate(dec25);
+                var forcedHiddenOnChristmas = win.ChristmasHat.Visibility == Visibility.Collapsed;
+
+                win.SetChristmasHatPreference(true);
+                win.ShowChristmasHatForDate(dec26);
+                var forcedVisibleOffSeason = win.ChristmasHat.Visibility == Visibility.Visible;
+
+                win.SetChristmasHatPreference(null);
+                win.ShowChristmasHatForDate(dec26);
+                var autoHiddenOffSeason = win.ChristmasHat.Visibility == Visibility.Collapsed;
+
+                var ok = logicOk && defaultNull && roundTripFalse && resetToNull
+                    && forcedHiddenOnChristmas && forcedVisibleOffSeason && autoHiddenOffSeason;
+                return (ok, $"logic={logicOk}, cfg=({defaultNull},{roundTripFalse},{resetToNull}), ui=({forcedHiddenOnChristmas},{forcedVisibleOffSeason},{autoHiddenOffSeason})");
+            }
+            finally
+            {
+                win.Close();
+            }
+        });
+
         RunCase("EN「Update Available」与 ZH「发现更新」原创手写路径包围盒非空、居中且不裁切", () =>
         {
             var enBounds = ShimaUpdateView.GetEnBoundsForTest();

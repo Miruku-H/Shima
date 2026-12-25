@@ -382,6 +382,7 @@ public partial class IslandWindow
         StopScroll();
         StopShelfIdleTimer();
         ClearShelfDragState();
+        ReleaseDotHoverIfNotHeld();
 
         // 画布不在这里缩：形状还在收，立刻缩会把下半截裁掉。
         // 由渲染帧在形状进了 140 以内之后再还原（MaybeShrinkShelfCanvas）

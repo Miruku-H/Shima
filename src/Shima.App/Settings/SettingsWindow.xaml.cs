@@ -1044,7 +1044,10 @@ public partial class SettingsWindow : Window
         var c = _bridge.Config;
 
         DotModeBox.IsChecked = c.DotMode;
+        DotClickOnlyBox.IsChecked = c.DotClickOnly;
+        SyncDotClickOnlyVisibility(c.DotMode, c.DotClickOnly);
         HoverAutoExpandBox.IsChecked = c.HoverAutoExpand;
+        ChristmasHatBox.IsChecked = _bridge.EffectiveChristmasHatEnabled;
         MediaEnabledBox.IsChecked = c.MediaEnabled;
         AgyQuotaBox.IsChecked = _bridge.IsProviderEnabled(AgyQuotaProviderId);
         AirPodsModuleBox.IsChecked = c.AirPodsEnabled;
@@ -1134,7 +1137,10 @@ public partial class SettingsWindow : Window
         {
             var c = _bridge.Config;
             DotModeBox.IsChecked = c.DotMode;
+            DotClickOnlyBox.IsChecked = c.DotClickOnly;
+            SyncDotClickOnlyVisibility(c.DotMode, c.DotClickOnly);
             HoverAutoExpandBox.IsChecked = c.HoverAutoExpand;
+            ChristmasHatBox.IsChecked = _bridge.EffectiveChristmasHatEnabled;
             MediaEnabledBox.IsChecked = c.MediaEnabled;
             AgyQuotaBox.IsChecked = _bridge.IsProviderEnabled(AgyQuotaProviderId);
             AirPodsModuleBox.IsChecked = c.AirPodsEnabled;
@@ -1306,9 +1312,13 @@ public partial class SettingsWindow : Window
         SurfaceThemeLabelText.Text = Loc.Settings.SurfaceThemeLabel;
         SurfaceThemeHintText.Text = Loc.Settings.SurfaceThemeHint;
         DotModeBox.Content = Loc.Settings.DotModeLabel;
-        DotModeHintText.Text = Loc.Settings.DotModeCardHint;
+        DotClickOnlyBox.Content = Loc.Settings.DotClickOnlyLabel;
+        DotClickOnlyHintText.Text = Loc.Settings.DotClickOnlyCardHint;
+        SyncDotClickOnlyVisibility(_bridge.Config.DotMode, _bridge.Config.DotClickOnly);
         HoverAutoExpandBox.Content = Loc.Settings.HoverAutoExpandLabel;
         HoverAutoExpandHintText.Text = Loc.Settings.HoverAutoExpandCardHint;
+        ChristmasHatBox.Content = Loc.Settings.ChristmasHatLabel;
+        ChristmasHatHintText.Text = Loc.Settings.ChristmasHatCardHint;
         ResetPositionLabelText.Text = Loc.Settings.ResetPositionLabel;
         ResetPositionHintText.Text = Loc.Settings.ResetPositionHint;
         ResetPositionButtonText.Text = Loc.Settings.ResetPositionButton;
@@ -1525,9 +1535,13 @@ public partial class SettingsWindow : Window
         _langSeg?.SetAccessibility(Loc.Settings.LanguageLabel, Loc.Settings.LanguageHint);
         _themeSeg?.SetAccessibility(Loc.Settings.SurfaceThemeLabel, Loc.Settings.SurfaceThemeHint);
         AutomationProperties.SetName(DotModeBox, Loc.Settings.DotModeLabel);
-        AutomationProperties.SetHelpText(DotModeBox, Loc.Settings.DotModeCardHint);
+        AutomationProperties.SetHelpText(DotModeBox, _bridge.Config.DotClickOnly ? Loc.Settings.DotModeClickOnlyCardHint : Loc.Settings.DotModeCardHint);
+        AutomationProperties.SetName(DotClickOnlyBox, Loc.Settings.DotClickOnlyLabel);
+        AutomationProperties.SetHelpText(DotClickOnlyBox, Loc.Settings.DotClickOnlyCardHint);
         AutomationProperties.SetName(HoverAutoExpandBox, Loc.Settings.HoverAutoExpandLabel);
         AutomationProperties.SetHelpText(HoverAutoExpandBox, Loc.Settings.HoverAutoExpandCardHint);
+        AutomationProperties.SetName(ChristmasHatBox, Loc.Settings.ChristmasHatLabel);
+        AutomationProperties.SetHelpText(ChristmasHatBox, Loc.Settings.ChristmasHatCardHint);
         AutomationProperties.SetName(ResetPositionButton, Loc.Settings.ResetPositionButton);
         AutomationProperties.SetHelpText(ResetPositionButton, Loc.Settings.ResetPositionHint);
         _monitorTargetSeg?.SetAccessibility(Loc.Settings.MonitorTargetLabel, Loc.Settings.MonitorTargetHint);
@@ -2753,11 +2767,21 @@ public partial class SettingsWindow : Window
         Toggle(DotModeBox, enabled =>
         {
             _bridge.SetDotMode(enabled);
+            SyncDotClickOnlyVisibility(enabled, _bridge.Config.DotClickOnly);
             SyncLivePreviewIsland(animate: true);
+        });
+        Toggle(DotClickOnlyBox, enabled =>
+        {
+            _bridge.ApplyDotClickOnly(enabled);
+            SyncDotClickOnlyVisibility(_bridge.Config.DotMode, enabled);
         });
         Toggle(HoverAutoExpandBox, enabled =>
         {
             _bridge.ApplyHoverAutoExpand(enabled);
+        });
+        Toggle(ChristmasHatBox, enabled =>
+        {
+            _bridge.ApplyChristmasHatEnabled(enabled);
         });
         LivePreviewStage.Click += (_, _) =>
         {
@@ -3324,7 +3348,9 @@ public partial class SettingsWindow : Window
         {
             case TabGeneral:
                 SnapSwitch(DotModeBox);
+                SnapSwitch(DotClickOnlyBox);
                 SnapSwitch(HoverAutoExpandBox);
+                SnapSwitch(ChristmasHatBox);
                 SnapSwitch(AutoStartBox);
                 SnapSwitch(StartMenuBox);
                 break;
@@ -5074,6 +5100,14 @@ public partial class SettingsWindow : Window
         });
         PreviewMiniIslandScale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
         PreviewMiniIslandScale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
+    }
+
+    private void SyncDotClickOnlyVisibility(bool dotMode, bool clickOnly)
+    {
+        DotClickOnlyRow.Visibility = dotMode ? Visibility.Visible : Visibility.Collapsed;
+        var hint = dotMode && clickOnly ? Loc.Settings.DotModeClickOnlyCardHint : Loc.Settings.DotModeCardHint;
+        DotModeHintText.Text = hint;
+        AutomationProperties.SetHelpText(DotModeBox, hint);
     }
 
     // ================= 多显示器目标选择器 =================

@@ -1652,11 +1652,32 @@
                                     <TextBlock x:Name="DotModeHintText" Style="{StaticResource Hint}"
                                                Text="Shrinks into a minimal top bar; hover to expand smoothly."/>
 
+                                    <!-- 灵动点触发子选项（开启灵动点模式时展开） -->
+                                    <StackPanel x:Name="DotClickOnlyRow" Margin="0,8,0,0" Visibility="Collapsed">
+                                        <Border CornerRadius="10"
+                                                Background="#FFF3F0E6"
+                                                BorderBrush="#FFE4E1D5"
+                                                BorderThickness="1"
+                                                Padding="11,8">
+                                            <StackPanel>
+                                                <CheckBox x:Name="DotClickOnlyBox" Content="Click dot only to expand"/>
+                                                <TextBlock x:Name="DotClickOnlyHintText" Style="{StaticResource Hint}"
+                                                           Text="Disables hover trigger and the surrounding hit zone so browser tabs and close buttons stay unobstructed."/>
+                                            </StackPanel>
+                                        </Border>
+                                    </StackPanel>
+
                                     <Border Style="{StaticResource RowDivider}" Margin="0,8"/>
 
                                     <CheckBox x:Name="HoverAutoExpandBox" Content="Expand on hover"/>
                                     <TextBlock x:Name="HoverAutoExpandHintText" Style="{StaticResource Hint}"
                                                Text="Immediately expands the detail card when you hover over the island and collapses right away when you move away."/>
+
+                                    <Border Style="{StaticResource RowDivider}" Margin="0,8"/>
+
+                                    <CheckBox x:Name="ChristmasHatBox" Content="Christmas hat"/>
+                                    <TextBlock x:Name="ChristmasHatHintText" Style="{StaticResource Hint}"
+                                               Text="Wear a tiny festive wool hat on the corner of the island (auto-shown Dec 24–25; toggle anytime)."/>
 
                                     <Border Style="{StaticResource RowDivider}" Margin="0,8"/>
 

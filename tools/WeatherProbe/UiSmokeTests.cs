@@ -263,6 +263,20 @@ public static class UiSmokeTests
                                 var (ok, info) = RenderElementToPng(win.RenderRoot, path, win.Width, win.Height, pad: 20, scale: 2.0);
                                 results.Add((fileName, ok, info));
 
+                                if (tab == 0)
+                                {
+                                    win.DotModeBox.IsChecked = true;
+                                    win.DotClickOnlyBox.IsChecked = true;
+                                    FlushDispatcher(DispatcherPriority.Loaded);
+                                    var dotClickFile = $"settings-tab0-general-dot-click-only{suffix}.png";
+                                    var dotClickPath = Path.Combine(outDir, dotClickFile);
+                                    var (dOk, dInfo) = RenderElementToPng(win.RenderRoot, dotClickPath, win.Width, win.Height, pad: 20, scale: 2.0);
+                                    results.Add((dotClickFile, dOk, dInfo));
+                                    win.DotClickOnlyBox.IsChecked = false;
+                                    win.DotModeBox.IsChecked = false;
+                                    FlushDispatcher(DispatcherPriority.Loaded);
+                                }
+
                                 if (tab == 2)
                                 {
                                     win.ContentScroll.ScrollToBottom();
@@ -500,6 +514,30 @@ public static class UiSmokeTests
                             "TrayMenuWindow STA 冒烟：G3 轮廓完整、9 枚图标零重复、三态外观与隐藏开关及 En↔Zh 实时同步",
                             normalOk && dotOk && hiddenEnOk && zhTrayOk,
                             $"normal={normalSize}(brand='{menu.BrandTitleText.Text}',pill='{menu.StatePillText.Text}',glyphs={glyphs.Count}/{uniqueGlyphs}), minimal={minimalSize}(dark={menu.ThemeDarkButton.IsChecked},hiddenEn={hiddenEnOk}), zh={zhTrayOk}"));
+
+                        // 混合 DPI（200% -> 100%）WM_DPICHANGED 宽度腰斩自愈回归
+                        var halfWidthDetected = TrayMenuWindow.ShouldCorrectPhysicalSizeOnSameMonitor(146, 292, 456, 456)
+                            && TrayMenuWindow.ShouldCorrectPhysicalSizeOnSameMonitor(584, 292, 456, 456)
+                            && !TrayMenuWindow.ShouldCorrectPhysicalSizeOnSameMonitor(292, 292, 456, 456)
+                            && !TrayMenuWindow.ShouldCorrectPhysicalSizeOnSameMonitor(293, 292, 455, 456);
+                        var initialStcOk = menu.SizeToContent == SizeToContent.WidthAndHeight
+                            && Math.Abs(menu.MinWidth - 292.0) < 0.1
+                            && Math.Abs(menu.MaxWidth - 292.0) < 0.1;
+                        menu.SizeToContent = SizeToContent.Height;
+                        menu.MinWidth = 0;
+                        menu.MaxWidth = double.PositiveInfinity;
+                        menu.Width = 146;
+                        menu.EnsureFixedWidthAndSizeToContent();
+                        var recoveredSize = menu.PrepareForRenderTest();
+                        var recoveredOk = menu.SizeToContent == SizeToContent.WidthAndHeight
+                            && Math.Abs(menu.MinWidth - 292.0) < 0.1
+                            && Math.Abs(menu.MaxWidth - 292.0) < 0.1
+                            && double.IsNaN(menu.Width)
+                            && Math.Abs(recoveredSize.Width - 292.0) < 0.1;
+                        results.Add((
+                            "TrayMenuWindow 混合 DPI 宽度腰斩自愈（WidthAndHeight + Min/MaxWidth=292 + 同屏物理尺寸校验）",
+                            halfWidthDetected && initialStcOk && recoveredOk,
+                            $"detect={halfWidthDetected}, initStc={initialStcOk}, recovered={recoveredOk}(size={recoveredSize},stc={menu.SizeToContent},w={menu.Width})"));
                     }
                     finally
                     {
@@ -558,6 +596,36 @@ public static class UiSmokeTests
 
                             if (t == 0)
                             {
+                                var clickOnlyHiddenWhenDotOff = win.DotClickOnlyRow.Visibility == Visibility.Collapsed;
+                                win.DotModeBox.IsChecked = true;
+                                FlushDispatcher(DispatcherPriority.Loaded);
+                                var clickOnlyVisibleWhenDotOn = win.DotClickOnlyRow.Visibility == Visibility.Visible
+                                    && win.DotClickOnlyBox.IsChecked == false;
+                                win.DotClickOnlyBox.IsChecked = true;
+                                FlushDispatcher(DispatcherPriority.Loaded);
+                                var clickOnlyHintSwitched = cfg.DotClickOnly
+                                    && win.DotModeHintText.Text == Loc.Settings.DotModeClickOnlyCardHint;
+                                win.DotClickOnlyBox.IsChecked = false;
+                                win.DotModeBox.IsChecked = false;
+                                FlushDispatcher(DispatcherPriority.Loaded);
+                                var clickOnlyRestoredHidden = win.DotClickOnlyRow.Visibility == Visibility.Collapsed
+                                    && !cfg.DotClickOnly;
+                                allTabsOk &= clickOnlyHiddenWhenDotOff && clickOnlyVisibleWhenDotOn
+                                    && clickOnlyHintSwitched && clickOnlyRestoredHidden;
+
+                                // 圣诞帽开关可随时手动覆盖（开/关均即时同步到配置）
+                                var origHatPref = cfg.ChristmasHatEnabled;
+                                win.ChristmasHatBox.IsChecked = false;
+                                FlushDispatcher(DispatcherPriority.Loaded);
+                                var hatForcedOff = cfg.ChristmasHatEnabled == false;
+                                win.ChristmasHatBox.IsChecked = true;
+                                FlushDispatcher(DispatcherPriority.Loaded);
+                                var hatForcedOn = cfg.ChristmasHatEnabled == true;
+                                cfg.ChristmasHatEnabled = origHatPref;
+                                bridge.NotifyChanged();
+                                FlushDispatcher(DispatcherPriority.Loaded);
+                                allTabsOk &= hatForcedOff && hatForcedOn;
+
                                 switchesVisualOk &= IsSwitchVisually(win.DotModeBox, expectedOn: false)
                                     && IsSwitchVisually(win.AutoStartBox, expectedOn: true)
                                     && IsSwitchVisually(win.StartMenuBox, expectedOn: true);
@@ -1363,6 +1431,9 @@ public static class UiSmokeTests
             OpenClipboardShelf = () => { },
             OpenFilesShelf = () => { },
             SetDotMode = v => cfg.DotMode = v,
+            SetDotClickOnly = v => cfg.DotClickOnly = v,
+            SetHoverAutoExpand = v => cfg.HoverAutoExpand = v,
+            SetChristmasHatEnabled = v => cfg.ChristmasHatEnabled = v,
             SetMedia = v => cfg.MediaEnabled = v,
             SetAirPodsEnabled = v => cfg.AirPodsEnabled = v,
             SetShelfEnabled = v => cfg.ShelfEnabled = v,

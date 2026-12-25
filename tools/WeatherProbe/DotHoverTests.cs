@@ -117,6 +117,7 @@ public static class DotHoverTests
         bool paddedHoldOk = false;
         bool collapseAndAntiRetriggerOk = false;
         bool classicDotOk = false;
+        bool dotClickOnlyOk = false;
         bool lifecycleCleanupOk = false;
         string staDiag = "";
 
@@ -373,6 +374,73 @@ public static class DotHoverTests
 
                     classicDotOk = foregroundDot && hoverPill && returnDot && pausedDot && backgroundDot && disabledDot;
 
+                    // 5f3. 灵动点「仅点击展开」模式（DotClickOnly）：
+                    //      1) 停用 188×36 隐形大感应区（HoverZone.IsHitTestVisible=false, Opacity=0），确保顶部标签栏完全穿透；
+                    //      2) 鼠标划过 68×8 细条不触发任何展开（即使同时开启悬停自动展开也不误弹）；
+                    //      3) 点击灵动点后正常展开详情卡，再次点击或收起（即使鼠标仍在岛上）立即回到 68×8 细条且 0% CPU；
+                    //      4) 关闭仅点击模式后立即恢复悬停展开能力。
+                    {
+                        var cfgDot = new Shima.Core.AppConfig();
+                        var cfgDefaultFalse = !cfgDot.DotClickOnly;
+                        cfgDot.DotClickOnly = true;
+                        var cfgSnap = cfgDot.CaptureUserSettingsSnapshot();
+                        var cfgJson = cfgDot.ExportToJson();
+                        var cfgImported = new Shima.Core.AppConfig();
+                        var cfgRoundTrip = cfgImported.TryImportFromJson(cfgJson, out _) && cfgImported.DotClickOnly;
+                        cfgDot.ResetSection(Shima.Core.SettingsSection.General);
+                        var cfgResetFalse = !cfgDot.DotClickOnly;
+                        cfgDot.RestoreUserSettingsSnapshot(cfgSnap);
+                        var cfgSnapRestored = cfgDot.DotClickOnly;
+
+                        win.SetDotMode(true);
+                        win.SetDotClickOnly(true);
+                        win.SetHoverAutoExpand(true);
+                        StepUntilRest(win);
+                        var clickOnlyRestDot = win.CurrentVisualState == IslandVisualState.Dot
+                            && win.IsDotClickOnlyForTest
+                            && !win.IsHoverZoneHitTestVisible
+                            && win.HoverZone.Opacity == 0.0
+                            && !win.IsRenderHooked;
+
+                        // 悬停在顶缘或 68×8 细条上均不得展开（即使 HoverAutoExpand=true）
+                        clockMs = 12_800;
+                        cursor = new Point(440, 10);
+                        win.SimulatePointerEnterForTest(fromZone: true);
+                        win.SimulatePointerEnterForTest(fromZone: false);
+                        StepUntilRest(win);
+                        var hoverStaysDot = win.CurrentVisualState == IslandVisualState.Dot
+                            && !win.IsDotHoverEngaged
+                            && !win.IsHoverZoneHitTestVisible
+                            && !win.IsRenderHooked;
+
+                        // 直接点击灵动点 -> 展开详情卡
+                        win.ToggleExpanded();
+                        StepUntilRest(win);
+                        var clickExpands = win.CurrentVisualState == IslandVisualState.Expanded
+                            && !win.IsHoverZoneHitTestVisible;
+
+                        // 再次点击收起（即使光标仍在岛体上 _hovering=true）-> 立即收回至 68×8 细条，不停留在 Pill
+                        win.ToggleExpanded();
+                        StepUntilRest(win);
+                        var clickCollapsesToDot = win.CurrentVisualState == IslandVisualState.Dot
+                            && !win.IsDotHoverEngaged
+                            && !win.IsHoverZoneHitTestVisible
+                            && !win.IsRenderHooked;
+
+                        // 移开并关闭仅点击模式 -> 恢复常规悬停展开与 HoverZone
+                        win.SimulatePointerLeaveForTest(fromZone: false);
+                        win.SimulatePointerLeaveForTest(fromZone: true);
+                        win.SetHoverAutoExpand(false);
+                        win.SetDotClickOnly(false);
+                        StepUntilRest(win);
+                        var restoredHoverZone = win.CurrentVisualState == IslandVisualState.Dot
+                            && !win.IsDotClickOnlyForTest
+                            && win.IsHoverZoneHitTestVisible;
+
+                        dotClickOnlyOk = cfgDefaultFalse && cfgRoundTrip && cfgResetFalse && cfgSnapRestored
+                            && clickOnlyRestDot && hoverStaysDot && clickExpands && clickCollapsesToDot && restoredHoverZone;
+                    }
+
                     // 5g. 生命周期清理：SetDotMode(false) 与 OnClosed 均停掉 _dotLeaveTimer 且不残留渲染钩子
                     clockMs = 13_000;
                     cursor = new Point(440, 8);
@@ -407,6 +475,7 @@ public static class DotHoverTests
                         + $"grace={handoffAndGraceOk}, padHold={paddedHoldOk}, "
                         + $"collapse={collapseAndAntiRetriggerOk}(start={collapsedStarted},block={blockedDuringCollapse},rest={restedAtDot},reenter={reenteredAfterCooldown}), "
                         + $"dot=({foregroundDot},{hoverPill},{returnDot},{pausedDot},{backgroundDot},{disabledDot}), "
+                        + $"clickOnly={dotClickOnlyOk}, "
                         + $"cleanup={lifecycleCleanupOk}(dis={cleanedOnDisable},cls={cleanedOnClose})";
                 }
                 finally
@@ -450,6 +519,10 @@ public static class DotHoverTests
 
         Check("STA：灵动点始终保持 68×8 实心细条，覆盖前后台播放、悬停、收回、暂停和关闭频谱，静止时摘除渲染钩子",
             staError is null && classicDotOk,
+            staError ?? staDiag);
+
+        Check("STA：灵动点「仅点击展开」配置往返、关闭 188×36 感应区、悬停不误弹（含 HoverAutoExpand）、点击直展与直收 0 CPU",
+            staError is null && dotClickOnlyOk,
             staError ?? staDiag);
 
         Check("STA：SetDotMode(false) 与窗口 OnClosed 均彻底停止离场宽限计时器与渲染循环",

@@ -10,13 +10,25 @@ public partial class IslandWindow
 {
     private DispatcherTimer? _christmasBoundary;
     private bool _christmasGreetingPending;
+    private bool? _christmasHatOverride;
 
     internal static bool HasChristmasHat(DateTime local) =>
         local is { Year: 2026, Month: 12, Day: 24 or 25 };
 
+    internal static bool ShouldShowChristmasHat(DateTime local, bool? userPreference) =>
+        userPreference ?? HasChristmasHat(local);
+
     internal static bool ShouldGreetOnChristmas(DateTime local, AppConfig config, bool recovered) =>
         !recovered && !config.IsReadOnly && !config.HasSeenChristmas2026
         && local is { Year: 2026, Month: 12, Day: 25 };
+
+    public void SetChristmasHatPreference(bool? enabled)
+    {
+        _christmasHatOverride = enabled;
+        RefreshChristmasSeason();
+    }
+
+    internal bool? ChristmasHatPreferenceForTest => _christmasHatOverride;
 
     // Only the real host arms the two local calendar boundaries. No polling or per-frame clock reads.
     internal void StartChristmasSeason()
@@ -37,6 +49,11 @@ public partial class IslandWindow
         if (_isClosed) return;
         var now = DateTime.Now;
         ShowChristmasHatForDate(now);
+        if (_christmasHatOverride.HasValue)
+        {
+            StopChristmasSeason();
+            return;
+        }
         var next = new DateTime(2026, 12, HasChristmasHat(now) ? 26 : 24);
         if (now >= next)
         {
@@ -66,7 +83,7 @@ public partial class IslandWindow
 
     internal void ShowChristmasHatForDate(DateTime local)
     {
-        ChristmasHat.Visibility = HasChristmasHat(local) ? Visibility.Visible : Visibility.Collapsed;
+        ChristmasHat.Visibility = ShouldShowChristmasHat(local, _christmasHatOverride) ? Visibility.Visible : Visibility.Collapsed;
         if (ChristmasHat.Visibility == Visibility.Visible)
             PlaceChristmasHat(_width.Current, _height.Current, _radius.Current, _split.Current);
     }

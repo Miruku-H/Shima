@@ -995,6 +995,12 @@ public partial class IslandWindow
 
             if (IsAutoCollapsibleCardOpen && !IsInteractionPreventingAutoCollapse())
                 HandleLeaveAutoCollapse();
+            else if (_dotMode && _dotClickOnly && _dotHoverEngaged && !_expanded && !PluginCardOpen
+                     && _shelfMode is null && !_airpodsActive && !_recentMediaActive && !_pluginPeekActive)
+            {
+                ReleaseDotHoverIfNotHeld();
+                ApplyState(animate: true);
+            }
 
             // 退场不回弹，而且更快 —— 要走的东西没必要挽留
             var shrink = new DoubleAnimation

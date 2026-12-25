@@ -237,10 +237,21 @@ public static class Loc
         public static string DotModeCardHint => Pick(
             "Shrinks into a slim top bar; hover to expand smoothly.",
             "收成顶部细横条，鼠标移到顶部即可平滑展开。");
+        public static string DotModeClickOnlyCardHint => Pick(
+            "Shrinks into a slim top bar; click the dot to expand (pointer passes through around it).",
+            "收成顶部细横条，仅点击灵动点才展开（周围区域完全鼠标穿透）。");
+        public static string DotClickOnlyLabel => Pick("Click dot only to expand", "仅点击灵动点展开");
+        public static string DotClickOnlyCardHint => Pick(
+            "Disables hover trigger and the surrounding hit zone so browser tabs and close buttons stay unobstructed.",
+            "关闭悬停触发与周边隐形感应区，鼠标划过不展开，避免遮挡浏览器标签页与关闭按钮。");
         public static string HoverAutoExpandLabel => Pick("Expand on hover", "悬停自动展开");
         public static string HoverAutoExpandCardHint => Pick(
             "Immediately expands the detail card when you hover over the island and collapses right away when you move away.",
             "鼠标移入岛体立即展开详情卡，移开后立即平滑收起（仍可点击切换）。");
+        public static string ChristmasHatLabel => Pick("Christmas hat", "圣诞帽装饰");
+        public static string ChristmasHatCardHint => Pick(
+            "Wear a tiny festive wool hat on the corner of the island (auto-shown Dec 24–25; toggle anytime).",
+            "在灵动岛右上角戴上一顶小圣诞帽（默认仅 12 月 24–25 日自动显示，可随时手动开关）。");
         public static string ResetPositionLabel => Pick("Reset window position", "窗口位置复位");
         public static string ResetPositionHint => Pick(
             "Re-centers the island at the top of your primary screen.",

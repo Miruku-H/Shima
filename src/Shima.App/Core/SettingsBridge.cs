@@ -93,6 +93,15 @@ public sealed class SettingsBridge
         _islandHiddenFallback = hidden;
         NotifyChanged();
     }
+    public Action<bool>? SetDotClickOnly { get; set; }
+    public bool DotClickOnly => Config.DotClickOnly;
+    public void ApplyDotClickOnly(bool enabled)
+    {
+        if (SetDotClickOnly is { } custom) { custom(enabled); return; }
+        Config.DotClickOnly = enabled;
+        _ = TrySaveConfig(nameof(ApplyDotClickOnly));
+        NotifyChanged();
+    }
     public Action<bool>? SetHoverAutoExpand { get; set; }
     public bool HoverAutoExpand => Config.HoverAutoExpand;
     public void ApplyHoverAutoExpand(bool enabled)
@@ -100,6 +109,15 @@ public sealed class SettingsBridge
         if (SetHoverAutoExpand is { } custom) { custom(enabled); return; }
         Config.HoverAutoExpand = enabled;
         _ = TrySaveConfig(nameof(ApplyHoverAutoExpand));
+        NotifyChanged();
+    }
+    public Action<bool>? SetChristmasHatEnabled { get; set; }
+    public bool EffectiveChristmasHatEnabled => IslandWindow.ShouldShowChristmasHat(DateTime.Now, Config.ChristmasHatEnabled);
+    public void ApplyChristmasHatEnabled(bool enabled)
+    {
+        if (SetChristmasHatEnabled is { } custom) { custom(enabled); return; }
+        Config.ChristmasHatEnabled = enabled;
+        _ = TrySaveConfig(nameof(ApplyChristmasHatEnabled));
         NotifyChanged();
     }
     public Action ResetPosition { get; init; } = () => { };

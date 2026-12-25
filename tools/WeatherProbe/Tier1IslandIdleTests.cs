@@ -87,6 +87,39 @@ internal static class Tier1IslandIdleTests
                 && attempt1 && noFollowWhenUnchanged && noFollowWhenFailed && followWhenChanged
                 && attempt2Blocked && attempt3Blocked && switchTargetAllowed && landedReset && freshM2AfterLand,
                 $"rect={rectOk}, flags={flagsOk}, guard=({attempt1},{noFollowWhenUnchanged},{noFollowWhenFailed},{followWhenChanged},{attempt2Blocked},{attempt3Blocked},{switchTargetAllowed},{landedReset},{freshM2AfterLand})");
+
+            // V-02b：STA 验证 IslandWindow 跨屏 WM_DPICHANGED 被腰斩为 440×84 后，SyncOuterWindowDimensionsForCurrentDpi 立即恢复完整逻辑尺寸
+            var dpiRecoverOk = false;
+            var dpiRecoverDetail = "";
+            RunOnSta(() =>
+            {
+                var island = new IslandWindow();
+                try
+                {
+                    island.Width = 440;
+                    island.Height = 84;
+                    island.SyncOuterWindowDimensionsForCurrentDpi();
+                    var standardRecovered = Math.Abs(island.Width - 880.0) < 0.5 && island.Height >= 167.5;
+
+                    island.SetIslandScalePreset(IslandScalePreset.Large);
+                    var expectedLargeW = Math.Ceiling(880.0 * AppConfig.LargeScaleFactor);
+                    island.Width = expectedLargeW * 0.5;
+                    island.Height = 90;
+                    island.SyncOuterWindowDimensionsForCurrentDpi();
+                    var largeRecovered = Math.Abs(island.Width - expectedLargeW) < 0.5
+                        && island.Height >= Math.Ceiling(168.0 * AppConfig.LargeScaleFactor) - 0.5;
+
+                    dpiRecoverOk = standardRecovered && largeRecovered;
+                    dpiRecoverDetail = $"std={standardRecovered}, large={largeRecovered}(w={island.Width:F1},h={island.Height:F1})";
+                }
+                finally
+                {
+                    island.Close();
+                }
+            });
+            Check("V-02b：IslandWindow 混合 DPI 跨屏遭遇半宽腰斩后可按缩放档位精确恢复完整逻辑宽高",
+                dpiRecoverOk,
+                dpiRecoverDetail);
         }
 
         // ---- 2. V-04：反作弊/提权 accessDenied 短路不回退 GetProcessById + 前台窗口缓存 ----
@@ -766,6 +799,31 @@ internal static class Tier1IslandIdleTests
     {
         for (var i = 0; i < maxFrames && win.IsRenderHooked; i++)
             win.StepRenderFrameForTest(0.016);
+    }
+
+    private static void RunOnSta(Action action)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                if (Application.Current is null)
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    app.Resources["IconFont"] = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+                    app.Resources["UiFont"] = new FontFamily("Microsoft YaHei UI, Segoe UI");
+                }
+                action();
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        if (!thread.Join(15_000))
+            throw new TimeoutException("STA test thread timed out.");
+        if (failure is not null)
+            throw new InvalidOperationException("STA test thread failed.", failure);
     }
 
     private static void FlushUi()

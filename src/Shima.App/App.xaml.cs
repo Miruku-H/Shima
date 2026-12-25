@@ -314,6 +314,7 @@ public partial class App : Application
         _ = clock.StartAsync();
 
         if (config.DotMode) island.SetDotMode(true);
+        island.SetDotClickOnly(config.DotClickOnly);
         island.SetHoverAutoExpand(config.HoverAutoExpand);
 
         var deferredStarted = 0;
@@ -334,6 +335,7 @@ public partial class App : Application
             TriggerDeferred();
         };
 
+        island.SetChristmasHatPreference(config.ChristmasHatEnabled);
         island.Show();
         island.StartChristmasSeason();
 
@@ -784,12 +786,34 @@ public partial class App : Application
                 _bridge?.NotifyChanged();
             },
 
+            SetDotClickOnly = enabled =>
+            {
+                _island?.SetDotClickOnly(enabled);
+                if (_config is not null)
+                {
+                    _config.DotClickOnly = enabled;
+                    _config.Save();
+                }
+                _bridge?.NotifyChanged();
+            },
+
             SetHoverAutoExpand = enabled =>
             {
                 _island?.SetHoverAutoExpand(enabled);
                 if (_config is not null)
                 {
                     _config.HoverAutoExpand = enabled;
+                    _config.Save();
+                }
+                _bridge?.NotifyChanged();
+            },
+
+            SetChristmasHatEnabled = enabled =>
+            {
+                _island?.SetChristmasHatPreference(enabled);
+                if (_config is not null)
+                {
+                    _config.ChristmasHatEnabled = enabled;
                     _config.Save();
                 }
                 _bridge?.NotifyChanged();
@@ -2054,7 +2078,9 @@ public partial class App : Application
         Loc.SetLanguage(config.Language);
         island?.SetSurfaceThemeMode(config.SurfaceTheme);
         island?.SetDotMode(config.DotMode);
+        island?.SetDotClickOnly(config.DotClickOnly);
         island?.SetHoverAutoExpand(config.HoverAutoExpand);
+        island?.SetChristmasHatPreference(config.ChristmasHatEnabled);
         island?.SetMonitorTarget(config.MonitorTarget, config.TargetMonitorDeviceName);
         island?.SetIslandScalePreset(config.IslandScale);
         island?.SetFullscreenBehavior(config.FullscreenBehavior);

@@ -497,6 +497,12 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>灵动点模式。</summary>
     public bool DotMode { get; set; }
 
+    /// <summary>灵动点模式下仅点击 68×8 细条才展开，关闭周边隐形悬停感应区以防误挡顶部浏览器标签栏。默认关闭。</summary>
+    public bool DotClickOnly { get; set; }
+
+    /// <summary>圣诞帽装饰偏好：null=按 12 月 24–25 日自动显示，true=常驻显示，false=隐藏。</summary>
+    public bool? ChristmasHatEnabled { get; set; }
+
     /// <summary>鼠标悬停在岛体上片刻自动展开详情卡，移开后平滑收起。默认关闭。</summary>
     public bool HoverAutoExpand { get; set; }
 
@@ -1291,7 +1297,9 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 Language = UiLanguage.En;
                 SurfaceTheme = SurfaceThemeMode.Auto;
                 DotMode = false;
+                DotClickOnly = false;
                 HoverAutoExpand = false;
+                ChristmasHatEnabled = null;
                 MonitorTarget = MonitorTargetMode.Primary;
                 TargetMonitorDeviceName = null;
                 IslandScale = IslandScalePreset.Standard;
@@ -1963,7 +1971,9 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             LyricOffsetCalibrationVersion = CurrentLyricOffsetCalibrationVersion,
             LyricAutoLatencyEnabled = LyricAutoLatencyEnabled,
             DotMode = DotMode,
+            DotClickOnly = DotClickOnly,
             HoverAutoExpand = HoverAutoExpand,
+            ChristmasHatEnabled = ChristmasHatEnabled,
             MonitorTarget = MonitorTarget,
             TargetMonitorDeviceName = TargetMonitorDeviceName,
             IslandScale = IslandScale,
@@ -2042,7 +2052,9 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             LyricOffsetCalibrationVersion = Math.Max(source.LyricOffsetCalibrationVersion, CurrentLyricOffsetCalibrationVersion);
         if (ShouldCopy(nameof(LyricAutoLatencyEnabled))) LyricAutoLatencyEnabled = source.LyricAutoLatencyEnabled;
         if (ShouldCopy(nameof(DotMode))) DotMode = source.DotMode;
+        if (ShouldCopy(nameof(DotClickOnly))) DotClickOnly = source.DotClickOnly;
         if (ShouldCopy(nameof(HoverAutoExpand))) HoverAutoExpand = source.HoverAutoExpand;
+        if (ShouldCopy(nameof(ChristmasHatEnabled))) ChristmasHatEnabled = source.ChristmasHatEnabled;
         if (ShouldCopy(nameof(MonitorTarget))) MonitorTarget = source.MonitorTarget;
         if (ShouldCopy(nameof(TargetMonitorDeviceName))) TargetMonitorDeviceName = source.TargetMonitorDeviceName;
         if (ShouldCopy(nameof(IslandScale))) IslandScale = source.IslandScale;

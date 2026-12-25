@@ -1241,12 +1241,7 @@ public partial class IslandWindow
 
         if (!_pluginPeekActive && _dotMode)
         {
-            _dotLeaveTimer.Stop();
-            if (!_hovering && !IsCursorInsideCurrentDotHoverBounds())
-            {
-                _dotHoverEngaged = false;
-                _dotCollapseStartedMs = NowMs();
-            }
+            ReleaseDotHoverIfNotHeld();
         }
 
         ApplyState(animate: true);
