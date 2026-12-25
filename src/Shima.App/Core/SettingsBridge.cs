@@ -111,8 +111,10 @@ public sealed class SettingsBridge
         _ = TrySaveConfig(nameof(ApplyHoverAutoExpand));
         NotifyChanged();
     }
+    public Func<DateTime>? ClockNow { get; set; }
+    public bool IsChristmasSeasonNow => IslandWindow.HasChristmasHat(ClockNow?.Invoke() ?? DateTime.Now);
     public Action<bool>? SetChristmasHatEnabled { get; set; }
-    public bool EffectiveChristmasHatEnabled => IslandWindow.ShouldShowChristmasHat(DateTime.Now, Config.ChristmasHatEnabled);
+    public bool EffectiveChristmasHatEnabled => IslandWindow.ShouldShowChristmasHat(ClockNow?.Invoke() ?? DateTime.Now, Config.ChristmasHatEnabled);
     public void ApplyChristmasHatEnabled(bool enabled)
     {
         if (SetChristmasHatEnabled is { } custom) { custom(enabled); return; }

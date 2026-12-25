@@ -311,6 +311,10 @@ public partial class SettingsWindow : Window
 
     internal bool IsClosedForTest => _isClosed;
 
+    internal bool IsChristmasHatRowVisibleForTest => ChristmasHatRow.Visibility == Visibility.Visible;
+
+    internal void RefreshSeasonalVisibilityForTest() => SyncChristmasHatVisibility();
+
     internal Button MinimizeButtonForTest => MinimizeButton;
 
     internal Button FullScreenButtonForTest => FullScreenButton;
@@ -556,6 +560,7 @@ public partial class SettingsWindow : Window
     private void OnClosed(object? sender, EventArgs e)
     {
         CloseHelp();
+        DisposeSearch();
         _isClosed = true;
         DayStageBrush.ImageSource = null;
         NightStageBrush.ImageSource = null;
@@ -747,6 +752,9 @@ public partial class SettingsWindow : Window
     {
         if (index < 0 || index >= _pages.Length) return;
         CloseHelp();
+        ClearSearchHighlight();
+        if (_isSearchActive)
+            ClearSearchQuietly();
         _navigationGeneration++;
         var prevIndex = _activeTab;
         var changed = prevIndex != index;
@@ -1047,7 +1055,7 @@ public partial class SettingsWindow : Window
         DotClickOnlyBox.IsChecked = c.DotClickOnly;
         SyncDotClickOnlyVisibility(c.DotMode, c.DotClickOnly);
         HoverAutoExpandBox.IsChecked = c.HoverAutoExpand;
-        ChristmasHatBox.IsChecked = _bridge.EffectiveChristmasHatEnabled;
+        SyncChristmasHatVisibility();
         MediaEnabledBox.IsChecked = c.MediaEnabled;
         AgyQuotaBox.IsChecked = _bridge.IsProviderEnabled(AgyQuotaProviderId);
         AirPodsModuleBox.IsChecked = c.AirPodsEnabled;
@@ -1140,7 +1148,7 @@ public partial class SettingsWindow : Window
             DotClickOnlyBox.IsChecked = c.DotClickOnly;
             SyncDotClickOnlyVisibility(c.DotMode, c.DotClickOnly);
             HoverAutoExpandBox.IsChecked = c.HoverAutoExpand;
-            ChristmasHatBox.IsChecked = _bridge.EffectiveChristmasHatEnabled;
+            SyncChristmasHatVisibility();
             MediaEnabledBox.IsChecked = c.MediaEnabled;
             AgyQuotaBox.IsChecked = _bridge.IsProviderEnabled(AgyQuotaProviderId);
             AirPodsModuleBox.IsChecked = c.AirPodsEnabled;
@@ -1494,7 +1502,25 @@ public partial class SettingsWindow : Window
         SyncLivePreviewIsland(animate: false);
         UpdateDependentStates();
         SyncAccessibilityMetadata();
+        ApplySearchLocalization();
         RefreshSegmentLabelsAndPosition(animateSegments);
+    }
+
+    private void SyncChristmasHatVisibility()
+    {
+        if (_isClosed) return;
+        var show = _bridge.IsChristmasSeasonNow;
+        ChristmasHatRow.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        var prev = _loading;
+        _loading = true;
+        try
+        {
+            ChristmasHatBox.IsChecked = _bridge.EffectiveChristmasHatEnabled;
+        }
+        finally
+        {
+            _loading = prev;
+        }
     }
 
     /// <summary>同步全部静态可交互控件与分段条组的 UIA 名称及提示（随中英切换实时更新）。</summary>
@@ -2735,7 +2761,13 @@ public partial class SettingsWindow : Window
             {
                 if (!_switchingTab) SwitchToTab(tabIndex, animate: IsLoaded);
             };
+            _navButtons[i].Click += (_, _) =>
+            {
+                if (_isSearchActive) ClearSearch(restoreFocus: false);
+            };
         }
+
+        WireUpSearch();
 
         // Page 1: 通用与外观
         LangSegRoot.SizeChanged += (_, _) =>
@@ -3095,6 +3127,13 @@ public partial class SettingsWindow : Window
                 && (hasMainMod || key is not (Key.F11 or Key.Escape)))
                 return;
 
+            if (Keyboard.Modifiers == ModifierKeys.Control && key is Key.K or Key.F)
+            {
+                FocusSettingsSearchBox();
+                e.Handled = true;
+                return;
+            }
+
             if (key == Key.F11 && !hasMainMod)
             {
                 ToggleFullScreen();
@@ -3113,6 +3152,12 @@ public partial class SettingsWindow : Window
             {
                 combo.IsDropDownOpen = false;
                 combo.Focus();
+                e.Handled = true;
+                return;
+            }
+
+            if (TryClearSearchOnEscape())
+            {
                 e.Handled = true;
                 return;
             }
@@ -3350,7 +3395,8 @@ public partial class SettingsWindow : Window
                 SnapSwitch(DotModeBox);
                 SnapSwitch(DotClickOnlyBox);
                 SnapSwitch(HoverAutoExpandBox);
-                SnapSwitch(ChristmasHatBox);
+                if (ChristmasHatRow.Visibility == Visibility.Visible)
+                    SnapSwitch(ChristmasHatBox);
                 SnapSwitch(AutoStartBox);
                 SnapSwitch(StartMenuBox);
                 break;
@@ -4940,6 +4986,11 @@ public partial class SettingsWindow : Window
             if (Dispatcher.CheckAccess()) ApplyMotionPreference();
             else if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(ApplyMotionPreference);
         }
+        else if (e.PropertyName is nameof(SystemParameters.HighContrast))
+        {
+            if (Dispatcher.CheckAccess()) RefreshSearchVisualsForThemeChange();
+            else if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(RefreshSearchVisualsForThemeChange);
+        }
     }
 
     internal void ApplyMotionPreference()
@@ -4951,6 +5002,7 @@ public partial class SettingsWindow : Window
 
     private void FinishMotion()
     {
+        ClearSearchHighlight();
         foreach (var button in _movingButtons)
             button.RenderTransform = button.RenderTransform is ScaleTransform ? new ScaleTransform() : new TranslateTransform();
         _movingButtons.Clear();

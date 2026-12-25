@@ -287,6 +287,20 @@ public static class UiSmokeTests
                                     results.Add((timingFile, tOk, tInfo));
                                 }
                             }
+
+                            // 设置模糊搜索结果覆盖层 2x 截图（中文「挡浏览器」/ 英文「lyrics」）
+                            {
+                                var searchQuery = lang == UiLanguage.Zh ? "挡浏览器" : "lyrics";
+                                var searchFile = lang == UiLanguage.Zh ? "settings-search-zh.png" : "settings-search-en.png";
+                                win.SelectTabForTest(0);
+                                win.SetSearchQueryForTest(searchQuery);
+                                FlushDispatcher(DispatcherPriority.Loaded);
+                                var searchPath = Path.Combine(outDir, searchFile);
+                                var (sOk, sInfo) = RenderElementToPng(win.RenderRoot, searchPath, win.Width, win.Height, pad: 20, scale: 2.0);
+                                results.Add((searchFile, sOk, sInfo));
+                                win.SetSearchQueryForTest(string.Empty);
+                                FlushDispatcher(DispatcherPriority.Loaded);
+                            }
                         }
                         finally
                         {
@@ -324,7 +338,7 @@ public static class UiSmokeTests
             else { fail++; Console.WriteLine($"  ✗ {name} — {info}"); }
         }
         Console.WriteLine($"截图渲染结果：{pass} 成功，{fail} 失败");
-        return fail == 0 && pass == 18;
+        return fail == 0 && pass == 20;
     }
 
     private static List<(string Name, bool Ok, string Detail)> RunStaSmokeChecks()
@@ -613,18 +627,38 @@ public static class UiSmokeTests
                                 allTabsOk &= clickOnlyHiddenWhenDotOff && clickOnlyVisibleWhenDotOn
                                     && clickOnlyHintSwitched && clickOnlyRestoredHidden;
 
-                                // 圣诞帽开关可随时手动覆盖（开/关均即时同步到配置）
+                                // 圣诞帽开关仅在 12 月 24–25 日圣诞期间显示，非圣诞日整行隐藏
                                 var origHatPref = cfg.ChristmasHatEnabled;
-                                win.ChristmasHatBox.IsChecked = false;
-                                FlushDispatcher(DispatcherPriority.Loaded);
-                                var hatForcedOff = cfg.ChristmasHatEnabled == false;
-                                win.ChristmasHatBox.IsChecked = true;
-                                FlushDispatcher(DispatcherPriority.Loaded);
-                                var hatForcedOn = cfg.ChristmasHatEnabled == true;
-                                cfg.ChristmasHatEnabled = origHatPref;
-                                bridge.NotifyChanged();
-                                FlushDispatcher(DispatcherPriority.Loaded);
-                                allTabsOk &= hatForcedOff && hatForcedOn;
+                                var origClock = bridge.ClockNow;
+                                try
+                                {
+                                    bridge.ClockNow = () => new DateTime(2026, 12, 25, 12, 0, 0);
+                                    win.RefreshSeasonalVisibilityForTest();
+                                    FlushDispatcher(DispatcherPriority.Loaded);
+                                    var hatVisibleDec25 = win.IsChristmasHatRowVisibleForTest;
+
+                                    win.ChristmasHatBox.IsChecked = false;
+                                    FlushDispatcher(DispatcherPriority.Loaded);
+                                    var hatForcedOff = cfg.ChristmasHatEnabled == false;
+                                    win.ChristmasHatBox.IsChecked = true;
+                                    FlushDispatcher(DispatcherPriority.Loaded);
+                                    var hatForcedOn = cfg.ChristmasHatEnabled == true;
+
+                                    bridge.ClockNow = () => new DateTime(2026, 12, 26, 12, 0, 0);
+                                    win.RefreshSeasonalVisibilityForTest();
+                                    FlushDispatcher(DispatcherPriority.Loaded);
+                                    var hatHiddenDec26 = !win.IsChristmasHatRowVisibleForTest;
+
+                                    allTabsOk &= hatVisibleDec25 && hatForcedOff && hatForcedOn && hatHiddenDec26;
+                                }
+                                finally
+                                {
+                                    bridge.ClockNow = origClock;
+                                    cfg.ChristmasHatEnabled = origHatPref;
+                                    win.RefreshSeasonalVisibilityForTest();
+                                    bridge.NotifyChanged();
+                                    FlushDispatcher(DispatcherPriority.Loaded);
+                                }
 
                                 switchesVisualOk &= IsSwitchVisually(win.DotModeBox, expectedOn: false)
                                     && IsSwitchVisually(win.AutoStartBox, expectedOn: true)
@@ -1349,6 +1383,70 @@ public static class UiSmokeTests
                         Loc.SetLanguage(prevLang, notify: false);
                         FlushDispatcher(DispatcherPriority.Loaded);
                         try { tmp.Delete(recursive: true); } catch { }
+                    }
+                }
+
+                // (h) SettingsWindow STA：侧栏模糊搜索端到端（口语词命中跳转、自动展开抽屉、Esc 清空不关窗）
+                {
+                    var prevLang = Loc.Current;
+                    var cfg = CreateSampleConfig(mediaEnabled: true, shelfEnabled: true, dotMode: false);
+                    cfg.IsReadOnly = true;
+                    var bridge = CreateSampleBridge(cfg, agyEnabled: true, autoStart: true, startMenu: true);
+                    Loc.SetLanguage(UiLanguage.Zh, notify: false);
+                    var win = new SettingsWindow(bridge);
+                    try
+                    {
+                        var src = new TestPresentationSource(win.RenderRoot);
+                        win.SelectTabForTest(2);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        // 1) 搜索「挡浏览器」-> 命中 DotClickOnly -> 激活跳转到 Tab 0 并关闭覆盖层
+                        win.SetSearchQueryForTest("挡浏览器");
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var dotOverlayVisible = win.IsSearchOverlayVisibleForTest && win.SearchResultCountForTest > 0;
+                        var dotIds = win.GetSearchResultIdsForTest();
+                        var dotIdx = -1;
+                        for (var i = 0; i < dotIds.Count; i++)
+                        {
+                            if (dotIds[i].Contains("dot", StringComparison.OrdinalIgnoreCase)
+                                && dotIds[i].Contains("click", StringComparison.OrdinalIgnoreCase))
+                            {
+                                dotIdx = i;
+                                break;
+                            }
+                        }
+                        var dotHitOk = dotIdx >= 0;
+                        var dotActivated = dotHitOk && win.ActivateSearchResultForTest(dotIdx);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var dotNavOk = dotActivated && win.ActiveTabIndex == 0 && !win.IsSearchOverlayVisibleForTest;
+
+                        // 2) 搜索「快捷键」-> 激活跳转到 Tab 1 并自动展开 HotkeysDrawer
+                        win.HotkeysDrawer.IsExpanded = false;
+                        win.SetSearchQueryForTest("快捷键");
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var hkHitOk = win.IsSearchOverlayVisibleForTest && win.SearchResultCountForTest > 0;
+                        var hkActivated = hkHitOk && win.ActivateSearchResultForTest(0);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var hkNavOk = hkActivated && win.ActiveTabIndex == 1 && win.HotkeysDrawer.IsExpanded && !win.IsSearchOverlayVisibleForTest;
+
+                        // 3) 检索态按 Esc 仅清空搜索并恢复页面，不关闭设置窗口
+                        win.SetSearchQueryForTest("lyrics");
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var beforeEscOverlay = win.IsSearchOverlayVisibleForTest;
+                        RaiseKey(win, src, Keyboard.PreviewKeyDownEvent, Key.Escape);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var escClearedOnly = beforeEscOverlay && !win.IsSearchOverlayVisibleForTest && !win.IsClosedForTest;
+
+                        results.Add((
+                            "SettingsWindow STA：侧栏模糊搜索（挡浏览器→Tab0、快捷键→Tab1+展开抽屉、Esc清空不关窗）",
+                            dotOverlayVisible && dotHitOk && dotNavOk && hkHitOk && hkNavOk && escClearedOnly,
+                            $"dot=({dotOverlayVisible},{dotHitOk},{dotNavOk},ids=[{string.Join(',', dotIds.Take(3))}]), hk=({hkHitOk},{hkNavOk},expanded={win.HotkeysDrawer.IsExpanded}), esc={escClearedOnly}"));
+                    }
+                    finally
+                    {
+                        if (!win.IsClosedForTest) win.Close();
+                        Loc.SetLanguage(prevLang, notify: false);
+                        FlushDispatcher(DispatcherPriority.Loaded);
                     }
                 }
             }

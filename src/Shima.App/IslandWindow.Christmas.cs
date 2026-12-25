@@ -10,13 +10,15 @@ public partial class IslandWindow
 {
     private DispatcherTimer? _christmasBoundary;
     private bool _christmasGreetingPending;
+    private bool _christmasSeasonStarted;
+    private bool _christmasClockSubscribed;
     private bool? _christmasHatOverride;
 
     internal static bool HasChristmasHat(DateTime local) =>
-        local is { Year: 2026, Month: 12, Day: 24 or 25 };
+        local is { Month: 12, Day: 24 or 25 };
 
     internal static bool ShouldShowChristmasHat(DateTime local, bool? userPreference) =>
-        userPreference ?? HasChristmasHat(local);
+        HasChristmasHat(local) && userPreference != false;
 
     internal static bool ShouldGreetOnChristmas(DateTime local, AppConfig config, bool recovered) =>
         !recovered && !config.IsReadOnly && !config.HasSeenChristmas2026
@@ -33,9 +35,8 @@ public partial class IslandWindow
     // Only the real host arms the two local calendar boundaries. No polling or per-frame clock reads.
     internal void StartChristmasSeason()
     {
+        _christmasSeasonStarted = true;
         RefreshChristmasSeason();
-        if (_christmasBoundary is not null)
-            Microsoft.Win32.SystemEvents.TimeChanged += OnChristmasClockChange;
     }
 
     private void OnChristmasClockChange(object? sender, EventArgs e)
@@ -49,17 +50,16 @@ public partial class IslandWindow
         if (_isClosed) return;
         var now = DateTime.Now;
         ShowChristmasHatForDate(now);
-        if (_christmasHatOverride.HasValue)
+        if (_christmasHatOverride == false || !_christmasSeasonStarted)
         {
             StopChristmasSeason();
             return;
         }
-        var next = new DateTime(2026, 12, HasChristmasHat(now) ? 26 : 24);
-        if (now >= next)
-        {
-            StopChristmasSeason();
-            return;
-        }
+        var next = HasChristmasHat(now)
+            ? new DateTime(now.Year, 12, 26)
+            : now < new DateTime(now.Year, 12, 24)
+                ? new DateTime(now.Year, 12, 24)
+                : new DateTime(now.Year + 1, 12, 24);
 
         _christmasBoundary ??= new DispatcherTimer(DispatcherPriority.Background);
         _christmasBoundary.Stop();
@@ -68,17 +68,28 @@ public partial class IslandWindow
         _christmasBoundary.Interval = TimeSpan.FromMilliseconds(
             Math.Clamp((next - now).TotalMilliseconds + 100, 100, int.MaxValue - 1));
         _christmasBoundary.Start();
+        if (!_christmasClockSubscribed)
+        {
+            Microsoft.Win32.SystemEvents.TimeChanged += OnChristmasClockChange;
+            _christmasClockSubscribed = true;
+        }
     }
 
     private void OnChristmasBoundary(object? sender, EventArgs e) => RefreshChristmasSeason();
 
     private void StopChristmasSeason()
     {
-        if (_christmasBoundary is null) return;
-        _christmasBoundary.Stop();
-        _christmasBoundary.Tick -= OnChristmasBoundary;
-        _christmasBoundary = null;
-        Microsoft.Win32.SystemEvents.TimeChanged -= OnChristmasClockChange;
+        if (_christmasBoundary is not null)
+        {
+            _christmasBoundary.Stop();
+            _christmasBoundary.Tick -= OnChristmasBoundary;
+            _christmasBoundary = null;
+        }
+        if (_christmasClockSubscribed)
+        {
+            Microsoft.Win32.SystemEvents.TimeChanged -= OnChristmasClockChange;
+            _christmasClockSubscribed = false;
+        }
     }
 
     internal void ShowChristmasHatForDate(DateTime local)

@@ -533,6 +533,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("Round2AuditRegressionTests", () => WeatherProbe.Round2AuditRegressionTests.Run()),
         ("RoseSyncTests", () => WeatherProbe.RoseSyncTests.Run()),
         ("MouseRightDoubleClickHotkeyTests", () => WeatherProbe.MouseRightDoubleClickHotkeyTests.Run()),
+        ("SettingsSearchTests", () => WeatherProbe.SettingsSearchTests.Run().Item2 == 0),
     };
 
     var realCfgPath = AppConfig.DefaultFilePath;

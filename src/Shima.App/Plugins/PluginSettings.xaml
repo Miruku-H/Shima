@@ -168,7 +168,7 @@
                 </StackPanel>
             </Grid>
         </Border>
-        <Border Style="{DynamicResource Card}">
+        <Border x:Name="RightCapsuleCard" Style="{DynamicResource Card}">
             <StackPanel>
                 <TextBlock x:Name="RightLabel" Style="{DynamicResource RowLabel}" TextWrapping="Wrap"/>
                 <TextBlock x:Name="RightHint" Style="{DynamicResource Hint}" Margin="0,3,0,10"/>
@@ -179,7 +179,7 @@
         <TextBlock x:Name="StorageWarning" Style="{DynamicResource Hint}" Visibility="Collapsed"
                    AutomationProperties.LiveSetting="Polite"/>
         <TextBlock x:Name="InstalledLabel" Style="{DynamicResource SectionTitle}"/>
-        <Border Style="{DynamicResource Card}" Margin="0,0,0,10">
+        <Border x:Name="JpCard" Style="{DynamicResource Card}" Margin="0,0,0,10">
             <StackPanel>
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -228,7 +228,7 @@
                 </Expander>
             </StackPanel>
         </Border>
-        <Border Style="{DynamicResource Card}" Margin="0,0,0,10">
+        <Border x:Name="RamCard" Style="{DynamicResource Card}" Margin="0,0,0,10">
             <StackPanel>
                 <DockPanel>
                     <CheckBox DockPanel.Dock="Right" x:Name="RamSwitch" Style="{DynamicResource CompactSwitch}"
@@ -278,7 +278,7 @@
                 </Expander>
             </StackPanel>
         </Border>
-        <Border Style="{DynamicResource Card}" Margin="0,0,0,10">
+        <Border x:Name="MonitorCard" Style="{DynamicResource Card}" Margin="0,0,0,10">
             <StackPanel>
                 <DockPanel>
                     <CheckBox DockPanel.Dock="Right" x:Name="MonitorSwitch" Style="{DynamicResource CompactSwitch}"
@@ -392,7 +392,7 @@
                 </Expander>
             </StackPanel>
         </Border>
-        <Border Style="{DynamicResource Card}" Margin="0,10,0,0">
+        <Border x:Name="SedentaryCard" Style="{DynamicResource Card}" Margin="0,10,0,0">
             <StackPanel>
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -457,7 +457,7 @@
                 </Expander>
             </StackPanel>
         </Border>
-        <Border Style="{DynamicResource Card}" Margin="0,10,0,0">
+        <Border x:Name="NotesCard" Style="{DynamicResource Card}" Margin="0,10,0,0">
             <StackPanel>
                 <Grid>
                     <Grid.ColumnDefinitions>
@@ -516,7 +516,7 @@
             </StackPanel>
         </Border>
         <StackPanel x:Name="ExtraInstalled"/>
-        <Border Style="{DynamicResource Card}" Margin="0,10,0,0">
+        <Border x:Name="ExploreCard" Style="{DynamicResource Card}" Margin="0,10,0,0">
             <Expander x:Name="Explore" Style="{DynamicResource InlineDrawer}" Expanded="OpenExplorer">
                 <StackPanel>
                     <TextBlock x:Name="SafetyStatus" Style="{DynamicResource Hint}" TextWrapping="Wrap"/>

@@ -1513,5 +1513,68 @@ namespace Shima.Plugins
         {
             if (!_sync && RightChoice.SelectedIndex >= 0) _host?.ChooseRight(_rightIds[RightChoice.SelectedIndex]);
         }
+
+        internal IReadOnlyList<Shima.Settings.DynamicPluginSearchItem> GetDynamicPluginSearchItems()
+        {
+            if (Manager is not { } manager)
+                return [];
+
+            var list = new List<Shima.Settings.DynamicPluginSearchItem>();
+            foreach (var item in manager.Installed)
+            {
+                var info = item.Info;
+                list.Add(new Shima.Settings.DynamicPluginSearchItem(info.Id, info.Name, info.Summary));
+            }
+            return list;
+        }
+
+        internal FrameworkElement? ResolveSearchTarget(string targetName, string? drawerName, string? dynamicPluginId)
+        {
+            if (string.Equals(drawerName, "DeveloperOptions", StringComparison.Ordinal))
+            {
+                Explore.IsExpanded = true;
+                DeveloperOptions.IsExpanded = true;
+            }
+            else if (!string.IsNullOrEmpty(drawerName) && FindName(drawerName) is Expander exp)
+            {
+                exp.IsExpanded = true;
+            }
+
+            if (!string.IsNullOrEmpty(dynamicPluginId))
+            {
+                var installed = Manager?.Installed.ToArray() ?? [];
+                if (installed.Length > 0 && ExtraInstalled.Children.Count == 0)
+                    DrawInstalledCards(force: true);
+
+                foreach (var child in ExtraInstalled.Children)
+                {
+                    if (child is FrameworkElement fe
+                        && string.Equals(fe.Tag as string, dynamicPluginId, StringComparison.Ordinal))
+                    {
+                        return fe;
+                    }
+                }
+
+                if (installed.Length > 0)
+                {
+                    var cardBorders = ExtraInstalled.Children.OfType<Border>().ToList();
+                    for (var i = 0; i < installed.Length && i < cardBorders.Count; i++)
+                    {
+                        if (string.Equals(installed[i].Info.Id, dynamicPluginId, StringComparison.Ordinal))
+                        {
+                            cardBorders[i].Tag = dynamicPluginId;
+                            return cardBorders[i];
+                        }
+                    }
+                }
+
+                return ExtraInstalled;
+            }
+
+            if (string.IsNullOrEmpty(targetName))
+                return null;
+
+            return FindName(targetName) as FrameworkElement;
+        }
     }
 }

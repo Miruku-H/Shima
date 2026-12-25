@@ -110,14 +110,19 @@ internal static class UpdateUiTests
             }
         }
 
-        RunCase("圣诞帽开关默认跟随 12 月 24–25 日自动显示，可随时强制开启/关闭，且重置恢复自动", () =>
+        RunCase("圣诞帽仅在 12 月 24–25 日圣诞期间生效：节内可手动开关，节外始终隐藏，重置恢复自动", () =>
         {
+            var dec24NextYear = new DateTime(2027, 12, 24, 12, 0, 0);
             var dec25 = new DateTime(2026, 12, 25, 12, 0, 0);
             var dec26 = new DateTime(2026, 12, 26, 12, 0, 0);
-            var logicOk = IslandWindow.ShouldShowChristmasHat(dec25, null)
-                && !IslandWindow.ShouldShowChristmasHat(dec26, null)
+            var logicOk = IslandWindow.HasChristmasHat(dec24NextYear)
+                && IslandWindow.HasChristmasHat(dec25)
+                && !IslandWindow.HasChristmasHat(dec26)
+                && IslandWindow.ShouldShowChristmasHat(dec25, null)
+                && IslandWindow.ShouldShowChristmasHat(dec25, true)
                 && !IslandWindow.ShouldShowChristmasHat(dec25, false)
-                && IslandWindow.ShouldShowChristmasHat(dec26, true);
+                && !IslandWindow.ShouldShowChristmasHat(dec26, null)
+                && !IslandWindow.ShouldShowChristmasHat(dec26, true);
 
             var cfg = new AppConfig();
             var defaultNull = cfg.ChristmasHatEnabled is null;
@@ -128,24 +133,48 @@ internal static class UpdateUiTests
             cfg.ResetSection(SettingsSection.General);
             var resetToNull = cfg.ChristmasHatEnabled is null;
 
+            var bridge = CreateSampleBridge(cfg);
+            bridge.ClockNow = () => dec25;
+            cfg.ChristmasHatEnabled = null;
+            var bridgeDec25Default = bridge.IsChristmasSeasonNow && bridge.EffectiveChristmasHatEnabled;
+            cfg.ChristmasHatEnabled = false;
+            var bridgeDec25False = bridge.IsChristmasSeasonNow && !bridge.EffectiveChristmasHatEnabled;
+            cfg.ChristmasHatEnabled = true;
+            var bridgeDec25True = bridge.IsChristmasSeasonNow && bridge.EffectiveChristmasHatEnabled;
+            bridge.ClockNow = () => dec26;
+            var bridgeDec26TrueHidden = !bridge.IsChristmasSeasonNow && !bridge.EffectiveChristmasHatEnabled;
+            cfg.ChristmasHatEnabled = null;
+            var bridgeDec26NullHidden = !bridge.IsChristmasSeasonNow && !bridge.EffectiveChristmasHatEnabled;
+            var bridgeOk = bridgeDec25Default && bridgeDec25False && bridgeDec25True
+                && bridgeDec26TrueHidden && bridgeDec26NullHidden;
+
             var win = new IslandWindow();
             try
             {
+                win.SetChristmasHatPreference(null);
+                win.ShowChristmasHatForDate(dec25);
+                var defaultVisibleOnChristmas = win.ChristmasHat.Visibility == Visibility.Visible;
+
                 win.SetChristmasHatPreference(false);
                 win.ShowChristmasHatForDate(dec25);
-                var forcedHiddenOnChristmas = win.ChristmasHat.Visibility == Visibility.Collapsed;
+                var hiddenOnChristmasWhenDisabled = win.ChristmasHat.Visibility == Visibility.Collapsed;
+
+                win.SetChristmasHatPreference(true);
+                win.ShowChristmasHatForDate(dec25);
+                var visibleOnChristmasWhenEnabled = win.ChristmasHat.Visibility == Visibility.Visible;
 
                 win.SetChristmasHatPreference(true);
                 win.ShowChristmasHatForDate(dec26);
-                var forcedVisibleOffSeason = win.ChristmasHat.Visibility == Visibility.Visible;
+                var hiddenOffSeasonEvenWhenTrue = win.ChristmasHat.Visibility == Visibility.Collapsed;
 
                 win.SetChristmasHatPreference(null);
                 win.ShowChristmasHatForDate(dec26);
-                var autoHiddenOffSeason = win.ChristmasHat.Visibility == Visibility.Collapsed;
+                var hiddenOffSeasonWhenNull = win.ChristmasHat.Visibility == Visibility.Collapsed;
 
-                var ok = logicOk && defaultNull && roundTripFalse && resetToNull
-                    && forcedHiddenOnChristmas && forcedVisibleOffSeason && autoHiddenOffSeason;
-                return (ok, $"logic={logicOk}, cfg=({defaultNull},{roundTripFalse},{resetToNull}), ui=({forcedHiddenOnChristmas},{forcedVisibleOffSeason},{autoHiddenOffSeason})");
+                var ok = logicOk && defaultNull && roundTripFalse && resetToNull && bridgeOk
+                    && defaultVisibleOnChristmas && hiddenOnChristmasWhenDisabled && visibleOnChristmasWhenEnabled
+                    && hiddenOffSeasonEvenWhenTrue && hiddenOffSeasonWhenNull;
+                return (ok, $"logic={logicOk}, cfg=({defaultNull},{roundTripFalse},{resetToNull}), bridge={bridgeOk}, ui=({defaultVisibleOnChristmas},{hiddenOnChristmasWhenDisabled},{visibleOnChristmasWhenEnabled},{hiddenOffSeasonEvenWhenTrue},{hiddenOffSeasonWhenNull})");
             }
             finally
             {

@@ -191,6 +191,15 @@ public static class Loc
         };
 
         public static string CloseTooltip => Pick("Close", "关闭");
+        public static string SearchPlaceholder => Pick("Search settings… (Ctrl+K)", "搜索设置… (Ctrl+K)");
+        public static string SearchTooltip => Pick("Fuzzy search settings, shortcuts, and plugins (Ctrl+K / Ctrl+F)", "模糊搜索设置项、快捷键与插件（Ctrl+K / Ctrl+F）");
+        public static string SearchClearTooltip => Pick("Clear search (Esc)", "清空搜索 (Esc)");
+        public static string SearchHeaderEyebrow => Pick("SEARCH", "快速检索");
+        public static string SearchHeaderTitle => Pick("Search Settings", "搜索设置");
+        public static string SearchHeaderSubtitle(string query, int count) => count == 1 ? Pick($"1 match for \"{query}\"", $"找到 1 项与「{query}」相关的设置") : Pick($"{count} matches for \"{query}\"", $"找到 {count} 项与「{query}」相关的设置");
+        public static string SearchEmptyTitle => Pick("No matching settings", "没有找到匹配的设置");
+        public static string SearchEmptyHint => Pick("Try synonyms, describe the issue, or use Pinyin initials (e.g. hover, browser, lyrics, ldd).", "试试口语描述、同义词或拼音首字母（如：挡浏览器、歌词慢了、清内存、ldd）。");
+        public static string SearchShortcutHint => "Ctrl+K";
         public static string CloseTooltipWithKey => Pick("Close (Esc)", "关闭 (Esc)");
         public static string MinimizeTooltip => Pick("Minimize", "最小化");
         public static string FullScreenTooltip => Pick("Full screen (F11)", "全屏显示 (F11)");
@@ -250,8 +259,8 @@ public static class Loc
             "鼠标移入岛体立即展开详情卡，移开后立即平滑收起（仍可点击切换）。");
         public static string ChristmasHatLabel => Pick("Christmas hat", "圣诞帽装饰");
         public static string ChristmasHatCardHint => Pick(
-            "Wear a tiny festive wool hat on the corner of the island (auto-shown Dec 24–25; toggle anytime).",
-            "在灵动岛右上角戴上一顶小圣诞帽（默认仅 12 月 24–25 日自动显示，可随时手动开关）。");
+            "Wear a tiny festive wool hat on the corner of the island (available Dec 24–25 only).",
+            "在灵动岛右上角戴上一顶小圣诞帽（仅 12 月 24–25 日圣诞期间显示此开关）。");
         public static string ResetPositionLabel => Pick("Reset window position", "窗口位置复位");
         public static string ResetPositionHint => Pick(
             "Re-centers the island at the top of your primary screen.",
