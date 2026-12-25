@@ -93,7 +93,11 @@ internal sealed class CommunityManager : IDisposable
                     Catalog.CheckPublisher(info);
                     _installed[info.Id] = row;
                 }
-                catch (Exception e) when (Expected(e)) { StorageFailure = true; }
+                catch (Exception e) when (Expected(e))
+        {
+            StorageFailure = true;
+            Diag.Log($"[plugins/community] Start storage failure: {e.GetType().Name}: {e.Message}");
+        }
             }
             if (_installed.Count == 0) return;
             Watch();
@@ -106,12 +110,20 @@ internal sealed class CommunityManager : IDisposable
                 {
                     if (!Authorized(row)) continue;
                     try { await Activate(row, false); }
-                    catch (Exception e) when (Expected(e)) { StorageFailure = true; }
+                    catch (Exception e) when (Expected(e))
+        {
+            StorageFailure = true;
+            Diag.Log($"[plugins/community] Start storage failure: {e.GetType().Name}: {e.Message}");
+        }
                 }
             }
             finally { _gate.Release(); }
         }
-        catch (Exception e) when (Expected(e)) { StorageFailure = true; }
+        catch (Exception e) when (Expected(e))
+        {
+            StorageFailure = true;
+            Diag.Log($"[plugins/community] Start storage failure: {e.GetType().Name}: {e.Message}");
+        }
         finally { Changed?.Invoke(); }
     }
 
@@ -147,7 +159,11 @@ internal sealed class CommunityManager : IDisposable
             {
                 RevocationHit = true;
                 try { if (_grants.IsGranted(row.GrantId, row.GrantSource, row.Pin.Sha256)) Grant(row, false); }
-                catch (Exception e) when (Expected(e)) { StorageFailure = true; }
+                catch (Exception e) when (Expected(e))
+        {
+            StorageFailure = true;
+            Diag.Log($"[plugins/community] Start storage failure: {e.GetType().Name}: {e.Message}");
+        }
             }
         }
         foreach (var (hash, pending) in _pending.ToArray())

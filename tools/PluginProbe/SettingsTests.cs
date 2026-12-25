@@ -366,6 +366,28 @@ internal static class SettingsTests
                 && cfg.IsToolbarItemHidden("plugins"),
                 "One-click Show unhides dedicated plugin tile without needlessly unhiding unused Plugins hub");
 
+            // Built-in plugin StorageError must surface PluginHost.HasAnyStorageError and StorageWarning banner
+            page.NotesSwitch.IsChecked = false;
+            Drain();
+            var grantsPath = Path.Combine(root, "plugin-grants.json");
+            var prevGrants = File.Exists(grantsPath) ? File.ReadAllText(grantsPath) : null;
+            try
+            {
+                File.WriteAllText(grantsPath, "{corrupt");
+                plugins.Notes.SetEnabled(true);
+                Drain();
+                Check(!plugins.Notes.Enabled && plugins.Notes.StorageError && plugins.HasAnyStorageError
+                    && page.StorageWarning.Visibility == Visibility.Visible,
+                    "Built-in plugin StorageError surfaces PluginHost.HasAnyStorageError and StorageWarning banner");
+            }
+            finally
+            {
+                if (prevGrants is not null) File.WriteAllText(grantsPath, prevGrants);
+                else if (File.Exists(grantsPath)) File.Delete(grantsPath);
+                plugins.Notes.SetEnabled(true);
+                Drain();
+            }
+
             // Enabling another dedicated plugin when visible suppresses banner
             plugins.Store.Upsert(new PluginView("already-visible-test", "Test", "Built-in", null, PluginFreshness.Fresh));
             Drain();

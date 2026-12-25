@@ -85,7 +85,7 @@ internal sealed class JapaneseStudyPlugin : IDisposable
         {
             Stop();
             StorageError = true;
-            Diag.Log($"[plugins/jp] Start storage failure: {ex.GetType().Name}");
+            Diag.Log($"[plugins/jp] Start storage failure: {ex.GetType().Name}: {ex.Message}");
         }
     }
 
@@ -117,7 +117,7 @@ internal sealed class JapaneseStudyPlugin : IDisposable
         {
             Stop();
             StorageError = true;
-            Diag.Log($"[plugins/jp] SetEnabled storage failure: {ex.GetType().Name}");
+            Diag.Log($"[plugins/jp] SetEnabled storage failure: {ex.GetType().Name}: {ex.Message}");
         }
         finally
         {
@@ -138,7 +138,7 @@ internal sealed class JapaneseStudyPlugin : IDisposable
         catch (Exception ex) when (IsStorageFailure(ex))
         {
             StorageError = true;
-            Diag.Log($"[plugins/jp] SetMode storage failure: {ex.GetType().Name}");
+            Diag.Log($"[plugins/jp] SetMode storage failure: {ex.GetType().Name}: {ex.Message}");
         }
 
         if (Enabled)

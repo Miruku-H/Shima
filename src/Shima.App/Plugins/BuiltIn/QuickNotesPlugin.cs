@@ -466,7 +466,7 @@ internal sealed class QuickNotesPlugin : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException or System.Security.Cryptography.CryptographicException)
         {
             StorageError = true;
-            Diag.Log($"[quick-notes] Storage error: {ex.GetType().Name}");
+            Diag.Log($"[quick-notes] Storage error: {ex.GetType().Name}: {ex.Message}");
         }
         Changed?.Invoke();
     }

@@ -24,6 +24,13 @@ internal sealed class PluginHost : IDisposable
     internal SedentaryReminderPlugin Sedentary { get; }
     internal QuickNotesPlugin Notes { get; }
     public bool StorageError { get; private set; }
+    public bool HasAnyStorageError =>
+        StorageError
+        || JapaneseStudy.StorageError
+        || RamCleaner.StorageError
+        || Sedentary.StorageError
+        || Notes.StorageError
+        || Community.StorageFailure;
     public bool IsCodexVisible => _codexVisible;
     internal bool IsCodexRunning => Monitor.IsCodexRunning;
     internal int HiddenCodexAccountCount => Monitor.HiddenCodexAccountCount;

@@ -109,7 +109,7 @@ internal sealed class RamCleanerPlugin : IDisposable
         catch (Exception ex) when (IsStorageFailure(ex))
         {
             StorageError = true;
-            Diag.Log($"[ram-cleaner] Start: {ex.GetType().Name}");
+            Diag.Log($"[ram-cleaner] Start: {ex.GetType().Name}: {ex.Message}");
             return;
         }
         if (!granted) return;
@@ -140,7 +140,7 @@ internal sealed class RamCleanerPlugin : IDisposable
             {
                 _enabled = false;
                 StorageError = true;
-                Diag.Log($"[ram-cleaner] SetEnabled(true): {ex.GetType().Name}");
+                Diag.Log($"[ram-cleaner] SetEnabled(true): {ex.GetType().Name}: {ex.Message}");
                 Changed?.Invoke();
                 return;
             }
@@ -163,7 +163,7 @@ internal sealed class RamCleanerPlugin : IDisposable
             {
                 _enabled = true;
                 StorageError = true;
-                Diag.Log($"[ram-cleaner] SetEnabled(false): {ex.GetType().Name}");
+                Diag.Log($"[ram-cleaner] SetEnabled(false): {ex.GetType().Name}: {ex.Message}");
                 Changed?.Invoke();
                 return;
             }

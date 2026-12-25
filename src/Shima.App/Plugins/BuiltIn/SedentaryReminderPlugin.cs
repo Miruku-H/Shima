@@ -513,7 +513,7 @@ internal sealed class SedentaryReminderPlugin : IDisposable
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.ComponentModel.Win32Exception or ArgumentException)
         {
             StorageError = true;
-            Diag.Log($"[sedentary] Storage error: {ex.GetType().Name}");
+            Diag.Log($"[sedentary] Storage error: {ex.GetType().Name}: {ex.Message}");
         }
         Changed?.Invoke();
     }

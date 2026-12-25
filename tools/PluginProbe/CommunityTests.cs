@@ -154,6 +154,7 @@ internal static class CommunityTests
         Reject(() => item.Map!.Read("""{"task":{"progress":101}}"""u8.ToArray(), 1, true), "numeric range");
         Reject(() => item.Map!.Read("""{"task":{"progress":2,"progress":3}}"""u8.ToArray(), 1, true), "duplicate source key");
         TestReservedBuiltInIds(parent, pin, source);
+        TestPluginLocalPathAncestorJunctions(parent);
         Archives(root,pin);
         var store = new PluginStateStore();
         CommunityManager Manager(PluginCatalog c) => new(root, Dispatcher.CurrentDispatcher, store, c);
@@ -332,6 +333,68 @@ internal static class CommunityTests
                 $"V-12: built-in plugin-data/{builtInId} preserved intact");
 
             File.Delete(spoofReceipt);
+        }
+    }
+
+    private static void TestPluginLocalPathAncestorJunctions(string parent)
+    {
+        // Reparse tag classifier: reject symlinks/junctions/AppExecLink/unknown, allow benign WOF/Dedup/Cloud Files
+        Check(!PluginLocalPath.IsBenignNonRedirectingReparseTag(0xA000_0003u)
+            && !PluginLocalPath.IsBenignNonRedirectingReparseTag(0xA000_000Cu)
+            && !PluginLocalPath.IsBenignNonRedirectingReparseTag(0x8000_001Bu)
+            && !PluginLocalPath.IsBenignNonRedirectingReparseTag(0x0000_0000u)
+            && PluginLocalPath.IsBenignNonRedirectingReparseTag(0x8000_0017u)
+            && PluginLocalPath.IsBenignNonRedirectingReparseTag(0x8000_0013u)
+            && PluginLocalPath.IsBenignNonRedirectingReparseTag(0x9000_001Au)
+            && PluginLocalPath.IsBenignNonRedirectingReparseTag(0x9000_101Au),
+            "PluginLocalPath classifies redirecting links vs benign Windows filesystem reparse tags");
+
+        var box = Directory.CreateDirectory(Path.Combine(parent, "junction-check")).FullName;
+        var realLocalAppData = Directory.CreateDirectory(Path.Combine(box, "real-localappdata")).FullName;
+        var movedLocalAppData = Path.Combine(box, "moved-localappdata");
+        var outsideDir = Directory.CreateDirectory(Path.Combine(box, "outside")).FullName;
+
+        using (var mk = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+            "cmd.exe", $"/c mklink /J \"{movedLocalAppData}\" \"{realLocalAppData}\"")
+        { CreateNoWindow = true, UseShellExecute = false }))
+        {
+            mk!.WaitForExit(5000);
+        }
+
+        try
+        {
+            var shimaDir = Directory.CreateDirectory(Path.Combine(movedLocalAppData, "Shima")).FullName;
+            var grantsFile = Path.Combine(shimaDir, "plugin-grants.json");
+
+            // Ancestor at trusted profile root (e.g. C盘搬家 moved AppData\Local via junction) MUST pass
+            PluginLocalPath.Check(grantsFile, [movedLocalAppData]);
+            Check(true, "PluginLocalPath allows junctioned trusted OS profile base (relocated AppData/Local)");
+
+            // Without treating movedLocalAppData as trusted base, the junction MUST still be rejected
+            Reject(() => PluginLocalPath.Check(grantsFile, [box]),
+                "PluginLocalPath rejects untrusted junction below scan base");
+
+            // A junction planted INSIDE Shima storage MUST always be rejected even when AppData\Local is trusted
+            var evilLink = Path.Combine(shimaDir, "plugin-data");
+            using (var mkEvil = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(
+                "cmd.exe", $"/c mklink /J \"{evilLink}\" \"{outsideDir}\"")
+            { CreateNoWindow = true, UseShellExecute = false }))
+            {
+                mkEvil!.WaitForExit(5000);
+            }
+            try
+            {
+                Reject(() => PluginLocalPath.Check(Path.Combine(evilLink, "quick-notes", "prefs.json"), [movedLocalAppData]),
+                    "PluginLocalPath rejects redirecting junction planted inside Shima plugin-data");
+            }
+            finally
+            {
+                if (Directory.Exists(evilLink)) Directory.Delete(evilLink, false);
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(movedLocalAppData)) Directory.Delete(movedLocalAppData, false);
         }
     }
 

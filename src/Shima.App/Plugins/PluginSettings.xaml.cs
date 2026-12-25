@@ -746,7 +746,7 @@ namespace Shima.Plugins
                 }
                 RightChoice.SelectedIndex = Array.IndexOf(_rightIds, store?.RightId);
                 RightChoice.IsEnabled = choices.Count > 0;
-                StorageWarning.Visibility = _host?.StorageError == true ? Visibility.Visible : Visibility.Collapsed;
+                StorageWarning.Visibility = _host?.HasAnyStorageError == true ? Visibility.Visible : Visibility.Collapsed;
                 var sedentary = _host?.Sedentary;
                 SedentarySwitch.IsEnabled = sedentary is not null;
                 SedentarySwitch.IsChecked = sedentary?.Enabled == true;
