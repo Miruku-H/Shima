@@ -37,14 +37,13 @@ Shima brings an **iOS-style fluid Dynamic Island** to the top center of your Win
 > - **Lyrics & weather are off by default**: For privacy, live lyrics (multi-source engine querying AMLL TTML DB / `music.163.com` / LRCLIB with per-source toggles) and weather/rain forecasts never connect automatically. To enable lyrics on first run, **right-click the system tray icon → Settings → Music & Lyrics → enable Show live lyrics** (and **Features → Weather** for forecasts).
 > - **Tune audio & lyric latency to your most comfortable timing**: Every player, pair of Bluetooth headphones, and listener feels sync slightly differently — open **Settings → Music & Lyrics** anytime to toggle adaptive calibration and independently drag the Speaker / Headphone offset sliders until lyrics land on your personal sweet spot (early → drag right, late → drag left).
 
-## Shima 2.0.0
+## Shima 2.0.1
 
-[Download installer](https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima-Setup.exe) · [Download portable app](https://github.com/Miruku-H/Shima/releases/download/v2.0.0/Shima.exe) · [Release notes and checksums](https://github.com/Miruku-H/Shima/releases/tag/v2.0.0)
+[Download installer](https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima-Setup.exe) · [Download portable app](https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima.exe) · [Release notes and checksums](https://github.com/Miruku-H/Shima/releases/tag/v2.0.1)
 
-- **Settings → Plugins** previews five optional tools, all off by default. Switch Japanese lyrics between furigana and romaji, trim memory from the clock or a separate card, set a break interval, and keep local tasks and notes.
-- **Codex quota** shows remaining 5-hour and 7-day limits, reset times and usage trends. Set short aliases, hide accounts, and receive low-quota and recovery alerts. Sign in and switch accounts in Codex.
-- **Right-click toolbar** tiles can stand alone or share a Plugins group. Tiles wrap to fit. Pin one plugin on the right. Lyrics and system alerts take priority.
-- **Community plugins** — Open Plugins → Explore community and developer options. The first curated template, Local progress, reads `task.progress` from a local [JSON file](https://github.com/Miruku-H/shima-plugin-template/blob/main/example.json) you select. Offline ZIP imports require the same verification. Unreviewed executables are listed for reference only. See the [starter and validator](https://github.com/Miruku-H/shima-plugin-template) and [curated registry](https://github.com/Miruku-H/shima-plugins-registry).
+- **Settings search & click-only Dot mode** — Added zero-dependency fuzzy search in Settings (`Ctrl+K` / `Ctrl+F`) with bilingual synonyms, Pinyin/initials, typo tolerance, direct navigation, and drawer auto-expand. Added a **Click dot only to expand** sub-option under Dot mode to disable the invisible top hover zone so browser tabs and close buttons stay unobstructed.
+- **Mixed-DPI, redirected profiles & polish** — Fixed mixed-DPI tray menu width clipping and hardened cross-monitor island sizing; fixed plugin toggles on redirected user profile directories (AppData junctions / OneDrive / VHDX) with clearer storage warnings; limited the Christmas hat toggle to Dec 24–25 only; restored the missing furigana reading on `溶` (`と`) in the Japanese settings preview.
+- **Shima 2.0 features** — Preview five optional plugins under Settings → Plugins (Codex quota, Japanese lyrics annotation, RAM trimmer, break reminders, quick notes), arrange standalone or grouped right-click toolbar tiles with one right-pinned slot, and import verified community ZIP plugins ([starter](https://github.com/Miruku-H/shima-plugin-template) · [registry](https://github.com/Miruku-H/shima-plugins-registry)).
 
 ## Previous release · v1.5.1
 
@@ -271,13 +270,13 @@ $iscc = .\tools\get-inno.ps1 -Directory $env:TEMP\shima-inno
 
 | Action | Behavior |
 |---|---|
-| Hover | The capsule breathes — or expands/collapses immediately when **Hover Auto-Expand** is enabled in Settings |
+| Hover | The capsule breathes — enable **Hover Auto-Expand** for instant expand/collapse, or **Click dot only to expand** in Dot mode to keep browser tabs unobstructed |
 | Left-click | Expand / collapse the detail card |
 | Right-click tray | Toggle Dot mode, appearance/language, or **Hide Island** (0% idle CPU temporary hide without quitting) |
 | Expand the clock | See seconds, date, current UTC offset and system time zone. Shima uses Windows time zone settings without location access. |
 | Right-click | Open the toolbar. Arrange enabled plugins individually or group them together. |
 | Drag a file in | Opens the file shelf to stash it; drag out to drop it anywhere |
-| Global shortcuts | Unassigned by default. In Settings → Features → Shortcuts, bind expand/collapse, Dot mode, clipboard, file shelf, plugins, settings or hide/show. You can also choose a double right-click on the island. |
+| Global shortcuts | Unassigned by default. Bind expand/collapse, Dot mode, clipboard, file shelf, plugins, settings, or hide/show in Settings → Features → Shortcuts (or use a double right-click on the island). Press `Ctrl+K` / `Ctrl+F` inside Settings to fuzzy-search any option. |
 
 ## Privacy
 

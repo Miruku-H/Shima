@@ -2,12 +2,28 @@
 
 本文件记录 **Shima**（基于开源项目 [fttawa/IslandX](https://github.com/fttawa/IslandX) MIT 版本演进）的主要新增能力、界面迭代与工程改进。
 
-## Unreleased
+## v2.0.1 — 2026-12-25
+
+<!-- notesZh: Shima 2.0.1 修复双屏混合 DPI 托盘菜单宽度裁切与重定向用户目录插件开关失效，新增设置页零依赖模糊搜索（Ctrl+K / Ctrl+F）与灵动点「仅点击灵动点展开」子选项；圣诞帽开关改为仅 12 月 24–25 日显示，并补齐日语注音预览中「溶（と）」的缺失假名。 -->
+<!-- notesEn: Shima 2.0.1 fixes mixed-DPI tray menu width clipping and plugin toggles on redirected user profile directories, adds zero-dependency fuzzy search in Settings (Ctrl+K / Ctrl+F) and a Dot Mode click-only expand sub-option, limits the Christmas hat toggle to Dec 24–25 only, and restores the missing furigana reading on 溶 in the Japanese settings preview. -->
+
+### 中文
 
 - **混合 DPI 托盘菜单与岛体跨屏防裁切**：修复双屏混合缩放（如 200% + 100%）下首次或跨屏弹出托盘右键菜单时，Windows `WM_DPICHANGED` 二次缩放导致窗口宽度被腰斩裁切的问题（托盘菜单升级 `SizeToContent="WidthAndHeight"` + `Min/MaxWidth=292` + `OnDpiChanged` 异步落位复核），并同步加固主岛跨屏 DPI 变更后的逻辑/物理尺寸自愈。
-- **插件存储路径兼容重定向用户目录与错误可见性**：修复 `PluginLocalPath` 从盘符根目录逐级校验导致 `Users` / `AppData` / `AppData\Local` 经目录联接搬迁或含 Windows 透明重解析点（OneDrive 云占位 / CompactOS / Dedup）时，全部内置插件开关点击无响应且提示「请检查本机插件文件与权限」的问题（改为仅严格校验受信任系统用户目录之下的重定向链接），同时将内置插件存储异常接入设置页告警提示与诊断日志。
-- **灵动点「仅点击展开」子选项**：在设置页「通用 → 灵动点模式」下新增可选子开关「仅点击灵动点展开」（默认关闭，保留既有悬停展开体验）；开启后彻底关闭顶部 `188 × 36` 隐形悬停感应区，鼠标划过不展开、完全穿透不遮挡浏览器标签栏与关闭按钮，仅点击 `68 × 8` 细条才展开，收起后立即回归细条（0% 空闲 CPU）。
-- **圣诞帽装饰开关**：在设置页「通用 → 岛体外观与位置」新增「圣诞帽装饰」开关（默认仅 12 月 24–25 日自动显示，可随时手动关闭或在任意日期开启佩戴）。
+- **插件存储路径兼容重定向用户目录与错误可见性**：修复 `PluginLocalPath` 从盘符根目录逐级校验导致 `Users` / `AppData` / `AppData\Local` 经目录联接搬迁或含 Windows 透明重解析点（OneDrive 云占位 / VHDX / CompactOS / Dedup）时，全部内置插件开关点击无响应且提示「请检查本机插件文件与权限」的问题（改为仅严格校验受信任系统用户目录之下的重定向链接），同时将内置插件存储异常接入设置页告警提示与诊断日志。
+- **灵动点「仅点击展开」子选项**：在设置页「通用 → 灵动点模式」下新增可选子开关「仅点击灵动点展开」（默认关闭，保留既有悬停展开体验）；开启后彻底关闭顶部隐形悬停感应区，鼠标划过不展开、不遮挡浏览器标签栏与关闭按钮，仅点击灵动点细条才展开，收起后立即回归细条（0% 空闲 CPU）。
+- **设置页零依赖模糊搜索（`Ctrl+K` / `Ctrl+F`）**：新增纯本地零依赖模糊检索，支持中英双语同义词与口语问题词、拼音全拼与首字母、英文容错拼写、多词乱序匹配及社区插件动态收录；点击结果直达对应标签页并自动展开折叠抽屉、滚动定位及柔和脉冲高亮（支持减少动态模式，空闲 0% CPU）。
+- **圣诞帽装饰季节限定开关**：在设置页「通用 → 岛体外观与位置」新增「圣诞帽装饰」开关，仅在 12 月 24–25 日圣诞期间显示并允许手动开关；非圣诞时段自动隐藏开关与帽子，避免节后残留无法关闭。
+- **修复日语注音设置预览缺失假名**：补齐「日语初学者注音」设置预览示意图中 `溶` 字缺失的假名注音 `（と）`，与实际渲染输出保持一致。
+
+### English
+
+- **Mixed-DPI tray menu & island cross-monitor sizing**: Fixed tray context menu width clipping on mixed-DPI multi-monitor setups (e.g. 200% + 100%) caused by Windows `WM_DPICHANGED` double-scaling on first or cross-monitor popup (`SizeToContent="WidthAndHeight"`, `Min/MaxWidth=292`, async `OnDpiChanged` re-check), and hardened `IslandWindow` cross-monitor DPI logical/physical sizing recovery.
+- **Redirected user profile plugin storage compatibility**: Fixed plugin toggles failing on systems where `Users` / `AppData` / `AppData\Local` are relocated via junctions or transparent Windows reparse points (OneDrive / VHDX / CompactOS / Dedup), and surfaced built-in plugin storage warnings accurately in Settings and diagnostics.
+- **Dot Mode "Click dot only to expand" option**: Added an optional sub-toggle under `General → Dot mode` (off by default) that disables the invisible top hover zone so browser tabs and close buttons stay completely unobstructed; click the slim dot bar to expand, and it collapses straight back to the bar at 0% idle CPU.
+- **Zero-dependency Settings fuzzy search (`Ctrl+K` / `Ctrl+F`)**: Added fast, local fuzzy search across settings, shortcuts, and installed plugins with bilingual synonyms, Pinyin full/initials, typo tolerance, out-of-order multi-token matching, direct tab navigation, drawer auto-expansion, smooth scrolling, and subtle highlight pulse (respects Reduced Motion, 0% idle CPU).
+- **Seasonal Christmas hat toggle**: Added a Christmas hat toggle in General settings shown strictly during Dec 24–25; outside that window both the toggle and hat automatically hide so it can never remain stuck visible off-season.
+- **Japanese furigana preview fix**: Restored the missing furigana reading (`と`) on `溶` in the Japanese Beginner Furigana settings preview schematic.
 
 ## v2.0.0 — 2026-12-25
 
