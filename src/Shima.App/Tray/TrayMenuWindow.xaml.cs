@@ -48,6 +48,7 @@ public partial class TrayMenuWindow : Window
     private bool _isClosing;
     private bool _isClosed;
     private bool _suppressAnimations;
+    private bool _postDpiRepositionQueued;
     private int _openGeneration;
     private DrawingPoint? _anchorCursorPx;
 
@@ -127,6 +128,7 @@ public partial class TrayMenuWindow : Window
             PopShift.Y = isUpperRegion ? -8.0 : 8.0;
 
             SyncFromBridge();
+            EnsureFixedWidthAndSizeToContent();
 
             // 在 Show() 之前先完成预测量、DPI 定位与 G3 Squircle 轮廓预构建
             var initialCardSize = MeasureCardSize();
@@ -137,18 +139,25 @@ public partial class TrayMenuWindow : Window
             UpdateLayout();
 
             // Show 之后在仍为 Opacity == 0 的状态下复核真实布局高度、坐标与轮廓
+            EnsureFixedWidthAndSizeToContent();
             var actualCardSize = GetCurrentCardSize(initialCardSize);
             PositionWindowForCursor(cursorScreenPx, actualCardSize);
             UpdateShape(actualCardSize);
             EnsureForegroundAndTopmost();
             FocusWindowWithoutChildHighlight();
 
-            // 延后至 Render 优先级再启动入场动画，保证首帧合成即处于正确坐标与完整圆角轮廓
+            // 延后至 Render 优先级再启动入场动画：若跨屏触发了 WM_DPICHANGED，HwndTarget.OnDpiChanged
+            // 的异步 SetWindowPos 已在本帧前落地，先复核宽高与坐标再淡入，保证首帧零裁切零跳位。
             _ = Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
             {
                 if (generation != _openGeneration || _isClosing || _isClosed || _isHiding || _suppressAnimations || !IsVisible)
                     return;
 
+                EnsureFixedWidthAndSizeToContent();
+                UpdateLayout();
+                var settledCardSize = GetCurrentCardSize(actualCardSize);
+                PositionWindowForCursor(cursorScreenPx, settledCardSize);
+                UpdateShape(settledCardSize);
                 PlayPopInAnimation(isUpperRegion);
             });
 
@@ -282,6 +291,36 @@ public partial class TrayMenuWindow : Window
             e.Handled = true;
             HideMenu(fromDeactivate: false);
         }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+
+        if (_isClosed || _isClosing) return;
+
+        EnsureFixedWidthAndSizeToContent();
+
+        if (_isHiding || _suppressAnimations || !IsVisible || _anchorCursorPx is null)
+            return;
+
+        if (_postDpiRepositionQueued) return;
+        _postDpiRepositionQueued = true;
+        var generation = _openGeneration;
+        _ = Dispatcher.BeginInvoke(DispatcherPriority.Render, () =>
+        {
+            _postDpiRepositionQueued = false;
+            if (generation != _openGeneration || _isClosed || _isClosing || _isHiding || !IsVisible)
+                return;
+            if (_anchorCursorPx is not { } cursor)
+                return;
+
+            EnsureFixedWidthAndSizeToContent();
+            UpdateLayout();
+            var cardSize = GetCurrentCardSize(new Size(CardWidth, 260));
+            PositionWindowForCursor(cursor, cardSize);
+            UpdateShape(cardSize);
+        });
     }
 
     protected override void OnClosed(EventArgs e)
@@ -816,8 +855,38 @@ public partial class TrayMenuWindow : Window
         return new Size(w, h);
     }
 
+    internal void EnsureFixedWidthAndSizeToContent()
+    {
+        if (Math.Abs(MinWidth - WindowFixedWidth) > 0.1) MinWidth = WindowFixedWidth;
+        if (Math.Abs(MaxWidth - WindowFixedWidth) > 0.1) MaxWidth = WindowFixedWidth;
+        if (SizeToContent != SizeToContent.WidthAndHeight)
+        {
+            ClearValue(WidthProperty);
+            ClearValue(HeightProperty);
+            SizeToContent = SizeToContent.WidthAndHeight;
+        }
+    }
+
+    /// <summary>
+    /// 同一显示器上校验实际 HWND 物理尺寸是否偏离当前 DPI 下的预期物理尺寸（例如跨屏 WM_DPICHANGED
+    /// 的异步 SetWindowPos 将 200%→100% 窗口误缩成一半宽度时，需要按同屏预期尺寸拉回）。
+    /// </summary>
+    internal static bool ShouldCorrectPhysicalSizeOnSameMonitor(
+        int actualWidthPx,
+        int expectedWidthPx,
+        int actualHeightPx,
+        int expectedHeightPx,
+        int tolerancePx = 2)
+    {
+        if (expectedWidthPx <= 0 || expectedHeightPx <= 0) return false;
+        return Math.Abs(actualWidthPx - expectedWidthPx) > tolerancePx
+            || Math.Abs(actualHeightPx - expectedHeightPx) > tolerancePx;
+    }
+
     private void PositionWindowForCursor(DrawingPoint cursorScreenPx, Size cardSize)
     {
+        EnsureFixedWidthAndSizeToContent();
+
         var (scaleX, scaleY) = ResolveDpiScale(cursorScreenPx);
         var workPx = WinForms.Screen.FromPoint(cursorScreenPx).WorkingArea;
 
@@ -836,11 +905,27 @@ public partial class TrayMenuWindow : Window
 
             // ST-02：混合 DPI 多屏切换时直接按目标屏物理像素走 SetWindowPos，避免用目标屏 DIP
             // 写给旧屏 DPI 的 HWND 导致菜单飞出屏幕外；跨屏同步传入目标物理宽高以触发干净 WM_DPICHANGED。
+            // 注意：Windows 收到跨屏尺寸后会按 newDpi/oldDpi 再缩一遍建议矩形，WPF HwndTarget.OnDpiChanged
+            // 会以 SWP_ASYNCWINDOWPOS 写入该矩形；由 SizeToContent=WidthAndHeight + Min/MaxWidth=292 +
+            // OnDpiChanged 延后复核共同防止宽度被二次腰斩或位置偏移。
             if (crossMonitor)
             {
                 _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop, physWidth, physHeight);
+                EnsureFixedWidthAndSizeToContent();
+                _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop);
+                return;
             }
-            _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop);
+
+            if (NativeMethods.GetWindowRect(hwnd, out var actualRect)
+                && ShouldCorrectPhysicalSizeOnSameMonitor(actualRect.Width, physWidth, actualRect.Height, physHeight))
+            {
+                _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop, physWidth, physHeight);
+                EnsureFixedWidthAndSizeToContent();
+            }
+            else
+            {
+                _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop);
+            }
             return;
         }
 
