@@ -4,7 +4,7 @@
 
 # Shima 島
 
-**An MIT open-source Dynamic Island for Windows — with Antigravity (AGY) monitoring, native AirPods BLE popups & multi-source synced lyrics**
+**An open-source Dynamic Island for Windows with Codex and Antigravity quota cards, optional plugins, AirPods battery popups and synced lyrics.**
 
 *画面の上に、静かに浮かぶ小さな島。 — a small island, floating quietly on your screen.*
 
@@ -37,11 +37,14 @@ Shima brings an **iOS-style fluid Dynamic Island** to the top center of your Win
 > - **Lyrics & weather are off by default**: For privacy, live lyrics (multi-source engine querying AMLL TTML DB / `music.163.com` / LRCLIB with per-source toggles) and weather/rain forecasts never connect automatically. To enable lyrics on first run, **right-click the system tray icon → Settings → Music & Lyrics → enable Show live lyrics** (and **Features → Weather** for forecasts).
 > - **Tune audio & lyric latency to your most comfortable timing**: Every player, pair of Bluetooth headphones, and listener feels sync slightly differently — open **Settings → Music & Lyrics** anytime to toggle adaptive calibration and independently drag the Speaker / Headphone offset sliders until lyrics land on your personal sweet spot (early → drag right, late → drag left).
 
-## Plugins in development for v1.6.0
+## Shima 2.0.0 preview
 
-- **Community plugins (development build)** — Open Plugins → Explore community and developer options. The first curated template, Local progress, reads `task.progress` from a local [JSON file](https://github.com/Miruku-H/shima-plugin-template/blob/main/example.json) you select. Offline ZIP imports require the same verification. Unreviewed executables are listed for reference only. See the [starter and validator](https://github.com/Miruku-H/shima-plugin-template) and [curated registry](https://github.com/Miruku-H/shima-plugins-registry).
-- **Codex quota monitor (development build)** — After you approve it under Settings → Plugins, the companion reads ChatGPT limits from your local Codex client every five minutes. Refresh on demand or get a reminder when remaining quota drops to 15%. The companion runs with your user permissions and can access files and the network. Sign in through Codex. Shima never asks for your credentials.
-- **Plugin preview (development build)** — Enable the read-only Codex quota sample in Settings → Plugins, then enable the hidden Plugins entry under Features → Right-click toolbar layout. Right-click the island to open the card. Try four mock states under Manage or pin a value to the right. The sample is off by default and never connects to a network, accesses an account or runs an external program.
+> These screenshots show the 2.0.0 development build. Public downloads and in-app updates still offer [v1.5.1](../../releases/latest).
+
+- **Settings → Plugins** previews five optional tools, all off by default. Switch Japanese lyrics between furigana and romaji, trim memory from the clock or a separate card, set a break interval, and keep local tasks and notes.
+- **Codex quota** shows remaining 5-hour and 7-day limits, reset times and usage trends. Set short aliases, hide accounts, and receive low-quota and recovery alerts. Sign in and switch accounts in Codex.
+- **Right-click toolbar** tiles can stand alone or share a Plugins group. Tiles wrap to fit. Pin one plugin on the right. Lyrics and system alerts take priority.
+- **Community plugins** — Open Plugins → Explore community and developer options. The first curated template, Local progress, reads `task.progress` from a local [JSON file](https://github.com/Miruku-H/shima-plugin-template/blob/main/example.json) you select. Offline ZIP imports require the same verification. Unreviewed executables are listed for reference only. See the [starter and validator](https://github.com/Miruku-H/shima-plugin-template) and [curated registry](https://github.com/Miruku-H/shima-plugins-registry).
 
 ## What's New in v1.5.1
 
@@ -108,6 +111,16 @@ These 2× screenshots come from Shima’s Windows UI. Tracks, lyrics, device sta
 ### Antigravity (AGY) Quota & Context Monitor
 
 <table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/codex-dark-en.png" width="420" alt="Codex quota card in dark mode" /><br/>
+      <sub>5-hour and 7-day limits · example data</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/codex-light-en.png" width="420" alt="Codex quota card in light mode" /><br/>
+      <sub>Reset times and usage estimates · example data</sub>
+    </td>
+  </tr>
   <tr>
     <td align="center" width="50%">
       <img src="docs/images/shima/agy-quota-dark.png" width="420" alt="Antigravity dual-pool quota card" /><br/>
@@ -186,6 +199,16 @@ These 2× screenshots come from Shima’s Windows UI. Tracks, lyrics, device sta
   </tr>
   <tr>
     <td align="center" width="50%">
+      <img src="docs/images/shima/settings-features-en.png" width="420" alt="Features" /><br/>
+      <sub>Features · toolbar layout and shortcuts</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/settings-plugins-en.png" width="420" alt="Plugin settings" /><br/>
+      <sub>Plugins · previews, management and pinning</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <img src="docs/images/shima/settings-about-en.png" width="420" alt="Warm-cream Settings center, About and Feedback tab" /><br/>
       <sub>About Shima · Ed25519 updates &amp; accountless private feedback</sub>
     </td>
@@ -218,6 +241,7 @@ These 2× screenshots come from Shima’s Windows UI. Tracks, lyrics, device sta
 | Core motion & refresh | G3 corners, staggered springs, base providers | Preserved & upgraded to full-island 120fps+, power-aware suspension, cached layouts, and 120fps zero-alloc spectrum smoothing (~0% idle CPU) |
 | Music & lyrics | Basic playback controls | AMLL / NetEase YRC / LRCLIB multi-source word-timed lyrics, WASAPI self-calibration, headphone latency adaptation, volume slider, output switcher & 32×32 background orb |
 | Antigravity (AGY) | — | Built-in 5h / 7d dual-pool quota tracker, account aliases, plus zero-plugin native context window, alert pill &amp; task checklist progress (read-only local) |
+| Plugins & Codex | — | Card previews, dedicated tiles, quota alerts, local tools and an opt-in catalog |
 | AirPods | Basic support | Native BLE 3-part battery, 16 original icons, OS Bluetooth anti-crosstalk gate, in-ear auto-pause & 60s auto-resume, silent startup |
 | Appearance & Displays | Static theme | Real-time light/dark adaptation, optical centering, expanded UTC clock, multi-monitor placement, 90% / 100% / 115% scale, warm-cream bilingual Settings & Tray |
 | Productivity, Privacy & Updates | Core cards | DPAPI-encrypted clipboard history, file shelf, accountless private feedback, opt-in online features, Ed25519-signed dual-route updates &amp; Windows ARM64 support |
@@ -251,15 +275,16 @@ $iscc = .\tools\get-inno.ps1 -Directory $env:TEMP\shima-inno
 | Left-click | Expand / collapse the detail card |
 | Right-click tray | Toggle Dot mode, appearance/language, or **Hide Island** (0% idle CPU temporary hide without quitting) |
 | Expand the clock | See seconds, date, current UTC offset and system time zone. Shima uses Windows time zone settings without location access. |
-| Right-click | Bottom view toolbar: switch between music / weather / clock / battery / AGY / clipboard / file shelf / plugins (hidden by default) |
+| Right-click | Open the toolbar. Arrange enabled plugins individually or group them together. |
 | Drag a file in | Opens the file shelf to stash it; drag out to drop it anywhere |
-| Global shortcuts | Unassigned by default. In Settings → Features → Shortcuts, bind expand/collapse, Dot mode, clipboard, file shelf, plugins, settings or hide/show. |
+| Global shortcuts | Unassigned by default. In Settings → Features → Shortcuts, bind expand/collapse, Dot mode, clipboard, file shelf, plugins, settings or hide/show. You can also choose a double right-click on the island. |
 
 ## Privacy
 
 - **Core processing stays local · zero telemetry** — no personal info is collected or uploaded; config, clipboard, and file shelf records stay on your device
 - **Content network features off by default · Ed25519-signed opt-out update check** — live lyrics (AMLL TTML DB / NetEase / LRCLIB with per-source toggles), rain forecasts, and weather alerts are all opt-in (right-click the tray icon → Settings → Music & Lyrics / Features → Weather); auto-update only fetches an offline Ed25519-signed static release manifest anonymously on startup (zero telemetry, no device identifiers) and can be turned off in Settings
 - **Clipboard history** — clipboard history is kept on this device (`%APPDATA%\Shima\`); persisted text is encrypted with Windows DPAPI for the current user; content that password managers mark as sensitive / excluded from history is skipped; the module can be turned off in Settings
+- **Plugin data** — The optional Codex companion runs with your user permissions and can access files and the network. Quota comes from the local client. Usage and context statistics come from local session logs. Windows DPAPI protects note text. Shared settings exclude plugin grants and note contents.
 - **Antigravity quota auto-reading** — when a `~/.gemini/antigravity` folder exists, the AGY module turns on automatically and reads its local databases (`conversations/*.db`) and external sync data (`shima-quota-sync` primary, `agy-powertools` fallback) read-only — no writes, no network; turn it off in Settings if you don't want it
 - **No credentials** — the AGY module only parses local usage and never displays an account email
 

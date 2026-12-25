@@ -4,7 +4,7 @@
 
 # Shima 島
 
-**MIT 开源的 Windows 桌面灵动岛 · 主打 Antigravity (AGY) 监控、AirPods 原生电量与多源精准歌词**
+**MIT 开源的 Windows 桌面灵动岛 · Codex 与 Antigravity 额度、可选插件、AirPods 电量与多源歌词**
 
 *画面の上に、静かに浮かぶ小さな島。*
 
@@ -37,11 +37,14 @@ Shima 常驻屏幕顶部中央，还原 iOS 原生灵动岛流体质感（iOS-st
 > - **歌词与天气默认关闭**：出于隐私考量，逐句歌词（多源引擎按需查询 AMLL TTML DB / `music.163.com` / LRCLIB，支持独立源开关）与天气/降水预报默认不会自动联网。首次使用如需开启，请**右键右下角系统托盘图标 → 设置 → 音乐与歌词 → 开启「显示逐句歌词」**（天气可在「功能 → 天气」中开启）。
 > - **音频延迟可自由微调到最舒服的 Timing**：不同播放器、蓝牙耳机与个人听感节奏各有差异——随时可在**设置 → 音乐与歌词**中开启/关闭自动校准，并独立拖动「扬声器 / 耳机」偏移滑块，把歌词同步调成自己听起来最舒服的 timing（歌词偏早向右拉，偏慢向左拉）。
 
-## v1.6.0 插件开发版
+## Shima 2.0.0 预览
 
-- **社区插件（开发版）** — 展开「插件 → 探索社区与开发者选项」。首个精选模板「本机进度」读取你选择的 [JSON 示例](https://github.com/Miruku-H/shima-plugin-template/blob/main/example.json) 中的 `task.progress`（0 到 100）。支持核验后离线导入 ZIP。未经审阅的社区程序只展示来源。参阅[开发模板与校验工具](https://github.com/Miruku-H/shima-plugin-template)和[精选目录](https://github.com/Miruku-H/shima-plugins-registry)。
-- **Codex 额度监控（开发版）** — 在「设置 → 插件」确认启用后，Shima 通过本机 Codex 客户端读取 ChatGPT 限额，每 5 分钟检查一次。剩余降至 15% 时提醒，可手动刷新。伴生程序拥有当前用户权限，能读取你有权访问的文件并联网。请在 Codex 内登录，无需向 Shima 提供凭据。
-- **插件预览（开发版）** — 在「设置 → 插件」启用 Codex 额度只读样例，再到「功能 → 右键工具栏布局」打开默认隐藏的「插件」入口，即可右键点击岛体查看。可在「管理」中切换四种虚构数据，也可将一个数字固定在右侧。样例默认关闭，不联网、不读取账户、不执行外部程序。
+> 下方展示的是 2.0.0 开发分支。正式下载与应用内更新仍提供 [v1.5.1](../../releases/latest)。
+
+- **设置 → 插件** 可预览五款默认关闭的插件。日语歌词可切换假名与罗马音，内存清理可放进时钟或单独显示，久坐提醒可自定间隔，待办与速记保存在本机。
+- **Codex 额度监控** 可在岛上查看 5 小时和 7 天的剩余额度、重置时间和用量趋势。支持低额度与恢复提醒、多个账号的短别名及隐藏设置。登录与切换账号在 Codex 客户端完成。
+- **右键工具栏** 支持单独显示、合并到「插件」以及多行排列。可把一个插件固定在右侧，歌词和系统提醒出现时会暂时让位。
+- **社区插件** — 展开「插件 → 探索社区与开发者选项」。首个精选模板「本机进度」读取你选择的 [JSON 示例](https://github.com/Miruku-H/shima-plugin-template/blob/main/example.json) 中的 `task.progress`（0 到 100）。支持核验后离线导入 ZIP。未经审阅的社区程序只展示来源。参阅[开发模板与校验工具](https://github.com/Miruku-H/shima-plugin-template)和[精选目录](https://github.com/Miruku-H/shima-plugins-registry)。
 
 ## v1.5.1 近期新功能与升级
 
@@ -108,6 +111,16 @@ Shima 常驻屏幕顶部中央，还原 iOS 原生灵动岛流体质感（iOS-st
 ### Antigravity (AGY) 额度与上下文监控
 
 <table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/codex-dark-zh.png" width="420" alt="Codex 深色额度卡" /><br/>
+      <sub>5 小时与 7 天额度 · 演示数据</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/codex-light-zh.png" width="420" alt="Codex 浅色额度卡" /><br/>
+      <sub>重置时间与用量预估 · 演示数据</sub>
+    </td>
+  </tr>
   <tr>
     <td align="center" width="50%">
       <img src="docs/images/shima/agy-quota-dark.png" width="420" alt="Antigravity 双池额度卡片" /><br/>
@@ -186,6 +199,16 @@ Shima 常驻屏幕顶部中央，还原 iOS 原生灵动岛流体质感（iOS-st
   </tr>
   <tr>
     <td align="center" width="50%">
+      <img src="docs/images/shima/settings-features-zh.png" width="420" alt="功能设置" /><br/>
+      <sub>功能 · 工具栏布局与快捷键</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/shima/settings-plugins-zh.png" width="420" alt="插件设置" /><br/>
+      <sub>插件 · 预览、管理与右侧微胶囊</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
       <img src="docs/images/shima/settings-about-zh.png" width="420" alt="暖米白设置中心 · 关于与私密反馈" /><br/>
       <sub>关于 Shima · Ed25519 签名更新与免登录私密意见反馈</sub>
     </td>
@@ -218,6 +241,7 @@ Shima 常驻屏幕顶部中央，还原 iOS 原生灵动岛流体质感（iOS-st
 | 核心动效与高刷 | G3 圆角、错峰弹簧、基础 Provider | 完整继承，并升级全岛 120fps+ 原生高刷、电源感知休眠、排版与路径缓存及 120fps 频谱平滑（空闲停渲 ~0% CPU） |
 | 音乐与歌词 | 基础播放控制 | AMLL / 网易云 YRC / LRCLIB 多源逐字对时、WASAPI 自校准与耳机延迟适配、音量滑条、自动切输出与后台 32×32 律动小球 |
 | Antigravity (AGY) | — | 内置 5h / 7d 双池额度监控、多账号别名，以及零插件原生上下文窗口、预警微胶囊与任务清单进度（本地只读） |
+| 插件与 Codex | — | 卡片预览、独立工具栏格子、额度提醒、本机小工具与可选社区目录 |
 | AirPods | 基础支持 | 原生 BLE 三栏电量、16 款原创图标、OS 蓝牙连接防串台、入耳检测 60 秒自动续播与开机静默 |
 | 外观与多屏 | 固定主题 | 实时深浅背景黑白自适应、光学居中、展开秒数与 UTC 时区时钟、多显示器定位、90% / 100% / 115% 缩放与暖米白双语设置中心/托盘 |
 | 效率、隐私与更新 | 基础卡片 | DPAPI 加密剪贴板、文件中转站、免登录私密意见反馈、联网功能默认关闭、Ed25519 离线签名双链更新与 Windows ARM64 构建支持 |
@@ -251,15 +275,16 @@ $iscc = .\tools\get-inno.ps1 -Directory $env:TEMP\shima-inno
 | 左键点击 | 展开 / 收起详情卡片 |
 | 右键托盘 | 切换灵动点、外观/语言或一键开启「隐藏灵动岛」（0% CPU 暂隐而不退出） |
 | 展开时钟 | 左侧显示本地秒数与日期，右侧显示 UTC 偏移与系统时区；读取 Windows 时区设置，无需定位 |
-| 右键点击 | 底部视图工具栏，临时切换音乐 / 天气 / 时钟 / 电池 / AGY / 剪贴板 / 中转站 / 插件（默认隐藏） |
+| 右键点击 | 打开视图工具栏。启用的独立插件可单独排列或加入插件合集。 |
 | 拖入文件 | 展开文件中转站暂存，随时拖出投放 |
-| 全局快捷键 | 默认不绑定。在「设置 → 功能 → 快捷键」可分别设置展开与收起、灵动点、剪贴板、文件中转、插件、设置和暂隐与显示。 |
+| 全局快捷键 | 默认不绑定。在「设置 → 功能 → 快捷键」可分别设置展开与收起、灵动点、剪贴板、文件中转、插件、设置和暂隐与显示。 也可选择「右键双击灵动岛」。 |
 
 ## 隐私
 
 - **核心本地处理 · 零遥测** — 核心数据均在本机处理，不收集、不上传任何个人信息；配置、剪贴板与中转站记录只留在本地
 - **内容联网默认关闭 · Ed25519 签名匿名更新可关** — 逐句歌词（AMLL TTML DB / 网易云 / LRCLIB，支持单源开关）、降水预报与气象预警均默认关闭，需由用户显式开启（右键托盘图标 → 设置 → 音乐与歌词 / 功能 → 天气）；自动更新仅在启动时匿名查询经 Ed25519 离线签名的静态版本清单（零遥测、不上传任何设备标识），可在设置中随时关闭
 - **剪贴板历史** — 剪贴板历史默认记录在本机（`%APPDATA%\Shima\`），落盘文本经 Windows DPAPI 按当前用户加密；密码管理器标记为敏感 / 不入历史的内容会被跳过；可在设置中关闭该模块
+- **插件数据** — Codex 监控需要单独确认，伴生程序以当前用户权限运行，能够访问文件和网络。额度来自本机客户端，用量与上下文统计来自本地会话日志。待办与便签正文通过 Windows DPAPI 加密。分享配置不包含插件授权或笔记正文。
 - **Antigravity 额度自动读取** — 检测到 `~/.gemini/antigravity` 目录时自动启用 AGY 模块，以只读方式读取其本地数据库（`conversations/*.db`）与外部同步数据（优先 `shima-quota-sync`，兼容 `agy-powertools`），不写入、不联网；不需要时可在设置中关闭
 - **不读凭据** — AGY 模块只解析本地用量，绝不展示账号邮箱
 
