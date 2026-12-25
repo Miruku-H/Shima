@@ -50,6 +50,7 @@ public sealed partial class AgyUsageReader
     private const int FallbackRecentFiles = 5;
     private const int MaxTopModels = 6;
     private const int MaxCacheEntries = 160;
+    private const int FastProbeMaxGenMetadataRows = 64;
     // Bound stale reads when write timestamps do not change and SHM is unavailable.
     private const long RevalidateTailMs = 60_000;
     private const int MaxWalHintEntries = 16;
@@ -145,7 +146,10 @@ public sealed partial class AgyUsageReader
         AgyContextWindowSnapshot? LatestContext = null,
         AgyTaskChecklistProgress? LatestChecklist = null,
         int TurnStartIdx = TurnBoundaryUnknown,
-        bool ChecklistTransientBusy = false);
+        bool ChecklistTransientBusy = false,
+        int MaxGenIdx = int.MinValue,
+        int LatestModelIdx = int.MinValue,
+        int LatestContextIdx = int.MinValue);
 
     private sealed record CachedDb(FileStamp Stamp, DbReadResult Result, long ReadTick);
     private sealed record CachedFastProbe(FastProbeStamp Stamp, FastProbeDbState State, long ReadTick);
@@ -636,18 +640,19 @@ public sealed partial class AgyUsageReader
         ref int probedDatabases,
         ref int cacheHits)
     {
+        CachedFastProbe? prevCached;
         lock (_cacheGate)
         {
-            if (_fastProbeCache.TryGetValue(dbPath, out var cached)
-                && cached.Stamp == stamp && Environment.TickCount64 - cached.ReadTick < RevalidateTailMs)
+            if (_fastProbeCache.TryGetValue(dbPath, out prevCached)
+                && prevCached.Stamp == stamp && Environment.TickCount64 - prevCached.ReadTick < RevalidateTailMs)
             {
                 cacheHits++;
-                return cached.State;
+                return prevCached.State;
             }
         }
 
         probedDatabases++;
-        var state = ReadFastProbeState(dbPath);
+        var state = ReadFastProbeState(dbPath, prevCached?.State);
         if (state.Cacheable)
         {
             lock (_cacheGate)
@@ -1322,6 +1327,7 @@ public sealed partial class AgyUsageReader
         private long _deadline;
         private int _completed;
         private bool _alive;
+        private bool _suspended;
         private bool _disposed;
 
         internal bool Check(bool bypass)
@@ -1329,7 +1335,7 @@ public sealed partial class AgyUsageReader
             var before = Volatile.Read(ref _completed);
             lock (_gate)
             {
-                if (_disposed) return false;
+                if (_disposed || _suspended) return false;
                 if (!bypass && (before != _completed || ticks() < _deadline))
                     return _alive;
 
@@ -1357,11 +1363,31 @@ public sealed partial class AgyUsageReader
         {
             lock (_gate)
             {
-                if (_disposed || _generation != generation) return;
+                if (_disposed || _suspended || _generation != generation) return;
                 _deadline = 0;
                 Detach();
             }
             wake?.Invoke();
+        }
+
+        internal void Suspend()
+        {
+            lock (_gate)
+            {
+                _suspended = true;
+                _deadline = 0;
+                Detach();
+            }
+        }
+
+        internal void Resume()
+        {
+            lock (_gate)
+            {
+                if (_disposed) return;
+                _suspended = false;
+                _deadline = 0;
+            }
         }
 
         private void Detach()
@@ -1377,6 +1403,7 @@ public sealed partial class AgyUsageReader
             lock (_gate)
             {
                 _disposed = true;
+                _suspended = false;
                 Detach();
             }
         }
@@ -1405,7 +1432,11 @@ public sealed partial class AgyUsageReader
         return null;
     }
 
-    internal void StopHostWatch() => _hostProbe?.Dispose();
+    internal void StopHostWatch() => _hostProbe?.Suspend();
+
+    internal void ResumeHostWatch() => _hostProbe?.Resume();
+
+    internal void DisposeHostWatch() => _hostProbe?.Dispose();
 
     private bool CheckHostProcessAlive(Func<bool>? overrideCheck, bool bypassCache)
     {
@@ -1860,7 +1891,10 @@ public sealed partial class AgyUsageReader
         }
     }
 
-    internal static unsafe FastProbeDbState ReadFastProbeState(string dbPath)
+    internal static FastProbeDbState ReadFastProbeState(string dbPath) =>
+        ReadFastProbeState(dbPath, previous: null);
+
+    internal static unsafe FastProbeDbState ReadFastProbeState(string dbPath, FastProbeDbState? previous)
     {
         if (string.IsNullOrWhiteSpace(dbPath) || !File.Exists(dbPath))
             return EmptyFastProbeState;
@@ -1894,76 +1928,130 @@ public sealed partial class AgyUsageReader
             string? latestModelName = null;
             AgyContextWindowSnapshot? latestProviderContext = null;
             AgyContextWindowSnapshot? fallbackEstimateContext = null;
+            var maxGenIdx = int.MinValue;
+            var latestModelIdx = int.MinValue;
+            var latestProviderContextIdx = int.MinValue;
+            var fallbackEstimateContextIdx = int.MinValue;
             var cacheable = true;
 
-            // A WAL or SHM change can signal an equal-length overwrite of the latest generation.
-            nint genStmt = 0;
-            try
-            {
-                // Walk gen_metadata newest-first via PK B-tree and stop as soon as both latest
-                // model name and latest provider-backed context window are found (typically 1 row,
-                // skipping failed/unlanded estimate-only attempts while retaining estimate fallback
-                // when no provider usage exists yet).
-                var prepRc = NativeSqlite.PrepareV2(
-                    db,
-                    "SELECT data FROM gen_metadata ORDER BY idx DESC",
-                    -1,
-                    out genStmt,
-                    out _);
+            var useIncrementalTail = previous is { Cacheable: true } && previous.MaxGenIdx != int.MinValue;
+            var usedIncremental = false;
 
-                if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+            // A WAL or SHM change can signal an equal-length overwrite of the latest generation.
+            // Walk at most the 64 newest rows via PK B-tree (or only idx >= previous.MaxGenIdx when
+            // incrementally refreshing) so conversations lacking provider context field 9->10 never
+            // full-scan historical rows and stall SQLite WAL checkpointing.
+            if (useIncrementalTail)
+            {
+                var incRows = ScanFastProbeGenMetadata(
+                    db,
+                    minIdxInclusive: previous!.MaxGenIdx,
+                    ref latestModelName,
+                    ref latestModelIdx,
+                    ref latestProviderContext,
+                    ref latestProviderContextIdx,
+                    ref fallbackEstimateContext,
+                    ref fallbackEstimateContextIdx,
+                    ref maxGenIdx,
+                    out var incTransientError);
+
+                if (incTransientError)
                 {
                     cacheable = false;
                 }
-                else if (prepRc == NativeSqlite.SQLITE_OK && genStmt != 0)
+                else
                 {
-                    int stepRc;
-                    var foundBoth = false;
-                    while ((stepRc = NativeSqlite.Step(genStmt)) == NativeSqlite.SQLITE_ROW)
+                    // If the mutable tail row (previous.MaxGenIdx) previously supplied the latest model or
+                    // context and was overwritten in place to remove it, fall back to a bounded LIMIT 64 scan
+                    // so we recover the newest immutable row below previous.MaxGenIdx.
+                    var lostMutableTailContext = latestProviderContext is null
+                        && previous.LatestContext is not null
+                        && previous.LatestContextIdx == previous.MaxGenIdx
+                        && (previous.LatestContext.IsProviderReported || fallbackEstimateContext is null);
+                    var lostMutableTailModel = latestModelName is null
+                        && previous.LatestModelName is not null
+                        && previous.LatestModelIdx == previous.MaxGenIdx;
+
+                    if (incRows > 0 && !lostMutableTailContext && !lostMutableTailModel)
                     {
-                        var blobPtr = NativeSqlite.ColumnBlob(genStmt, 0);
-                        var blobLen = NativeSqlite.ColumnBytes(genStmt, 0);
-                        if (blobPtr == 0 || blobLen <= 0) continue;
-
-                        var span = new ReadOnlySpan<byte>((void*)blobPtr, blobLen);
-                        if (!TryDecodeFastProbeGeneration(
-                                span,
-                                needModel: latestModelName is null,
-                                needContext: latestProviderContext is null,
-                                out var rowModel,
-                                out var rowContext))
-                        {
-                            continue;
-                        }
-
-                        if (latestModelName is null && !string.IsNullOrWhiteSpace(rowModel))
-                            latestModelName = rowModel;
-
-                        if (latestProviderContext is null && rowContext is { IsValid: true })
-                        {
-                            if (rowContext.IsProviderReported)
-                                latestProviderContext = rowContext;
-                            else if (fallbackEstimateContext is null)
-                                fallbackEstimateContext = rowContext;
-                        }
-
-                        if (latestModelName is not null && latestProviderContext is not null)
-                        {
-                            foundBoth = true;
-                            break;
-                        }
+                        usedIncremental = true;
                     }
+                    else
+                    {
+                        latestModelName = null;
+                        latestProviderContext = null;
+                        fallbackEstimateContext = null;
+                        maxGenIdx = int.MinValue;
+                        latestModelIdx = int.MinValue;
+                        latestProviderContextIdx = int.MinValue;
+                        fallbackEstimateContextIdx = int.MinValue;
 
-                    if (!foundBoth && stepRc != NativeSqlite.SQLITE_DONE)
-                        cacheable = false;
+                        _ = ScanFastProbeGenMetadata(
+                            db,
+                            minIdxInclusive: null,
+                            ref latestModelName,
+                            ref latestModelIdx,
+                            ref latestProviderContext,
+                            ref latestProviderContextIdx,
+                            ref fallbackEstimateContext,
+                            ref fallbackEstimateContextIdx,
+                            ref maxGenIdx,
+                            out var fullTransientError);
+                        if (fullTransientError)
+                            cacheable = false;
+                    }
                 }
             }
-            finally
+            else
             {
-                if (genStmt != 0) _ = NativeSqlite.Finalize(genStmt);
+                _ = ScanFastProbeGenMetadata(
+                    db,
+                    minIdxInclusive: null,
+                    ref latestModelName,
+                    ref latestModelIdx,
+                    ref latestProviderContext,
+                    ref latestProviderContextIdx,
+                    ref fallbackEstimateContext,
+                    ref fallbackEstimateContextIdx,
+                    ref maxGenIdx,
+                    out var transientError);
+                if (transientError)
+                    cacheable = false;
             }
 
-            var latestContext = latestProviderContext ?? fallbackEstimateContext;
+            if (usedIncremental && latestModelName is null)
+            {
+                latestModelName = previous!.LatestModelName;
+                latestModelIdx = previous.LatestModelIdx;
+            }
+
+            AgyContextWindowSnapshot? latestContext;
+            int latestContextIdx;
+            if (latestProviderContext is not null)
+            {
+                latestContext = latestProviderContext;
+                latestContextIdx = latestProviderContextIdx;
+            }
+            else if (usedIncremental && previous!.LatestContext is { IsValid: true, IsProviderReported: true } prevProvider)
+            {
+                latestContext = prevProvider;
+                latestContextIdx = previous.LatestContextIdx;
+            }
+            else if (fallbackEstimateContext is not null)
+            {
+                latestContext = fallbackEstimateContext;
+                latestContextIdx = fallbackEstimateContextIdx;
+            }
+            else if (usedIncremental && previous!.LatestContext is { IsValid: true } prevEstimate)
+            {
+                latestContext = prevEstimate;
+                latestContextIdx = previous.LatestContextIdx;
+            }
+            else
+            {
+                latestContext = null;
+                latestContextIdx = int.MinValue;
+            }
 
             var latestChecklist = QueryLatestChecklistProgress(db, out var turnStartIdx, out var checklistBusy);
             if (checklistBusy)
@@ -1976,7 +2064,10 @@ public sealed partial class AgyUsageReader
                 LatestContext: latestContext,
                 LatestChecklist: latestChecklist,
                 TurnStartIdx: turnStartIdx,
-                ChecklistTransientBusy: checklistBusy);
+                ChecklistTransientBusy: checklistBusy,
+                MaxGenIdx: maxGenIdx,
+                LatestModelIdx: latestModelIdx,
+                LatestContextIdx: latestContextIdx);
         }
         catch
         {
@@ -1985,6 +2076,109 @@ public sealed partial class AgyUsageReader
         finally
         {
             if (db != 0) _ = NativeSqlite.CloseV2(db);
+        }
+    }
+
+    private static unsafe int ScanFastProbeGenMetadata(
+        nint db,
+        int? minIdxInclusive,
+        ref string? latestModelName,
+        ref int latestModelIdx,
+        ref AgyContextWindowSnapshot? latestProviderContext,
+        ref int latestProviderContextIdx,
+        ref AgyContextWindowSnapshot? fallbackEstimateContext,
+        ref int fallbackEstimateContextIdx,
+        ref int maxGenIdx,
+        out bool transientError)
+    {
+        transientError = false;
+        nint genStmt = 0;
+        var rowsSeen = 0;
+        try
+        {
+            var sql = minIdxInclusive.HasValue
+                ? "SELECT idx, data FROM gen_metadata WHERE idx >= ?1 ORDER BY idx DESC LIMIT ?2"
+                : "SELECT idx, data FROM gen_metadata ORDER BY idx DESC LIMIT ?1";
+
+            var prepRc = NativeSqlite.PrepareV2(db, sql, -1, out genStmt, out _);
+            if (prepRc == NativeSqlite.SQLITE_BUSY || prepRc == NativeSqlite.SQLITE_LOCKED)
+            {
+                transientError = true;
+                return 0;
+            }
+
+            if (prepRc != NativeSqlite.SQLITE_OK || genStmt == 0)
+                return 0;
+
+            if (minIdxInclusive is { } minIdx)
+            {
+                _ = NativeSqlite.BindInt(genStmt, 1, minIdx);
+                _ = NativeSqlite.BindInt(genStmt, 2, FastProbeMaxGenMetadataRows);
+            }
+            else
+            {
+                _ = NativeSqlite.BindInt(genStmt, 1, FastProbeMaxGenMetadataRows);
+            }
+
+            int stepRc;
+            var foundBoth = false;
+            while ((stepRc = NativeSqlite.Step(genStmt)) == NativeSqlite.SQLITE_ROW)
+            {
+                var rowIdx = NativeSqlite.ColumnInt(genStmt, 0);
+                if (rowsSeen == 0)
+                    maxGenIdx = rowIdx;
+                rowsSeen++;
+
+                var blobPtr = NativeSqlite.ColumnBlob(genStmt, 1);
+                var blobLen = NativeSqlite.ColumnBytes(genStmt, 1);
+                if (blobPtr == 0 || blobLen <= 0) continue;
+
+                var span = new ReadOnlySpan<byte>((void*)blobPtr, blobLen);
+                if (!TryDecodeFastProbeGeneration(
+                        span,
+                        needModel: latestModelName is null,
+                        needContext: latestProviderContext is null,
+                        out var rowModel,
+                        out var rowContext))
+                {
+                    continue;
+                }
+
+                if (latestModelName is null && !string.IsNullOrWhiteSpace(rowModel))
+                {
+                    latestModelName = rowModel;
+                    latestModelIdx = rowIdx;
+                }
+
+                if (latestProviderContext is null && rowContext is { IsValid: true })
+                {
+                    if (rowContext.IsProviderReported)
+                    {
+                        latestProviderContext = rowContext;
+                        latestProviderContextIdx = rowIdx;
+                    }
+                    else if (fallbackEstimateContext is null)
+                    {
+                        fallbackEstimateContext = rowContext;
+                        fallbackEstimateContextIdx = rowIdx;
+                    }
+                }
+
+                if (latestModelName is not null && latestProviderContext is not null)
+                {
+                    foundBoth = true;
+                    break;
+                }
+            }
+
+            if (!foundBoth && stepRc != NativeSqlite.SQLITE_DONE)
+                transientError = true;
+
+            return rowsSeen;
+        }
+        finally
+        {
+            if (genStmt != 0) _ = NativeSqlite.Finalize(genStmt);
         }
     }
 
@@ -2822,45 +3016,59 @@ public sealed partial class AgyUsageReader
         internal const int SQLITE_OPEN_READONLY = 0x00000001;
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_open_v2", StringMarshalling = StringMarshalling.Utf8)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int OpenV2(string filename, out nint db, int flags, string? zVfs);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_close_v2")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int CloseV2(nint db);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_exec", StringMarshalling = StringMarshalling.Utf8)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int Exec(nint db, string sql, nint callback, nint arg, out nint errMsg);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_free")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial void Free(nint ptr);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_prepare_v2", StringMarshalling = StringMarshalling.Utf8)]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int PrepareV2(nint db, string sql, int nByte, out nint stmt, out nint tail);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_bind_int")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int BindInt(nint stmt, int index, int value);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_reset")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int Reset(nint stmt);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_clear_bindings")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int ClearBindings(nint stmt);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_step")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int Step(nint stmt);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_finalize")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int Finalize(nint stmt);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_int")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int ColumnInt(nint stmt, int iCol);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_type")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int ColumnType(nint stmt, int iCol);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_blob")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial nint ColumnBlob(nint stmt, int iCol);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_bytes")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int ColumnBytes(nint stmt, int iCol);
     }
 
@@ -2886,15 +3094,19 @@ public sealed partial class AgyUsageReader
         }
 
         [LibraryImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial nint CreateToolhelp32Snapshot(uint dwFlags, uint th32ProcessID);
 
         [LibraryImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int Process32FirstW(nint hSnapshot, PROCESSENTRY32W* lppe);
 
         [LibraryImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int Process32NextW(nint hSnapshot, PROCESSENTRY32W* lppe);
 
         [LibraryImport("kernel32.dll")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial int CloseHandle(nint hObject);
     }
 }

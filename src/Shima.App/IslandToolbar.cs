@@ -6,6 +6,7 @@ using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Shima.Core;
+using Shima.Plugins;
 
 namespace Shima;
 
@@ -56,6 +57,9 @@ public partial class IslandWindow
     /// <summary>工具栏顶边与岛体底边的间距。</summary>
     private const double ToolbarOffsetY = 8;
 
+    /// <summary>单行最大卡片数。超过 14 颗时自动按均衡多行排布，防止超出 880px 窗口宽度。</summary>
+    private const int MaxToolbarColumnsPerRow = 14;
+
     /// <summary>图标占卡片短边的比例。<c>ui/widget/expanded/settings.rs:17</c> 的 <c>0.38</c>。</summary>
     private const double ToolbarGlyphRatio = 0.38;
 
@@ -102,13 +106,17 @@ public partial class IslandWindow
     private sealed class ToolbarButton
     {
         public required Border Card { get; init; }
-        public required TextBlock Glyph { get; init; }
+        public TextBlock? Glyph { get; init; }
+        public Image? IconImage { get; init; }
         public required IslandView View { get; init; }
 
         public bool Hovering { get; set; }
 
         /// <summary>此刻有没有东西可看。没有就置灰 —— 点开一条空的比点不动更糟。</summary>
         public bool Usable { get; set; } = true;
+
+        /// <summary>最近一次刷新时是否处于激活高亮态（供测试断言）。</summary>
+        public bool IsHighlighted { get; set; }
     }
 
     private readonly List<ToolbarButton> _toolbarButtons = [];
@@ -138,6 +146,36 @@ public partial class IslandWindow
     internal bool IsToolbarCloseTimerEnabledForTest => _toolbarCloseTimer is { IsEnabled: true };
     internal bool IsToolbarOpenForTest => _toolbarOpen;
     internal IReadOnlyList<string> ToolbarViewIdsForTest => _views.Select(v => v.ProviderId).ToList();
+    internal int ToolbarRowCountForTest => _views.Count == 0
+        ? 0
+        : (_views.Count <= MaxToolbarColumnsPerRow
+            ? 1
+            : (int)Math.Ceiling(_views.Count / (double)MaxToolbarColumnsPerRow));
+
+    internal bool IsToolbarButtonHighlightedForTest(string providerId)
+    {
+        RefreshToolbarStates();
+        foreach (var button in _toolbarButtons)
+        {
+            if (string.Equals(button.View.ProviderId, providerId, StringComparison.Ordinal))
+                return button.IsHighlighted;
+        }
+        return false;
+    }
+
+    internal bool HasToolbarPngIconForTest(string providerId)
+    {
+        foreach (var button in _toolbarButtons)
+        {
+            if (string.Equals(button.View.ProviderId, providerId, StringComparison.Ordinal))
+                return button.IconImage is not null;
+        }
+        return false;
+    }
+
+    private static bool IsPluginToolbarViewId(string? providerId) =>
+        string.Equals(providerId, PluginsViewId, StringComparison.Ordinal)
+        || App.ToolbarCatalog.TryExtractPluginId(providerId, out _);
 
     /// <summary>
     /// 接入可切换的视图。顺序即左到右的排列顺序。
@@ -153,7 +191,10 @@ public partial class IslandWindow
         var peekingMissing = _peeking is not null && !ContainsView(_views, _peeking);
         if (lockedMissing || peekingMissing)
         {
+            var wasPluginsLocked = IsPluginToolbarViewId(_lockedView);
             _lockedView = null;
+            if (wasPluginsLocked)
+                ExitPluginPeek(unlockToolbar: false, applyState: true);
             SetPeek(null);
         }
 
@@ -193,16 +234,33 @@ public partial class IslandWindow
         return false;
     }
 
-    private void BuildToolbar()
+    private ToolbarButton BuildToolbarButton(IslandView view, bool isFirstInRow)
     {
-        _toolbarButtons.Clear();
-        ToolbarItems.Children.Clear();
+        UIElement visual;
+        TextBlock? glyph = null;
+        Image? iconImage = null;
 
-        for (var i = 0; i < _views.Count; i++)
+        var loadedPng = !string.IsNullOrEmpty(view.IconPath) && !string.IsNullOrEmpty(view.PackageDirectory)
+            ? PluginIconLoader.LoadPng(view.PackageDirectory, view.IconPath)
+            : null;
+        if (loadedPng is not null)
         {
-            var view = _views[i];
-
-            var glyph = new TextBlock
+            iconImage = new Image
+            {
+                Source = loadedPng,
+                Width = 16,
+                Height = 16,
+                Stretch = Stretch.Uniform,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                IsHitTestVisible = false,
+            };
+            RenderOptions.SetBitmapScalingMode(iconImage, BitmapScalingMode.HighQuality);
+            visual = iconImage;
+        }
+        else
+        {
+            glyph = new TextBlock
             {
                 Text = view.Glyph,
                 FontFamily = ResolveIconFont(),
@@ -211,53 +269,96 @@ public partial class IslandWindow
                 VerticalAlignment = VerticalAlignment.Center,
                 IsHitTestVisible = false,
             };
-
-            var card = new Border
-            {
-                Width = ToolbarButtonSize,
-                Height = ToolbarButtonSize,
-                // 40px 上 G3 与普通圆角肉眼无差，而 WinIsland 的卡片本身用的也是
-                // draw_round_rect（普通圆角）—— 外壳那块大的才走 Squircle
-                CornerRadius = new CornerRadius(ToolbarButtonRadius),
-                BorderThickness = new Thickness(1),
-                Cursor = Cursors.Hand,
-                Child = glyph,
-                ToolTip = LocalizeViewLabel(view),
-                Margin = new Thickness(i == 0 ? 0 : ToolbarGap, 0, 0, 0),
-            };
-            ToolTipService.SetInitialShowDelay(card, 320);
-            ToolTipService.SetBetweenShowDelay(card, 0);
-            ToolTipService.SetShowDuration(card, 4000);
-            ToolTipService.SetPlacement(card, System.Windows.Controls.Primitives.PlacementMode.Bottom);
-
-            var button = new ToolbarButton { Card = card, Glyph = glyph, View = view };
-
-            card.MouseEnter += (_, _) =>
-            {
-                foreach (var other in _toolbarButtons)
-                    other.Hovering = ReferenceEquals(other, button);
-                RefreshToolbarStates();
-            };
-            card.MouseLeave += (_, _) =>
-            {
-                button.Hovering = false;
-                RefreshToolbarStates();
-            };
-
-            card.MouseLeftButtonUp += (_, e) =>
-            {
-                e.Handled = true;
-                HandleToolbarButtonClick(button);
-            };
-
-            // 右键落在按钮上也要能收起工具栏，否则这一排就成了"右键死区"
-            card.MouseRightButtonUp += (_, e) => { e.Handled = true; SetToolbarOpen(false); };
-
-            _toolbarButtons.Add(button);
-            ToolbarItems.Children.Add(card);
+            visual = glyph;
         }
 
-        SizeToolbar(_views.Count);
+        var card = new Border
+        {
+            Width = ToolbarButtonSize,
+            Height = ToolbarButtonSize,
+            // 40px 上 G3 与普通圆角肉眼无差，而 WinIsland 的卡片本身用的也是
+            // draw_round_rect（普通圆角）—— 外壳那块大的才走 Squircle
+            CornerRadius = new CornerRadius(ToolbarButtonRadius),
+            BorderThickness = new Thickness(1),
+            Cursor = Cursors.Hand,
+            Child = visual,
+            ToolTip = LocalizeViewLabel(view),
+            Margin = new Thickness(isFirstInRow ? 0 : ToolbarGap, 0, 0, 0),
+        };
+        ToolTipService.SetInitialShowDelay(card, 320);
+        ToolTipService.SetBetweenShowDelay(card, 0);
+        ToolTipService.SetShowDuration(card, 4000);
+        ToolTipService.SetPlacement(card, System.Windows.Controls.Primitives.PlacementMode.Bottom);
+
+        var button = new ToolbarButton { Card = card, Glyph = glyph, IconImage = iconImage, View = view };
+
+        card.MouseEnter += (_, _) =>
+        {
+            foreach (var other in _toolbarButtons)
+                other.Hovering = ReferenceEquals(other, button);
+            RefreshToolbarStates();
+        };
+        card.MouseLeave += (_, _) =>
+        {
+            button.Hovering = false;
+            RefreshToolbarStates();
+        };
+
+        card.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            HandleToolbarButtonClick(button);
+        };
+
+        // 右键落在按钮上也要能收起工具栏，否则这一排就成了"右键死区"
+        card.MouseRightButtonUp += (_, e) => { e.Handled = true; SetToolbarOpen(false); };
+
+        return button;
+    }
+
+    private void BuildToolbar()
+    {
+        _toolbarButtons.Clear();
+        ToolbarItems.Children.Clear();
+
+        var count = _views.Count;
+        if (count <= MaxToolbarColumnsPerRow)
+        {
+            ToolbarItems.Orientation = Orientation.Horizontal;
+            for (var i = 0; i < count; i++)
+            {
+                var button = BuildToolbarButton(_views[i], isFirstInRow: i == 0);
+                _toolbarButtons.Add(button);
+                ToolbarItems.Children.Add(button.Card);
+            }
+        }
+        else
+        {
+            ToolbarItems.Orientation = Orientation.Vertical;
+            var rowCount = (int)Math.Ceiling(count / (double)MaxToolbarColumnsPerRow);
+            var basePerRow = count / rowCount;
+            var remainder = count % rowCount;
+            var cursor = 0;
+            for (var r = 0; r < rowCount; r++)
+            {
+                var rowSize = basePerRow + (r < remainder ? 1 : 0);
+                var rowPanel = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Margin = new Thickness(0, r == 0 ? 0 : ToolbarGap, 0, 0),
+                };
+                for (var c = 0; c < rowSize && cursor < count; c++, cursor++)
+                {
+                    var button = BuildToolbarButton(_views[cursor], isFirstInRow: c == 0);
+                    _toolbarButtons.Add(button);
+                    rowPanel.Children.Add(button.Card);
+                }
+                ToolbarItems.Children.Add(rowPanel);
+            }
+        }
+
+        SizeToolbar(count);
 
         // 只管起停计时器，不再记"指针在不在里面" —— 那个缓存标志在
         // 工具栏会自己移动的前提下不可靠，判定统一走 PointerStillInside 的几何实测
@@ -276,7 +377,7 @@ public partial class IslandWindow
             Toolbar.MouseLeave += (_, _) =>
             {
                 ScheduleToolbarClose();
-                if (_expanded && !PluginCardOpen && !_hovering && !_isMusicSeeking && _draggingVolume is null && _shelfMode is null)
+                if (IsAutoCollapsibleCardOpen && !_hovering && !_isMusicSeeking && _draggingVolume is null && _shelfMode is null && !_pluginTextInputActive)
                     ScheduleAutoCollapse(LeaveCollapseDelay);
             };
         }
@@ -299,20 +400,34 @@ public partial class IslandWindow
 
         CloseAgyTasksPopover();
 
+        // 独立插件模块格子（plugin:<pluginId>）：按插件类型进入独立缩小态或直开独立卡片（无多插件 _tabTrack）
+        if (App.ToolbarCatalog.TryExtractPluginId(button.View.ProviderId, out var dedicatedPluginId))
+        {
+            ToggleDedicatedPluginFromToolbar(dedicatedPluginId, button.View.PreferPeek);
+            RefreshToolbarStates();
+            return true;
+        }
+
+        // 「插件」合集入口采用宿主控制的 AGY 同款缩小态 + 锁定交互（与 ActivityScheduler 优先级严格隔离）
+        if (string.Equals(button.View.ProviderId, PluginsViewId, StringComparison.Ordinal))
+        {
+            TogglePluginPeekFromToolbar();
+            RefreshToolbarStates();
+            return true;
+        }
+
         // 有 Activate 的是"打开面板"类视图（剪贴板 / 文件），不参与岛体内容仲裁。
         if (button.View.Activate is { } activate)
         {
-            var target = button.View.ProviderId == "plugins" ? OverlayTarget.PluginCard : OverlayTarget.Shelf;
-            if (target == OverlayTarget.PluginCard && PluginCardOpen)
-            {
-                ClosePluginCard();
-            }
-            else if (target == OverlayTarget.Shelf && IsShelfPageOpen(button.View.ProviderId))
+            var target = OverlayTarget.Shelf;
+            if (IsShelfPageOpen(button.View.ProviderId))
             {
                 CloseShelf();
             }
             else
             {
+                if (_pluginPeekActive || PluginCardOpen || IsPluginToolbarViewId(_lockedView))
+                    ExitPluginPeek(unlockToolbar: true, applyState: false);
                 ClearCompetingOverlaysFor(target);
                 activate();
             }
@@ -346,8 +461,10 @@ public partial class IslandWindow
 
         var id = button.View.ProviderId;
 
-        // AirPods 弹窗或其他独立覆盖层盖在上方时，点击任意视图都应切到该视图而不是被当成解锁
-        var coveredByOverlay = _airpodsActive || PluginCardOpen;
+        // AirPods 弹窗、插件缩小态或卡片盖在上方时，点击任意视图都应切到该视图而不是被当成解锁
+        var coveredByOverlay = _airpodsActive || PluginCardOpen || _pluginPeekActive;
+        if (_pluginPeekActive || PluginCardOpen || IsPluginToolbarViewId(_lockedView))
+            ExitPluginPeek(unlockToolbar: true, applyState: false);
         if (coveredByOverlay)
             ClearCompetingOverlaysFor(OverlayTarget.StandardActivity);
 
@@ -365,9 +482,10 @@ public partial class IslandWindow
         if (coveredByOverlay) ApplyState(animate: true);
     }
 
-    /// <summary>中转卡、天气与音乐对应的视图 Id。必须和 App.xaml.cs 里组装 IslandView 时写的一致。</summary>
+    /// <summary>中转卡、天气、音乐与插件对应的视图 Id。必须和 App.xaml.cs 里组装 IslandView 时写的一致。</summary>
     private const string MediaViewId = "media";
     private const string WeatherViewId = "weather";
+    private const string PluginsViewId = "plugins";
     private const string ShelfClipboardViewId = "shelf:clipboard";
     private const string ShelfFilesViewId = "shelf:files";
 
@@ -636,11 +754,20 @@ public partial class IslandWindow
             return;
         }
 
-        var w = (buttonCount * ToolbarButtonSize)
-            + (Math.Max(0, buttonCount - 1) * ToolbarGap)
+        var rowCount = buttonCount <= MaxToolbarColumnsPerRow
+            ? 1
+            : (int)Math.Ceiling(buttonCount / (double)MaxToolbarColumnsPerRow);
+        var cols = rowCount == 1
+            ? buttonCount
+            : (int)Math.Ceiling(buttonCount / (double)rowCount);
+
+        var w = (cols * ToolbarButtonSize)
+            + (Math.Max(0, cols - 1) * ToolbarGap)
             + (ToolbarPad * 2);
 
-        var h = ToolbarButtonSize + (ToolbarPad * 2);
+        var h = (rowCount * ToolbarButtonSize)
+            + (Math.Max(0, rowCount - 1) * ToolbarGap)
+            + (ToolbarPad * 2);
 
         Toolbar.Width = w;
         Toolbar.Height = h;
@@ -684,22 +811,59 @@ public partial class IslandWindow
 
             var isMedia = string.Equals(id, MediaViewId, StringComparison.Ordinal);
             var isWeather = string.Equals(id, WeatherViewId, StringComparison.Ordinal);
+            var isPlugins = string.Equals(id, PluginsViewId, StringComparison.Ordinal);
+            var isDedicatedPlugin = App.ToolbarCatalog.TryExtractPluginId(id, out var dedicatedPluginId);
 
-            // 音乐与天气按钮始终可点：音乐在空闲时切「最近播放」，天气在未启用/无定位时展示可点击引导卡
-            button.Usable = button.View.Activate is not null
-                || live
-                || isMedia
-                || isWeather
-                || SafeBuild(button.View) is not null;
+            // 音乐、天气与插件按钮始终可点；独立插件格子仅在该插件启用时可用
+            button.Usable = isDedicatedPlugin
+                ? _plugins?.Find(dedicatedPluginId) is not null
+                : (button.View.Activate is not null
+                    || live
+                    || isMedia
+                    || isWeather
+                    || isPlugins
+                    || SafeBuild(button.View) is not null);
 
-            // 中转卡、AirPods 或最近播放卡开着时它盖在最上层：亮的只能是当前真实展示的那一颗
-            var on = PluginCardOpen ? id == "plugins" : IsShelfOpen
-                ? IsShelfPageOpen(id)
-                : _airpodsActive
-                    ? false
-                    : _recentMediaActive
-                        ? isMedia
-                        : _peeking == id;
+            // 中转卡、插件、AirPods 或最近播放卡开着时它盖在最上层：亮的只能是当前真实展示的那一颗
+            bool on;
+            if (PluginCardOpen || _pluginPeekActive)
+            {
+                if (isDedicatedPlugin)
+                {
+                    on = (_pluginPeekActive && _pluginPeekDedicatedMode
+                            && string.Equals(_pluginPeekId, dedicatedPluginId, StringComparison.Ordinal))
+                        || (PluginCardOpen && _pluginCardDedicatedMode
+                            && string.Equals(_pluginId, dedicatedPluginId, StringComparison.Ordinal));
+                }
+                else if (isPlugins)
+                {
+                    on = (_pluginPeekActive && !_pluginPeekDedicatedMode)
+                        || (PluginCardOpen && !_pluginCardDedicatedMode)
+                        || string.Equals(_lockedView, PluginsViewId, StringComparison.Ordinal);
+                }
+                else
+                {
+                    on = false;
+                }
+            }
+            else if (IsShelfOpen)
+            {
+                on = IsShelfPageOpen(id);
+            }
+            else if (_airpodsActive)
+            {
+                on = false;
+            }
+            else if (_recentMediaActive)
+            {
+                on = isMedia;
+            }
+            else
+            {
+                on = _peeking == id;
+            }
+
+            button.IsHighlighted = on && button.Usable;
 
             // 锁住的那颗按钮把提示写清楚，否则用户不知道再点一下能解锁；
             // 仅在提示文本真正变化时写回 ToolTip，避免 MouseEnter 重复覆写导致 WPF PopupControlService 串页
@@ -716,7 +880,8 @@ public partial class IslandWindow
             {
                 button.Card.Background = cardFill;
                 button.Card.BorderBrush = cardStroke;
-                button.Glyph.Foreground = glyphDisabled;
+                if (button.Glyph is not null) button.Glyph.Foreground = glyphDisabled;
+                if (button.IconImage is not null) button.IconImage.Opacity = 0.35;
                 button.Card.Cursor = Cursors.Arrow;
                 continue;
             }
@@ -728,7 +893,8 @@ public partial class IslandWindow
                 : cardFill;
 
             button.Card.BorderBrush = on ? cardStrokeOn : cardStroke;
-            button.Glyph.Foreground = on || button.Hovering ? glyphOn : glyphIdle;
+            if (button.Glyph is not null) button.Glyph.Foreground = on || button.Hovering ? glyphOn : glyphIdle;
+            if (button.IconImage is not null) button.IconImage.Opacity = on || button.Hovering ? 1.0 : 0.85;
         }
     }
 
@@ -827,7 +993,7 @@ public partial class IslandWindow
             // 锁住了就保持不动 —— 否则"锁定"和"临时看一眼"没有区别
             if (_lockedView is null) SetPeek(null);
 
-            if (_expanded && !IsInteractionPreventingAutoCollapse())
+            if (IsAutoCollapsibleCardOpen && !IsInteractionPreventingAutoCollapse())
                 HandleLeaveAutoCollapse();
 
             // 退场不回弹，而且更快 —— 要走的东西没必要挽留
@@ -879,7 +1045,7 @@ public partial class IslandWindow
     /// </summary>
     private void ScheduleToolbarClose()
     {
-        if (!_toolbarOpen) return;
+        if (!_toolbarOpen || _renderingSuspended) return;
 
         _toolbarCloseTimer ??= CreateToolbarCloseTimer();
         if (!_toolbarCloseTimer.IsEnabled)
@@ -892,7 +1058,7 @@ public partial class IslandWindow
 
         timer.Tick += (_, _) =>
         {
-            if (!_toolbarOpen)
+            if (!_toolbarOpen || _renderingSuspended)
             {
                 _toolbarUnhoveredSinceMs = null;
                 timer.Stop();
@@ -977,8 +1143,13 @@ public partial class IslandWindow
     /// 那一刻 Leave 会触发、缓存说"不在里面"，但指针可能正落在它移动后的新位置上。
     /// 元素自己会动的时候，缓存的悬停状态就是不可靠的。
     /// </summary>
+    internal bool PointerStillInsideForTest() => PointerStillInside();
+
     private bool PointerStillInside()
     {
+        if (IsPointerInteractionSuspended())
+            return false;
+
         if (TryGetCursorInWindowDip() is { } p)
         {
             var centerX = CurrentWindowWidth / 2.0;

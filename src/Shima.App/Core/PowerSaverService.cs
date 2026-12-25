@@ -324,6 +324,94 @@ public sealed class PowerSaverService : IDisposable
         }
     }
 
+    /// <summary>
+    /// 应用正常退出时的有界恢复：若当前仍由 Shima 接管旧版 <c>powrprof</c> 节电阈值且未处于待手动确认态，
+    /// 在不抛异常的前提下将直流节电阈值恢复为原值并安全更新持久化状态。
+    /// 应在 <see cref="Dispose"/> 及退出持久化关闭前调用。
+    /// </summary>
+    public void RestoreForCleanExit()
+    {
+        const int cleanExitLockTimeoutMs = 500;
+        try
+        {
+            bool shouldAttempt;
+            lock (_gate)
+            {
+                shouldAttempt = !_disposed && _enabledByShima && !_manualRestorePending;
+            }
+            if (!shouldAttempt) return;
+
+            if (!_toggleGate.TryEnter(cleanExitLockTimeoutMs))
+            {
+                Diag.Log("[PowerSaver] 退出恢复等待切换锁超时，留待下次启动对账。");
+                return;
+            }
+
+            try
+            {
+                Guid? ownedScheme;
+                uint? appliedThreshold;
+                uint? savedThreshold;
+                lock (_gate)
+                {
+                    if (_disposed || !_enabledByShima || _manualRestorePending)
+                        return;
+
+                    ownedScheme = _schemeId;
+                    appliedThreshold = _appliedDcThreshold;
+                    savedThreshold = _savedDcThreshold;
+                }
+
+                if (ownedScheme is not { } scheme || scheme == Guid.Empty ||
+                    appliedThreshold != EnabledDcThreshold ||
+                    savedThreshold is not { } target || target >= EnabledDcThreshold)
+                {
+                    return;
+                }
+
+                var snap = _backend.ReadSnapshot();
+                if (snap.SchemeId != scheme || snap.DcThresholdPercent is not { } observed || observed > EnabledDcThreshold)
+                    return;
+
+                if (observed != EnabledDcThreshold)
+                {
+                    // 用户已在外部自行修改阈值，仅清除接管记录，不触碰系统设置
+                    SaveRecord(new(observed, false, null));
+                    UpdateStateSnapshotSafe(snap);
+                    return;
+                }
+
+                var written = _backend.TryWriteDcThreshold(scheme, EnabledDcThreshold, target, out var error, out _);
+                var after = _backend.ReadSnapshot();
+                if (!written || after.SchemeId != scheme || after.DcThresholdPercent != target)
+                {
+                    Diag.Log($"[PowerSaver] 退出恢复节电阈值未确认 (written={written}, err=0x{error:X8})，留待下次启动对账。");
+                    return;
+                }
+
+                SaveRecord(new(target, false, null));
+                UpdateStateSnapshotSafe(after);
+            }
+            finally
+            {
+                _toggleGate.Exit();
+            }
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[PowerSaver] 退出恢复节电阈值异常: {ex.GetType().Name}");
+        }
+    }
+
+    private void UpdateStateSnapshotSafe(PowerSaverHardwareSnapshot snap)
+    {
+        lock (_gate)
+        {
+            if (_disposed) return;
+            _currentState = BuildStateLocked(snap);
+        }
+    }
+
     /// <summary>立即从系统重读一次状态；若快照变化则触发 <see cref="StateChanged"/>。</summary>
     public PowerSaverState Refresh()
     {
@@ -335,12 +423,18 @@ public sealed class PowerSaverService : IDisposable
             {
                 if (!_disposed && EnabledByShima && !ManualRestorePending)
                 {
-                    var observed = _backend.ReadSnapshot();
-                    if (observed.SchemeId is { } id && id == _schemeId &&
-                        observed.DcThresholdPercent is { } dc && dc < EnabledDcThreshold)
-                        ClearOwnership(dc);
-                    else if (observed.SchemeId != _schemeId)
-                        SetManualRestorePendingState(true);
+                    Guid? schemeId;
+                    lock (_gate) schemeId = _schemeId;
+
+                    if (schemeId is { } ownedScheme && ownedScheme != Guid.Empty)
+                    {
+                        var observed = _backend.ReadSnapshot();
+                        if (observed.SchemeId is { } id && id == ownedScheme &&
+                            observed.DcThresholdPercent is { } dc && dc < EnabledDcThreshold)
+                            ClearOwnership(dc);
+                        else if (observed.SchemeId is { } other && other != Guid.Empty && other != ownedScheme)
+                            SetManualRestorePendingState(true);
+                    }
                 }
             }
             finally { _toggleGate.Exit(); }
@@ -499,12 +593,23 @@ public sealed class PowerSaverService : IDisposable
 
     public bool ToggleEnergySaver(out string? failureReason)
     {
-        var target = !CurrentState.IsActive;
+        var target = ShouldRestoreOwnedDcOnToggle() ? false : !CurrentState.IsActive;
         return TrySetEnergySaver(target, out failureReason);
     }
 
     public Task<bool> ToggleEnergySaverAsync(CancellationToken ct = default)
-        => SetEnergySaverAsync(!CurrentState.IsActive, ct);
+        => SetEnergySaverAsync(ShouldRestoreOwnedDcOnToggle() ? false : !CurrentState.IsActive, ct);
+
+    private bool ShouldRestoreOwnedDcOnToggle()
+    {
+        lock (_gate)
+        {
+            return !_currentState.SupportsAcToggle
+                && _enabledByShima
+                && !_manualRestorePending
+                && _currentState.IsOnAcPower;
+        }
+    }
 
     public Task<bool> SetEnergySaverAsync(bool enable, CancellationToken ct = default)
     {
@@ -724,6 +829,17 @@ public sealed class PowerSaverService : IDisposable
         }
         if (state.IsActive && !snap.SupportsWnfEnergySaver && !_enabledByShima)
             return state with { CanToggle = false, StatusHint = AutomaticSaverHint };
+        if (!snap.SupportsWnfEnergySaver && _enabledByShima && snap.IsOnAcPower && snap.CanWriteDcThreshold)
+        {
+            var restorePct = PendingRestoreThresholdLocked();
+            return state with
+            {
+                CanToggle = true,
+                StatusHint = Loc.Pick(
+                    $"Plugged in — Click to restore Battery Saver threshold ({restorePct}%)",
+                    $"已接通电源 — 点击恢复节电阈值（{restorePct}%）"),
+            };
+        }
         return state;
     }
 
@@ -987,6 +1103,20 @@ public sealed class PowerSaverService : IDisposable
             DcThresholdPercent: snap.DcThresholdPercent,
             StatusHint: hint,
             ManualRestorePending: manualRestorePending);
+    }
+
+    internal static IDisposable SimulateWin32PowerModeChangedForTest(Action onChanged, PowerModes mode)
+    {
+        var backend = new Win32PowerSaverBackend();
+        backend.SimulatePowerModeChangedForTest(onChanged, mode);
+        return backend;
+    }
+
+    internal static IDisposable SimulateWin32WinRtEnergySaverChangedForTest(Action onChanged)
+    {
+        var backend = new Win32PowerSaverBackend();
+        backend.SimulateWinRtEnergySaverChangedForTest(onChanged);
+        return backend;
     }
 
     // ================= 真实 Windows 11 / Win32 / WNF 后端 =================
@@ -1444,7 +1574,7 @@ public sealed class PowerSaverService : IDisposable
             {
                 if (e.Mode is PowerModes.StatusChange or PowerModes.Resume)
                 {
-                    Volatile.Read(ref _onChanged)?.Invoke();
+                    ScheduleAsyncChangedNotification();
                 }
             }
             catch (Exception ex)
@@ -1457,12 +1587,26 @@ public sealed class PowerSaverService : IDisposable
         {
             try
             {
-                Volatile.Read(ref _onChanged)?.Invoke();
+                ScheduleAsyncChangedNotification();
             }
             catch (Exception ex)
             {
                 Diag.Log($"[PowerSaver] WinRT EnergySaverStatusChanged 回调异常: {ex.GetType().Name}");
             }
+        }
+
+        internal void SimulatePowerModeChangedForTest(Action onChanged, PowerModes mode)
+        {
+            Volatile.Write(ref _onChanged, onChanged);
+            Interlocked.Exchange(ref _asyncNotifyQueued, 0);
+            OnPowerModeChanged(null, new PowerModeChangedEventArgs(mode));
+        }
+
+        internal void SimulateWinRtEnergySaverChangedForTest(Action onChanged)
+        {
+            Volatile.Write(ref _onChanged, onChanged);
+            Interlocked.Exchange(ref _asyncNotifyQueued, 0);
+            OnWinRtEnergySaverChanged(null, new object());
         }
 
         private static bool TryReadWnfEnergySaver(out bool isOn, out int? stateValue, out int? overrideValue)

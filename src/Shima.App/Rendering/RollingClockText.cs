@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
@@ -100,6 +101,7 @@ public sealed class RollingClockText : FrameworkElement
     private double _cachedFontSize;
     private bool _isAnimating;
     private bool _renderHooked;
+    private bool _subscribedSystemParams;
     private double _lastRenderSec;
     private RectangleGeometry? _sharedClipGeo;
     private double _lastClipX = double.NaN;
@@ -110,8 +112,16 @@ public sealed class RollingClockText : FrameworkElement
     public RollingClockText()
     {
         ClipToBounds = true;
-        Loaded += (_, _) => UpdateRenderHook();
-        Unloaded += (_, _) => UnhookRender();
+        Loaded += (_, _) =>
+        {
+            SubscribeSystemParameters();
+            UpdateRenderHook();
+        };
+        Unloaded += (_, _) =>
+        {
+            UnsubscribeSystemParameters();
+            UnhookRender();
+        };
         IsVisibleChanged += (_, _) => UpdateRenderHook();
     }
 
@@ -225,12 +235,12 @@ public sealed class RollingClockText : FrameworkElement
 
     private void ApplyText(string next, bool animate)
     {
-        var canDiffAnimate = animate
-            && _hasInitialText
+        var effectiveAnimate = animate && !MotionPreferences.IsReducedMotion;
+        var canUpdateInPlace = _hasInitialText
             && _slots.Count == next.Length
             && next.Length > 0;
 
-        if (!canDiffAnimate)
+        if (!canUpdateInPlace)
         {
             var prevWidth = _totalWidth;
             var lengthChanged = _slots.Count != next.Length;
@@ -264,7 +274,7 @@ public sealed class RollingClockText : FrameworkElement
 
         if (string.Equals(_text, next, StringComparison.Ordinal))
         {
-            if (!animate && _isAnimating)
+            if (!effectiveAnimate && _isAnimating)
             {
                 SnapAllSlots();
                 SetAnimatingState(false);
@@ -286,21 +296,43 @@ public sealed class RollingClockText : FrameworkElement
 
             if (slot.NewChar == nextChar)
             {
-                if (slot.IsAnimating) anyAnimating = true;
+                if (!effectiveAnimate && slot.IsAnimating)
+                {
+                    slot.OldChar = nextChar;
+                    slot.OldFormatted = null;
+                    slot.Spring.SnapTo(1.0);
+                    slot.IsAnimating = false;
+                }
+                else if (slot.IsAnimating)
+                {
+                    anyAnimating = true;
+                }
                 continue;
             }
 
             if (IsAsciiDigit(slot.NewChar) != IsAsciiDigit(nextChar) || !IsAsciiDigit(nextChar))
                 anyGeometryChanged = true;
 
-            slot.OldChar = slot.NewChar;
-            slot.NewChar = nextChar;
-            slot.OldFormatted = slot.NewFormatted;
-            slot.NewFormatted = null;
-            slot.Spring.SnapTo(0.0);
-            slot.Spring.SetTarget(1.0);
-            slot.IsAnimating = true;
-            anyAnimating = true;
+            if (effectiveAnimate)
+            {
+                slot.OldChar = slot.NewChar;
+                slot.NewChar = nextChar;
+                slot.OldFormatted = slot.NewFormatted;
+                slot.NewFormatted = null;
+                slot.Spring.SnapTo(0.0);
+                slot.Spring.SetTarget(1.0);
+                slot.IsAnimating = true;
+                anyAnimating = true;
+            }
+            else
+            {
+                slot.OldChar = nextChar;
+                slot.NewChar = nextChar;
+                slot.OldFormatted = null;
+                slot.NewFormatted = null;
+                slot.Spring.SnapTo(1.0);
+                slot.IsAnimating = false;
+            }
         }
 
         _metricsDirty = true;
@@ -353,9 +385,43 @@ public sealed class RollingClockText : FrameworkElement
         SetValue(IsAnimatingPropertyKey, animating);
     }
 
+    private void SubscribeSystemParameters()
+    {
+        if (_subscribedSystemParams) return;
+        SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
+        _subscribedSystemParams = true;
+    }
+
+    private void UnsubscribeSystemParameters()
+    {
+        if (!_subscribedSystemParams) return;
+        SystemParameters.StaticPropertyChanged -= OnSystemParametersChanged;
+        _subscribedSystemParams = false;
+    }
+
+    private void OnSystemParametersChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(SystemParameters.ClientAreaAnimation) or nameof(SystemParameters.UIEffects) or null or "")
+        {
+            if (Dispatcher.CheckAccess()) OnMotionPreferenceChanged();
+            else if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(OnMotionPreferenceChanged);
+        }
+    }
+
+    private void OnMotionPreferenceChanged()
+    {
+        if (MotionPreferences.IsReducedMotion && _isAnimating)
+        {
+            SnapAllSlots();
+            SetAnimatingState(false);
+            UnhookRender();
+            InvalidateVisual();
+        }
+    }
+
     private void UpdateRenderHook()
     {
-        if (_isAnimating && IsVisible)
+        if (_isAnimating && IsVisible && !MotionPreferences.IsReducedMotion)
         {
             HookRender();
         }
@@ -377,7 +443,7 @@ public sealed class RollingClockText : FrameworkElement
 
     private void HookRender()
     {
-        if (_renderHooked || _renderingSuspended) return;
+        if (_renderHooked || _renderingSuspended || MotionPreferences.IsReducedMotion) return;
         _renderHooked = true;
         _clock.Restart();
         _lastRenderSec = 0.0;
@@ -395,6 +461,14 @@ public sealed class RollingClockText : FrameworkElement
     private void OnCompositionTargetRendering(object? sender, EventArgs e)
     {
         if (!_renderHooked) return;
+        if (MotionPreferences.IsReducedMotion)
+        {
+            SnapAllSlots();
+            SetAnimatingState(false);
+            UnhookRender();
+            InvalidateVisual();
+            return;
+        }
         if (!_isAnimating || !IsVisible)
         {
             UnhookRender();

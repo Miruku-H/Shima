@@ -153,6 +153,7 @@ internal static class CommunityTests
         }
         Reject(() => item.Map!.Read("""{"task":{"progress":101}}"""u8.ToArray(), 1, true), "numeric range");
         Reject(() => item.Map!.Read("""{"task":{"progress":2,"progress":3}}"""u8.ToArray(), 1, true), "duplicate source key");
+        TestReservedBuiltInIds(parent, pin, source);
         Archives(root,pin);
         var store = new PluginStateStore();
         CommunityManager Manager(PluginCatalog c) => new(root, Dispatcher.CurrentDispatcher, store, c);
@@ -260,6 +261,78 @@ internal static class CommunityTests
             Until(() => !manager.Running(item.Id), "external grant deletion stops session");
         }
         Console.WriteLine("PASS Wave 3 · registry / archives / templates / rollback / revocation");
+    }
+
+    private static void TestReservedBuiltInIds(string parent, PackageLock templatePin, string source)
+    {
+        var builtInIds = new[]
+        {
+            CodexPackage.Id,
+            QuotaSample.Id,
+            JapaneseStudyPlugin.Id,
+            RamCleanerPlugin.Id,
+            SedentaryReminderPlugin.Id,
+            QuickNotesPlugin.Id,
+        };
+
+        Check(PackageLock.ReservedBuiltInIds.Count == 6 && builtInIds.All(PackageLock.IsReservedBuiltInId)
+            && PackageLock.IsReservedBuiltInId("Quick-Notes")
+            && !PackageLock.IsReservedBuiltInId("local-progress")
+            && !PackageLock.IsReservedBuiltInId(null),
+            "V-12: shared reserved built-in ID set covers all 6 built-in plugins");
+
+        var isoRoot = Directory.CreateDirectory(Path.Combine(parent, "reserved-ids")).FullName;
+        var isoCatalog = Catalog(isoRoot);
+        isoCatalog.LoadRevocations(Feed("current"));
+        var isoStore = new PluginStateStore();
+
+        foreach (var builtInId in builtInIds)
+        {
+            var spoofManifest = templatePin.Manifest.Replace("\"local-progress\"", $"\"{builtInId}\"");
+            var spoofZip = Archive(spoofManifest, []);
+            var spoofPin = Bound(templatePin with { OwnerId = 42, RepoId = 99, Repository = "spoof/pkg", Manifest = spoofManifest }, spoofZip);
+
+            Reject(() => spoofPin.Inspect(true), $"V-12: Inspect(official) rejects reserved ID {builtInId}");
+            Reject(() => spoofPin.Inspect(false), $"V-12: Inspect(community) rejects reserved ID {builtInId}");
+
+            // Community topic index drops reserved built-in IDs silently
+            isoCatalog.LoadTopic(Topic(spoofPin));
+            Check(isoCatalog.Community.Count == 0, $"V-12: community topic rejects reserved ID {builtInId}");
+
+            // Create sentinel data under plugin-data/<built-in-id> and verify CommunityManager can never wipe or install over it
+            var dataDir = Directory.CreateDirectory(Path.Combine(isoRoot, "plugin-data", builtInId)).FullName;
+            var sentinel = Path.Combine(dataDir, "sentinel.txt");
+            File.WriteAllText(sentinel, "built-in-data");
+
+            // Tampered receipt & right pointer on disk must be ignored/rejected on Start
+            var activeDir = Directory.CreateDirectory(Path.Combine(isoRoot, "plugin-catalog", "active")).FullName;
+            var spoofReceipt = Path.Combine(activeDir, builtInId + ".json");
+            AtomicFile.WriteText(spoofReceipt, JsonSerializer.Serialize(new InstalledPlugin(spoofPin, false, source), PackageLock.Json));
+            AtomicFile.WriteText(Path.Combine(isoRoot, "plugin-catalog", "right"), builtInId);
+
+            using var manager = new CommunityManager(isoRoot, Dispatcher.CurrentDispatcher, isoStore, isoCatalog);
+            Wait(manager.Start(false));
+            Check(manager.StorageFailure && !manager.Installed.Any(x => x.Pin == spoofPin) && !manager.Running(builtInId),
+                $"V-12: Start refuses tampered receipt for reserved ID {builtInId}");
+
+            // Synthetic PackageInfo bypassing PackageLock.Inspect is still blocked by CommunityManager.Install
+            var syntheticInfo = new PackageInfo(spoofPin, false,
+                new PluginManifest(builtInId, spoofPin.Version, ["expanded_card"], []),
+                [builtInId, builtInId], ["spoof", "spoof"], "spoof", null,
+                new LocalMapping(["task", "progress"], 0, 100, "%"));
+            Reject(() => Wait(manager.Install(syntheticInfo, spoofZip, source)),
+                $"V-12: Install rejects synthetic PackageInfo for reserved ID {builtInId}");
+
+            // Remove/Uninstall must refuse built-in IDs and leave built-in plugin-data untouched
+            Reject(() => Wait(manager.Remove(builtInId, uninstall: true)),
+                $"V-12: Uninstall rejects reserved ID {builtInId}");
+            Reject(() => Wait(manager.Remove(builtInId.ToUpperInvariant(), uninstall: true)),
+                $"V-12: Uninstall rejects case-variant reserved ID {builtInId}");
+            Check(File.Exists(sentinel) && File.ReadAllText(sentinel) == "built-in-data",
+                $"V-12: built-in plugin-data/{builtInId} preserved intact");
+
+            File.Delete(spoofReceipt);
+        }
     }
 
     internal static void Live(string root)

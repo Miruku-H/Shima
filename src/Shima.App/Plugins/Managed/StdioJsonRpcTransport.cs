@@ -9,8 +9,10 @@ using static Shima.Plugins.SepPayloadValidator;
 namespace Shima.Plugins;
 
 internal enum RpcFault { Invalid, Overflow, Throttled, Timeout, Exit, Startup }
+internal sealed record RpcNotice(string Id, string Kind = "low", int? WindowMinutes = null,
+    double? RemainingPercent = null, string? Message = null);
 internal sealed record RpcUpdate(PluginSnapshot? Snapshot = null, string? Status = null,
-    bool Clear = false, string? Notice = null, RpcFault? Fault = null);
+    bool Clear = false, string? Notice = null, RpcFault? Fault = null, RpcNotice? NoticeDetail = null);
 
 internal sealed class StdioJsonRpcTransport : IDisposable
 {
@@ -29,7 +31,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
     private long _actionDeadline;
     private long _seq = -1;
     private DateTimeOffset _observed;
-    private bool _disposed, _suspended, _posted, _ended;
+    private bool _disposed, _suspended, _foreground, _initialForeground, _posted, _ended;
     private RpcUpdate? _latest;
     private long _second = Environment.TickCount64;
     private int _frames, _invalid;
@@ -56,20 +58,22 @@ internal sealed class StdioJsonRpcTransport : IDisposable
 
     // Allowed already intersects the reviewed manifest with the instance grant.
     internal StdioJsonRpcTransport(JobBoundProcess child, Dispatcher dispatcher, PluginManifest allowed,
-        Action<Guid, RpcUpdate> deliver, bool suspended = false, bool english = false)
+        Action<Guid, RpcUpdate> deliver, bool suspended = false, bool english = false, bool foreground = false)
     {
         _child = child;
         _dispatcher = dispatcher;
         _allowed = allowed;
         _deliver = deliver;
         _suspended = suspended;
+        _foreground = foreground;
+        _initialForeground = foreground;
         _handshake = new Timer(_ =>
         {
             lock (_gate) if (_negotiated == null) End(RpcFault.Timeout);
         }, null, 5000, Timeout.Infinite);
         _action = new Timer(ExpireAction);
         Send("initialize", new { protocolMajors = new[] { 1 }, slots = allowed.Slots, blocks = Blocks,
-            actions = allowed.Actions, sessionId = SessionId, suspended, language = english ? "en" : "zh" }, "h1");
+            actions = allowed.Actions, sessionId = SessionId, suspended, active = foreground, language = english ? "en" : "zh" }, "h1");
         // Anonymous Windows pipe handles are synchronous. Keep both readers off the UI and thread pool.
         Worker(() => _child.Error.CopyTo(Stream.Null, 4096));
         Worker(Read);
@@ -119,9 +123,20 @@ internal sealed class StdioJsonRpcTransport : IDisposable
         {
             if (_suspended == value || _disposed || _ended) return;
             _suspended = value;
-            if (_latest != null) _latest = _latest with { Notice = null };
+            if (_latest != null) _latest = _latest with { Notice = null, NoticeDetail = null };
             if (_negotiated != null) Send(value ? "lifecycle.suspend" : "lifecycle.resume", new { });
             if (!value && _latest != null) Post();
+        }
+    }
+
+    internal void SetActiveVisibility(bool active)
+    {
+        lock (_gate)
+        {
+            if (_foreground == active || _disposed || _ended) return;
+            _foreground = active;
+            if (_negotiated != null)
+                Send("lifecycle.cadence", new { active });
         }
     }
 
@@ -221,6 +236,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
                         Actions = [.. Intersect("actions", _allowed.Actions)]
                     };
                     if (_suspended) Send("lifecycle.suspend", new { });
+                    if (_foreground != _initialForeground) Send("lifecycle.cadence", new { active = _foreground });
                     _handshake.Change(Timeout.Infinite, Timeout.Infinite);
                 }
                 else
@@ -262,7 +278,15 @@ internal sealed class StdioJsonRpcTransport : IDisposable
                 break;
             case "notice.show":
                 Require(permission.Slots.Contains("transient_notice"));
-                Queue(new(Notice: Text(p, "noticeId", 64)));
+                var noticeId = Text(p, "noticeId", 64);
+                var kind = p.TryGetProperty("kind", out _) ? Text(p, "kind", 24) : "low";
+                Require(kind is "low" or "recovered");
+                var windowMinutes = OptionalPositiveInt(p, "windowMinutes", 525600);
+                var remainingPercent = OptionalRangeDouble(p, "remainingPercent", 0, 100);
+                var message = p.TryGetProperty("message", out var msgNode) && msgNode.ValueKind != JsonValueKind.Null
+                    ? Text(p, "message", 128) : null;
+                var detail = new RpcNotice(noticeId, kind, windowMinutes, remainingPercent, message);
+                Queue(new(Notice: noticeId, NoticeDetail: detail));
                 break;
             default: throw new JsonException();
         }
@@ -275,9 +299,13 @@ internal sealed class StdioJsonRpcTransport : IDisposable
         {
             if (_disposed || _ended || (_suspended && update.Notice != null)) return;
             if (!update.Clear && _latest != null)
+            {
+                var notice = update.Notice ?? _latest.Notice;
+                var detail = update.Notice != null ? update.NoticeDetail : _latest.NoticeDetail;
                 update = new(update.Snapshot ?? _latest.Snapshot,
                     update.Snapshot != null ? null : update.Status ?? _latest.Status, _latest.Clear,
-                    update.Notice ?? _latest.Notice);
+                    notice, null, detail);
+            }
             _latest = update;
             if (!_suspended || update.Clear) Post();
         }

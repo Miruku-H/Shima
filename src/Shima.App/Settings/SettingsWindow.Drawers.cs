@@ -35,7 +35,9 @@ public partial class SettingsWindow
             : Loc.Settings.ResetPageButton;
         AutomationProperties.SetName(ResetPageButton, ResetPageButtonText.Text);
         AutomationProperties.SetHelpText(ResetPageButton, features
-            ? Loc.Pick("Keep the weather location and plugin permissions.", "保留天气位置与插件授权。")
+            ? Loc.Pick(
+                "Reset module toggles only. Keep weather location, retention, AGY accounts, toolbar layout, and plugin permissions.",
+                "仅重置功能开关，保留天气位置、留存时长、AGY 账号、工具栏布局与插件授权。")
             : Loc.Pick("Restore settings on the current page to defaults", "将当前页面的设置恢复为默认值"));
     }
 

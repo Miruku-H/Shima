@@ -44,6 +44,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
     private readonly object _gate = new();
     private readonly Lock _lifecycleGate = new();
+    // CoreAudio COM 生命周期锁与事件发布锁严格分离（同 VolumeProvider），避免回调线程与反注册死锁
+    private readonly Lock _comGate = new();
+    private readonly Lock _micPublishGate = new();
     private readonly Lock _rootGate = new();
     private readonly HashSet<Delegate> _rootedDelegates = new();
     private readonly PowerProvider? _powerProvider;
@@ -67,15 +70,21 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
     private Dispatcher? _hookDispatcher;
     private long _hookGeneration;
 
-    // #1b WASAPI 采集端点（麦克风）静音回调
+    // #1b WASAPI 采集端点（麦克风）静音回调（全部 COM 创建、重绑与释放统一在 MTA 执行）
     private AudioInterop.IMMDeviceEnumerator? _micEnumerator;
     private AudioInterop.IAudioEndpointVolume? _micEndpoint;
     private MicVolumeCallback? _micCallback;
     private MicDeviceNotificationClient? _micDeviceClient;
     private long _micArmedTicks;
     private long _micGeneration;
+    private long _micBoundGeneration;
+    private long _micPendingGeneration;
     private int _micRebindPending;
     private int _micRebindRunning;
+    private bool _micWatcherEverScheduled;
+    private Task _micMtaTask = Task.CompletedTask;
+    private ApartmentState? _lastMicBindApartment;
+    private ApartmentState? _lastMicTeardownApartment;
 
     // #3 屏幕亮度 PowerSettingRegisterNotification
     private DeviceNotifyCallbackRoutine? _brightnessCallback;
@@ -147,8 +156,22 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
     internal bool IsActive => _active;
 
+    internal ApartmentState? LastMicBindApartmentForTest
+    {
+        get { lock (_comGate) return _lastMicBindApartment; }
+    }
+
+    internal ApartmentState? LastMicTeardownApartmentForTest
+    {
+        get { lock (_comGate) return _lastMicTeardownApartment; }
+    }
+
+    internal Task WaitMicMtaForTestAsync() => Volatile.Read(ref _micMtaTask);
+
     public Task StartAsync()
     {
+        Task micStartTask = Task.CompletedTask;
+
         lock (_lifecycleGate)
         {
             DetachedResources detached;
@@ -160,6 +183,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
             CleanupDetachedResources(detached);
 
+            long? micGenerationToStart = null;
             lock (_gate)
             {
                 if (_disposed) return Task.CompletedTask;
@@ -185,13 +209,33 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 {
                     StartCapsLockHookLocked();
                     if (_enableMicWatcher)
-                        StartMicMuteWatcherLocked();
+                    {
+                        _micWatcherEverScheduled = true;
+                        micGenerationToStart = Interlocked.Increment(ref _micGeneration);
+                    }
                     StartBrightnessWatcherLocked();
+                }
+            }
+
+            if (micGenerationToStart is { } micGen)
+            {
+                // CoreAudio 对象统一在 MTA 上创建与释放（与 VolumeProvider / AudioDeviceService 一致）：
+                // StartAsync 通常由 UI（STA）线程调用，而默认设备切换重绑在线程池（MTA）上操作同一对象；
+                // 若在 STA 创建，跨套间封送会引发 UI 卡顿或死锁风险。
+                if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA)
+                {
+                    StartMicWatcherOnMta(micGen);
+                    Volatile.Write(ref _micMtaTask, Task.CompletedTask);
+                }
+                else
+                {
+                    micStartTask = Task.Run(() => StartMicWatcherOnMta(micGen));
+                    Volatile.Write(ref _micMtaTask, micStartTask);
                 }
             }
         }
 
-        return Task.CompletedTask;
+        return micStartTask;
     }
 
     public void Stop()
@@ -227,14 +271,15 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
     private readonly record struct DetachedResources(
         PowerSaverService? PowerSaver,
         Action<PowerSaverState>? PowerSaverHandler,
+        RegisteredWaitHandle? DownloadsWait,
+        Microsoft.Win32.RegistryKey? DownloadsKey,
+        AutoResetEvent? DownloadsSignal,
+        System.Threading.Timer? DownloadsRetry,
         FileSystemWatcher? DownloadsWatcher,
         IntPtr KbHook,
         LowLevelKeyboardProc? KbProc,
         Dispatcher? KbDispatcher,
-        AudioInterop.IAudioEndpointVolume? MicEndpoint,
-        MicVolumeCallback? MicCallback,
-        AudioInterop.IMMDeviceEnumerator? MicEnumerator,
-        MicDeviceNotificationClient? MicDeviceClient,
+        long? MicStopGeneration,
         IntPtr BrightnessSub,
         DeviceNotifyCallbackRoutine? BrightnessCallback);
 
@@ -242,21 +287,30 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
     {
         _active = false;
         _hookGeneration++;
-        _micGeneration++;
+        var stopMicGen = Interlocked.Increment(ref _micGeneration);
+        Interlocked.Exchange(ref _micPendingGeneration, 0);
         Interlocked.Exchange(ref _micRebindPending, 0);
-        Interlocked.Exchange(ref _micArmedTicks, 0);
+
+        // 立刻撤销活动回调引用（不碰 _comGate），确保 Stop/Dispose 返回后绝不再派发迟到的静音回调
+        lock (_micPublishGate)
+        {
+            _micCallback = null;
+            _micArmedTicks = 0;
+        }
 
         var powerSaver = _powerProvider?.PowerSaver;
         var powerSaverHandler = _powerSaverHandler;
         _powerSaverHandler = null;
 
-        _downloadsWait?.Unregister(null);
+        // 先在 _gate 内摘除注册表监听相关句柄，实际 Unregister(ManualResetEvent) 等待排空
+        // 与 Dispose 在 _gate 外执行，防止回调持/等 _gate 死锁或提前释放内核句柄。
+        var downloadsWait = _downloadsWait;
         _downloadsWait = null;
-        _downloadsKey?.Dispose();
+        var downloadsKey = _downloadsKey;
         _downloadsKey = null;
-        _downloadsSignal?.Dispose();
+        var downloadsSignal = _downloadsSignal;
         _downloadsSignal = null;
-        _downloadsRetry?.Dispose();
+        var downloadsRetry = _downloadsRetry;
         _downloadsRetry = null;
         var downloadsWatcher = _downloadsWatcher;
         _downloadsWatcher = null;
@@ -269,15 +323,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         _kbHook = IntPtr.Zero;
         Volatile.Write(ref _hookDispatcher, null);
 
-        var micEndpoint = _micEndpoint;
-        var micCallback = _micCallback;
-        _micEndpoint = null;
-        _micCallback = null;
-
-        var micEnumerator = _micEnumerator;
-        var micDeviceClient = _micDeviceClient;
-        _micEnumerator = null;
-        _micDeviceClient = null;
+        var micStopGeneration = _micWatcherEverScheduled ? stopMicGen : (long?)null;
 
         var brightnessSub = _brightnessSub;
         var brightnessCallback = _brightnessCallback;
@@ -286,14 +332,15 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         return new DetachedResources(
             powerSaver,
             powerSaverHandler,
+            downloadsWait,
+            downloadsKey,
+            downloadsSignal,
+            downloadsRetry,
             downloadsWatcher,
             kbHook,
             kbProc,
             kbDispatcher,
-            micEndpoint,
-            micCallback,
-            micEnumerator,
-            micDeviceClient,
+            micStopGeneration,
             brightnessSub,
             brightnessCallback);
     }
@@ -305,9 +352,11 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             try { d.PowerSaver.StateChanged -= d.PowerSaverHandler; } catch { }
         }
 
+        DisposeDownloadsLocationListener(d.DownloadsWait, d.DownloadsKey, d.DownloadsSignal, d.DownloadsRetry);
         DisposeDownloadsWatcher(d.DownloadsWatcher);
         UnhookCapsLock(d.KbHook, d.KbProc, d.KbDispatcher);
-        DisposeMicWatcher(d.MicEndpoint, d.MicCallback, d.MicEnumerator, d.MicDeviceClient);
+        if (d.MicStopGeneration is { } stopGen)
+            ScheduleMicTeardownOnMta(stopGen);
         UnregisterBrightnessWatcher(d.BrightnessSub, d.BrightnessCallback);
     }
 
@@ -495,26 +544,60 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
     private static bool ReadCapsLockOn() => (GetKeyState(VkCapital) & 0x0001) != 0;
 
-    // ================= #1b 麦克风静音 WASAPI 回调 =================
+    // ================= #1b 麦克风静音 WASAPI 回调（全 MTA 生命周期）=================
 
-    private void StartMicMuteWatcherLocked()
+    private void StartMicWatcherOnMta(long generation)
     {
-        try
+        lock (_comGate)
         {
-            var gen = ++_micGeneration;
-            var enumerator = (AudioInterop.IMMDeviceEnumerator)new AudioInterop.MMDeviceEnumerator();
-            _micEnumerator = enumerator;
+            if (!_active || _disposed || Volatile.Read(ref _micGeneration) != generation)
+                return;
 
-            var client = new MicDeviceNotificationClient(this, gen);
-            if (enumerator.RegisterEndpointNotificationCallback(client) == 0)
-                _micDeviceClient = client;
+            DisposeMicObjectsLocked(recordTeardownApartment: false);
 
-            BindMicEndpointLocked(enumerator);
+            try
+            {
+                _lastMicBindApartment = Thread.CurrentThread.GetApartmentState();
+                var enumerator = (AudioInterop.IMMDeviceEnumerator)new AudioInterop.MMDeviceEnumerator();
+                _micEnumerator = enumerator;
+                _micBoundGeneration = generation;
+
+                var client = new MicDeviceNotificationClient(this, generation);
+                if (enumerator.RegisterEndpointNotificationCallback(client) == 0)
+                    _micDeviceClient = client;
+
+                BindMicEndpointLocked(enumerator);
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[side-alerts] Mic mute watcher start failed: {ex.GetType().Name}");
+                DisposeMicObjectsLocked(recordTeardownApartment: true);
+            }
         }
-        catch (Exception ex)
+    }
+
+    private void ScheduleMicTeardownOnMta(long stopGeneration)
+    {
+        if (Thread.CurrentThread.GetApartmentState() == ApartmentState.MTA)
         {
-            Diag.Log($"[side-alerts] Mic mute watcher start failed: {ex.GetType().Name}");
-            StopMicMuteWatcherLocked();
+            StopMicWatcherOnMta(stopGeneration);
+            Volatile.Write(ref _micMtaTask, Task.CompletedTask);
+            return;
+        }
+
+        var teardownTask = Task.Run(() => StopMicWatcherOnMta(stopGeneration));
+        Volatile.Write(ref _micMtaTask, teardownTask);
+    }
+
+    private void StopMicWatcherOnMta(long stopGeneration)
+    {
+        lock (_comGate)
+        {
+            // 若更新一轮的 StartAsync 已在更高代际完成绑定，切勿误拆新连接
+            if (_micBoundGeneration > stopGeneration)
+                return;
+
+            DisposeMicObjectsLocked(recordTeardownApartment: true);
         }
     }
 
@@ -544,8 +627,11 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             if (ep.RegisterControlChangeNotify(cb) == 0)
             {
                 _micEndpoint = ep;
-                _micCallback = cb;
-                Interlocked.Exchange(ref _micArmedTicks, Stopwatch.GetTimestamp());
+                lock (_micPublishGate)
+                {
+                    _micCallback = cb;
+                    _micArmedTicks = Stopwatch.GetTimestamp();
+                }
             }
             else
             {
@@ -560,12 +646,20 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
     private void UnbindMicEndpointLocked()
     {
+        MicVolumeCallback? previous;
+        lock (_micPublishGate)
+        {
+            previous = _micCallback;
+            _micCallback = null;
+            _micArmedTicks = 0;
+        }
+
         if (_micEndpoint is not null)
         {
             try
             {
-                if (_micCallback is not null)
-                    _micEndpoint.UnregisterControlChangeNotify(_micCallback);
+                if (previous is not null)
+                    _micEndpoint.UnregisterControlChangeNotify(previous);
             }
             catch { }
 
@@ -573,28 +667,19 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             _micEndpoint = null;
         }
 
-        _micCallback = null;
+        GC.KeepAlive(previous);
     }
 
-    private static void DisposeMicWatcher(
-        AudioInterop.IAudioEndpointVolume? endpoint,
-        MicVolumeCallback? callback,
-        AudioInterop.IMMDeviceEnumerator? enumerator,
-        MicDeviceNotificationClient? deviceClient)
+    private void DisposeMicObjectsLocked(bool recordTeardownApartment)
     {
-        if (endpoint is not null)
-        {
-            try
-            {
-                if (callback is not null)
-                    endpoint.UnregisterControlChangeNotify(callback);
-            }
-            catch { }
+        var hadObjects = _micEndpoint is not null || _micEnumerator is not null;
+        UnbindMicEndpointLocked();
 
-            try { Marshal.ReleaseComObject(endpoint); } catch { }
-        }
-
-        GC.KeepAlive(callback);
+        var enumerator = _micEnumerator;
+        var deviceClient = _micDeviceClient;
+        _micEnumerator = null;
+        _micDeviceClient = null;
+        _micBoundGeneration = 0;
 
         if (enumerator is not null)
         {
@@ -609,24 +694,15 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         }
 
         GC.KeepAlive(deviceClient);
-    }
 
-    private void StopMicMuteWatcherLocked()
-    {
-        var ep = _micEndpoint;
-        var cb = _micCallback;
-        var en = _micEnumerator;
-        var dc = _micDeviceClient;
-        _micEndpoint = null;
-        _micCallback = null;
-        _micEnumerator = null;
-        _micDeviceClient = null;
-        DisposeMicWatcher(ep, cb, en, dc);
+        if (recordTeardownApartment && (hadObjects || _lastMicBindApartment is not null))
+            _lastMicTeardownApartment = Thread.CurrentThread.GetApartmentState();
     }
 
     private void ScheduleMicRebind(long generation)
     {
-        if (!_active || _disposed) return;
+        if (!_active || _disposed || Volatile.Read(ref _micGeneration) != generation) return;
+        Interlocked.Exchange(ref _micPendingGeneration, generation);
         Interlocked.Exchange(ref _micRebindPending, 1);
         if (Interlocked.CompareExchange(ref _micRebindRunning, 1, 0) != 0) return;
 
@@ -636,9 +712,11 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             {
                 while (Interlocked.Exchange(ref _micRebindPending, 0) == 1)
                 {
-                    lock (_gate)
+                    lock (_comGate)
                     {
-                        if (!_active || _disposed || _micGeneration != generation || _micEnumerator is null)
+                        if (!_active || _disposed
+                            || Volatile.Read(ref _micGeneration) != generation
+                            || _micEnumerator is null)
                             return;
 
                         try { BindMicEndpointLocked(_micEnumerator); } catch { }
@@ -648,31 +726,41 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             finally
             {
                 Interlocked.Exchange(ref _micRebindRunning, 0);
-                if (Volatile.Read(ref _micRebindPending) == 1 && _active && !_disposed)
-                    ScheduleMicRebind(generation);
+                var nextGen = Volatile.Read(ref _micPendingGeneration);
+                if (Volatile.Read(ref _micRebindPending) == 1
+                    && _active
+                    && !_disposed
+                    && nextGen == Volatile.Read(ref _micGeneration))
+                    ScheduleMicRebind(nextGen);
             }
         });
     }
 
-    private void OnMicEndpointVolumeNotify(bool muted)
+    private void OnMicEndpointVolumeNotify(MicVolumeCallback source, bool muted)
     {
-        if (!_active || _disposed) return;
-
-        var armed = Interlocked.Read(ref _micArmedTicks);
-        if (armed > 0)
+        bool shouldEmit;
+        lock (_micPublishGate)
         {
-            var elapsedMs = (Stopwatch.GetTimestamp() - armed) * 1000.0 / Stopwatch.Frequency;
-            if (elapsedMs < MicRegisterGrace.TotalMilliseconds)
+            if (!_active || _disposed || !ReferenceEquals(source, _micCallback)) return;
+
+            if (_micArmedTicks > 0)
             {
-                _micMuteFilter.Seed(muted);
-                return;
+                var elapsedMs = (Stopwatch.GetTimestamp() - _micArmedTicks) * 1000.0 / Stopwatch.Frequency;
+                if (elapsedMs < MicRegisterGrace.TotalMilliseconds)
+                {
+                    _micMuteFilter.Seed(muted);
+                    return;
+                }
             }
+
+            shouldEmit = _micMuteFilter.TryAccept(muted);
         }
 
-        if (_micMuteFilter.TryAccept(muted))
+        if (shouldEmit)
             SafeInvoke(MicMuteChanged, muted, nameof(MicMuteChanged));
     }
 
+    [ClassInterface(ClassInterfaceType.None)]
     private sealed class MicVolumeCallback(SideAlertsProvider owner) : AudioInterop.IAudioEndpointVolumeCallback
     {
         public int OnNotify(IntPtr notifyData)
@@ -681,7 +769,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             try
             {
                 var data = Marshal.PtrToStructure<AudioInterop.AudioVolumeNotificationData>(notifyData);
-                owner.OnMicEndpointVolumeNotify(data.Muted);
+                owner.OnMicEndpointVolumeNotify(this, data.Muted);
             }
             catch
             {
@@ -690,6 +778,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         }
     }
 
+    [ClassInterface(ClassInterfaceType.None)]
     private sealed class MicDeviceNotificationClient(SideAlertsProvider owner, long generation)
         : AudioInterop.IMMNotificationClient
     {
@@ -700,8 +789,14 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
 
         public int OnDefaultDeviceChanged(int flow, int role, string? pwstrDefaultDeviceId)
         {
-            if (flow == AudioInterop.ECapture && role == AudioInterop.EConsole)
-                owner.ScheduleMicRebind(generation);
+            try
+            {
+                if (flow == AudioInterop.ECapture && role == AudioInterop.EConsole)
+                    owner.ScheduleMicRebind(generation);
+            }
+            catch
+            {
+            }
             return 0;
         }
     }
@@ -804,35 +899,84 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
     private void WatchDownloadsLocationLocked()
     {
         if (!string.IsNullOrWhiteSpace(_downloadsDirOverride) || _downloadsResolver is not null) return;
+
+        Microsoft.Win32.RegistryKey? key = null;
+        AutoResetEvent? signal = null;
+        RegisteredWaitHandle? wait = null;
+        var succeeded = false;
         try
         {
-            _downloadsKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
+            key = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(
                 @"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders");
-            if (_downloadsKey is null) return;
-            _downloadsSignal = new AutoResetEvent(false);
-            if (!ArmDownloadsLocationLocked()) return;
-            _downloadsWait = ThreadPool.RegisterWaitForSingleObject(_downloadsSignal, (state, _) =>
+            if (key is null) return;
+
+            signal = new AutoResetEvent(false);
+            if (!ArmDownloadsLocation(key, signal)) return;
+
+            _downloadsKey = key;
+            _downloadsSignal = signal;
+            wait = ThreadPool.RegisterWaitForSingleObject(signal, (state, _) =>
             {
                 lock (_gate)
                 {
                     if (!_active || !ReferenceEquals(state, _downloadsSignal)) return;
-                    ArmDownloadsLocationLocked();
+                    if (_downloadsKey is not null && _downloadsSignal is not null)
+                        ArmDownloadsLocation(_downloadsKey, _downloadsSignal);
                 }
                 RefreshDownloadsWatcher();
-            }, _downloadsSignal, Timeout.Infinite, executeOnlyOnce: false);
+            }, signal, Timeout.Infinite, executeOnlyOnce: false);
+            _downloadsWait = wait;
+            succeeded = true;
         }
         catch (Exception ex)
         {
             Diag.Log($"[side-alerts] Downloads location listener unavailable: {ex.GetType().Name}");
         }
+        finally
+        {
+            if (!succeeded)
+            {
+                if (ReferenceEquals(_downloadsWait, wait)) _downloadsWait = null;
+                if (ReferenceEquals(_downloadsKey, key)) _downloadsKey = null;
+                if (ReferenceEquals(_downloadsSignal, signal)) _downloadsSignal = null;
+                DisposeDownloadsLocationListener(wait, key, signal, retryTimer: null);
+            }
+        }
     }
 
-    private bool ArmDownloadsLocationLocked()
+    private static bool ArmDownloadsLocation(Microsoft.Win32.RegistryKey key, AutoResetEvent signal)
     {
         const uint threadAgnostic = 0x10000000;
-        return PrivacyRegistryInterop.RegNotifyChangeKeyValue(_downloadsKey!.Handle, false,
+        return PrivacyRegistryInterop.RegNotifyChangeKeyValue(key.Handle, false,
             PrivacyRegistryInterop.REG_NOTIFY_CHANGE_LAST_SET | threadAgnostic,
-            _downloadsSignal!.SafeWaitHandle, true) == 0;
+            signal.SafeWaitHandle, true) == 0;
+    }
+
+    private static void DisposeDownloadsLocationListener(
+        RegisteredWaitHandle? waitHandle,
+        Microsoft.Win32.RegistryKey? regKey,
+        AutoResetEvent? signal,
+        System.Threading.Timer? retryTimer)
+    {
+        try { retryTimer?.Dispose(); } catch { }
+
+        if (waitHandle is not null)
+        {
+            try
+            {
+                using var waitDone = new ManualResetEvent(false);
+                if (waitHandle.Unregister(waitDone))
+                {
+                    if (!waitDone.WaitOne(1000))
+                        Diag.Log("[side-alerts] Downloads location wait handle did not drain within 1000ms.");
+                }
+            }
+            catch { }
+        }
+
+        // 先关闭注册表键取消挂起的 RegNotifyChangeKeyValue，再释放事件句柄，避免内核触发已关闭/复用句柄。
+        try { regKey?.Dispose(); } catch { }
+        try { signal?.Dispose(); } catch { }
     }
 
     internal void RefreshDownloadsWatcher(FileSystemWatcher? failedWatcher = null)

@@ -1,14 +1,68 @@
 # Changelog
 
-本文件记录 **Shima** 的主要新增能力、界面迭代与工程改进。
+本文件记录 **Shima**（基于开源项目 [fttawa/IslandX](https://github.com/fttawa/IslandX) MIT 版本演进）的主要新增能力、界面迭代与工程改进。
 
 ## Unreleased
 
+- **圣诞小彩蛋**　2026 年 12 月 24 日至 25 日，一顶绒边红帽会贴着岛的右上角，随展开、收起和右侧通知调整位置。按电脑本地时间，25 日首次正常启动时会逐笔写出「Merry Christmas」。当天只播一次，开启「减弱动态效果」时静态展示，26 日零点自动摘帽。
+- **A Christmas surprise**　On December 24–25, 2026, a little red hat follows the curve of the island as it changes shape. On your first regular launch on December 25, Shima writes “Merry Christmas” by hand, or shows it still with reduced motion. The hat disappears at midnight local time.
+
 ### v1.6.0 插件开发版 · Plugins in development
+
+- **插件设置灵动岛矢量示意图与独立工具栏模块格子**：
+  - **纯 WPF 矢量灵动岛示意图**：在「设置 → 插件」中为全部 6 款内置插件（含内存清理在时钟内嵌/独立卡片间的实时切换）、已安装的社区插件（自动加载安全校验后的自定义 PNG 图标）与探索目录卡片常驻展示灵动岛矢量示意图与实时模式徽章（独立模块 / 时钟内嵌 / 插件合集），支持中英切换、系统高对比度、焦点安全缓存与 0% 静止 CPU；
+  - **插件独立工具栏模块格子与分组切换**：已启用的独立插件默认在灵动岛下方右键工具栏拥有专属图标格子（`plugin:<id>`，零冲突内置图标、超出单行时居中自动换行，支持在「右键工具栏布局」中与核心模块混合排序和显隐），且在各插件「管理」抽屉内提供「灵动岛独立模块格子」开关可随时切换回统一的「插件」合集格子；合集内无插件时自动隐藏「插件」入口，并升级隐藏提示横幅仅在已启用插件自身格子或归入合集后的「插件」入口真正被隐藏时才出现。
+  - **Plugin Dynamic Island vector schematics & dedicated toolbar module tiles**: added always-visible zero-idle-CPU pure-WPF Dynamic Island preview schematics with live mode badges (Dedicated module / In Clock / Plugins hub) and focus-safe caching across all 6 built-in plugin cards (with live Clock-embedded ↔ Standalone switching for RAM Cleaner), installed community plugins (with validated PNG icon support), and Explore catalog previews; standalone plugins now appear by default as dedicated right-click toolbar module tiles (`plugin:<id>`, distinct non-colliding glyphs, centered multi-row wrap, reorder/hide alongside core modules), with a per-plugin "Dedicated island module tile" toggle in Settings to group into the shared Plugins hub (auto-hiding the hub when empty) and a smart hidden-toolbar banner that appears only when an enabled plugin's own tile or grouped hub is actually hidden.
 
 - **快捷键新增「右键双击灵动岛」特殊键触发**：
   - 设置页「快捷键」抽屉新增专用特殊键按钮「右键双击灵动岛」（无需靠右键录入识别），点选任意操作输入框后一键填入并支持冲突提示与中英显示；未绑定时单次右键灵动岛保持 0ms 即刻呼出工具栏，绑定后右键双击灵动岛零闪烁直达对应操作（单次右键延后 240ms 照常呼出工具栏，长按/拖拽/三连击自动过滤，零全局钩子、零 Raw Input、0% 空闲开销）。
   - **Double right-click island special shortcut trigger**: added a dedicated "Double Right-Click Island" special trigger button in Settings → Shortcuts (avoiding awkward right-click capture), with conflict detection and bilingual labels; unbound single right-click stays instant (0ms), while binding triggers the assigned action on island right-double-click with zero toolbar flicker (single right-click opens the toolbar after 240ms; holds, drags, and triple-clicks are filtered cleanly with zero global hooks and 0% idle overhead).
+
+- **展开卡片零裁切、插件缩小态跑马灯、Codex 切号自愈、间奏彩窗防抖与 AGY 账号底栏打磨**：
+  - **展开卡片动态画布与双行多账号底栏**：修复展开态 Codex/插件卡片顶部/底部裁切（改为顶对齐定位与动态画布增高），为 Codex 与 AGY 多账号底栏新增空间拥挤时的自适应两行堆叠布局及按溢出方向动态显隐的柔和边缘渐隐遮罩（`OpacityMask`）；
+  - **插件缩小态边缘渐隐跑马灯**：将紧凑插件缩小态标题与副标题升级为统一主循环驱动的 `MarqueeText`，挂起或隐藏时自动暂停，保持静止 0% CPU；
+  - **Codex 外部切号检测与伴生自愈**：监听本机 `auth.json` 变更并结合 `workspaceRouting.chatgptAccountId` 实时感知外部切换账号，重连时主动回收僵死 `app-server` 子进程、自动迁移升级旧版内置伴生程序，并修复单账号被误判为待机态的问题；
+  - **间奏彩窗识别稳定化与抗抖动单调同步**：引入 `RoseInterludeStabilizer` 与 `RoseClockTracker` 抑制 SMTC 时间戳抖动导致的间奏误退或回跳，并锁定间奏期间的花型回填选择。
+  - **Expanded card clipping, compact peek marquee, Codex switch self-healing, Rose sync & AGY footer polish**: eliminated expanded Codex/plugin card clipping via top-aligned positioning and dynamic canvas sizing, and added adaptive 1-row/2-row stacking with directional soft edge-fade masks for crowded Codex and AGY account footers; upgraded compact plugin peek title/subtitle to main-loop `MarqueeText` with 0% idle CPU; added external `auth.json` switch detection (`workspaceRouting.chatgptAccountId`), stale `app-server` recycling on retry, automatic built-in companion upgrade migration, and single-account standby fix; added `RoseInterludeStabilizer`, `RoseClockTracker`, and backfill locking to keep interlude recognition and playback monotonic under SMTC jitter.
+
+- **AGY 多账号持久化与 Codex 监控全面对齐 AGY 体验**：
+  - **AGY 持久化多账号缓存与设置页打磨**：新增仅以本机加盐 HMAC 键索引的 `%LocalAppData%\Shima\agy-accounts-cache.json`，切换账号后自动保留备号快照、离线重置推演与 5 小时窗口恢复提醒；设置页支持焦点安全的账号实时命名与原位刷新（不再打断输入），移除无效占位槽并统一别名校验，同时为 5+ 账号卡片底栏补齐横向滚轮滚动防挤压；
+  - **Codex 多账号、模型遥测与共享右侧任务/上下文预览**：伴生进程仅上报匿名哈希 `accountKey` 与套餐类型（零邮箱/路径泄露），宿主侧引入本地 JSONL 增量只读遥测与持久化多账号缓存（保留 0% 空闲 CPU），支持展开卡片运行模型胶囊、近 7 天常用模型与横向滚动多账号切换、设置页同款命名/隐藏/恢复管理，并与 AGY 共享右侧运行态光球、祖母绿模型横幅、合并任务浮层、80%/92% 上下文预览与里程碑提醒。
+  - **AGY persistent multi-account cache & Codex ↔ AGY parity**: added a privacy-safe HMAC-keyed AGY account cache (`agy-accounts-cache.json`) preserving standby accounts across switches with offline reset projection, live focus-safe Settings alias editing without teardown, unified alias sanitization, and horizontal wheel scrolling for 5+ AGY accounts; brought Codex monitoring to full AGY parity with opaque `accountKey` multi-account persistence/naming/hide-restore in Settings, event-driven zero-PII local JSONL telemetry (active/idle model capsules, 7d top models, context occupancy/compaction), multi-account switcher & compact peek, and shared right-split orb, 2.2s emerald model banner, combined tasks popover, bilingual context preview, and milestone alerts (0% idle CPU).
+
+- **全栈 P1 深度加固（Round-2 审计修复）**：
+  - **窗口、混合 DPI、热键与渲染健康**：补齐音乐音量条右侧点击命中、跨屏重排失败不写错 DPI 坐标与显式显示变更重置、手动隐藏期间彻底停转守卫计时器与全屏/挂起态全局热键门控、托盘右键菜单与 AGY 上下文预览物理像素跨屏对齐、跑马灯/滚动时钟响应「减弱动态效果」与设置窗口快速切换动画残留修复，以及隐藏态/休眠期渲染探针延后、`RenderHealthGuard` 重启失败回滚解锁与工具快照零堆分配优化；
+  - **媒体、音频与多源歌词**：保护 `RecentMediaStore` 瞬态 DPAPI 读故障不误删历史与封面，将 SMTC 跳转 RPC 移出状态锁并带超时回滚，修正切歌有效时长传递、会话挂接失败自动退避重选、`AudioPulse` 回调迁出 WASAPI 缓冲临界区与轻量进程名查询缓存；强化 TTML 嵌套深度上限、超限/畸形响应降级容错、日语纯原文模式罗马音注音补全与日英混排罗马音转写保真；
+  - **AGY 监控、硬件电源、中转站、插件与更新链路**：锁定全程序集 System32 DLL 搜索路径，补齐 `AgyQuotaProvider` 挂起停表与事件单调串行发布、`gen_metadata` 有界查询；完善正常退出与插电态自动归还 Shima 节电阈值、`PowerProvider` 异步刷新、`AudioDeviceService` / `VolumeProvider` / `SideAlertsProvider` 线程与 COM 生命周期及 `AirPods` 并发刷新/入耳取消竞态；加固中转站启动文件锁自动重试、DPAPI 写入失败保护、剪贴板大图/长文本/UNC 防卡顿与拖拽状态防粘滞，修复插件多标签滚轮穿透、内存清理权限落盘回滚与 `CodexMonitor` 挂起停表，以及配置退出同步排空、重启无损交接、RFC 8305 双栈交错建连、更新/反馈通道防护与安装包平滑关闭覆盖。
+  - Hardened Round-2 P1 audit findings across UI, media/lyrics, AGY, hardware, shelf/plugins, and app/update lifecycle: added physical-pixel mixed-DPI placement for tray menu and AGY context preview, cross-monitor fallback guards, ReducedMotion support for marquee and rolling clock, full-screen/suspended hotkey gating, manual-hide idle timer stop, and safe `RenderHealthGuard` pause/rollback; protected `RecentMediaStore` against transient DPAPI failures, moved SMTC seek and `AudioPulse` callbacks off critical locks/buffers, bounded TTML recursion, preserved English tokens in Japanese furigana alignment, and enabled Japanese phonetic enrichment in Original-only mode; locked System32 DLL search paths, wired `AgyQuotaProvider` suspend and serialized event ordering with bounded SQLite metadata queries; wired clean-exit PowerSaver restoration and fixed hardware/AirPods concurrency; hardened ShelfStore startup retry, DPAPI write protection, oversized/UNC clipboard ingestion, and drag-state cleanup; fixed plugin tab wheel passthrough, RamCleaner grant rollback, CodexMonitor suspend timer, shutdown config flushing, RFC 8305 Happy Eyeballs interleaving, update staging/disposal guards, and installer close/replace handling.
+
+- **底层安全、稳定性与静止 0% CPU 全链路加固（Tier-1 审计修复）**：
+  - 修复 AirPods 主副耳切换与 BLE RPA 轮换误重置入耳检测状态的问题，修复剪贴板中转站异步加载并发读写竞态、主动重启前配置/历史刷盘与失败回滚、电源计划读取误置手动恢复标志、更新暂存链重解析点校验及无首帧启动确认幂等性；
+  - 补齐混合 DPI 跨屏重排上限护栏、全屏/锁屏/手动隐藏 0% 空闲停表及 `AudioDeviceService` / `PrivacyIndicatorService` / `PluginHost` 挂起联动、反作弊提权前台进程缓存、AGY 任务浮层布局/进度零抖动、隐藏态渲染探针安全闭环，以及所有外网 HTTP 响应字节上限、网易云曲目 ID 严格校验、DPAPI 瞬态加密失败防误删与 `SideAlertsProvider` 全 MTA COM 生命周期；
+  - 加固插件宿主内置 ID 保留防碰撞、日语注音线性动态规划防指数回溯、内存清理轮询归属、`PluginSegmentedControl` 多标签水平滚动、速记不可解密密文保留及设置分页重置边界（仅重置本页范围，不误清工具栏、留存周期、AGY 别名或关于页更新偏好）。
+  - Hardened Tier-1 security, stability, and 0% idle CPU across the stack: preserved AirPods ear-detection across verified primary-bud handoff and RPA rotation; fixed async ShelfStore load races, manual-restart flush/rollback, PowerSaver scheme restoration, update-staging reparse-point checks, and idempotent startup confirmation; added mixed-DPI cross-monitor guards, full suspend wiring for audio/privacy/plugin hosts, elevated-process foreground caching, zero-churn AGY popover layout, fail-closed render recovery, capped HTTP reads with strict NetEase ID validation, DPAPI failure preservation, MTA CoreAudio COM lifecycle, reserved built-in plugin IDs, linear-time furigana alignment, horizontal tab overflow scrolling, and scoped per-section settings resets.
+
+- **Codex 额度监控体验与后台刷新升级**：
+  - 全新 AGY 风格 Codex 额度展开卡片（支持双窗口 5 小时 / 7 天并排与单窗口自适应、深浅主题、状态分级配色、本地实时重置倒计时、消耗速率与预计耗尽 ETA、低额恢复提醒及样例/缺失/过期/耗尽等诚实状态呈现）；新增类 AGY 插件紧凑缩小态（点击右键工具栏「插件」锁定进入，点击可展开/收起，右侧微胶囊亦可点击直达对应插件）；
+  - 后台接入结构化快照与 60 秒前台 / 300 秒后台自适应轮询、连接合并去重、同值续期静默更新时间且不重播卡片动画；设置页「插件」启用任一插件而右键工具栏「插件」被隐藏时展示一键显示提示横幅。
+  - Redesigned AGY-style Codex quota card and compact peek, clickable right-split capsule, structured quota snapshots with 60s foreground / 300s background coalesced polling, burn-rate ETA, recovery notices, and inline hidden-toolbar reminder in Settings.
+
+- **新增四款内置可选插件（默认关闭、零第三方依赖、静止 0% CPU）**：
+  - **日语初学者注音**：仅对日语歌曲生效，利用同请求附带的罗马音轨（零额外请求）与 TTML `x-roman` 对齐标注 `漢字（かな）` / 罗马音，支持收起态微胶囊与展开态伴学卡（已有括号注音自动避重，中英文歌曲不受影响）；
+  - **内存清理（零提权）**：无需管理员权限一键整理后台应用工作集（自动跳过 Shima 与系统核心进程），默认仅内嵌在展开态时钟胶囊内（收起态时钟保持简洁，不占独立插件位；设置抽屉中可按需切换是否同时作为独立插件卡片显示）；
+  - **久坐提醒**：基于系统键鼠空闲时长与锁屏状态统计连续使用时长（不记录按键、不联网），支持预设与自定义提醒间隔（1–240 分钟），离开或锁屏自动清零、全屏期间自动延后；
+  - **待办与速记**：灵动岛原生交互式待办勾选/置顶/速记卡片，正文经 Windows DPAPI 加密存于本机独立目录，不混入配置或分享导出。
+  - **插件底层自适配动效与交互完善**：
+    - 插件卡片补齐离开后自动回弹收起（输入文字期间自动暂停、失焦恢复）与点击卡片非交互区域即时收回；
+    - 新增底层自适配插件动效层（`PluginMotion` / `PluginSegmentedControl` / `PluginTransitionContainer` 与宿主卡片交叉淡化弹簧 `_pluginSwap`），统一驱动插件切换、待办筛选与输入模式滑动胶囊及内容过渡动画，自动响应系统「减弱动态效果」并保持静止 0% CPU；
+    - 未启用任何独立插件卡片时，右键工具栏自动隐藏「插件」格子（启用后自动恢复，不覆盖用户原有偏好）。
+  - Added four opt-in zero-NuGet built-in plugins (all OFF by default): Japanese Furigana study helper, zero-UAC Memory Cleaner (embedded in the expanded Clock capsule by default without taking a standalone plugin slot), Break Reminder (with preset and custom 1–240 min intervals), and locally DPAPI-encrypted Todos & Quick Notes; added leave auto-collapse & click-to-collapse on plugin cards, a shared host-level self-adapting plugin motion layer (sliding pills, snapshot crossfade/slide transitions, ReducedMotion-aware, 0% idle CPU), and automatic hiding of the toolbar Plugins tile when no standalone plugins are enabled.
+
+- **间奏彩窗刻度统一与 120fps 丝滑渲染 + DWM 渲染异常自愈**：
+  - 统一六款间奏彩窗（`Vesper` / `Polaris` / `Solstice` / `Wisteria` / `Lotus` / `Cathedral`）的音频律动刻度几何、笔触与顶层合批绘制，缓存静态彩窗主体并引入 120fps 逐帧指数平滑插值与防断崖回落，彻底消除律动卡顿；
+  - 新增 `RenderHealthGuard` 与原生 WinForms 兜底托盘菜单：监控 DWM 重启与 `UCEERR_RENDERTHREADFAILURE` 等 MIL/D3D 渲染线程故障，事件驱动探测并带防死循环预算静默重启（`--recovered` 跳过欢迎页），同时监听 `TaskbarCreated` 自动恢复托盘图标；
+  - 完善音乐歌词末句退回标题的平滑过渡体验。
+  - Unified audio-reactive dial ticks across all 6 stained-glass interlude styles with cached static body and 120fps smoothing; added event-driven DWM/render-thread self-healing (`--recovered`), Explorer `TaskbarCreated` tray recovery, and WPF-independent WinForms fallback tray menu.
 
 - 修复插件卡片意外收起、导入快捷键冲突与额度监控断线。已安装的插件可离线重新启用，未更新的本地数据按文件时间过期。试启成功后才保存运行许可，升级中断可回退。
 - Plugin cards now stay open on reactivation. Shortcut imports resolve conflicts, and quota monitoring reconnects after interruptions. Installed plugins can be enabled offline. Local data expires based on file timestamps. Only successful trials save permissions, and interrupted upgrades recover on restart.

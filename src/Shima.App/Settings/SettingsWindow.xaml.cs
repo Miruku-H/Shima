@@ -109,11 +109,26 @@ public partial class SettingsWindow : Window
         Border RowBorder,
         FrameworkElement ContentHost,
         TextBlock LabelText,
+        Border PluginBadge,
+        TextBlock PluginBadgeText,
         Border ModuleOffBadge,
         TextBlock ModuleOffBadgeText,
         Button MoveUpButton,
         Button MoveDownButton,
         CheckBox VisibleToggle);
+
+    private sealed record AgyAliasRowRefs(
+        string Key,
+        int Index,
+        Border ChipCard,
+        Border ActiveDot,
+        TextBlock PrefixLabel,
+        Border ActiveBadgeBorder,
+        TextBlock ActiveBadgeText,
+        TextBox Box,
+        TextBlock Placeholder,
+        Button RemoveBtn,
+        TextBlock SummaryText);
 
     /// <summary>正在等哪个热键被按到（"按一下试试"）；null 表示没在等。</summary>
     private HotkeyKind? _awaitingTest;
@@ -136,11 +151,13 @@ public partial class SettingsWindow : Window
     private UpdateSnapshot _currentUpdateSnapshot;
     private readonly CancellationTokenSource _closeCts = new();
     private readonly List<(string Id, string FallbackLabel, CheckBox Box, TextBlock LabelText)> _providerBoxes = [];
-    private readonly List<(string Key, int Index, TextBlock PrefixLabel, TextBox Box, TextBlock Placeholder, Button? RemoveBtn, TextBlock? ActiveBadge)> _agyAliasInputs = [];
+    private readonly List<AgyAliasRowRefs> _agyAliasInputs = [];
     private readonly List<Button> _agyRestoreSingleButtons = [];
     private string _agyAliasesSignature = string.Empty;
     private string _agyHiddenChipsSignature = string.Empty;
     private int _agyVisibleRealCount;
+    private bool _agyAliasesRebuildDeferred;
+    private int _bridgeRefreshQueued;
     private FeedbackCategory _feedbackCategory = FeedbackCategory.Bug;
     private bool _feedbackSubmitting;
     private FeedbackSubmitResult? _lastFeedbackResult;
@@ -1087,10 +1104,18 @@ public partial class SettingsWindow : Window
         if (_isClosed) return;
         if (!Dispatcher.CheckAccess())
         {
-            Dispatcher.BeginInvoke(OnBridgeChanged);
+            if (Interlocked.Exchange(ref _bridgeRefreshQueued, 1) == 0)
+            {
+                Dispatcher.BeginInvoke(() =>
+                {
+                    Volatile.Write(ref _bridgeRefreshQueued, 0);
+                    OnBridgeChanged();
+                });
+            }
             return;
         }
 
+        Volatile.Write(ref _bridgeRefreshQueued, 0);
         if (_isClosed || _loading || _syncingFromBridge) return;
         SyncFromBridgeCore();
     }
@@ -1309,24 +1334,22 @@ public partial class SettingsWindow : Window
         ModuleAgyQuotaHintText.Text = Loc.Settings.ModuleAgyQuotaHint;
         AgyAliasesTitleText.Text = Loc.Settings.AgyAccountsTitle(_agyVisibleRealCount);
         AgyAliasesHintText.Text = Loc.Settings.AgyAliasesHint;
-        foreach (var (_, index, prefixLabel, box, placeholder, removeBtn, activeBadge) in _agyAliasInputs)
+        AgyAliasesEmptyHintText.Text = Loc.Settings.AgyAliasesEmptyHint;
+        foreach (var row in _agyAliasInputs)
         {
-            var acctLabel = Loc.Island.AgyAccountShort(index);
-            prefixLabel.Text = acctLabel;
-            placeholder.Text = Loc.Settings.AgyAliasesPlaceholder;
+            var acctLabel = Loc.Island.AgyAccountShort(row.Index);
+            row.PrefixLabel.Text = acctLabel;
+            row.Placeholder.Text = Loc.Settings.AgyAliasesPlaceholder;
             AutomationProperties.SetName(
-                box,
+                row.Box,
                 Loc.Pick($"Short alias for {acctLabel}", $"{acctLabel} 短别名"));
-            AutomationProperties.SetHelpText(box, Loc.Settings.AgyAliasesHint);
-            if (removeBtn is not null)
-            {
-                removeBtn.ToolTip = Loc.Settings.AgyAccountRemoveTooltip;
-                AutomationProperties.SetName(
-                    removeBtn,
-                    Loc.Pick($"Remove {acctLabel}", $"移除 {acctLabel}"));
-                AutomationProperties.SetHelpText(removeBtn, Loc.Settings.AgyAccountRemoveTooltip);
-            }
-            if (activeBadge is not null) activeBadge.Text = Loc.Settings.AgyAccountActiveBadge;
+            AutomationProperties.SetHelpText(row.Box, Loc.Settings.AgyAliasesHint);
+            row.RemoveBtn.ToolTip = Loc.Settings.AgyAccountRemoveTooltip;
+            AutomationProperties.SetName(
+                row.RemoveBtn,
+                Loc.Pick($"Remove {acctLabel}", $"移除 {acctLabel}"));
+            AutomationProperties.SetHelpText(row.RemoveBtn, Loc.Settings.AgyAccountRemoveTooltip);
+            row.ActiveBadgeText.Text = Loc.Settings.AgyAccountActiveBadge;
         }
         AgyRestoreHiddenButton.Content = Loc.Settings.AgyRestoreHiddenButton;
         _agyHiddenChipsSignature = string.Empty;
@@ -1767,12 +1790,17 @@ public partial class SettingsWindow : Window
         SystemEventsCard.Visibility = hasEvents ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private static readonly (string Key, int Index, string Alias)[] FallbackAliasSlots =
-    [
-        ("acct-1", 1, string.Empty),
-        ("acct-2", 2, string.Empty),
-        ("acct-3", 3, string.Empty),
-    ];
+    private static readonly Brush AgyPrefixBrush = Frozen(0xFF, 0x3E, 0x3D, 0x39);
+    private static readonly Brush AgyActivePrefixBrush = Frozen(0xFF, 0x14, 0x14, 0x13);
+    private static readonly Brush AgyPlaceholderBrush = Frozen(0xFF, 0x69, 0x67, 0x5F);
+    private static readonly Brush AgyCardBgBrush = Frozen(0xFF, 0xF3, 0xF0, 0xE6);
+    private static readonly Brush AgyCardBorderBrush = Frozen(0xFF, 0xE2, 0xDF, 0xD2);
+    private static readonly Brush AgyActiveCardBgBrush = Frozen(0xFF, 0xF7, 0xF9, 0xF4);
+    private static readonly Brush AgyActiveCardBorderBrush = Frozen(0xFF, 0xC4, 0xDE, 0xCB);
+    private static readonly Brush AgyActiveDotBrush = Frozen(0xFF, 0x1F, 0x9D, 0x4D);
+    private static readonly Brush AgyActiveBadgeBgBrush = Frozen(0x1E, 0x1F, 0x9D, 0x4D);
+    private static readonly Brush AgyActiveBadgeFgBrush = Frozen(0xFF, 0x16, 0x61, 0x34);
+    private static readonly Brush AgySummaryBrush = Frozen(0xFF, 0x69, 0x67, 0x5F);
 
     internal IReadOnlyList<TextBox> GetAgyAliasBoxesForTest()
     {
@@ -1784,13 +1812,37 @@ public partial class SettingsWindow : Window
 
     internal IReadOnlyList<Button> GetAgyRemoveButtonsForTest()
     {
-        var list = new List<Button>();
+        var list = new Button[_agyAliasInputs.Count];
         for (var i = 0; i < _agyAliasInputs.Count; i++)
-        {
-            if (_agyAliasInputs[i].RemoveBtn is { } btn) list.Add(btn);
-        }
+            list[i] = _agyAliasInputs[i].RemoveBtn;
         return list;
     }
+
+    internal IReadOnlyList<TextBlock> GetAgySummaryTextsForTest()
+    {
+        var list = new TextBlock[_agyAliasInputs.Count];
+        for (var i = 0; i < _agyAliasInputs.Count; i++)
+            list[i] = _agyAliasInputs[i].SummaryText;
+        return list;
+    }
+
+    internal IReadOnlyList<Border> GetAgyActiveDotsForTest()
+    {
+        var list = new Border[_agyAliasInputs.Count];
+        for (var i = 0; i < _agyAliasInputs.Count; i++)
+            list[i] = _agyAliasInputs[i].ActiveDot;
+        return list;
+    }
+
+    internal IReadOnlyList<Border> GetAgyActiveBadgesForTest()
+    {
+        var list = new Border[_agyAliasInputs.Count];
+        for (var i = 0; i < _agyAliasInputs.Count; i++)
+            list[i] = _agyAliasInputs[i].ActiveBadgeBorder;
+        return list;
+    }
+
+    internal bool IsAgyAliasesRebuildDeferredForTest => _agyAliasesRebuildDeferred;
 
     internal Button AgyRestoreHiddenButtonForTest => AgyRestoreHiddenButton;
 
@@ -1916,6 +1968,7 @@ public partial class SettingsWindow : Window
         if (!shouldShow)
         {
             _agyVisibleRealCount = 0;
+            _agyAliasesRebuildDeferred = false;
             AgyAliasesPanel.Visibility = Visibility.Collapsed;
             return;
         }
@@ -1923,85 +1976,55 @@ public partial class SettingsWindow : Window
         AgyAliasesPanel.Visibility = Visibility.Visible;
         SyncAgyHiddenRestoreRow(hiddenItems);
 
-        var isRealAccounts = visibleItems.Count > 0;
-        _agyVisibleRealCount = isRealAccounts ? visibleItems.Count : 0;
+        _agyVisibleRealCount = visibleItems.Count;
         AgyAliasesTitleText.Text = Loc.Settings.AgyAccountsTitle(_agyVisibleRealCount);
+        AgyAliasesEmptyHintText.Text = Loc.Settings.AgyAliasesEmptyHint;
 
-        IReadOnlyList<AgySettingsAccountItem> effective;
-        if (isRealAccounts)
-        {
-            effective = visibleItems;
-        }
-        else if (hiddenCount > 0)
-        {
-            effective = [];
-        }
-        else
-        {
-            var fb = new AgySettingsAccountItem[FallbackAliasSlots.Length];
-            for (var i = 0; i < FallbackAliasSlots.Length; i++)
-            {
-                var (k, idx, al) = FallbackAliasSlots[i];
-                fb[i] = new AgySettingsAccountItem(k, idx, al, IsActive: false, IsHidden: false, QuotaSummary: string.Empty, LastSampleAtMs: null);
-            }
-            effective = fb;
-        }
+        var structSig = BuildAccountStructureSignature(visibleItems);
+        var sameStructure = string.Equals(structSig, _agyAliasesSignature, StringComparison.Ordinal)
+            && _agyAliasInputs.Count == visibleItems.Count;
 
-        var sig = (isRealAccounts ? "R:" : "F:") + BuildAccountItemsSignature(effective);
-
-        if (string.Equals(sig, _agyAliasesSignature, StringComparison.Ordinal)
-            && _agyAliasInputs.Count == effective.Count)
+        if (sameStructure)
         {
-            _syncingAliases = true;
-            try
-            {
-                for (var i = 0; i < effective.Count; i++)
-                {
-                    var sanitized = SanitizeAliasInput(effective[i].Alias);
-                    var (_, _, _, box, placeholder, _, _) = _agyAliasInputs[i];
-                    if (!box.IsKeyboardFocusWithin)
-                    {
-                        box.Text = sanitized;
-                        placeholder.Visibility = string.IsNullOrEmpty(sanitized) ? Visibility.Visible : Visibility.Collapsed;
-                    }
-                }
-            }
-            finally
-            {
-                _syncingAliases = false;
-            }
+            _agyAliasesRebuildDeferred = false;
+            UpdateAgyEmptyHintVisibility(visibleItems.Count, hiddenCount);
+            if (visibleItems.Count > 0)
+                UpdateAgyAliasRowsInPlace(visibleItems);
             return;
         }
 
-        _agyAliasesSignature = sig;
+        // Structural change (account added/removed/reordered or language changed):
+        // never destroy an alias TextBox while the user is typing in it; defer until LostKeyboardFocus.
+        if (HasFocusedAgyAliasBox())
+        {
+            _agyAliasesRebuildDeferred = true;
+            UpdateMatchingAgyAliasRowsInPlace(visibleItems);
+            return;
+        }
+
+        _agyAliasesRebuildDeferred = false;
+        _agyAliasesSignature = structSig;
         AgyAliasesRow.Children.Clear();
         _agyAliasInputs.Clear();
+        UpdateAgyEmptyHintVisibility(visibleItems.Count, hiddenCount);
+
+        if (visibleItems.Count == 0)
+            return;
 
         var uiFont = ResolveUiFont();
         var compactStyle = TryFindResource("CompactAliasTextBox") as Style;
         var removeStyle = TryFindResource("AgyAccountRemoveButton") as Style;
-        var prefixBrush = Frozen(0xFF, 0x3E, 0x3D, 0x39);
-        var activePrefixBrush = Frozen(0xFF, 0x14, 0x14, 0x13);
-        var placeholderBrush = Frozen(0xFF, 0x69, 0x67, 0x5F);
-        var cardBg = Frozen(0xFF, 0xF3, 0xF0, 0xE6);
-        var cardBorder = Frozen(0xFF, 0xE2, 0xDF, 0xD2);
-        var activeCardBg = Frozen(0xFF, 0xF7, 0xF9, 0xF4);
-        var activeCardBorder = Frozen(0xFF, 0xC4, 0xDE, 0xCB);
-        var activeDotBrush = Frozen(0xFF, 0x1F, 0x9D, 0x4D);
-        var activeBadgeBg = Frozen(0x1E, 0x1F, 0x9D, 0x4D);
-        var activeBadgeFg = Frozen(0xFF, 0x16, 0x61, 0x34);
-        var summaryBrush = Frozen(0xFF, 0x69, 0x67, 0x5F);
 
         _syncingAliases = true;
         try
         {
-            for (var i = 0; i < effective.Count; i++)
+            for (var i = 0; i < visibleItems.Count; i++)
             {
-                var item = effective[i];
+                var item = visibleItems[i];
                 var key = item.Key;
                 var index = item.Index;
                 var alias = SanitizeAliasInput(item.Alias);
-                var hasSummary = isRealAccounts && !string.IsNullOrWhiteSpace(item.QuotaSummary);
+                var hasSummary = !string.IsNullOrWhiteSpace(item.QuotaSummary);
 
                 var topRow = new StackPanel
                 {
@@ -2009,18 +2032,17 @@ public partial class SettingsWindow : Window
                     VerticalAlignment = VerticalAlignment.Center,
                 };
 
-                if (isRealAccounts && item.IsActive)
+                var activeDot = new Border
                 {
-                    topRow.Children.Add(new Border
-                    {
-                        Width = 6,
-                        Height = 6,
-                        CornerRadius = new CornerRadius(3),
-                        Background = activeDotBrush,
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Margin = new Thickness(0, 0, 5, 0),
-                    });
-                }
+                    Width = 6,
+                    Height = 6,
+                    CornerRadius = new CornerRadius(3),
+                    Background = AgyActiveDotBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 5, 0),
+                    Visibility = item.IsActive ? Visibility.Visible : Visibility.Collapsed,
+                };
+                topRow.Children.Add(activeDot);
 
                 var acctLabel = Loc.Island.AgyAccountShort(index);
                 var prefixLabel = new TextBlock
@@ -2029,38 +2051,36 @@ public partial class SettingsWindow : Window
                     FontFamily = uiFont,
                     FontSize = 11.5,
                     FontWeight = item.IsActive ? FontWeights.SemiBold : FontWeights.Normal,
-                    Foreground = item.IsActive ? activePrefixBrush : prefixBrush,
+                    Foreground = item.IsActive ? AgyActivePrefixBrush : AgyPrefixBrush,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(0, 0, 5, 0),
                 };
                 topRow.Children.Add(prefixLabel);
 
-                TextBlock? activeBadge = null;
-                if (isRealAccounts && item.IsActive)
+                var activeBadgeText = new TextBlock
                 {
-                    activeBadge = new TextBlock
-                    {
-                        Text = Loc.Settings.AgyAccountActiveBadge,
-                        FontFamily = uiFont,
-                        FontSize = 9.5,
-                        FontWeight = FontWeights.Medium,
-                        Foreground = activeBadgeFg,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    };
-                    topRow.Children.Add(new Border
-                    {
-                        CornerRadius = new CornerRadius(5),
-                        Background = activeBadgeBg,
-                        Padding = new Thickness(5, 0.5, 5, 1),
-                        VerticalAlignment = VerticalAlignment.Center,
-                        Margin = new Thickness(0, 0, 5, 0),
-                        Child = activeBadge,
-                    });
-                }
+                    Text = Loc.Settings.AgyAccountActiveBadge,
+                    FontFamily = uiFont,
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = AgyActiveBadgeFgBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var activeBadgeBorder = new Border
+                {
+                    CornerRadius = new CornerRadius(5),
+                    Background = AgyActiveBadgeBgBrush,
+                    Padding = new Thickness(5, 0.5, 5, 1),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 5, 0),
+                    Visibility = item.IsActive ? Visibility.Visible : Visibility.Collapsed,
+                    Child = activeBadgeText,
+                };
+                topRow.Children.Add(activeBadgeBorder);
 
                 var inputHost = new Grid
                 {
-                    Width = isRealAccounts ? 58 : 66,
+                    Width = 58,
                     Height = 22,
                     VerticalAlignment = VerticalAlignment.Center,
                 };
@@ -2084,7 +2104,7 @@ public partial class SettingsWindow : Window
                     Text = Loc.Settings.AgyAliasesPlaceholder,
                     FontFamily = uiFont,
                     FontSize = 10.5,
-                    Foreground = placeholderBrush,
+                    Foreground = AgyPlaceholderBrush,
                     VerticalAlignment = VerticalAlignment.Center,
                     Margin = new Thickness(7, 0, 5, 0),
                     IsHitTestVisible = false,
@@ -2092,9 +2112,12 @@ public partial class SettingsWindow : Window
                 };
 
                 var capturedKey = key;
+                var committedForCurrentEdit = false;
+                box.GotKeyboardFocus += (_, _) => committedForCurrentEdit = false;
                 box.TextChanged += (_, _) =>
                 {
                     if (_syncingAliases) return;
+                    committedForCurrentEdit = false;
                     if (box.Text.Contains('@', StringComparison.Ordinal))
                     {
                         var caret = box.CaretIndex;
@@ -2112,10 +2135,30 @@ public partial class SettingsWindow : Window
                     }
                     placeholder.Visibility = string.IsNullOrEmpty(box.Text) ? Visibility.Visible : Visibility.Collapsed;
                 };
-                box.LostFocus += (_, _) => CommitAliasInput(capturedKey, box, placeholder);
+                box.LostKeyboardFocus += (_, e) =>
+                {
+                    if (!IsActiveAliasBox(box)) return;
+                    if (!committedForCurrentEdit)
+                    {
+                        committedForCurrentEdit = true;
+                        CommitAliasInput(capturedKey, box, placeholder);
+                    }
+                    FlushDeferredAgyAliasesRebuild(e.NewFocus as DependencyObject);
+                };
+                box.LostFocus += (_, _) =>
+                {
+                    if (!IsActiveAliasBox(box)) return;
+                    if (!committedForCurrentEdit)
+                    {
+                        committedForCurrentEdit = true;
+                        CommitAliasInput(capturedKey, box, placeholder);
+                    }
+                    FlushDeferredAgyAliasesRebuild(newFocus: null);
+                };
                 box.KeyDown += (_, e) =>
                 {
                     if (e.Key != Key.Enter) return;
+                    committedForCurrentEdit = true;
                     CommitAliasInput(capturedKey, box, placeholder);
                     e.Handled = true;
                 };
@@ -2124,72 +2167,193 @@ public partial class SettingsWindow : Window
                 inputHost.Children.Add(placeholder);
                 topRow.Children.Add(inputHost);
 
-                Button? removeBtn = null;
-                if (isRealAccounts)
+                var removeBtn = new Button
                 {
-                    removeBtn = new Button
-                    {
-                        Tag = capturedKey,
-                        ToolTip = Loc.Settings.AgyAccountRemoveTooltip,
-                        Margin = new Thickness(3, 0, 0, 0),
-                    };
-                    if (removeStyle is not null)
-                        removeBtn.Style = removeStyle;
-                    AutomationProperties.SetName(
-                        removeBtn,
-                        Loc.Pick($"Remove {acctLabel}", $"移除 {acctLabel}"));
-                    AutomationProperties.SetHelpText(removeBtn, Loc.Settings.AgyAccountRemoveTooltip);
-                    removeBtn.Click += (_, _) =>
-                    {
-                        if (_loading) return;
-                        _bridge.ApplyHideAgyAccount(capturedKey);
-                        SyncAgyAliases();
-                    };
-                    topRow.Children.Add(removeBtn);
-                }
-
-                if (isRealAccounts)
+                    Tag = capturedKey,
+                    ToolTip = Loc.Settings.AgyAccountRemoveTooltip,
+                    Margin = new Thickness(3, 0, 0, 0),
+                };
+                if (removeStyle is not null)
+                    removeBtn.Style = removeStyle;
+                AutomationProperties.SetName(
+                    removeBtn,
+                    Loc.Pick($"Remove {acctLabel}", $"移除 {acctLabel}"));
+                AutomationProperties.SetHelpText(removeBtn, Loc.Settings.AgyAccountRemoveTooltip);
+                removeBtn.Click += (_, _) =>
                 {
-                    var cardContent = new StackPanel();
-                    cardContent.Children.Add(topRow);
-                    if (hasSummary)
-                    {
-                        cardContent.Children.Add(new TextBlock
-                        {
-                            Text = item.QuotaSummary,
-                            FontFamily = uiFont,
-                            FontSize = 9.5,
-                            Foreground = summaryBrush,
-                            Margin = new Thickness(1, 2, 0, 0),
-                            TextTrimming = TextTrimming.CharacterEllipsis,
-                        });
-                    }
+                    if (_loading) return;
+                    _bridge.ApplyHideAgyAccount(capturedKey);
+                    SyncAgyAliases();
+                };
+                topRow.Children.Add(removeBtn);
 
-                    var chipCard = new Border
-                    {
-                        CornerRadius = new CornerRadius(8),
-                        Background = item.IsActive ? activeCardBg : cardBg,
-                        BorderBrush = item.IsActive ? activeCardBorder : cardBorder,
-                        BorderThickness = new Thickness(1),
-                        Padding = new Thickness(6, 1.5, 4, 1.5),
-                        Margin = new Thickness(0, 0, 5, 2),
-                        Child = cardContent,
-                    };
-                    AgyAliasesRow.Children.Add(chipCard);
-                }
-                else
+                var summaryText = new TextBlock
                 {
-                    topRow.Margin = new Thickness(0, 0, 10, 2);
-                    AgyAliasesRow.Children.Add(topRow);
-                }
+                    Text = item.QuotaSummary ?? string.Empty,
+                    FontFamily = uiFont,
+                    FontSize = 9.5,
+                    Foreground = AgySummaryBrush,
+                    Margin = new Thickness(1, 2, 0, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Visibility = hasSummary ? Visibility.Visible : Visibility.Collapsed,
+                };
 
-                _agyAliasInputs.Add((key, index, prefixLabel, box, placeholder, removeBtn, activeBadge));
+                var cardContent = new StackPanel();
+                cardContent.Children.Add(topRow);
+                cardContent.Children.Add(summaryText);
+
+                var chipCard = new Border
+                {
+                    CornerRadius = new CornerRadius(8),
+                    Background = item.IsActive ? AgyActiveCardBgBrush : AgyCardBgBrush,
+                    BorderBrush = item.IsActive ? AgyActiveCardBorderBrush : AgyCardBorderBrush,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(6, 1.5, 4, 1.5),
+                    Margin = new Thickness(0, 0, 5, 2),
+                    Child = cardContent,
+                };
+                AgyAliasesRow.Children.Add(chipCard);
+
+                _agyAliasInputs.Add(new AgyAliasRowRefs(
+                    Key: key,
+                    Index: index,
+                    ChipCard: chipCard,
+                    ActiveDot: activeDot,
+                    PrefixLabel: prefixLabel,
+                    ActiveBadgeBorder: activeBadgeBorder,
+                    ActiveBadgeText: activeBadgeText,
+                    Box: box,
+                    Placeholder: placeholder,
+                    RemoveBtn: removeBtn,
+                    SummaryText: summaryText));
             }
         }
         finally
         {
             _syncingAliases = false;
         }
+    }
+
+    private void UpdateAgyEmptyHintVisibility(int visibleCount, int hiddenCount)
+    {
+        var showEmptyHint = visibleCount == 0 && hiddenCount == 0;
+        AgyAliasesEmptyHintPanel.Visibility = showEmptyHint ? Visibility.Visible : Visibility.Collapsed;
+        AgyAliasesRow.Visibility = visibleCount > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateAgyAliasRowsInPlace(IReadOnlyList<AgySettingsAccountItem> visibleItems)
+    {
+        _syncingAliases = true;
+        try
+        {
+            for (var i = 0; i < visibleItems.Count; i++)
+                ApplyAgyAliasRowValues(_agyAliasInputs[i], visibleItems[i]);
+        }
+        finally
+        {
+            _syncingAliases = false;
+        }
+    }
+
+    private void UpdateMatchingAgyAliasRowsInPlace(IReadOnlyList<AgySettingsAccountItem> visibleItems)
+    {
+        if (_agyAliasInputs.Count == 0 || visibleItems.Count == 0)
+            return;
+
+        var byKey = new Dictionary<string, AgySettingsAccountItem>(visibleItems.Count, StringComparer.Ordinal);
+        for (var i = 0; i < visibleItems.Count; i++)
+            byKey[visibleItems[i].Key] = visibleItems[i];
+
+        _syncingAliases = true;
+        try
+        {
+            for (var i = 0; i < _agyAliasInputs.Count; i++)
+            {
+                var row = _agyAliasInputs[i];
+                if (byKey.TryGetValue(row.Key, out var item))
+                    ApplyAgyAliasRowValues(row, item);
+            }
+        }
+        finally
+        {
+            _syncingAliases = false;
+        }
+    }
+
+    private static void ApplyAgyAliasRowValues(AgyAliasRowRefs row, AgySettingsAccountItem item)
+    {
+        row.ChipCard.Background = item.IsActive ? AgyActiveCardBgBrush : AgyCardBgBrush;
+        row.ChipCard.BorderBrush = item.IsActive ? AgyActiveCardBorderBrush : AgyCardBorderBrush;
+        row.ActiveDot.Visibility = item.IsActive ? Visibility.Visible : Visibility.Collapsed;
+        row.PrefixLabel.FontWeight = item.IsActive ? FontWeights.SemiBold : FontWeights.Normal;
+        row.PrefixLabel.Foreground = item.IsActive ? AgyActivePrefixBrush : AgyPrefixBrush;
+        row.ActiveBadgeBorder.Visibility = item.IsActive ? Visibility.Visible : Visibility.Collapsed;
+
+        var summary = item.QuotaSummary ?? string.Empty;
+        row.SummaryText.Text = summary;
+        row.SummaryText.Visibility = string.IsNullOrWhiteSpace(summary) ? Visibility.Collapsed : Visibility.Visible;
+
+        if (!row.Box.IsKeyboardFocusWithin)
+        {
+            var sanitized = SanitizeAliasInput(item.Alias);
+            row.Box.Text = sanitized;
+            row.Placeholder.Visibility = string.IsNullOrEmpty(sanitized) ? Visibility.Visible : Visibility.Collapsed;
+        }
+    }
+
+    private bool HasFocusedAgyAliasBox()
+    {
+        for (var i = 0; i < _agyAliasInputs.Count; i++)
+        {
+            if (_agyAliasInputs[i].Box.IsKeyboardFocusWithin)
+                return true;
+        }
+        return false;
+    }
+
+    private bool IsActiveAliasBox(TextBox box)
+    {
+        for (var i = 0; i < _agyAliasInputs.Count; i++)
+        {
+            if (ReferenceEquals(_agyAliasInputs[i].Box, box))
+                return true;
+        }
+        return false;
+    }
+
+    private void FlushDeferredAgyAliasesRebuild(DependencyObject? newFocus)
+    {
+        if (_isClosed || !_agyAliasesRebuildDeferred) return;
+        if (HasFocusedAgyAliasBox()) return;
+
+        // If focus moved to a button inside AgyAliasesRow (e.g. a Remove button on mouse-down),
+        // defer teardown to the next dispatcher turn so the click completes before rebuilding.
+        if (newFocus is not null && IsDescendantOf(newFocus, AgyAliasesRow))
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
+            {
+                if (_isClosed || !_agyAliasesRebuildDeferred || HasFocusedAgyAliasBox()) return;
+                _agyAliasesRebuildDeferred = false;
+                SyncAgyAliases();
+            }));
+            return;
+        }
+
+        _agyAliasesRebuildDeferred = false;
+        SyncAgyAliases();
+    }
+
+    private static bool IsDescendantOf(DependencyObject? node, DependencyObject ancestor)
+    {
+        var current = node;
+        while (current is not null)
+        {
+            if (ReferenceEquals(current, ancestor)) return true;
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+        return false;
     }
 
     private void CommitAliasInput(string key, TextBox box, TextBlock placeholder)
@@ -2216,42 +2380,32 @@ public partial class SettingsWindow : Window
 
     private void CommitFocusedAliasBox()
     {
-        foreach (var (key, _, _, box, placeholder, _, _) in _agyAliasInputs)
+        for (var i = 0; i < _agyAliasInputs.Count; i++)
         {
-            if (box.IsKeyboardFocusWithin)
+            var row = _agyAliasInputs[i];
+            if (row.Box.IsKeyboardFocusWithin)
             {
-                CommitAliasInput(key, box, placeholder);
+                CommitAliasInput(row.Key, row.Box, row.Placeholder);
                 break;
             }
         }
     }
 
-    private static string BuildAccountItemsSignature(IReadOnlyList<AgySettingsAccountItem> items)
+    private static string BuildAccountStructureSignature(IReadOnlyList<AgySettingsAccountItem> items)
     {
         if (items.Count == 0) return string.Empty;
-        var sb = new System.Text.StringBuilder(items.Count * 28);
+        var sb = new System.Text.StringBuilder(items.Count * 22);
+        sb.Append(Loc.Current).Append('#');
         for (var i = 0; i < items.Count; i++)
         {
             if (i > 0) sb.Append('|');
-            sb.Append(items[i].Index)
-              .Append(':')
-              .Append(items[i].Key)
-              .Append(':')
-              .Append(items[i].IsActive ? '1' : '0')
-              .Append(':')
-              .Append(items[i].QuotaSummary);
+            sb.Append(items[i].Index).Append(':').Append(items[i].Key);
         }
         return sb.ToString();
     }
 
     internal static string SanitizeAliasInput(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
-        var cleaned = raw.Replace("@", string.Empty, StringComparison.Ordinal).Trim();
-        if (cleaned.Length <= 6) return cleaned;
-        var info = new StringInfo(cleaned);
-        return info.LengthInTextElements <= 6 ? cleaned : info.SubstringByTextElements(0, 6);
-    }
+        => Shima.Providers.AgyQuotaProvider.SanitizeAlias(raw);
 
     private static readonly Brush SyncConnectedDotBrush = Frozen(0xFF, 0x1F, 0x9D, 0x4D);
     private static readonly Brush SyncLocalOnlyDotBrush = Frozen(0xFF, 0x8B, 0x89, 0x81);
@@ -4776,10 +4930,13 @@ public partial class SettingsWindow : Window
         EndPageTransition();
         PositionNavActivePill(_activeTab, animate: false);
         RootGrid.BeginAnimation(OpacityProperty, null);
+        RootGrid.Opacity = 1.0;
         foreach (var scale in new[] { WindowScale, SidebarMiniIslandScale, PreviewMiniIslandScale })
         {
             scale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             scale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            scale.ScaleX = 1.0;
+            scale.ScaleY = 1.0;
         }
         SyncLivePreviewIsland(animate: false);
         _langSeg?.ApplyCurrent(animate: false);
@@ -4997,23 +5154,42 @@ public partial class SettingsWindow : Window
     internal IReadOnlyList<string> GetToolbarRowProviderIdsForTest()
         => _toolbarRows.Select(r => r.ProviderId).ToList();
 
+    internal bool HasToolbarPluginBadgeForTest(string providerId)
+    {
+        foreach (var row in _toolbarRows)
+        {
+            if (string.Equals(row.ProviderId, providerId, StringComparison.Ordinal))
+                return row.PluginBadge.Visibility == Visibility.Visible;
+        }
+        return false;
+    }
+
     private static string ResolveToolbarLabel(ToolbarItemOption item)
     {
         if (AppConfig.DefaultToolbarOrder.Contains(item.ProviderId, StringComparer.OrdinalIgnoreCase))
+            return Loc.ToolbarItemLabel(item.ProviderId);
+        if (App.ToolbarCatalog.TryExtractPluginId(item.ProviderId, out var pluginId)
+            && App.ToolbarCatalog.BuiltInShareablePluginIds.Contains(pluginId))
             return Loc.ToolbarItemLabel(item.ProviderId);
         return !string.IsNullOrWhiteSpace(item.Label)
             ? item.Label
             : Loc.ToolbarItemLabel(item.ProviderId);
     }
 
+    private static bool IsToolbarPluginModule(ToolbarItemOption item) =>
+        item.IsPluginModule || App.ToolbarCatalog.TryExtractPluginId(item.ProviderId, out _);
+
     private static string BuildToolbarOrderSignature(IReadOnlyList<ToolbarItemOption> items)
     {
         if (items.Count == 0) return string.Empty;
-        var sb = new System.Text.StringBuilder(items.Count * 20);
+        var sb = new System.Text.StringBuilder(items.Count * 24);
         for (var i = 0; i < items.Count; i++)
         {
             if (i > 0) sb.Append('|');
-            sb.Append(items[i].ProviderId).Append(':').Append(items[i].Glyph);
+            sb.Append(items[i].ProviderId)
+              .Append(':').Append(items[i].Glyph)
+              .Append(':').Append(IsToolbarPluginModule(items[i]) ? 'P' : 'C')
+              .Append(':').Append(items[i].IconPath ?? string.Empty);
         }
         return sb.ToString();
     }
@@ -5038,7 +5214,10 @@ public partial class SettingsWindow : Window
                     var item = items[i];
                     var row = _toolbarRows[i];
                     var itemLabel = ResolveToolbarLabel(item);
+                    var isPluginTile = IsToolbarPluginModule(item);
                     row.LabelText.Text = itemLabel;
+                    row.PluginBadge.Visibility = isPluginTile ? Visibility.Visible : Visibility.Collapsed;
+                    row.PluginBadgeText.Text = Loc.Settings.ToolbarPluginBadge;
                     row.ModuleOffBadge.Visibility = item.IsModuleEnabled ? Visibility.Collapsed : Visibility.Visible;
                     row.ModuleOffBadgeText.Text = Loc.Settings.ToolbarModuleOffBadge;
                     row.MoveUpButton.ToolTip = Loc.Settings.ToolbarMoveUpTooltip;
@@ -5076,6 +5255,10 @@ public partial class SettingsWindow : Window
         var offBadgeBg = Frozen(0xFF, 0xEC, 0xE9, 0xDF);
         var offBadgeBorder = Frozen(0xFF, 0xDC, 0xD8, 0xC9);
         var offBadgeFg = Frozen(0xFF, 0x69, 0x67, 0x5F);
+        var highContrast = SystemParameters.HighContrast;
+        var pluginBadgeBg = highContrast ? SystemColors.WindowBrush : Frozen(0xFF, 0xEC, 0xE6, 0xD8);
+        var pluginBadgeBorder = highContrast ? SystemColors.WindowTextBrush : Frozen(0xFF, 0xDB, 0xD2, 0xBC);
+        var pluginBadgeFg = highContrast ? SystemColors.WindowTextBrush : Frozen(0xFF, 0x5E, 0x55, 0x45);
 
         _syncingToolbar = true;
         try
@@ -5084,6 +5267,7 @@ public partial class SettingsWindow : Window
             {
                 var item = items[i];
                 var capturedId = item.ProviderId;
+                var isPluginTile = IsToolbarPluginModule(item);
 
                 var grid = new Grid();
                 grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -5098,6 +5282,37 @@ public partial class SettingsWindow : Window
                     Opacity = item.IsVisibleInToolbar ? 1.0 : 0.56,
                 };
 
+                UIElement iconVisual;
+                var loadedPng = isPluginTile && !string.IsNullOrEmpty(item.IconPath) && !string.IsNullOrEmpty(item.PackageDirectory)
+                    ? Plugins.PluginIconLoader.LoadPng(item.PackageDirectory, item.IconPath)
+                    : null;
+                if (loadedPng is not null)
+                {
+                    var img = new Image
+                    {
+                        Source = loadedPng,
+                        Width = 14,
+                        Height = 14,
+                        Stretch = Stretch.Uniform,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                    RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+                    iconVisual = img;
+                }
+                else
+                {
+                    iconVisual = new TextBlock
+                    {
+                        Text = string.IsNullOrEmpty(item.Glyph) ? "\uE71D" : item.Glyph,
+                        FontFamily = iconFont,
+                        FontSize = 12,
+                        Foreground = iconFg,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center,
+                    };
+                }
+
                 var iconBadge = new Border
                 {
                     Width = 24,
@@ -5108,15 +5323,7 @@ public partial class SettingsWindow : Window
                     BorderThickness = new Thickness(1),
                     Margin = new Thickness(0, 0, 9, 0),
                     VerticalAlignment = VerticalAlignment.Center,
-                    Child = new TextBlock
-                    {
-                        Text = string.IsNullOrEmpty(item.Glyph) ? "\uE71D" : item.Glyph,
-                        FontFamily = iconFont,
-                        FontSize = 12,
-                        Foreground = iconFg,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center,
-                    },
+                    Child = iconVisual,
                 };
                 contentHost.Children.Add(iconBadge);
 
@@ -5132,6 +5339,29 @@ public partial class SettingsWindow : Window
                     TextTrimming = TextTrimming.CharacterEllipsis,
                 };
                 contentHost.Children.Add(labelText);
+
+                var pluginBadgeText = new TextBlock
+                {
+                    Text = Loc.Settings.ToolbarPluginBadge,
+                    FontFamily = uiFont,
+                    FontSize = 9.5,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = pluginBadgeFg,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                var pluginBadge = new Border
+                {
+                    CornerRadius = new CornerRadius(5),
+                    Background = pluginBadgeBg,
+                    BorderBrush = pluginBadgeBorder,
+                    BorderThickness = new Thickness(1),
+                    Padding = new Thickness(5.5, 1, 5.5, 1),
+                    Margin = new Thickness(7, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Visibility = isPluginTile ? Visibility.Visible : Visibility.Collapsed,
+                    Child = pluginBadgeText,
+                };
+                contentHost.Children.Add(pluginBadge);
 
                 var offBadgeText = new TextBlock
                 {
@@ -5235,6 +5465,8 @@ public partial class SettingsWindow : Window
                     rowBorder,
                     contentHost,
                     labelText,
+                    pluginBadge,
+                    pluginBadgeText,
                     offBadge,
                     offBadgeText,
                     moveUpBtn,

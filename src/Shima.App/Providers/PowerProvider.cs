@@ -52,7 +52,11 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     private readonly Func<(bool Ok, NativeMethods.SYSTEM_POWER_STATUS Status)>? _statusReader;
     private readonly TimeSpan _pollInterval;
     private readonly Lock _gate = new();
-    private bool _started;
+    private readonly Lock _lifecycleGate = new();
+    private volatile bool _started;
+    private volatile bool _disposed;
+    private long _generation;
+    private bool _powerModeSubscribed;
     private bool _powerSaverSubscribed;
     private bool _languageSubscribed;
     private bool? _lastOnAc;
@@ -220,50 +224,66 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
 
     public Task StartAsync()
     {
-        lock (_gate)
+        bool shouldStartPowerSaver = false;
+        lock (_lifecycleGate)
         {
-            if (_started) return Task.CompletedTask;
+            lock (_gate)
+            {
+                if (_disposed || _started) return Task.CompletedTask;
 
-            // 先记下当前状态但**不发布** —— 否则开机自启时会凭空弹一条电源通知
-            _milestoneState.Reset();
-            if (ReadStatus(out var status) && status.ACLineStatus is 0 or 1)
-            {
-                _lastOnAc = status.ACLineStatus == 1;
-                _lastNotifiedSeverity = WarnSeverityOf(status);
-                _lastSnapshotKey = SnapshotKeyOf(hasStatus: true, status);
-                _milestoneState.Update(status.ACLineStatus == 1, PercentOf(status));
-            }
-            else
-            {
-                _lastOnAc = null;
-                _lastNotifiedSeverity = WarnSeverity.None;
-                _lastSnapshotKey = default;
+                // 先记下当前状态但**不发布** —— 否则开机自启时会凭空弹一条电源通知
+                _milestoneState.Reset();
+                if (ReadStatus(out var status) && status.ACLineStatus is 0 or 1)
+                {
+                    _lastOnAc = status.ACLineStatus == 1;
+                    _lastNotifiedSeverity = WarnSeverityOf(status);
+                    _lastSnapshotKey = SnapshotKeyOf(hasStatus: true, status);
+                    _milestoneState.Update(status.ACLineStatus == 1, PercentOf(status));
+                }
+                else
+                {
+                    _lastOnAc = null;
+                    _lastNotifiedSeverity = WarnSeverity.None;
+                    _lastSnapshotKey = default;
+                }
+
+                if (_airPods != null)
+                {
+                    _airPods.StatusChanged += OnAirPodsStatusChanged;
+                    _airPods.LidOpenedOrConnected += OnAirPodsStatusChanged;
+                    _airPods.Disconnected += OnAirPodsDisconnected;
+                }
+
+                _pollTimer = new Timer(_ => PollSystemPower(), null, _pollInterval, _pollInterval);
+                if (_powerSaver is not null && !_powerSaverSubscribed)
+                {
+                    _powerSaver.StateChanged += OnPowerSaverStateChanged;
+                    _powerSaver.ManualRestorePendingChanged += OnPowerSaverManualRestorePendingChanged;
+                    _powerSaverSubscribed = true;
+                }
+                if (!_languageSubscribed)
+                {
+                    Loc.Changed += OnLanguageChanged;
+                    _languageSubscribed = true;
+                }
+                Interlocked.Increment(ref _generation);
+                _started = true;
+                shouldStartPowerSaver = _powerSaver is not null;
             }
 
-            SystemEvents.PowerModeChanged += OnPowerModeChanged;
-            if (_airPods != null)
+            // 在 _gate 外订阅 SystemEvents，避免与 SystemEvents 内部锁产生加锁顺序反转。
+            if (!_powerModeSubscribed)
             {
-                _airPods.StatusChanged += OnAirPodsStatusChanged;
-                _airPods.LidOpenedOrConnected += OnAirPodsStatusChanged;
-                _airPods.Disconnected += OnAirPodsDisconnected;
+                try
+                {
+                    SystemEvents.PowerModeChanged += OnPowerModeChanged;
+                    _powerModeSubscribed = true;
+                }
+                catch { }
             }
-
-            _pollTimer = new Timer(_ => PollSystemPower(), null, _pollInterval, _pollInterval);
-            if (_powerSaver is not null && !_powerSaverSubscribed)
-            {
-                _powerSaver.StateChanged += OnPowerSaverStateChanged;
-                _powerSaver.ManualRestorePendingChanged += OnPowerSaverManualRestorePendingChanged;
-                _powerSaverSubscribed = true;
-            }
-            if (!_languageSubscribed)
-            {
-                Loc.Changed += OnLanguageChanged;
-                _languageSubscribed = true;
-            }
-            _started = true;
         }
 
-        if (_powerSaver is not null)
+        if (shouldStartPowerSaver && _powerSaver is not null)
         {
             if (_ownsPowerSaver) _powerSaver.Start();
             else _powerSaver.Refresh();
@@ -280,38 +300,56 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     {
         Timer? timerToDispose;
         bool shouldStopPowerSaver = false;
-        lock (_gate)
+        bool shouldUnsubscribePowerMode = false;
+
+        lock (_lifecycleGate)
         {
-            if (!_started) return;
-            SystemEvents.PowerModeChanged -= OnPowerModeChanged;
-            if (_airPods != null)
+            lock (_gate)
             {
-                _airPods.StatusChanged -= OnAirPodsStatusChanged;
-                _airPods.LidOpenedOrConnected -= OnAirPodsStatusChanged;
-                _airPods.Disconnected -= OnAirPodsDisconnected;
+                if (!_started) return;
+                if (_airPods != null)
+                {
+                    _airPods.StatusChanged -= OnAirPodsStatusChanged;
+                    _airPods.LidOpenedOrConnected -= OnAirPodsStatusChanged;
+                    _airPods.Disconnected -= OnAirPodsDisconnected;
+                }
+
+                if (_powerSaver is not null && _powerSaverSubscribed)
+                {
+                    _powerSaver.StateChanged -= OnPowerSaverStateChanged;
+                    _powerSaver.ManualRestorePendingChanged -= OnPowerSaverManualRestorePendingChanged;
+                    _powerSaverSubscribed = false;
+                    shouldStopPowerSaver = _ownsPowerSaver;
+                }
+                if (_languageSubscribed)
+                {
+                    Loc.Changed -= OnLanguageChanged;
+                    _languageSubscribed = false;
+                }
+
+                timerToDispose = _pollTimer;
+                _pollTimer = null;
+                _started = false;
+                Interlocked.Increment(ref _generation);
+                _lastNotifiedSeverity = WarnSeverity.None;
+                _lastSnapshotKey = default;
+                _manualRestoreNoticeActive = false;
+                _milestoneState.Reset();
+                Interlocked.Exchange(ref _lastAirPodsWarnLevel, 0);
             }
 
-            if (_powerSaver is not null && _powerSaverSubscribed)
+            if (_powerModeSubscribed)
             {
-                _powerSaver.StateChanged -= OnPowerSaverStateChanged;
-                _powerSaver.ManualRestorePendingChanged -= OnPowerSaverManualRestorePendingChanged;
-                _powerSaverSubscribed = false;
-                shouldStopPowerSaver = _ownsPowerSaver;
-            }
-            if (_languageSubscribed)
-            {
-                Loc.Changed -= OnLanguageChanged;
-                _languageSubscribed = false;
+                _powerModeSubscribed = false;
+                shouldUnsubscribePowerMode = true;
             }
 
-            timerToDispose = _pollTimer;
-            _pollTimer = null;
-            _started = false;
-            _lastNotifiedSeverity = WarnSeverity.None;
-            _lastSnapshotKey = default;
-            _manualRestoreNoticeActive = false;
-            _milestoneState.Reset();
-            Interlocked.Exchange(ref _lastAirPodsWarnLevel, 0);
+            // 在释放 _gate 后解绑 SystemEvents，杜绝与 OnPowerModeChanged 的 AB-BA 死锁。
+            if (shouldUnsubscribePowerMode)
+            {
+                try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; }
+                catch { }
+            }
         }
 
         if (shouldStopPowerSaver)
@@ -326,6 +364,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
 
     public void Dispose()
     {
+        _disposed = true;
         Stop();
         if (_ownsPowerSaver)
         {
@@ -402,13 +441,53 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
         SafeInvokeStatusChanged();
     }
 
+    internal void SimulatePowerModeChangedForTest(PowerModes mode)
+        => OnPowerModeChanged(this, new PowerModeChangedEventArgs(mode));
+
     private void OnPowerModeChanged(object? sender, PowerModeChangedEventArgs e)
     {
         if (e.Mode != PowerModes.StatusChange && e.Mode != PowerModes.Resume)
             return;
 
-        _powerSaver?.Refresh();
-        EvaluateSystemPower(publishTransientEvents: e.Mode == PowerModes.StatusChange);
+        if (_disposed || !_started)
+            return;
+
+        var generation = Volatile.Read(ref _generation);
+        var publishTransientEvents = e.Mode == PowerModes.StatusChange;
+
+        // 绝不在 SystemEvents 线程同步调用 _powerSaver.Refresh()（可能经 PersistState -> Dispatcher.Invoke）
+        // 或争抢 _gate，改由线程池异步执行并受生命周期代际保护，彻底消除 AB-BA 死锁。
+        ThreadPool.QueueUserWorkItem(static state =>
+        {
+            var (self, gen, publish) = ((PowerProvider, long, bool))state!;
+            self.HandlePowerModeChangedAsync(gen, publish);
+        }, (this, generation, publishTransientEvents));
+    }
+
+    private void HandlePowerModeChangedAsync(long generation, bool publishTransientEvents)
+    {
+        try
+        {
+            lock (_gate)
+            {
+                if (_disposed || !_started || Volatile.Read(ref _generation) != generation)
+                    return;
+            }
+
+            _powerSaver?.Refresh();
+
+            lock (_gate)
+            {
+                if (_disposed || !_started || Volatile.Read(ref _generation) != generation)
+                    return;
+            }
+
+            EvaluateSystemPower(publishTransientEvents);
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[Power] PowerModeChanged 异步刷新异常: {ex.GetType().Name}");
+        }
     }
 
     private void OnPowerSaverStateChanged(PowerSaverState state)

@@ -11,12 +11,14 @@ internal readonly struct RoseTiming(double progress)
     private double Phase => progress * Count;
     internal int Completed => (int)(Phase + 1e-10);
     // Reflect 36 frequency bands over 72 marks. Only the inboard endpoint moves.
-    internal static double Extension(ReadOnlySpan<float> bands, int tick, bool cathedral)
+    // Unified across all 6 Rose Window variants to match Cathedral's vivid inward pulse.
+    internal static double Extension(ReadOnlySpan<float> bands, int tick)
     {
         if (bands.Length != RoseSpectrum.Count) return 0;
+        if ((uint)tick >= RoseDialTicks.TickCount) tick = ((tick % RoseDialTicks.TickCount) + RoseDialTicks.TickCount) % RoseDialTicks.TickCount;
         int i = tick < 36 ? tick : 71 - tick;
         double v = .75 * bands[i] + .125 * (bands[Math.Max(0, i - 1)] + bands[Math.Min(35, i + 1)]);
-        double length = cathedral ? (tick % 6 == 0 ? 3.4 : 5.5) : (tick % 6 == 0 ? 4.1 : 4.95);
+        double length = tick % 6 == 0 ? 3.4 : 5.5;
         return double.IsFinite(v) ? length * Math.Clamp(v, 0, 1) : 0;
     }
 
@@ -41,10 +43,145 @@ internal readonly struct RoseTiming(double progress)
     internal double Accent(int index) => Math.Clamp((Phase - index) * 2, 0, 1);
 }
 
+/// <summary>
+/// 六款玫瑰窗共用的 72 道表盘刻度渲染器：
+/// - 统一 0..71 索引、外端固定 r=44、主/次基线内端 40/43、0.78 亮金画笔与统一向内律动行程；
+/// - 预计算 72 组单位向量与静态累积几何，律动帧合批为单次 StreamGeometry 绘制，杜绝逐线重绘与三角函数开销。
+/// </summary>
+internal static class RoseDialTicks
+{
+    internal const int TickCount = 72;
+    internal const double OuterRadius = 44.0;
+    internal const double MajorInnerRadius = 40.0;
+    internal const double MinorInnerRadius = 43.0;
+
+    internal static readonly Pen LitPen = Freeze(new Pen(Freeze(new SolidColorBrush(Color.FromRgb(0xFF, 0xF2, 0xCB))), 0.78));
+    internal static readonly Pen DimPen = Freeze(new Pen(Freeze(new SolidColorBrush(Color.FromRgb(0x96, 0x74, 0x50))), 0.52));
+
+    private static readonly (double Sin, double NegCos)[] UnitDirs = BuildUnitDirs();
+    private static readonly Point[] OuterPoints = BuildPoints(OuterRadius);
+    private static readonly Point[] BaseInnerPoints = BuildBaseInnerPoints();
+    private static readonly Geometry AllDimGeometry = BuildStaticGeometry(TickCount);
+    private static readonly Geometry[] StaticLitGeometries = BuildStaticLitGeometries();
+
+    private static T Freeze<T>(T value) where T : Freezable { value.Freeze(); return value; }
+
+    private static (double Sin, double NegCos)[] BuildUnitDirs()
+    {
+        var dirs = new (double, double)[TickCount];
+        for (var i = 0; i < TickCount; i++)
+        {
+            var a = i * Math.Tau / TickCount;
+            dirs[i] = (Math.Sin(a), -Math.Cos(a));
+        }
+        return dirs;
+    }
+
+    private static Point[] BuildPoints(double radius)
+    {
+        var pts = new Point[TickCount];
+        for (var i = 0; i < TickCount; i++)
+        {
+            var (s, nc) = UnitDirs[i];
+            pts[i] = new Point(radius * s, radius * nc);
+        }
+        return pts;
+    }
+
+    private static Point[] BuildBaseInnerPoints()
+    {
+        var pts = new Point[TickCount];
+        for (var i = 0; i < TickCount; i++)
+        {
+            var r = i % 6 == 0 ? MajorInnerRadius : MinorInnerRadius;
+            var (s, nc) = UnitDirs[i];
+            pts[i] = new Point(r * s, r * nc);
+        }
+        return pts;
+    }
+
+    private static Geometry BuildStaticGeometry(int count)
+    {
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            for (var i = 0; i < count; i++)
+            {
+                ctx.BeginFigure(OuterPoints[i], isFilled: false, isClosed: false);
+                ctx.LineTo(BaseInnerPoints[i], isStroked: true, isSmoothJoin: false);
+            }
+        }
+        return Freeze(geo);
+    }
+
+    private static Geometry[] BuildStaticLitGeometries()
+    {
+        var arr = new Geometry[TickCount + 1];
+        arr[0] = Freeze(new StreamGeometry());
+        for (var i = 1; i <= TickCount; i++)
+            arr[i] = BuildStaticGeometry(i);
+        return arr;
+    }
+
+    internal static int LitTickCount(double progress)
+        => progress <= 0 ? 0 : Math.Min(TickCount, (int)Math.Ceiling(progress * TickCount - 1e-10));
+
+    internal static void DrawDimTicks(DrawingContext dc, Pen? pen = null)
+        => dc.DrawGeometry(null, pen ?? DimPen, AllDimGeometry);
+
+    internal static void DrawLitTicks(DrawingContext dc, double progress, ReadOnlySpan<float> bands)
+    {
+        var litCount = LitTickCount(progress);
+        if (litCount <= 0) return;
+
+        var hasActiveBands = false;
+        if (bands.Length == RoseSpectrum.Count)
+        {
+            for (var b = 0; b < bands.Length; b++)
+            {
+                if (bands[b] > 0f && float.IsFinite(bands[b]))
+                {
+                    hasActiveBands = true;
+                    break;
+                }
+            }
+        }
+
+        if (!hasActiveBands)
+        {
+            dc.DrawGeometry(null, LitPen, StaticLitGeometries[litCount]);
+            return;
+        }
+
+        var geo = new StreamGeometry();
+        using (var ctx = geo.Open())
+        {
+            for (var i = 0; i < litCount; i++)
+            {
+                var ext = RoseTiming.Extension(bands, i);
+                ctx.BeginFigure(OuterPoints[i], isFilled: false, isClosed: false);
+                if (ext < 0.005)
+                {
+                    ctx.LineTo(BaseInnerPoints[i], isStroked: true, isSmoothJoin: false);
+                }
+                else
+                {
+                    var inner = (i % 6 == 0 ? MajorInnerRadius : MinorInnerRadius) - ext;
+                    var (s, nc) = UnitDirs[i];
+                    ctx.LineTo(new Point(inner * s, inner * nc), isStroked: true, isSmoothJoin: false);
+                }
+            }
+        }
+        geo.Freeze();
+        dc.DrawGeometry(null, LitPen, geo);
+    }
+}
+
 internal interface IRoseDesign
 {
     RoseExitPalette ExitPalette { get; }
     Brush WingBrush(bool light);
+    void DrawBody(DrawingContext dc, double progress, double exitBoost);
     void Draw(DrawingContext dc, double progress, double exitBoost, ReadOnlySpan<float> bands = default);
 }
 
@@ -73,7 +210,7 @@ internal sealed partial class RoseGlass : IRoseDesign
     private static readonly Brush IvoryGlow = Glow(0xfff4cd, 192);
     private static readonly Geometry Star = Shape("M0,-1.2 Q.09,-.09 1,0 Q.09,.09 0,1.2 Q-.09,.09 -1,0 Q-.09,-.09 0,-1.2Z");
     private static readonly Pen Lace = Stroke(Cream, .43);
-    private static readonly Pen Lit = Stroke(Cream, .66);
+    private static readonly Pen HeartTick = Stroke(Cream, .66);
     private static readonly RotateTransform HalfStep = Freeze(new RotateTransform(15));
     private static readonly RotateTransform[] Turns = Enumerable.Range(0, Count)
         .Select(i => Freeze(new RotateTransform(i * 30))).ToArray();
@@ -82,13 +219,12 @@ internal sealed partial class RoseGlass : IRoseDesign
     private readonly Brush _bronze, _base, _halo, _wash;
     private readonly Brush _exitHalo, _exitSpark;
     public RoseExitPalette ExitPalette { get; }
-    private readonly Pen _rim, _fine;
+    private readonly Pen _rim, _fine, _dimTick;
     private readonly Brush[] _colors;
     private readonly Drawing _plate, _heart;
     private readonly Transform _open, _closed;
     private readonly Drawing[] _accents = new Drawing[Count];
     private readonly Drawing[] _panes = new Drawing[Count];
-    private readonly Drawing[] _litTicks = new Drawing[73];
 
     public Brush WingBrush(bool light) => light ? Amber : _bronze;
 
@@ -112,24 +248,10 @@ internal sealed partial class RoseGlass : IRoseDesign
         _exitSpark = Freeze(new SolidColorBrush(ExitPalette.Highlight));
         _rim = Stroke(_bronze, .57);
         _fine = Stroke(_bronze, .4);
+        _dimTick = Stroke(_bronze, .52);
         _closed = MovingTransform(0);
         _open = MovingTransform(1);
         _plate = Picture(BuildPlate);
-        // Cached cumulative geometry avoids rebuilding 72 ticks on each render.
-        for (var i = 0; i <= 72; i++)
-        {
-            var tickMarks = new StreamGeometry();
-            using (var context = tickMarks.Open())
-            {
-                for (var j = 1; j <= i; j++)
-                {
-                    var a = Math.Tau * j / 72;
-                    context.BeginFigure(Polar(a, 44), false, false);
-                    context.LineTo(Polar(a, j % 6 == 0 ? 40.7 : 42.45), true, false);
-                }
-            }
-            _litTicks[i] = Freeze(new GeometryDrawing(null, Lit, tickMarks));
-        }
         for (var i = 0; i < Count; i++)
         {
             var index = i;
@@ -174,19 +296,12 @@ internal sealed partial class RoseGlass : IRoseDesign
         dc.Pop();
     }
 
-    private static void Tick(DrawingContext dc, int i, Pen pen)
-    {
-        var a = Math.Tau * i / 72;
-        dc.DrawLine(pen, Polar(a, 44), Polar(a, i % 6 == 0 ? 40.7 : 42.45));
-    }
-
     private void BuildPlate(DrawingContext dc)
     {
         Ring(dc, 46, _rim, _base);
         Ring(dc, 44.99, _fine);
-        Ring(dc, 40.2, _fine);
-        dc.PushOpacity(.4);
-        for (var j = 0; j < 72; j++) Tick(dc, j, _rim);
+        dc.PushOpacity(.48);
+        RoseDialTicks.DrawDimTicks(dc, _dimTick);
         dc.Pop();
     }
 
@@ -227,24 +342,13 @@ internal sealed partial class RoseGlass : IRoseDesign
         }
     }
 
-    public void Draw(DrawingContext dc, double p, double exitBoost, ReadOnlySpan<float> bands = default)
+    public void DrawBody(DrawingContext dc, double p, double exitBoost)
     {
         dc.DrawDrawing(_plate);
         dc.PushOpacity(.35 + .35 * p);
         dc.DrawEllipse(_wash, null, default, 42, 42);
         dc.Pop();
         var timing = new RoseTiming(p);
-        dc.DrawDrawing(_litTicks[timing.Ticks]);
-        if (!bands.IsEmpty)
-        {
-            for (int tick = 1; tick <= timing.Ticks; tick++)
-            {
-                var length = RoseTiming.Extension(bands, tick % 72, cathedral: false);
-                if (length < .01) continue;
-                double angle = Math.Tau * tick / 72, inner = tick % 6 == 0 ? 40.7 : 42.45;
-                dc.DrawLine(Lit, Polar(angle, inner), Polar(angle, inner - length));
-            }
-        }
         for (var j = 0; j < Count; j++)
         {
             dc.PushTransform(Turns[j]);
@@ -269,5 +373,11 @@ internal sealed partial class RoseGlass : IRoseDesign
             dc.DrawEllipse(_exitHalo, null, default, 21 * exitBoost, 21 * exitBoost);
             Spark(dc, default, 6.65 * exitBoost, _exitSpark);
         }
+    }
+
+    public void Draw(DrawingContext dc, double p, double exitBoost, ReadOnlySpan<float> bands = default)
+    {
+        DrawBody(dc, p, exitBoost);
+        RoseDialTicks.DrawLitTicks(dc, p, bands);
     }
 }

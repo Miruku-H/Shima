@@ -1,5 +1,6 @@
 using System.IO;
 using System.Security.Cryptography;
+using System.Text.Json;
 using Shima.Core;
 
 namespace Shima.Plugins;
@@ -20,6 +21,45 @@ internal sealed class CodexPackage
     internal string Digest { get; }
     internal bool Granted => _grants.IsGranted(Id, Origin, Digest);
     internal bool Right => File.Exists(Preference);
+
+    private sealed record StoredGrant(string Source, string PackageDigest);
+
+    // Detects an active grant from an earlier built-in Shima release (same Id + Origin, different
+    // valid SHA-256 package digest) so upgrading Shima smoothly reinstalls the updated embedded
+    // companion without losing user consent. Never matches ungranted, revoked, or foreign grants.
+    internal bool HasPriorBuiltinGrant()
+    {
+        var grantsPath = Path.Combine(Root, "plugin-grants.json");
+        try
+        {
+            PluginLocalPath.Check(grantsPath);
+            using var file = new FileStream(grantsPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            if (file.Length == 0 || file.Length > 64 * 1024) return false;
+            var grants = JsonSerializer.Deserialize<Dictionary<string, StoredGrant>>(file,
+                new JsonSerializerOptions { AllowDuplicateProperties = false, MaxDepth = 3 });
+            if (grants is null || !grants.TryGetValue(Id, out var grant) || grant is null)
+                return false;
+            return string.Equals(grant.Source, Origin, StringComparison.Ordinal)
+                && IsSha256Hex(grant.PackageDigest)
+                && !string.Equals(grant.PackageDigest, Digest, StringComparison.Ordinal);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool IsSha256Hex(string? value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Length != 64) return false;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            var hex = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+            if (!hex) return false;
+        }
+        return true;
+    }
 
     internal CodexPackage(string root)
     {
@@ -107,9 +147,42 @@ internal sealed class CodexPackage
             {
                 PluginLocalPath.Check(path);
                 // Never follow a directory tree or delete files outside the reviewed package inventory.
-                if (path == ManifestFile || path == Executable || path == Preference) File.Delete(path);
+                if (path == ManifestFile || path == Executable || path == Preference)
+                    DeleteWithRetry(path);
             }
-            Directory.Delete(directory, recursive: false);
+            DeleteDirectoryWithRetry(directory);
+        }
+    }
+
+    private static void DeleteWithRetry(string path)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                File.Delete(path);
+                return;
+            }
+            catch (Exception e) when (attempt < 10 && e is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(50);
+            }
+        }
+    }
+
+    private static void DeleteDirectoryWithRetry(string directory)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                Directory.Delete(directory, recursive: false);
+                return;
+            }
+            catch (Exception e) when (attempt < 10 && e is IOException or UnauthorizedAccessException)
+            {
+                Thread.Sleep(50);
+            }
         }
     }
 }

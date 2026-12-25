@@ -537,9 +537,12 @@ public partial class IslandWindow
         _power = null;
     }
 
+    internal bool IsPowerPeekTimerRunningForTest => _powerPeekTimer?.IsEnabled == true;
+
     private void SyncPowerPeekTimer()
     {
         var active = !_isClosed
+            && !_renderingSuspended
             && _power is not null
             && string.Equals(_peeking, _power.Id, StringComparison.Ordinal);
 

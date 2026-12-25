@@ -392,12 +392,15 @@ public static class UiSmokeTests
                         var normalSize = menu.PrepareForRenderTest();
                         FlushDispatcher(DispatcherPriority.Loaded);
 
-                        var fallback = TrayIconHost.CreateFallbackMenu(bridge);
-                        results.Add(("简化菜单保留展开与退出",
-                            fallback.Items.Count == 2 &&
-                            Equals(((MenuItem)fallback.Items[0]).Header, Loc.Tray.ToggleExpand) &&
-                            Equals(((MenuItem)fallback.Items[1]).Header, Loc.Tray.QuitShima),
-                            $"items={fallback.Items.Count}"));
+                        using (var fallback = TrayIconHost.CreateFallbackMenu(bridge))
+                        {
+                            results.Add(("简化菜单保留重启、展开与退出（原生 WinForms）",
+                                fallback.Items.Count == 3 &&
+                                fallback.Items[0].Text == Loc.Tray.RestartShima &&
+                                fallback.Items[1].Text == Loc.Tray.FallbackToggleIsland &&
+                                fallback.Items[2].Text == Loc.Tray.QuitShima,
+                                $"items={fallback.Items.Count}"));
+                        }
 
                         var glyphs = CollectVisiblePuaGlyphs(menu.RenderRoot);
                         var uniqueGlyphs = glyphs.Distinct().Count();
@@ -409,8 +412,9 @@ public static class UiSmokeTests
                             && menu.AppearanceRow.Visibility == Visibility.Visible
                             && menu.HideIslandSection.Visibility == Visibility.Visible
                             && menu.HideIslandToggle.IsChecked == false
+                            && menu.RestartButtonLabel.Text == Loc.Tray.RestartShima
                             && menu.Backdrop.Data is not null
-                            && glyphs.Count == 8
+                            && glyphs.Count == 9
                             && uniqueGlyphs == glyphs.Count;
 
                         // 用真实模板启动按压和悬停动画，防止重新引入需要解析类型的属性路径。
@@ -473,6 +477,7 @@ public static class UiSmokeTests
                             FlushDispatcher(DispatcherPriority.Loaded);
                             var zhHidden = menu.StatePillText.Text == "已隐藏"
                                 && menu.HideIslandLabel.Text == "隐藏灵动岛"
+                                && menu.RestartButtonLabel.Text == "重新启动 Shima"
                                 && menu.ExitButtonLabel.Text == "退出 Shima";
                             bridge.ApplyIslandHidden(false);
                             FlushDispatcher(DispatcherPriority.Loaded);
@@ -492,7 +497,7 @@ public static class UiSmokeTests
                         }
 
                         results.Add((
-                            "TrayMenuWindow STA 冒烟：G3 轮廓完整、8 枚图标零重复、三态外观与隐藏开关及 En↔Zh 实时同步",
+                            "TrayMenuWindow STA 冒烟：G3 轮廓完整、9 枚图标零重复、三态外观与隐藏开关及 En↔Zh 实时同步",
                             normalOk && dotOk && hiddenEnOk && zhTrayOk,
                             $"normal={normalSize}(brand='{menu.BrandTitleText.Text}',pill='{menu.StatePillText.Text}',glyphs={glyphs.Count}/{uniqueGlyphs}), minimal={minimalSize}(dark={menu.ThemeDarkButton.IsChecked},hiddenEn={hiddenEnOk}), zh={zhTrayOk}"));
                     }

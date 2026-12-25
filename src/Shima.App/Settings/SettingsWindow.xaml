@@ -2109,6 +2109,22 @@
                                                 <WrapPanel x:Name="AgyAliasesRow"
                                                            Orientation="Horizontal"
                                                            Margin="0,4,0,0"/>
+                                                <Border x:Name="AgyAliasesEmptyHintPanel"
+                                                        CornerRadius="8"
+                                                        Background="#FFFAF9F5"
+                                                        BorderBrush="#FFE2DFD2"
+                                                        BorderThickness="1"
+                                                        Padding="9,6"
+                                                        Margin="0,4,0,0"
+                                                        Visibility="Collapsed">
+                                                    <TextBlock x:Name="AgyAliasesEmptyHintText"
+                                                               Text="Accounts appear automatically once Antigravity quota syncs — switch accounts anytime to keep track of all of them."
+                                                               FontFamily="{StaticResource UiFont}"
+                                                               FontSize="11"
+                                                               Foreground="#FF69675F"
+                                                               TextWrapping="Wrap"
+                                                               LineHeight="15.5"/>
+                                                </Border>
                                                 <Grid x:Name="AgyHiddenRestoreRow" Margin="0,3,0,0" Visibility="Collapsed">
                                                     <Grid.ColumnDefinitions>
                                                         <ColumnDefinition Width="*"/>

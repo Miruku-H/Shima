@@ -532,6 +532,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
     private List<string> _toolbarOrder = [];
     private List<string> _toolbarHiddenItems = ["plugins"];
+    private List<string> _groupedToolbarPlugins = [];
     // Old profiles wrote an empty hidden list even before the plugin entry existed.
     public int ToolbarDefaultsVersion { get; set; } = 1;
 
@@ -554,6 +555,16 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         set => _toolbarHiddenItems = SanitizeToolbarIdList(value);
     }
 
+    /// <summary>
+    /// 选择归入统一「插件」合集格子的独立插件 ID 列表。
+    /// 默认空列表：所有已启用的独立插件均在灵动岛下方拥有各自的专属独立模块格子（<c>plugin:&lt;pluginId&gt;</c>）。
+    /// </summary>
+    public List<string> GroupedToolbarPlugins
+    {
+        get => _groupedToolbarPlugins;
+        set => _groupedToolbarPlugins = SanitizeGroupedPluginIdList(value);
+    }
+
     private SurfaceThemeMode _surfaceTheme = SurfaceThemeMode.Auto;
     private bool _isDeserializing;
     private SurfaceThemeMode? _deserializedSurfaceTheme;
@@ -572,6 +583,9 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
     /// <summary>是否已看过首次启动欢迎引导。</summary>
     public bool HasSeenWelcome { get; set; } = false;
+
+    /// <summary>Local only. Do not transfer the once-per-install greeting through a settings export.</summary>
+    public bool HasSeenChristmas2026 { get; set; }
 
     /// <summary>启动时自动匿名检查更新（仅读取版本清单，零遥测）。默认开启，可在设置中关闭。</summary>
     public bool AutoCheckUpdates { get; set; } = true;
@@ -858,6 +872,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     private static readonly FrozenSet<string> LocalSessionOnlyPropertyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         nameof(HasSeenWelcome),
+        nameof(HasSeenChristmas2026),
         nameof(LastUpdateCheckUtc),
         nameof(LastLaunchedVersion),
         nameof(PowerSaverRestoreThreshold),
@@ -1039,6 +1054,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>
     /// 窗口关闭等运行期收口调用：立即将已挂起的防抖改动同步落盘，
     /// 但保留防抖定时器与后续 <see cref="RequestSave"/> 的防抖能力。
+    /// 即使脏标记已由后台定时回调消费，也通过 <see cref="_writeGate"/> 等待在途落盘完成再返回。
     /// </summary>
     public void FlushPending()
     {
@@ -1047,22 +1063,36 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             _saveTimer?.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
-        if (Interlocked.Exchange(ref _saveDirty, 0) != 0)
-            SaveToFile(ResolvePersistencePath());
+        lock (_writeGate)
+        {
+            if (Interlocked.Exchange(ref _saveDirty, 0) != 0)
+                SaveToFile(ResolvePersistencePath());
+        }
     }
 
-    /// <summary>进程退出时调用：永久停用防抖定时器，若有未落盘的改动立即同步写入。</summary>
+    /// <summary>进程退出时调用：永久停用防抖定时器并排空在途回调与写入，若有未落盘改动立即同步写入。</summary>
     public void FlushForShutdown()
     {
+        Timer? timer;
         lock (_saveTimerGate)
         {
             _flushed = true;
-            _saveTimer?.Dispose();
+            timer = _saveTimer;
             _saveTimer = null;
         }
 
-        if (Interlocked.Exchange(ref _saveDirty, 0) != 0)
-            SaveToFile(ResolvePersistencePath());
+        if (timer is not null)
+        {
+            using var done = new ManualResetEvent(false);
+            if (timer.Dispose(done))
+                done.WaitOne(2000);
+        }
+
+        lock (_writeGate)
+        {
+            if (Interlocked.Exchange(ref _saveDirty, 0) != 0)
+                SaveToFile(ResolvePersistencePath());
+        }
     }
 
     /// <summary>兼容旧调用方：等同于 <see cref="FlushForShutdown"/>。</summary>
@@ -1070,18 +1100,23 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
     private void OnSaveTimer()
     {
-        if (Interlocked.Exchange(ref _saveDirty, 0) == 0) return;
-
-        var path = ResolvePersistencePath();
-        // 后台线程不做 Normalize：它会改写字段，可能和 UI 线程正在进行的多字段赋值交错
-        // （比如经纬度刚写了一半就被判成"不成对"清空）。加载时总会再规范化一次
-        var saved = TrySaveToFile(path, normalize: false, out var error);
-        SetSaveError(error);
-        if (!saved && !IsReadOnly
-            && !IsBlockedDefaultPath(path))
+        string? error;
+        lock (_writeGate)
         {
-            Interlocked.CompareExchange(ref _saveDirty, 1, 0);
+            if (Interlocked.Exchange(ref _saveDirty, 0) == 0) return;
+
+            var path = ResolvePersistencePath();
+            // 后台线程不做 Normalize：它会改写字段，可能和 UI 线程正在进行的多字段赋值交错
+            // （比如经纬度刚写了一半就被判成"不成对"清空）。加载时总会再规范化一次
+            var saved = TrySaveToFile(path, normalize: false, out error);
+            if (!saved && !IsReadOnly
+                && !IsBlockedDefaultPath(path))
+            {
+                Interlocked.CompareExchange(ref _saveDirty, 1, 0);
+            }
         }
+
+        SetSaveError(error);
     }
 
     internal void SaveToFile(string path)
@@ -1244,6 +1279,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
         _toolbarOrder = SanitizeToolbarIdList(_toolbarOrder);
         _toolbarHiddenItems = SanitizeToolbarIdList(_toolbarHiddenItems);
+        _groupedToolbarPlugins = SanitizeGroupedPluginIdList(_groupedToolbarPlugins);
     }
 
     /// <summary>按页面分组恢复默认设置（保留 HasSeenWelcome）。</summary>
@@ -1260,29 +1296,18 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 TargetMonitorDeviceName = null;
                 IslandScale = IslandScalePreset.Standard;
                 FullscreenBehavior = FullscreenBehavior.AutoHide;
-                AutoCheckUpdates = true;
-                SkippedVersion = null;
                 break;
 
             case SettingsSection.Modules:
+                // 仅重置功能开关：保留天气位置、中转留存时长、AGY 账号别名/隐藏列表与右键工具栏布局（均有独立控制入口）
                 MediaEnabled = true;
                 AirPodsEnabled = true;
                 ShelfEnabled = true;
-                ClipboardRetention = ClipboardRetentionMode.FiveHours;
-                FilesRetention = FilesRetentionMode.FiveHours;
-                ClipboardCustomRetentionMinutes = DefaultCustomRetentionMinutes;
-                FilesCustomRetentionMinutes = DefaultCustomRetentionMinutes;
                 WeatherEnabled = false;
                 lock (_gate)
                 {
                     Providers ??= [];
                     Providers.Clear();
-                    AgyAccountAliases.Clear();
-                    RefreshAgyAliasSnapshot();
-                    _hiddenAgyAccountKeys.Clear();
-                    RefreshHiddenAgyKeySnapshot();
-                    _toolbarOrder.Clear();
-                    _toolbarHiddenItems = ["plugins"];
                 }
                 break;
 
@@ -1327,6 +1352,22 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         ResetSection(SettingsSection.Music);
         ResetSection(SettingsSection.Weather);
         ResetSection(SettingsSection.Hotkeys);
+        ClipboardRetention = ClipboardRetentionMode.FiveHours;
+        FilesRetention = FilesRetentionMode.FiveHours;
+        ClipboardCustomRetentionMinutes = DefaultCustomRetentionMinutes;
+        FilesCustomRetentionMinutes = DefaultCustomRetentionMinutes;
+        AutoCheckUpdates = true;
+        SkippedVersion = null;
+        lock (_gate)
+        {
+            AgyAccountAliases.Clear();
+            RefreshAgyAliasSnapshot();
+            _hiddenAgyAccountKeys.Clear();
+            RefreshHiddenAgyKeySnapshot();
+            _toolbarOrder.Clear();
+            _toolbarHiddenItems = ["plugins"];
+            _groupedToolbarPlugins.Clear();
+        }
     }
 
     // ===== AGY 账号别名（线程安全访问） =====
@@ -1583,6 +1624,45 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         }
     }
 
+    /// <summary>设置指定视图在右键工具栏中是否隐藏。返回是否发生了变化。</summary>
+    public bool SetToolbarItemHidden(string providerId, bool hidden) => SetToolbarItemVisible(providerId, !hidden);
+
+    /// <summary>判断指定插件是否被归入统一的「插件」合集格子。</summary>
+    public bool IsPluginGroupedInToolbar(string? pluginId)
+    {
+        var clean = SanitizeToolbarId(pluginId);
+        if (string.IsNullOrEmpty(clean)) return false;
+        lock (_gate)
+        {
+            return _groupedToolbarPlugins.Contains(clean, StringComparer.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>判断指定插件是否在灵动岛下方拥有独立模块格子（默认 true）。</summary>
+    public bool IsPluginDedicatedInToolbar(string? pluginId) => !IsPluginGroupedInToolbar(pluginId);
+
+    /// <summary>设置指定插件是归入「插件」合集格子（true）还是作为独立模块格子显示（false）。返回是否发生了变化。</summary>
+    public bool SetPluginGroupedInToolbar(string? pluginId, bool grouped)
+    {
+        var clean = SanitizeToolbarId(pluginId);
+        if (string.IsNullOrEmpty(clean)) return false;
+
+        lock (_gate)
+        {
+            if (!grouped)
+            {
+                return _groupedToolbarPlugins.RemoveAll(
+                    id => string.Equals(id, clean, StringComparison.OrdinalIgnoreCase)) > 0;
+            }
+
+            if (_groupedToolbarPlugins.Contains(clean, StringComparer.OrdinalIgnoreCase))
+                return false;
+
+            _groupedToolbarPlugins.Add(clean);
+            return true;
+        }
+    }
+
     /// <summary>更新右键工具栏图标的自定义排序。</summary>
     public void SetToolbarOrder(IEnumerable<string>? orderedIds)
     {
@@ -1600,6 +1680,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         {
             _toolbarOrder.Clear();
             _toolbarHiddenItems = ["plugins"];
+            _groupedToolbarPlugins.Clear();
         }
     }
 
@@ -1699,8 +1780,15 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 {
                     if (settings[key] is not System.Text.Json.Nodes.JsonArray ids) continue;
                     for (var index = ids.Count - 1; index >= 0; index--)
-                        if (ids[index]?.GetValue<string>() is not { } id || !DefaultToolbarOrder.Contains(id))
+                        if (ids[index]?.GetValue<string>() is not { } id || !App.ToolbarCatalog.IsShareableToolbarId(id))
                             ids.RemoveAt(index);
+                }
+                if (settings[nameof(GroupedToolbarPlugins)] is System.Text.Json.Nodes.JsonArray groupedIds)
+                {
+                    for (var index = groupedIds.Count - 1; index >= 0; index--)
+                        if (groupedIds[index]?.GetValue<string>() is not { } id
+                            || !App.ToolbarCatalog.BuiltInShareablePluginIds.Contains(id))
+                            groupedIds.RemoveAt(index);
                 }
                 json = settings.ToJsonString(Options);
             }
@@ -1882,6 +1970,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             FullscreenBehavior = FullscreenBehavior,
             ToolbarOrder = [.. _toolbarOrder],
             ToolbarHiddenItems = [.. _toolbarHiddenItems],
+            GroupedToolbarPlugins = [.. _groupedToolbarPlugins],
             SurfaceTheme = _surfaceTheme,
             AutoCheckUpdates = AutoCheckUpdates,
             SkippedVersion = SkippedVersion,
@@ -1960,6 +2049,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         if (ShouldCopy(nameof(FullscreenBehavior))) FullscreenBehavior = source.FullscreenBehavior;
         if (ShouldCopy(nameof(ToolbarOrder))) _toolbarOrder = [.. source._toolbarOrder];
         if (ShouldCopy(nameof(ToolbarHiddenItems))) _toolbarHiddenItems = [.. source._toolbarHiddenItems];
+        if (ShouldCopy(nameof(GroupedToolbarPlugins))) _groupedToolbarPlugins = SanitizeGroupedPluginIdList(source._groupedToolbarPlugins);
         if (ShouldCopy(nameof(SurfaceTheme)) || ShouldCopy(nameof(AdaptiveLightSurface)))
             _surfaceTheme = source._surfaceTheme;
         if (ShouldCopy(nameof(AutoCheckUpdates))) AutoCheckUpdates = source.AutoCheckUpdates;
@@ -2014,6 +2104,20 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         var list = new List<string>();
         if (source is null) return list;
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in source)
+        {
+            var clean = SanitizeToolbarId(raw);
+            if (!string.IsNullOrEmpty(clean) && seen.Add(clean))
+                list.Add(clean);
+        }
+        return list;
+    }
+
+    private static List<string> SanitizeGroupedPluginIdList(IEnumerable<string>? source)
+    {
+        var list = new List<string>();
+        if (source is null) return list;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var raw in source)
         {
             var clean = SanitizeToolbarId(raw);

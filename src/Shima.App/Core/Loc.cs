@@ -77,6 +77,14 @@ public static class Loc
         "shelf:clipboard" => Pick("Clipboard", "剪贴板"),
         "shelf:files" => Pick("File Shelf", "文件暂存"),
         "plugins" => Pick("Plugins", "插件"),
+        "plugin:codex-quota" => Pick("Codex Quota", "Codex 额度"),
+        "plugin:codex-quota-sample" => Pick("Codex Sample", "Codex 样例"),
+        "plugin:jp-furigana" => Pick("Japanese Ruby", "日语注音"),
+        "plugin:ram-cleaner" => Pick("RAM Cleaner", "内存清理"),
+        "plugin:sedentary-reminder" => Pick("Stand-up Reminder", "久坐提醒"),
+        "plugin:quick-notes" => Pick("Quick Notes", "待办速记"),
+        _ when providerId.StartsWith("plugin:", StringComparison.Ordinal) && providerId.Length > 7
+            => providerId[7..],
         _ => ProviderLabel(providerId, providerId),
     };
 
@@ -297,6 +305,9 @@ public static class Loc
         public static string AgyAliasesHint => Pick(
             "Aliases & remove · local only · never shows email",
             "短别名与删除 · 仅存本地 · 绝不展示邮箱");
+        public static string AgyAliasesEmptyHint => Pick(
+            "Accounts appear automatically once Antigravity quota syncs — switch accounts anytime to keep track of all of them.",
+            "同步 Antigravity 额度后会自动列出已识别的账号；切换账号后可在此自定义命名与管理。");
         public static string AgyAliasesPlaceholder => Pick("e.g. Main", "如 主号");
         public static string AgyAccountActiveBadge => Pick("Active", "当前");
         public static string AgyAccountRemoveTooltip => Pick(
@@ -361,6 +372,7 @@ public static class Loc
         public static string ToolbarMoveDownTooltip => Pick("Move down", "下移");
         public static string ToolbarToggleVisibleTooltip => Pick("Show or hide in toolbar", "在工具栏中显示或隐藏");
         public static string ToolbarModuleOffBadge => Pick("Module off", "模块已关");
+        public static string ToolbarPluginBadge => Pick("Plugin", "插件模块");
         public static string ToolbarResetOrderButton => Pick("Reset toolbar", "重置工具栏");
         public static string ToolbarAllHiddenNotice => Pick(
             "All toolbar icons are hidden — right-click toolbar will stay closed.",
@@ -971,6 +983,8 @@ public static class Loc
         public static string StateDotMode => Pick("Dot", "灵动点");
         public static string StateHidden => Pick("Hidden", "已隐藏");
         public static string ToggleExpand => Pick("Toggle Island", "展开 / 收起");
+        public static string FallbackToggleIsland => Pick("Toggle Island", "展开 / 收起灵动岛");
+        public static string RestartShima => Pick("Restart Shima", "重新启动 Shima");
         public static string DotMode => Pick("Dot Mode", "灵动点模式");
         public static string HideIsland => Pick("Hide Island", "隐藏灵动岛");
         public static string ResetPosition => Pick("Re-center Island", "居中召回岛体");
@@ -1367,5 +1381,19 @@ public static class Loc
         public static string SideDownloadCompleted(string fileName) => Pick($"Downloaded · {fileName}", $"下载完成 · {fileName}");
         public static string SidePowerSaverOn => Pick("Energy Saver On", "已开启省电模式");
         public static string SidePowerSaverOff => Pick("Energy Saver Off", "已关闭省电模式");
+    }
+
+    /// <summary>插件设置与工具栏独立模块文案。</summary>
+    public static class Plugins
+    {
+        public static string DedicatedToolbarTileLabel => Pick(
+            "Dedicated island module tile",
+            "灵动岛独立模块格子");
+
+        public static string DedicatedToolbarTileDesc => Pick(
+            "Show this plugin as its own tile below the island; turn off to group it inside the shared Plugins hub.",
+            "开启后在灵动岛下方显示专属图标格子；关闭则归入统一的「插件」合集格子。");
+
+        public static string ToolbarPluginBadge => Settings.ToolbarPluginBadge;
     }
 }

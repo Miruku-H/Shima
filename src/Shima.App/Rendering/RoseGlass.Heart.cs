@@ -37,7 +37,7 @@ internal sealed partial class RoseGlass
             {
                 var a = i * Math.Tau / 36;
                 var major = i % 3 == 0;
-                dc.DrawLine(major ? _rim : Lit, Polar(a, 10.8), Polar(a, major ? 14.5 : 12.7));
+                dc.DrawLine(major ? _rim : HeartTick, Polar(a, 10.8), Polar(a, major ? 14.5 : 12.7));
             }
             Ring(dc, 10, _rim, Glass(Cream, Solid(0xffc353), Solid(0xff6918)));
             return;

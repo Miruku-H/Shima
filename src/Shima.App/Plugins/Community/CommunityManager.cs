@@ -35,6 +35,7 @@ internal sealed class CommunityManager : IDisposable
     internal IEnumerable<InstalledPlugin> Installed => _installed.Values;
     internal event Action? Changed;
     internal bool Running(string id) => _live.ContainsKey(id);
+    internal bool IsSuspendedForTest => _suspended;
     internal bool CleanupPending { get; private set; }
     internal bool RevocationHit { get; private set; }
     internal bool StorageFailure { get; private set; }
@@ -72,16 +73,23 @@ internal sealed class CommunityManager : IDisposable
             Catalog.Load();
             try { RecoverTrial(); }
             catch (Exception e) when (Expected(e)) { CleanupPending = true; }
-            if (File.Exists(RightFile)) _right = File.ReadAllText(RightFile);
+            if (File.Exists(RightFile))
+            {
+                var right = File.ReadAllText(RightFile);
+                _right = PackageLock.IsReservedBuiltInId(right) ? null : right;
+            }
             var dir = Local("plugin-catalog", "active");
             if (!Directory.Exists(dir)) return;
             foreach (string file in Directory.EnumerateFiles(dir, "*.json").Take(64))
             {
                 try
                 {
+                    if (PackageLock.IsReservedBuiltInId(Path.GetFileNameWithoutExtension(file)))
+                        throw new InvalidDataException("Reserved built-in plugin ID.");
                     var row = Decode<InstalledPlugin>(SmallFile(file, 512 * 1024));
                     var info = row.Info;
-                    if (!info.CanInstall || file != Receipt(info.Id)) throw new InvalidDataException();
+                    if (PackageLock.IsReservedBuiltInId(info.Id) || !info.CanInstall || file != Receipt(info.Id))
+                        throw new InvalidDataException();
                     Catalog.CheckPublisher(info);
                     _installed[info.Id] = row;
                 }
@@ -162,8 +170,9 @@ internal sealed class CommunityManager : IDisposable
         catch (DirectoryNotFoundException) { return; }
         var next = trial.Candidate;
         var id = next.Info.Id;
-        if (!next.Info.CanInstall || trial.Previous is { } previous &&
-            (!previous.Info.CanInstall || previous.Info.Id != id)) throw new InvalidDataException();
+        if (PackageLock.IsReservedBuiltInId(id) || !next.Info.CanInstall || trial.Previous is { } previous &&
+            (PackageLock.IsReservedBuiltInId(previous.Info.Id) || !previous.Info.CanInstall || previous.Info.Id != id))
+            throw new InvalidDataException();
         InstalledPlugin? active;
         try { active = Decode<InstalledPlugin>(SmallFile(Receipt(id), 512 * 1024)); }
         catch (FileNotFoundException) { active = null; }
@@ -215,7 +224,7 @@ internal sealed class CommunityManager : IDisposable
         await _gate.WaitAsync();
         try
         {
-            if (_disposed || !Catalog.Eligible(item) || item.Entry == null && selectedFile == null)
+            if (_disposed || PackageLock.IsReservedBuiltInId(item.Id) || !Catalog.Eligible(item) || item.Entry == null && selectedFile == null)
                 throw new InvalidDataException();
             var id = item.Id;
             if (selectedFile != null)
@@ -275,7 +284,7 @@ internal sealed class CommunityManager : IDisposable
         {
             RecoverTrial();
             var id = row.Info.Id;
-            if (!_installed.TryGetValue(id, out var current) || current != row || Running(id))
+            if (PackageLock.IsReservedBuiltInId(id) || !_installed.TryGetValue(id, out var current) || current != row || Running(id))
                 throw new InvalidDataException();
             await Activate(row, trial: false, enable: true);
         }
@@ -285,6 +294,8 @@ internal sealed class CommunityManager : IDisposable
     private async Task Activate(InstalledPlugin row, bool trial, bool enable = false)
     {
         var info = row.Info;
+        if (PackageLock.IsReservedBuiltInId(info.Id))
+            throw new InvalidDataException("Reserved built-in plugin ID.");
         Catalog.CheckProof(info);
         var directory = await Task.Run(() => SafePluginArchiveExtractor.Install(_root, info, SmallFile(Zip(row), PackageLock.MaxArchive)));
         bool preparing = trial || enable;
@@ -323,6 +334,8 @@ internal sealed class CommunityManager : IDisposable
         await _gate.WaitAsync();
         try
         {
+            if (PackageLock.IsReservedBuiltInId(id))
+                throw new InvalidDataException("Reserved built-in plugin ID.");
             RecoverTrial();
             if (!_installed.TryGetValue(id, out var row)) return;
             Stop(id);
@@ -346,7 +359,7 @@ internal sealed class CommunityManager : IDisposable
 
     internal void SetRight(string? id)
     {
-        if (id == null || !_live.ContainsKey(id)) id = null;
+        if (id == null || PackageLock.IsReservedBuiltInId(id) || !_live.ContainsKey(id)) id = null;
         if (_right == id) return;
         if (id == null) File.Delete(RightFile);
         else AtomicFile.WriteText(RightFile, id);

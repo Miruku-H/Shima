@@ -70,16 +70,22 @@ public sealed class RecentMediaStore
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
+    internal delegate bool TryUnprotectTextDelegate(string cipher, out string plain);
+
     private readonly string _dataDir;
     private readonly string _dataPath;
     private readonly string _artworkDir;
     private readonly int _maxItems;
+    private readonly Func<string, string> _protectText;
+    private readonly TryUnprotectTextDelegate _tryUnprotectText;
     private readonly Lock _gate = new();
     private readonly List<RecentMediaItem> _items = [];
 
     // 冷读失败时 _items 只含本次进程新增的记录，尚不能覆盖磁盘或清理旧封面。
     private bool _loaded;
     private bool _pendingSave;
+
+    internal bool IsLoadedForTest { get { lock (_gate) return _loaded; } }
 
     // 同一存储的所有 Provider 共用一条写队列，模块重开时继续排在旧任务之后。
     internal object WriteQueueLock { get; } = new();
@@ -209,6 +215,20 @@ public sealed class RecentMediaStore
     }
 
     public RecentMediaStore(string? customDataDir = null, int maxItems = DefaultMaxItems)
+        : this(customDataDir, maxItems, protectText: null, tryUnprotectText: null)
+    {
+    }
+
+    internal RecentMediaStore(string? customDataDir, int maxItems, Func<string, string>? protectText)
+        : this(customDataDir, maxItems, protectText, tryUnprotectText: null)
+    {
+    }
+
+    internal RecentMediaStore(
+        string? customDataDir,
+        int maxItems,
+        Func<string, string>? protectText,
+        TryUnprotectTextDelegate? tryUnprotectText)
     {
         _dataDir = string.IsNullOrWhiteSpace(customDataDir)
             ? Path.Combine(
@@ -218,6 +238,8 @@ public sealed class RecentMediaStore
         _dataPath = Path.Combine(_dataDir, DataFileName);
         _artworkDir = Path.Combine(_dataDir, ArtworkFolderName);
         _maxItems = Math.Clamp(maxItems, 1, 50);
+        _protectText = protectText ?? SecureText.Protect;
+        _tryUnprotectText = tryUnprotectText ?? SecureText.TryUnprotect;
     }
 
     /// <summary>获取线程安全的只读快照。</summary>
@@ -295,6 +317,9 @@ public sealed class RecentMediaStore
             if (persisted?.Items is { Count: > 0 })
             {
                 var seen = new HashSet<string>(StringComparer.Ordinal);
+                var anyProtectedDecryptFailed = false;
+                var decryptedProtectedEntries = 0;
+
                 foreach (var raw in persisted.Items)
                 {
                     if (raw is null)
@@ -303,18 +328,32 @@ public sealed class RecentMediaStore
                         continue;
                     }
 
-                    // 密文解不开（如换用户 / 换机器 / 密文损坏）时安全丢弃整条，防止把 dpapi:v1:... 密文串泄漏到界面
-                    if (!TryDecryptTextField(raw.Title, out var title, ref dirty)
+                    var hasProtectedField = SecureText.IsProtected(raw.Title)
+                        || SecureText.IsProtected(raw.Artist)
+                        || SecureText.IsProtected(raw.Album)
+                        || SecureText.IsProtected(raw.SourceAppId)
+                        || SecureText.IsProtected(raw.SourceAppDisplayName)
+                        || SecureText.IsProtected(raw.SourceTrackId);
+
+                    var entryProtectedDecryptFailed = false;
+
+                    // 密文解不开（如换用户 / 换机器 / 密文损坏 / 瞬态 DPAPI 故障）时禁止把 dpapi:v1:... 密文泄漏到界面
+                    if (!TryDecryptTextField(raw.Title, out var title, ref dirty, ref entryProtectedDecryptFailed)
                         || string.IsNullOrWhiteSpace(title)
-                        || !TryDecryptTextField(raw.Artist, out var artist, ref dirty)
-                        || !TryDecryptTextField(raw.Album, out var album, ref dirty)
-                        || !TryDecryptTextField(raw.SourceAppId, out var appId, ref dirty)
-                        || !TryDecryptTextField(raw.SourceAppDisplayName, out var rawAppName, ref dirty)
-                        || !TryDecryptTextField(raw.SourceTrackId, out var rawTrackId, ref dirty))
+                        || !TryDecryptTextField(raw.Artist, out var artist, ref dirty, ref entryProtectedDecryptFailed)
+                        || !TryDecryptTextField(raw.Album, out var album, ref dirty, ref entryProtectedDecryptFailed)
+                        || !TryDecryptTextField(raw.SourceAppId, out var appId, ref dirty, ref entryProtectedDecryptFailed)
+                        || !TryDecryptTextField(raw.SourceAppDisplayName, out var rawAppName, ref dirty, ref entryProtectedDecryptFailed)
+                        || !TryDecryptTextField(raw.SourceTrackId, out var rawTrackId, ref dirty, ref entryProtectedDecryptFailed))
                     {
+                        if (entryProtectedDecryptFailed)
+                            anyProtectedDecryptFailed = true;
                         dirty = true;
                         continue;
                     }
+
+                    if (hasProtectedField)
+                        decryptedProtectedEntries++;
 
                     var appName = string.IsNullOrWhiteSpace(rawAppName)
                         ? ResolveSourceAppDisplayName(appId)
@@ -361,6 +400,15 @@ public sealed class RecentMediaStore
                         if (persisted.Items.Count > _maxItems) dirty = true;
                         break;
                     }
+                }
+
+                // 若磁盘非空、存在密文解密失败且 0 条加密记录成功解开，先探测 DPAPI 往返健康度：
+                // 瞬态 DPAPI 不可用（开机/锁屏/配置未就绪）时必须中止加载并返回 false（_loaded 维持 false），
+                // 绝不以空数组 [] 覆写磁盘历史或清理 recent-art/；若 DPAPI 健康则按跨用户密文安全丢弃。
+                if (anyProtectedDecryptFailed && decryptedProtectedEntries == 0 && !ProbeDpapiHealth())
+                {
+                    Diag.Log("[recent-media] DPAPI 暂不可用，中止历史加载并保留原文件与封面待重试");
+                    return false;
                 }
             }
         }
@@ -1674,13 +1722,22 @@ public sealed class RecentMediaStore
                 return false;
             }
 
-            // 曲名 / 艺人 / 专辑 / 来源应用与曲目 ID 可能暴露用户隐私：落盘前统一走 DPAPI（CurrentUser）加密，
-            // 单条加密失败时跳过而不写明文（与 ShelfStore 保持同一安全边界）；封面文件名与数值/时间字段维持原样。
+            // 曲名 / 艺人 / 专辑 / 来源应用与曲目 ID 可能暴露用户隐私：落盘前统一走 DPAPI（CurrentUser）加密。
+            // 若任一有效曲目的 DPAPI 加密瞬态失败，立即中止写盘并返回 false（保持 _pendingSave = true 待重试），
+            // 绝不以空列表或残缺列表覆写磁盘上的既有历史与封面引用。
             var encryptedItems = new List<PersistedItem>(itemsToSave.Count);
             foreach (var item in itemsToSave)
             {
-                if (TryBuildEncryptedPersistedItem(item) is { } encrypted)
-                    encryptedItems.Add(encrypted);
+                if (string.IsNullOrWhiteSpace(item.Title))
+                    continue;
+
+                if (TryBuildEncryptedPersistedItem(item) is not { } encrypted)
+                {
+                    Diag.Log("[recent-media] DPAPI 加密失败，中止写盘以保护磁盘历史不被覆写");
+                    return false;
+                }
+
+                encryptedItems.Add(encrypted);
             }
 
             var payload = new PersistedPayload
@@ -1722,7 +1779,7 @@ public sealed class RecentMediaStore
         {
             return new PersistedItem
             {
-                Title = SecureText.Protect(item.Title),
+                Title = _protectText(item.Title),
                 Artist = ProtectOptionalText(item.Artist),
                 Album = ProtectOptionalText(item.Album),
                 SourceAppId = ProtectOptionalText(item.SourceAppId),
@@ -1737,15 +1794,35 @@ public sealed class RecentMediaStore
         }
         catch
         {
-            // DPAPI 加密失败时宁可跳过该条，也不允许降级回落为明文落盘
+            // DPAPI 加密失败时中止整批写盘（由调用方保留磁盘原文件与 _pendingSave 供重试），绝不降级明文落盘
             return null;
         }
     }
 
-    private static string? ProtectOptionalText(string? value)
-        => string.IsNullOrEmpty(value) ? null : SecureText.Protect(value);
+    private string? ProtectOptionalText(string? value)
+        => string.IsNullOrEmpty(value) ? null : _protectText(value);
 
-    private static bool TryDecryptTextField(string? rawValue, out string plainValue, ref bool dirty)
+    private bool ProbeDpapiHealth()
+    {
+        try
+        {
+            const string probe = "shima-dpapi-health-probe";
+            var cipher = _protectText(probe);
+            return SecureText.IsProtected(cipher)
+                && _tryUnprotectText(cipher, out var plain)
+                && string.Equals(plain, probe, StringComparison.Ordinal);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool TryDecryptTextField(
+        string? rawValue,
+        out string plainValue,
+        ref bool dirty,
+        ref bool protectedDecryptFailed)
     {
         plainValue = "";
         if (string.IsNullOrWhiteSpace(rawValue))
@@ -1753,8 +1830,11 @@ public sealed class RecentMediaStore
 
         if (SecureText.IsProtected(rawValue))
         {
-            if (!SecureText.TryUnprotect(rawValue, out var unprotected))
+            if (!_tryUnprotectText(rawValue, out var unprotected))
+            {
+                protectedDecryptFailed = true;
                 return false;
+            }
 
             plainValue = unprotected.Trim();
             return true;

@@ -109,6 +109,8 @@ public sealed class AirPodsService : IDisposable
     private bool _pairedPnpResolved;
     private DateTime _lastPairedQueryUtc = DateTime.MinValue;
     private CancellationTokenSource? _pairedQuery;
+    private bool _pendingForcePairedRefresh;
+    private Func<CancellationToken, Task>? _pairedRefreshOverrideForTest;
     private static readonly TimeSpan PairedRequeryInterval = TimeSpan.FromSeconds(10);
 
     // 连接状态机与看门狗
@@ -365,6 +367,7 @@ public sealed class AirPodsService : IDisposable
             _cachedFriendlyName = null;
             query = _pairedQuery;
             _pairedQuery = null;
+            _pendingForcePairedRefresh = false;
             ResetConnectionState_Locked();
             ScheduleLivenessLocked();
         }
@@ -766,6 +769,7 @@ public sealed class AirPodsService : IDisposable
             bool handoffFirstLeftForceOut = false;
             bool handoffFirstRightForceOut = false;
             bool preemptedWeakLock = false;
+            bool verifiedSameDeviceHandoff = false;
             bool addressChanged = bluetoothAddress.HasValue && bluetoothAddress != _activeBluetoothAddress;
 
             if (bluetoothAddress.HasValue)
@@ -900,6 +904,7 @@ public sealed class AirPodsService : IDisposable
                                 _activeBluetoothAddress = addr;
                                 _lastActiveAddressUtc = now;
                                 _activeLastRssi = rssi;
+                                verifiedSameDeviceHandoff = true;
                                 hasNearbyConflict = HasCompetingRivalLocked();
                                 Diag.Log($"[AirPods] 主耳切换/RPA 轮换 (silence={activeSilence.TotalSeconds:0.0}s, rssi={rssi}dBm)");
                             }
@@ -934,8 +939,11 @@ public sealed class AirPodsService : IDisposable
                 bool prevWasPlaceholder = prev is { LeftPct: null, RightPct: null, CasePct: null };
                 bool modelChanged = prev != null && !prevWasPlaceholder && status.ModelName != prev.ModelName;
 
-                // 接替前后即便型号、佩戴数、电量完全相同，也必须通知消费者更换基线。
-                if (modelChanged || addressChanged ||
+                // 接替前后即便型号、佩戴数、电量完全相同，也必须通知消费者更换基线；
+                // 但已通过电量连续性与信号校验的同设备主副耳切换（fastPrimaryHandoff）或 RPA 轮换（rpaRotationHandoff）
+                // 属于同一物理设备的连续状态流，保持防抖基线与 _earSourceGeneration 连续，
+                // 防止摘下主耳自动暂停被吞或 60s 窗口内 RPA 轮换误取消待恢复播放。
+                if (modelChanged || (addressChanged && !verifiedSameDeviceHandoff) ||
                     (_lastBleSampleUtc != default && now - _lastBleSampleUtc >= BatterySampleLifetime))
                 {
                     ResetDebounceState();
@@ -1294,30 +1302,72 @@ public sealed class AirPodsService : IDisposable
         return hasPaired;
     }
 
+    internal void ConfigurePairedRefreshForTest(Func<CancellationToken, Task>? resolver, bool running)
+    {
+        lock (_lock)
+        {
+            _pairedRefreshOverrideForTest = resolver;
+            _isRunning = running;
+        }
+    }
+
+    internal void TriggerPairedDeviceRefreshForTest(DateTime nowUtc, bool force)
+        => TriggerPairedDeviceRefreshIfDue(nowUtc, force);
+
     private void TriggerPairedDeviceRefreshIfDue(DateTime nowUtc, bool force)
     {
         CancellationTokenSource query;
+        Func<CancellationToken, Task>? overrideResolver;
         lock (_lock)
         {
-            if (_disposed || !_isRunning || _pairedQuery != null) return;
+            if (_disposed || !_isRunning) return;
+            if (_pairedQuery != null)
+            {
+                if (force) _pendingForcePairedRefresh = true;
+                return;
+            }
             if (!force && (nowUtc - _lastPairedQueryUtc) < PairedRequeryInterval) return;
             _lastPairedQueryUtc = nowUtc;
+            _pendingForcePairedRefresh = false;
             query = _pairedQuery = new CancellationTokenSource();
+            overrideResolver = _pairedRefreshOverrideForTest;
         }
 
         _ = Task.Run(async () =>
         {
+            bool runFollowUp = false;
             try
             {
-                await TryResolvePairedDeviceNameAsync(query.Token).ConfigureAwait(false);
+                if (overrideResolver is not null)
+                    await overrideResolver(query.Token).ConfigureAwait(false);
+                else
+                    await TryResolvePairedDeviceNameAsync(query.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                Diag.Log($"[AirPods] 配对设备刷新异常: {ex.GetType().Name}");
             }
             finally
             {
                 lock (_lock)
                 {
-                    if (_pairedQuery == query) _pairedQuery = null;
+                    if (_pairedQuery == query)
+                    {
+                        _pairedQuery = null;
+                        if (_pendingForcePairedRefresh && !_disposed && _isRunning)
+                        {
+                            _pendingForcePairedRefresh = false;
+                            runFollowUp = true;
+                        }
+                    }
                 }
                 query.Dispose();
+            }
+
+            if (runFollowUp)
+            {
+                TriggerPairedDeviceRefreshIfDue(DateTime.UtcNow, force: true);
             }
         });
     }

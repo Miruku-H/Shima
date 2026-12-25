@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Text;
+using System.Text.Json;
 using System.Windows.Media;
 using Shima.Contracts;
 using Shima.Core;
@@ -28,6 +30,10 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private const long ResetTimerGraceMs = 1_000L;
     private const int MaxAliasChars = 6;
     private const int MaxRetainedQuotaReads = 2;
+    private const int MaxCachedAccounts = 16;
+    private const int AccountCacheVersion = 1;
+    private const int MaxAccountCacheFileBytes = 256 * 1024;
+    private const long MaxSafeUnixMs = 250_000_000_000_000L;
     private const int MaxDrainSamplesPerPool = 32;
     private const double MinDrainDropPercent = 3.0;
     private const double MinDrainRatePercentPerHour = 8.0;
@@ -64,6 +70,38 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     private sealed record ActiveDropState(double LastPct, int LowestBucket, long? ResetTimeMs, bool WasReset);
 
+    private sealed record AgyAccountCacheFile(
+        int Version,
+        List<AgyCachedAccountEntry> Accounts);
+
+    private sealed record AgyCachedAccountEntry(
+        string AccountKey,
+        int Index,
+        long FirstSeenMs,
+        long? LastSampleAtMs,
+        List<AgyCachedPoolBucket> Pools);
+
+    private sealed record AgyCachedPoolBucket(
+        string BucketId,
+        string WindowKind,
+        double RawFraction,
+        long? ResetTimeMs,
+        long LastSampleAtMs,
+        long ObservedTokens,
+        int ObservedRequests);
+
+    private static readonly JsonSerializerOptions AccountCacheJsonOptions = new()
+    {
+        WriteIndented = false,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+    };
+
+    internal static string DefaultAccountCachePath => Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        "Shima",
+        "agy-accounts-cache.json");
+
     private sealed class ContextTrackState
     {
         public List<(long AtMs, long UsedTokens)> Samples { get; } = [];
@@ -82,6 +120,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     private readonly string[] _pluginDataDirs;
     private readonly string _conversationsDir;
+    private readonly string? _accountCachePath;
     private readonly Func<long> _clockMs;
     private readonly Func<bool>? _isHostProcessAlive;
     // Each run owns its reader. Dropping it on Stop also invalidates in-flight work and its caches.
@@ -89,6 +128,11 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private int _incompleteQuotaReads;
 
     private readonly Lock _stateGate = new();
+    private readonly Lock _suspendGate = new();
+    private readonly Lock _accountCacheGate = new();
+    private bool _accountCacheLoaded;
+    private bool _accountCacheNeedsRewrite;
+    private List<AgyCachedAccountEntry> _cachedAccounts = [];
     private readonly Timer _pollTimer;
     private readonly Timer _fastProbeTimer;
     private readonly Timer _debounceTimer;
@@ -118,6 +162,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private Func<string, bool>? _hiddenAccountFilter;
 
     private bool _started;
+    private bool _suspended;
+    private int _suspendGeneration;
     private bool _languageSubscribed;
     private bool _refreshRunning;
     private bool _refreshPending;
@@ -127,6 +173,18 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private bool _fastProbeBypassHostCache;
     private long _lastFastProbeCommitTicks;
     private long _lastHostExitTicks;
+    private long _publicationSeq;
+    private long _pendingSnapshotSeq;
+    private long _deliveredSnapshotSeq;
+    private AgyQuotaSnapshot? _pendingSnapshot;
+    private long _pendingActivitySeq;
+    private long _deliveredActivitySeq;
+    private IslandActivity? _pendingActivity;
+    private readonly Queue<(AgyMilestoneEvent Event, long SnapshotSeq)> _pendingMilestones = new();
+    private string _lastPublishedAccountsSignature = string.Empty;
+    private long _pendingAccountsSeq;
+    private long _deliveredAccountsSeq;
+    private bool _publishDraining;
     private volatile bool _disposed;
 
     public string Id => ProviderKey;
@@ -177,6 +235,13 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     public event Action<AgyQuotaSnapshot?>? SnapshotChanged;
 
+    /// <summary>
+    /// Raised when Settings-visible AGY sync status, tracked accounts, active flags, aliases,
+    /// hidden state, or concise quota summaries actually change (coalesced and zero-churn on
+    /// task-only fast probes). Wire to <c>SettingsBridge.NotifyChanged</c> for live Settings updates.
+    /// </summary>
+    public event Action? AccountsChanged;
+
     public event Action<AgyMilestoneEvent>? MilestoneTriggered;
 
     public AgyQuotaSnapshot? CurrentSnapshot
@@ -193,20 +258,25 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     /// </summary>
     public void SetAliasResolver(Func<string, string?>? resolver)
     {
-        AgyQuotaSnapshot? updated = null;
+        var shouldDrain = false;
         lock (_stateGate)
         {
             _aliasResolver = resolver;
             var source = _rawSnapshot ?? _currentSnapshot;
             if (source is not null)
             {
-                updated = ApplyAliasesLocked(source);
+                var updated = ApplyAliasesLocked(source);
                 _currentSnapshot = updated;
+                if (!_disposed)
+                {
+                    QueueSnapshotPublishLocked(updated);
+                    shouldDrain = true;
+                }
             }
         }
 
-        if (!_disposed && updated is not null && ReferenceEquals(updated, CurrentSnapshot))
-            SnapshotChanged?.Invoke(updated);
+        if (shouldDrain)
+            DrainPublications();
     }
 
     /// <summary>
@@ -216,20 +286,25 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     /// </summary>
     public void SetHiddenAccountFilter(Func<string, bool>? filter)
     {
-        AgyQuotaSnapshot? updated = null;
+        var shouldDrain = false;
         lock (_stateGate)
         {
             _hiddenAccountFilter = filter;
             var source = _rawSnapshot ?? _currentSnapshot;
             if (source is not null)
             {
-                updated = ApplyAliasesLocked(source);
+                var updated = ApplyAliasesLocked(source);
                 _currentSnapshot = updated;
+                if (!_disposed)
+                {
+                    QueueSnapshotPublishLocked(updated);
+                    shouldDrain = true;
+                }
             }
         }
 
-        if (!_disposed && updated is not null && ReferenceEquals(updated, CurrentSnapshot))
-            SnapshotChanged?.Invoke(updated);
+        if (shouldDrain)
+            DrainPublications();
     }
 
     /// <summary>
@@ -237,19 +312,24 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     /// </summary>
     public void NotifyAliasesChanged()
     {
-        AgyQuotaSnapshot? updated = null;
+        var shouldDrain = false;
         lock (_stateGate)
         {
             var source = _rawSnapshot ?? _currentSnapshot;
             if (source is not null)
             {
-                updated = ApplyAliasesLocked(source);
+                var updated = ApplyAliasesLocked(source);
                 _currentSnapshot = updated;
+                if (!_disposed)
+                {
+                    QueueSnapshotPublishLocked(updated);
+                    shouldDrain = true;
+                }
             }
         }
 
-        if (!_disposed && updated is not null && ReferenceEquals(updated, CurrentSnapshot))
-            SnapshotChanged?.Invoke(updated);
+        if (shouldDrain)
+            DrainPublications();
     }
 
     /// <summary>
@@ -525,7 +605,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
                 ".gemini", "antigravity", "conversations"),
             clockMs: null,
-            isHostProcessAlive: null)
+            isHostProcessAlive: null,
+            accountCachePath: AppConfig.BlockDefaultPathWritesForTests ? null : DefaultAccountCachePath)
     {
     }
 
@@ -533,12 +614,14 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         string pluginDataDir,
         string conversationsDir,
         Func<long>? clockMs = null,
-        Func<bool>? isHostProcessAlive = null)
+        Func<bool>? isHostProcessAlive = null,
+        string? accountCachePath = null)
         : this(
             pluginDataDirs: [pluginDataDir],
             conversationsDir: conversationsDir,
             clockMs: clockMs,
-            isHostProcessAlive: isHostProcessAlive)
+            isHostProcessAlive: isHostProcessAlive,
+            accountCachePath: accountCachePath)
     {
     }
 
@@ -546,7 +629,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         IReadOnlyList<string> pluginDataDirs,
         string conversationsDir,
         Func<long>? clockMs = null,
-        Func<bool>? isHostProcessAlive = null)
+        Func<bool>? isHostProcessAlive = null,
+        string? accountCachePath = null)
     {
         var dirs = new List<string>(pluginDataDirs?.Count ?? 0);
         if (pluginDataDirs is not null)
@@ -560,6 +644,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         _pluginDataDirs = [.. dirs];
         _watchers = new FileSystemWatcher?[_pluginDataDirs.Length];
         _conversationsDir = conversationsDir;
+        _accountCachePath = string.IsNullOrWhiteSpace(accountCachePath) ? null : accountCachePath.Trim();
         _clockMs = clockMs ?? (() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
         _isHostProcessAlive = isHostProcessAlive;
         _usageReader = new AgyUsageReader(isHostProcessAlive, OnHostProcessExit);
@@ -575,6 +660,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     public Task StartAsync()
     {
+        bool startSuspended;
         lock (_stateGate)
         {
             if (_disposed || _started) return Task.CompletedTask;
@@ -584,28 +670,109 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 Loc.Changed += OnLanguageChanged;
                 _languageSubscribed = true;
             }
+            startSuspended = _suspended;
         }
+
+        if (startSuspended)
+            return Task.CompletedTask;
 
         TryAttachWatcher();
         TryAttachWalWatcher();
 
-        try { _pollTimer.Change(PollInterval, PollInterval); }
-        catch (ObjectDisposedException) { }
-
+        var shouldRefresh = false;
         lock (_stateGate)
         {
-            _fastProbeIdleCadence = false;
-            try { _fastProbeTimer.Change(FastProbeInterval, FastProbeInterval); }
-            catch (ObjectDisposedException) { }
+            if (!_disposed && _started && !_suspended)
+            {
+                ArmPollingTimersLocked();
+                shouldRefresh = true;
+            }
         }
 
-        RequestRefresh();
+        if (shouldRefresh)
+            RequestRefresh();
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// 挂起或恢复后台轮询、文件监听与宿主进程观察：
+    /// 挂起时解除全部 7 个定时器、卸载 FSW 监听并在锁外暂停宿主进程观察，保留当前快照与通知基线；
+    /// 恢复时若仍处于运行状态则重新挂载监听、武装定时器并触发一次刷新对齐最新状态。
+    /// </summary>
+    public void SetSuspended(bool suspended)
+    {
+        lock (_suspendGate)
+        {
+            AgyUsageReader? readerToPause = null;
+            AgyUsageReader? readerToResume = null;
+            var shouldResumeWork = false;
+
+            lock (_stateGate)
+            {
+                if (_disposed || _suspended == suspended)
+                    return;
+
+                _suspended = suspended;
+                _suspendGeneration++;
+
+                if (suspended)
+                {
+                    _refreshPending = false;
+                    _fastProbePending = false;
+                    _fastProbeBypassHostCache = false;
+                    readerToPause = _usageReader;
+                    DisarmAllTimersLocked();
+                }
+                else
+                {
+                    readerToResume = _usageReader;
+                    shouldResumeWork = _started;
+                }
+            }
+
+            if (suspended)
+            {
+                DetachWatcher();
+                DetachWalWatcher();
+                readerToPause?.StopHostWatch();
+                return;
+            }
+
+            readerToResume?.ResumeHostWatch();
+
+            if (!shouldResumeWork)
+                return;
+
+            TryAttachWatcher();
+            TryAttachWalWatcher();
+
+            var shouldRefresh = false;
+            lock (_stateGate)
+            {
+                if (!_disposed && _started && !_suspended)
+                {
+                    ArmPollingTimersLocked();
+                    shouldRefresh = true;
+                }
+            }
+
+            if (shouldRefresh)
+                RequestRefresh();
+        }
+    }
+
+    internal bool IsSuspended
+    {
+        get
+        {
+            lock (_stateGate) return _suspended;
+        }
     }
 
     public void Stop()
     {
         bool shouldNotifyStopped;
+        AgyUsageReader oldReader;
         lock (_stateGate)
         {
             var wasRunning = _runningDebounce.IsRunning;
@@ -634,13 +801,65 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             _incompleteQuotaReads = 0;
             _lastFastProbeCommitTicks = 0;
             _lastHostExitTicks = 0;
-            _usageReader.StopHostWatch();
+            oldReader = _usageReader;
             _usageReader = new AgyUsageReader(_isHostProcessAlive, OnHostProcessExit);
             _runningDebounce.Reset();
             _currentSnapshot = null;
+            DisarmAllTimersLocked();
+
+            // Cancel any queued pre-stop activity/milestones so an in-flight worker can never resurrect a ghost pill.
+            _deliveredActivitySeq = _pendingActivitySeq;
+            _pendingActivity = null;
+            _pendingMilestones.Clear();
+
             shouldNotifyStopped = !_disposed && (wasRunning || hadSnapshot);
+            if (shouldNotifyStopped)
+                QueueSnapshotPublishLocked(null);
         }
 
+        oldReader.DisposeHostWatch();
+        DetachWatcher();
+        DetachWalWatcher();
+
+        lock (_accountCacheGate)
+        {
+            _accountCacheLoaded = false;
+            _accountCacheNeedsRewrite = false;
+            _cachedAccounts = [];
+        }
+
+        if (shouldNotifyStopped)
+        {
+            DrainPublications();
+        }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        Stop();
+        _pollTimer.Dispose();
+        _fastProbeTimer.Dispose();
+        _debounceTimer.Dispose();
+        _walDebounceTimer.Dispose();
+        _resetTimer.Dispose();
+        _stopDebounceTimer.Dispose();
+        _toastRestoreTimer.Dispose();
+    }
+
+    private void ArmPollingTimersLocked()
+    {
+        try { _pollTimer.Change(PollInterval, PollInterval); }
+        catch (ObjectDisposedException) { }
+
+        _fastProbeIdleCadence = false;
+        try { _fastProbeTimer.Change(FastProbeInterval, FastProbeInterval); }
+        catch (ObjectDisposedException) { }
+    }
+
+    private void DisarmAllTimersLocked()
+    {
         try { _pollTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); }
         catch (ObjectDisposedException) { }
 
@@ -661,55 +880,186 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
         try { _toastRestoreTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); }
         catch (ObjectDisposedException) { }
+    }
 
-        DetachWatcher();
-        DetachWalWatcher();
+    private void QueueSnapshotPublishLocked(AgyQuotaSnapshot? snapshot)
+    {
+        _pendingSnapshotSeq = ++_publicationSeq;
+        _pendingSnapshot = snapshot;
 
-        if (shouldNotifyStopped)
+        var accountsSig = BuildPublishedAccountsSignatureLocked(snapshot);
+        if (!string.Equals(accountsSig, _lastPublishedAccountsSignature, StringComparison.Ordinal))
         {
-            SnapshotChanged?.Invoke(null);
+            _lastPublishedAccountsSignature = accountsSig;
+            _pendingAccountsSeq = ++_publicationSeq;
         }
     }
 
-    public void Dispose()
+    private string BuildPublishedAccountsSignatureLocked(AgyQuotaSnapshot? snapshot)
     {
-        if (_disposed) return;
-        _disposed = true;
-        Stop();
-        _pollTimer.Dispose();
-        _fastProbeTimer.Dispose();
-        _debounceTimer.Dispose();
-        _walDebounceTimer.Dispose();
-        _resetTimer.Dispose();
-        _stopDebounceTimer.Dispose();
-        _toastRestoreTimer.Dispose();
+        if (snapshot is null)
+            return string.Empty;
+
+        var rawAccounts = _rawSnapshot?.Accounts ?? snapshot.Accounts;
+        var hasQuota = snapshot.HasQuotaData;
+        if (!hasQuota && rawAccounts.Count == 0)
+            return "0";
+
+        string? visibleActiveKey = null;
+        foreach (var v in snapshot.Accounts)
+        {
+            if (v.IsActive && !string.IsNullOrEmpty(v.AccountKey))
+            {
+                visibleActiveKey = v.AccountKey;
+                break;
+            }
+        }
+
+        var sb = new StringBuilder(64 + (rawAccounts.Count * 48));
+        sb.Append(hasQuota ? '1' : '0');
+        foreach (var acct in rawAccounts.OrderBy(a => a.Index))
+        {
+            if (string.IsNullOrEmpty(acct.AccountKey)) continue;
+            var isHidden = _hiddenAccountFilter?.Invoke(acct.AccountKey) == true;
+            var alias = ResolveAliasOnlyLocked(acct.AccountKey, acct.Alias);
+            var isActive = !isHidden && (visibleActiveKey is not null
+                ? string.Equals(acct.AccountKey, visibleActiveKey, StringComparison.Ordinal)
+                : acct.IsActive);
+            var summary = FormatSettingsQuotaSummary(acct.Pools);
+            sb.Append('|')
+              .Append(acct.Index).Append(':')
+              .Append(acct.AccountKey).Append(':')
+              .Append(isHidden ? 'H' : isActive ? 'A' : 'S').Append(':')
+              .Append(alias).Append(':')
+              .Append(summary);
+        }
+        return sb.ToString();
+    }
+
+    private void QueueActivityPublishLocked(IslandActivity? activity)
+    {
+        _pendingActivitySeq = ++_publicationSeq;
+        _pendingActivity = activity;
+    }
+
+    private void QueueMilestonesLocked(IReadOnlyList<AgyMilestoneEvent> milestones, long snapshotSeq)
+    {
+        for (var i = 0; i < milestones.Count; i++)
+            _pendingMilestones.Enqueue((milestones[i], snapshotSeq));
+    }
+
+    /// <summary>
+    /// Serializes out-of-lock event delivery in strict monotonic <see cref="_publicationSeq"/> order:
+    /// coalesces superseded snapshots/activities and prevents a preempted worker from ever delivering
+    /// an older <c>ActivityChanged(null)</c> or stale running pill after a newer commit.
+    /// </summary>
+    private void DrainPublications()
+    {
+        lock (_stateGate)
+        {
+            if (_publishDraining) return;
+            _publishDraining = true;
+        }
+
+        try
+        {
+            while (true)
+            {
+                var emitSnapshot = false;
+                AgyQuotaSnapshot? snapshot = null;
+                var emitAccountsChanged = false;
+                var emitActivity = false;
+                IslandActivity? activity = null;
+                AgyMilestoneEvent? milestone = null;
+
+                lock (_stateGate)
+                {
+                    if (_disposed)
+                    {
+                        _deliveredSnapshotSeq = _pendingSnapshotSeq;
+                        _deliveredAccountsSeq = _pendingAccountsSeq;
+                        _deliveredActivitySeq = _pendingActivitySeq;
+                        _pendingSnapshot = null;
+                        _pendingActivity = null;
+                        _pendingMilestones.Clear();
+                        _publishDraining = false;
+                        return;
+                    }
+
+                    if (_pendingSnapshotSeq > _deliveredSnapshotSeq)
+                    {
+                        _deliveredSnapshotSeq = _pendingSnapshotSeq;
+                        snapshot = _pendingSnapshot;
+                        emitSnapshot = true;
+                    }
+                    else if (_pendingAccountsSeq > _deliveredAccountsSeq)
+                    {
+                        _deliveredAccountsSeq = _pendingAccountsSeq;
+                        emitAccountsChanged = true;
+                    }
+                    else if (_pendingActivitySeq > _deliveredActivitySeq)
+                    {
+                        _deliveredActivitySeq = _pendingActivitySeq;
+                        activity = _pendingActivity;
+                        emitActivity = true;
+                    }
+                    else if (_pendingMilestones.Count > 0)
+                    {
+                        var entry = _pendingMilestones.Dequeue();
+                        if (!IsContextMilestone(entry.Event.Kind) || entry.SnapshotSeq == _pendingSnapshotSeq)
+                            milestone = entry.Event;
+                        else
+                            continue;
+                    }
+                    else
+                    {
+                        _publishDraining = false;
+                        return;
+                    }
+                }
+
+                if (emitSnapshot)
+                    SnapshotChanged?.Invoke(snapshot);
+                else if (emitAccountsChanged)
+                    AccountsChanged?.Invoke();
+                else if (emitActivity)
+                    ActivityChanged?.Invoke(activity);
+                else if (milestone is { } ev)
+                    MilestoneTriggered?.Invoke(ev);
+            }
+        }
+        catch
+        {
+            lock (_stateGate)
+            {
+                _publishDraining = false;
+            }
+            throw;
+        }
     }
 
     private void OnLanguageChanged(UiLanguage _)
     {
-        AgyQuotaSnapshot? snapshot;
-        IslandActivity? liveActivity = null;
-        var shouldEmitActivity = false;
+        var shouldDrain = false;
         var nowMs = _clockMs();
 
         lock (_stateGate)
         {
             if (_disposed || !_started || _currentSnapshot is null) return;
-            snapshot = _currentSnapshot;
+            var snapshot = _currentSnapshot;
+            QueueSnapshotPublishLocked(snapshot);
+            shouldDrain = true;
 
             if (_emittedRunningActivity && _runningDebounce.IsRunning && nowMs >= _transientToastUntilMs)
             {
-                liveActivity = BuildActivityForSnapshot(snapshot, nowMs, ActivityPriority.Normal);
-                shouldEmitActivity = liveActivity is not null;
+                var liveActivity = BuildActivityForSnapshot(snapshot, nowMs, ActivityPriority.Normal);
+                if (liveActivity is not null)
+                    QueueActivityPublishLocked(liveActivity);
             }
         }
 
-        if (!_disposed && ReferenceEquals(snapshot, CurrentSnapshot))
-        {
-            SnapshotChanged?.Invoke(snapshot);
-            if (shouldEmitActivity)
-                ActivityChanged?.Invoke(liveActivity);
-        }
+        if (shouldDrain)
+            DrainPublications();
     }
 
     public void RequestRefresh()
@@ -717,7 +1067,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         var shouldStart = false;
         lock (_stateGate)
         {
-            if (_disposed || !_started) return;
+            if (_disposed || !_started || _suspended) return;
             if (_refreshRunning)
             {
                 _refreshPending = true;
@@ -1174,7 +1524,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     internal IslandActivity? EvaluateTransitionForTest(AgyQuotaSnapshot snapshot, long nowMs)
     {
         IslandActivity? activity;
-        List<AgyMilestoneEvent> milestones;
+        var shouldDrain = false;
 
         lock (_stateGate)
         {
@@ -1185,16 +1535,22 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             _rawSnapshot = enriched;
             enriched = ApplyAliasesLocked(enriched);
             _currentSnapshot = enriched;
-            activity = EvaluateNotificationsLocked(enriched, nowMs, out milestones);
+            var snapshotSeq = ++_publicationSeq;
+            _pendingSnapshotSeq = snapshotSeq;
+            _deliveredSnapshotSeq = snapshotSeq;
+            _pendingSnapshot = enriched;
+            activity = EvaluateNotificationsLocked(enriched, nowMs, out var milestones);
             if (contextMilestones.Count > 0)
                 milestones.AddRange(contextMilestones);
+            if (!_disposed && milestones.Count > 0)
+            {
+                QueueMilestonesLocked(milestones, snapshotSeq);
+                shouldDrain = true;
+            }
         }
 
-        if (!_disposed && milestones.Count > 0)
-        {
-            foreach (var milestone in milestones)
-                MilestoneTriggered?.Invoke(milestone);
-        }
+        if (shouldDrain)
+            DrainPublications();
 
         return activity;
     }
@@ -1207,15 +1563,15 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     internal bool EvaluateRunningDebounceForTest(bool rawRunning, long nowMs)
     {
         bool isRunning;
-        bool changed;
-        AgyQuotaSnapshot? snapshot;
-        bool shouldEmitActivity = false;
-        IslandActivity? activityToEmit = null;
+        var shouldDrain = false;
 
         lock (_stateGate)
         {
+            bool changed;
             (isRunning, changed, _) = _runningDebounce.Update(rawRunning, nowMs);
-            snapshot = _currentSnapshot;
+            var snapshot = _currentSnapshot;
+            var shouldEmitActivity = false;
+            IslandActivity? activityToEmit = null;
 
             if (snapshot is not null && nowMs >= _transientToastUntilMs)
             {
@@ -1242,13 +1598,24 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                     activityToEmit = null;
                 }
             }
+
+            if (!_disposed)
+            {
+                if (changed)
+                {
+                    QueueSnapshotPublishLocked(snapshot);
+                    shouldDrain = true;
+                }
+                if (shouldEmitActivity)
+                {
+                    QueueActivityPublishLocked(activityToEmit);
+                    shouldDrain = true;
+                }
+            }
         }
 
-        if (!_disposed)
-        {
-            if (changed) SnapshotChanged?.Invoke(snapshot);
-            if (shouldEmitActivity) ActivityChanged?.Invoke(activityToEmit);
-        }
+        if (shouldDrain)
+            DrainPublications();
 
         return isRunning;
     }
@@ -1295,12 +1662,12 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     {
         if (_disposed) return;
 
-        bool started;
+        bool active;
         bool needWatcher;
         bool needWalWatcher;
         lock (_stateGate)
         {
-            started = _started;
+            active = _started && !_suspended;
             needWatcher = false;
             for (var i = 0; i < _watchers.Length; i++)
             {
@@ -1313,7 +1680,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             needWalWatcher = _walWatcher is null;
         }
 
-        if (!started) return;
+        if (!active) return;
         if (needWatcher) TryAttachWatcher();
         if (needWalWatcher) TryAttachWalWatcher();
         RequestRefresh();
@@ -1324,7 +1691,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         if (_disposed) return;
         lock (_stateGate)
         {
-            if (!_started) return;
+            if (!_started || _suspended) return;
         }
         RequestFastProbe();
     }
@@ -1334,7 +1701,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         if (_disposed) return;
         lock (_stateGate)
         {
-            if (!_started) return;
+            if (!_started || _suspended) return;
         }
         RequestRefresh();
     }
@@ -1344,7 +1711,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         if (_disposed) return;
         lock (_stateGate)
         {
-            if (!_started) return;
+            if (!_started || _suspended) return;
         }
         RequestFastProbe();
     }
@@ -1354,7 +1721,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         if (_disposed) return;
         lock (_stateGate)
         {
-            if (!_started) return;
+            if (!_started || _suspended) return;
         }
         RequestFastProbe();
     }
@@ -1372,7 +1739,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
             lock (_stateGate)
             {
-                if (_disposed || !_started) return;
+                if (_disposed || !_started || _suspended) return;
                 if (_watchers[i] is not null) continue;
             }
 
@@ -1393,7 +1760,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
                 lock (_stateGate)
                 {
-                    if (_disposed || !_started || _watchers[i] is not null)
+                    if (_disposed || !_started || _suspended || _watchers[i] is not null)
                     {
                         DisposeWatcher(watcher);
                         continue;
@@ -1453,7 +1820,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
         lock (_stateGate)
         {
-            if (_disposed || !_started || _walWatcher is not null) return;
+            if (_disposed || !_started || _suspended || _walWatcher is not null) return;
         }
 
         FileSystemWatcher? watcher = null;
@@ -1474,7 +1841,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
             lock (_stateGate)
             {
-                if (_disposed || !_started || _walWatcher is not null)
+                if (_disposed || !_started || _suspended || _walWatcher is not null)
                 {
                     DisposeWalWatcher(watcher);
                     return;
@@ -1577,29 +1944,30 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
     private void ScheduleDebouncedRefresh()
     {
-        if (_disposed) return;
-        try { _debounceTimer.Change(WatcherDebounce, Timeout.InfiniteTimeSpan); }
-        catch (ObjectDisposedException) { }
+        lock (_stateGate)
+        {
+            if (_disposed || !_started || _suspended) return;
+            try { _debounceTimer.Change(WatcherDebounce, Timeout.InfiniteTimeSpan); }
+            catch (ObjectDisposedException) { }
+        }
     }
 
     private void ScheduleDebouncedWalProbe()
     {
-        if (_disposed) return;
-        bool alreadyRunning;
         lock (_stateGate)
         {
-            alreadyRunning = _runningDebounce.IsRunning;
+            if (_disposed || !_started || _suspended) return;
+            var delay = _runningDebounce.IsRunning ? ActiveWalWatcherDebounce : WalWatcherDebounce;
+            try { _walDebounceTimer.Change(delay, Timeout.InfiniteTimeSpan); }
+            catch (ObjectDisposedException) { }
         }
-        var delay = alreadyRunning ? ActiveWalWatcherDebounce : WalWatcherDebounce;
-        try { _walDebounceTimer.Change(delay, Timeout.InfiniteTimeSpan); }
-        catch (ObjectDisposedException) { }
     }
 
     private void OnHostProcessExit(AgyUsageReader reader)
     {
         lock (_stateGate)
         {
-            if (_disposed || !_started || !ReferenceEquals(reader, _usageReader))
+            if (_disposed || !_started || _suspended || !ReferenceEquals(reader, _usageReader))
                 return;
         }
         RequestFastProbe(bypassHostAliveCache: true);
@@ -1610,7 +1978,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         var shouldStart = false;
         lock (_stateGate)
         {
-            if (_disposed || !_started) return;
+            if (_disposed || !_started || _suspended) return;
             if (bypassHostAliveCache)
                 _fastProbeBypassHostCache = true;
 
@@ -1636,7 +2004,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             bool bypass;
             lock (_stateGate)
             {
-                if (_disposed || !_started)
+                if (_disposed || !_started || _suspended)
                 {
                     _fastProbeRunning = false;
                     _fastProbePending = false;
@@ -1659,7 +2027,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
             lock (_stateGate)
             {
-                if (_disposed || !_started || !_fastProbePending)
+                if (_disposed || !_started || _suspended || !_fastProbePending)
                 {
                     _fastProbeRunning = false;
                     _fastProbePending = false;
@@ -1676,7 +2044,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     {
         lock (_stateGate)
         {
-            if (_disposed || !_started) return;
+            if (_disposed || !_started || _suspended) return;
             var wantIdle = !hostAlive;
             if (wantIdle == _fastProbeIdleCadence) return;
             _fastProbeIdleCadence = wantIdle;
@@ -1706,12 +2074,14 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         var nowMs = _clockMs();
         string? knownActiveModel;
         AgyUsageReader reader;
+        int suspendGen;
         lock (_stateGate)
         {
-            if (_disposed || (requireStarted && !_started))
+            if (_disposed || (requireStarted && (!_started || _suspended)))
                 return new AgyFastProbeResult([], 0, 0, 0, 0, false);
             reader = _usageReader;
             knownActiveModel = _currentSnapshot?.ActiveModelName;
+            suspendGen = _suspendGeneration;
         }
 
         var probe = reader.ProbeRunningConversations(
@@ -1721,21 +2091,15 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             isHostProcessAlive: null,
             bypassHostAliveCache: bypassHostAliveCache);
 
-        AgyQuotaSnapshot? snapshotToEmit = null;
-        var shouldEmitSnapshot = false;
-        IslandActivity? activityToEmit = null;
-        var shouldEmitActivity = false;
-        long? stopTimerDelayMs = null;
-        var shouldArmStopTimer = false;
+        var shouldDrain = false;
         var shouldTriggerFullRefresh = false;
         var shouldLog = false;
         bool debouncedRunning;
-        bool debouncedChanged;
-        List<AgyMilestoneEvent>? contextMilestones = null;
 
         lock (_stateGate)
         {
-            if (_disposed || reader != _usageReader || (requireStarted && !_started)) return probe;
+            if (_disposed || reader != _usageReader || (requireStarted && (!_started || _suspended || suspendGen != _suspendGeneration)))
+                return probe;
             // A full refresh may have observed shutdown while this probe was reading the WAL.
             if (probe.HostAlive && _lastHostExitTicks > probeStartTicks)
                 return new AgyFastProbeResult([], 0, 0, 0, probe.ElapsedMs, false);
@@ -1744,16 +2108,20 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             var prevRunning = prevSnapshot?.Running ?? [];
             var prevTasks = prevSnapshot?.RunningTasks ?? [];
             var newRunning = probe.RunningConversations;
-            var newTasks = EnrichRunningTasksContextLocked(probe.RunningTasks, nowMs, out contextMilestones);
+            var newTasks = EnrichRunningTasksContextLocked(probe.RunningTasks, nowMs, out var contextMilestones);
             var runningChanged = !RunningListsEqual(prevRunning, newRunning)
                 || !RunningTaskSignaturesEqual(prevTasks, newTasks);
             var anyStopped = HasStoppedConversation(prevRunning, newRunning);
             var effectiveRawRunning = newRunning.Count > 0 || newTasks.Count > 0;
 
+            bool debouncedChanged;
+            long? stopTimerDelayMs;
             (debouncedRunning, debouncedChanged, stopTimerDelayMs) = UpdateRunningLocked(effectiveRawRunning, nowMs, probe.HostAlive);
             _lastFastProbeCommitTicks = Stopwatch.GetTimestamp();
 
             AgyQuotaSnapshot? effectiveSnapshot = prevSnapshot;
+            var shouldEmitSnapshot = false;
+            AgyQuotaSnapshot? snapshotToEmit = null;
             if (runningChanged || debouncedChanged)
             {
                 var concreteModel = FindFirstConcreteRunningModel(newRunning);
@@ -1811,6 +2179,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 shouldLog = true;
             }
 
+            IslandActivity? activityToEmit = null;
+            var shouldEmitActivity = false;
             if (effectiveSnapshot is not null && nowMs >= _transientToastUntilMs)
             {
                 if (debouncedRunning)
@@ -1840,26 +2210,37 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 }
             }
 
-            if (_started && (runningChanged || debouncedChanged || stopTimerDelayMs is not null))
+            if (shouldEmitSnapshot)
             {
-                shouldArmStopTimer = true;
+                QueueSnapshotPublishLocked(snapshotToEmit);
+                shouldDrain = true;
+            }
+            if (shouldEmitActivity)
+            {
+                QueueActivityPublishLocked(activityToEmit);
+                shouldDrain = true;
+            }
+            if (contextMilestones is { Count: > 0 } && ReferenceEquals(_currentSnapshot, snapshotToEmit))
+            {
+                QueueMilestonesLocked(contextMilestones, _pendingSnapshotSeq);
+                shouldDrain = true;
             }
 
-            if (_started && anyStopped)
+            if (_started && !_suspended && (runningChanged || debouncedChanged || stopTimerDelayMs is not null))
+            {
+                try
+                {
+                    _stopDebounceTimer.Change(
+                        stopTimerDelayMs is { } stopMs ? TimeSpan.FromMilliseconds(Math.Max(20L, stopMs)) : Timeout.InfiniteTimeSpan,
+                        Timeout.InfiniteTimeSpan);
+                }
+                catch (ObjectDisposedException) { }
+            }
+
+            if (_started && !_suspended && anyStopped)
             {
                 shouldTriggerFullRefresh = true;
             }
-        }
-
-        if (shouldArmStopTimer && IsCurrentRun(reader))
-        {
-            try
-            {
-                _stopDebounceTimer.Change(
-                    stopTimerDelayMs is { } stopMs ? TimeSpan.FromMilliseconds(Math.Max(20L, stopMs)) : Timeout.InfiniteTimeSpan,
-                    Timeout.InfiniteTimeSpan);
-            }
-            catch (ObjectDisposedException) { }
         }
 
         if (shouldLog)
@@ -1869,18 +2250,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 + $"wals={probe.ActiveWalFiles} probed={probe.ProbedDatabases} hit={probe.CacheHits} ms={probe.ElapsedMs}");
         }
 
-        if (IsCurrentRun(reader))
-        {
-            if (shouldEmitSnapshot)
-                SnapshotChanged?.Invoke(snapshotToEmit);
-            if (shouldEmitActivity)
-                ActivityChanged?.Invoke(activityToEmit);
-            if (contextMilestones is { Count: > 0 } && ReferenceEquals(CurrentSnapshot, snapshotToEmit))
-            {
-                foreach (var milestone in contextMilestones)
-                    MilestoneTriggered?.Invoke(milestone);
-            }
-        }
+        if (shouldDrain)
+            DrainPublications();
 
         if (shouldTriggerFullRefresh && IsCurrentRun(reader))
         {
@@ -1897,7 +2268,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             bool canRun;
             lock (_stateGate)
             {
-                canRun = !_disposed && _started;
+                canRun = !_disposed && _started && !_suspended;
             }
 
             if (canRun)
@@ -1914,7 +2285,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
             lock (_stateGate)
             {
-                if (_disposed || !_started || !_refreshPending)
+                if (_disposed || !_started || _suspended || !_refreshPending)
                 {
                     _refreshRunning = false;
                     _refreshPending = false;
@@ -1944,7 +2315,557 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             sources.Add((samplesPath, timelinePath));
         }
 
-        return AgyQuotaParser.ParseFromMultipleFiles(sources, nowMs, out incomplete);
+        var liveSnapshot = AgyQuotaParser.ParseFromMultipleFiles(sources, nowMs, out incomplete);
+        return string.IsNullOrWhiteSpace(_accountCachePath)
+            ? liveSnapshot
+            : MergeWithAccountCache(liveSnapshot, nowMs);
+    }
+
+    /// <summary>
+    /// Merges live <c>quota-samples.json</c> accounts with the local privacy-safe standby account cache
+    /// (<c>%LocalAppData%\Shima\agy-accounts-cache.json</c>): preserves previously observed accounts across
+    /// account switches, prefers fresher live samples per <c>(AccountKey, BucketId)</c>, projects past-reset
+    /// windows offline, caps at 16 accounts (evicting oldest standby), and writes atomically only on actual change.
+    /// </summary>
+    private AgyQuotaSnapshot MergeWithAccountCache(AgyQuotaSnapshot liveSnapshot, long nowMs)
+    {
+        if (string.IsNullOrWhiteSpace(_accountCachePath))
+            return liveSnapshot;
+
+        lock (_accountCacheGate)
+        {
+            if (!_accountCacheLoaded)
+            {
+                LoadAccountCacheLocked(_accountCachePath);
+                _accountCacheLoaded = true;
+            }
+
+            var liveAccounts = new List<AgyAccountQuota>(liveSnapshot.Accounts.Count);
+            for (var i = 0; i < liveSnapshot.Accounts.Count; i++)
+            {
+                var acct = liveSnapshot.Accounts[i];
+                if (IsPrivacySafeAccountKey(acct.AccountKey) && acct.Pools.Count > 0)
+                    liveAccounts.Add(acct);
+            }
+
+            if (liveAccounts.Count == 0)
+            {
+                if (_cachedAccounts.Count == 0)
+                    return liveSnapshot;
+
+                if (_accountCacheNeedsRewrite)
+                {
+                    _accountCacheNeedsRewrite = false;
+                    TrySaveAccountCacheLocked(_accountCachePath, _cachedAccounts);
+                }
+
+                return BuildSnapshotFromCachedAccounts(_cachedAccounts, activeKey: null, liveKeys: null, nowMs);
+            }
+
+            var byKey = new Dictionary<string, AgyCachedAccountEntry>(_cachedAccounts.Count + liveAccounts.Count, StringComparer.Ordinal);
+            var nextIndex = 0;
+            for (var i = 0; i < _cachedAccounts.Count; i++)
+            {
+                var existing = _cachedAccounts[i];
+                byKey[existing.AccountKey] = existing;
+                if (existing.Index > nextIndex)
+                    nextIndex = existing.Index;
+            }
+
+            var liveKeySet = new HashSet<string>(StringComparer.Ordinal);
+            string? liveActiveKey = null;
+            var safeNowMs = Math.Clamp(nowMs, 0L, MaxSafeUnixMs);
+
+            for (var i = 0; i < liveAccounts.Count; i++)
+            {
+                var liveAcct = liveAccounts[i];
+                var key = liveAcct.AccountKey.Trim().ToUpperInvariant();
+                liveKeySet.Add(key);
+                if (liveAcct.IsActive)
+                    liveActiveKey = key;
+
+                var liveBuckets = ExtractLiveBuckets(liveAcct.Pools);
+                if (liveBuckets.Count == 0)
+                    continue;
+
+                if (byKey.TryGetValue(key, out var existing))
+                {
+                    var bucketMap = new Dictionary<string, AgyCachedPoolBucket>(
+                        existing.Pools.Count + liveBuckets.Count,
+                        StringComparer.OrdinalIgnoreCase);
+
+                    for (var b = 0; b < existing.Pools.Count; b++)
+                        bucketMap[existing.Pools[b].BucketId] = existing.Pools[b];
+
+                    for (var b = 0; b < liveBuckets.Count; b++)
+                    {
+                        var candidate = liveBuckets[b];
+                        if (!bucketMap.TryGetValue(candidate.BucketId, out var prev)
+                            || IsLiveBucketPreferred(candidate, prev))
+                        {
+                            bucketMap[candidate.BucketId] = candidate;
+                        }
+                    }
+
+                    var mergedBuckets = SortBucketsCanonically(bucketMap.Values);
+                    var mergedLastSample = ComputeAccountLastSampleAtMs(existing.LastSampleAtMs, liveAcct.LastSampleAtMs, mergedBuckets);
+
+                    byKey[key] = new AgyCachedAccountEntry(
+                        AccountKey: key,
+                        Index: existing.Index,
+                        FirstSeenMs: existing.FirstSeenMs,
+                        LastSampleAtMs: mergedLastSample,
+                        Pools: mergedBuckets);
+                }
+                else
+                {
+                    var sortedBuckets = SortBucketsCanonically(liveBuckets);
+                    var lastSample = ComputeAccountLastSampleAtMs(null, liveAcct.LastSampleAtMs, sortedBuckets);
+
+                    byKey[key] = new AgyCachedAccountEntry(
+                        AccountKey: key,
+                        Index: ++nextIndex,
+                        FirstSeenMs: safeNowMs,
+                        LastSampleAtMs: lastSample,
+                        Pools: sortedBuckets);
+                }
+            }
+
+            liveActiveKey ??= liveAccounts[0].AccountKey.Trim().ToUpperInvariant();
+
+            while (byKey.Count > MaxCachedAccounts)
+            {
+                var victimKey = SelectEvictionVictimKey(byKey.Values, liveKeySet, liveActiveKey);
+                if (victimKey is null) break;
+                byKey.Remove(victimKey);
+            }
+
+            var ordered = byKey.Values
+                .OrderBy(a => a.FirstSeenMs)
+                .ThenBy(a => a.Index)
+                .ThenBy(a => a.AccountKey, StringComparer.Ordinal)
+                .ToList();
+
+            var normalized = new List<AgyCachedAccountEntry>(ordered.Count);
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var entry = ordered[i];
+                var normalizedIndex = i + 1;
+                normalized.Add(entry.Index == normalizedIndex ? entry : entry with { Index = normalizedIndex });
+            }
+
+            var changed = _accountCacheNeedsRewrite || !CachedAccountListsEqual(_cachedAccounts, normalized);
+            _cachedAccounts = normalized;
+            if (changed)
+            {
+                _accountCacheNeedsRewrite = false;
+                TrySaveAccountCacheLocked(_accountCachePath, _cachedAccounts);
+            }
+
+            return BuildSnapshotFromCachedAccounts(_cachedAccounts, liveActiveKey, liveKeySet, nowMs);
+        }
+    }
+
+    private void LoadAccountCacheLocked(string path)
+    {
+        _cachedAccounts = [];
+        _accountCacheNeedsRewrite = false;
+
+        try
+        {
+            if (!File.Exists(path))
+                return;
+
+            var info = new FileInfo(path);
+            if (!info.Exists || info.Length <= 0 || info.Length > MaxAccountCacheFileBytes)
+                return;
+
+            string json;
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                if (fs.CanSeek && fs.Length > MaxAccountCacheFileBytes)
+                    return;
+                using var reader = new StreamReader(fs, Encoding.UTF8);
+                json = reader.ReadToEnd();
+            }
+
+            if (string.IsNullOrWhiteSpace(json))
+                return;
+
+            var parsed = JsonSerializer.Deserialize<AgyAccountCacheFile>(json, AccountCacheJsonOptions);
+            if (parsed?.Accounts is null || parsed.Accounts.Count == 0)
+                return;
+
+            var dedup = new Dictionary<string, AgyCachedAccountEntry>(StringComparer.Ordinal);
+            var hadSanitizedChanges = parsed.Version != AccountCacheVersion;
+            var fallbackIndex = 0;
+
+            for (var i = 0; i < parsed.Accounts.Count; i++)
+            {
+                var raw = parsed.Accounts[i];
+                if (raw is null || !IsPrivacySafeAccountKey(raw.AccountKey) || raw.Pools is null || raw.Pools.Count == 0)
+                {
+                    hadSanitizedChanges = true;
+                    continue;
+                }
+
+                var key = raw.AccountKey.Trim().ToUpperInvariant();
+                if (!string.Equals(key, raw.AccountKey, StringComparison.Ordinal))
+                    hadSanitizedChanges = true;
+
+                var bucketMap = new Dictionary<string, AgyCachedPoolBucket>(StringComparer.OrdinalIgnoreCase);
+                for (var b = 0; b < raw.Pools.Count; b++)
+                {
+                    var rb = raw.Pools[b];
+                    if (rb is null || !IsPrivacySafeBucketId(rb.BucketId) || !double.IsFinite(rb.RawFraction))
+                    {
+                        hadSanitizedChanges = true;
+                        continue;
+                    }
+
+                    var bucketId = rb.BucketId.Trim();
+                    var kind = string.Equals(rb.WindowKind, "weekly", StringComparison.OrdinalIgnoreCase)
+                        ? "weekly"
+                        : string.Equals(rb.WindowKind, "5h", StringComparison.OrdinalIgnoreCase)
+                            ? "5h"
+                            : (bucketId.Contains("weekly", StringComparison.OrdinalIgnoreCase) ? "weekly" : "5h");
+                    var rawFrac = Math.Clamp(rb.RawFraction, 0.0, 1.0);
+                    var resetMs = rb.ResetTimeMs is { } rt && rt > 0 && rt <= MaxSafeUnixMs ? rt : (long?)null;
+                    var sampleMs = Math.Clamp(rb.LastSampleAtMs, 0L, MaxSafeUnixMs);
+                    var tokens = Math.Max(0L, rb.ObservedTokens);
+                    var reqs = Math.Max(0, rb.ObservedRequests);
+
+                    var sanitizedBucket = new AgyCachedPoolBucket(bucketId, kind, rawFrac, resetMs, sampleMs, tokens, reqs);
+                    if (!bucketMap.TryGetValue(bucketId, out var prev) || IsLiveBucketPreferred(sanitizedBucket, prev))
+                        bucketMap[bucketId] = sanitizedBucket;
+                }
+
+                if (bucketMap.Count == 0)
+                {
+                    hadSanitizedChanges = true;
+                    continue;
+                }
+
+                var sortedBuckets = SortBucketsCanonically(bucketMap.Values);
+                var firstSeen = Math.Clamp(raw.FirstSeenMs, 0L, MaxSafeUnixMs);
+                var idx = raw.Index > 0 ? raw.Index : ++fallbackIndex;
+                var lastSample = ComputeAccountLastSampleAtMs(
+                    raw.LastSampleAtMs is { } ls && ls > 0 && ls <= MaxSafeUnixMs ? ls : null,
+                    null,
+                    sortedBuckets);
+
+                var entry = new AgyCachedAccountEntry(key, idx, firstSeen, lastSample, sortedBuckets);
+                if (dedup.ContainsKey(key))
+                    hadSanitizedChanges = true;
+                dedup[key] = entry;
+            }
+
+            while (dedup.Count > MaxCachedAccounts)
+            {
+                hadSanitizedChanges = true;
+                var victim = SelectEvictionVictimKey(dedup.Values, liveKeys: null, activeKey: null);
+                if (victim is null) break;
+                dedup.Remove(victim);
+            }
+
+            var ordered = dedup.Values
+                .OrderBy(a => a.FirstSeenMs)
+                .ThenBy(a => a.Index)
+                .ThenBy(a => a.AccountKey, StringComparer.Ordinal)
+                .ToList();
+
+            var normalized = new List<AgyCachedAccountEntry>(ordered.Count);
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var entry = ordered[i];
+                var normalizedIndex = i + 1;
+                if (entry.Index != normalizedIndex)
+                    hadSanitizedChanges = true;
+                normalized.Add(entry.Index == normalizedIndex ? entry : entry with { Index = normalizedIndex });
+            }
+
+            _cachedAccounts = normalized;
+            _accountCacheNeedsRewrite = hadSanitizedChanges;
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[agy-quota] account cache load failed ({Path.GetFileName(path)}): {ex.GetType().Name}");
+            _cachedAccounts = [];
+            _accountCacheNeedsRewrite = false;
+        }
+    }
+
+    private static void TrySaveAccountCacheLocked(string path, List<AgyCachedAccountEntry> accounts)
+    {
+        try
+        {
+            var payload = new AgyAccountCacheFile(AccountCacheVersion, accounts);
+            AtomicFile.WriteJson(path, payload, AccountCacheJsonOptions);
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[agy-quota] account cache save failed ({Path.GetFileName(path)}): {ex.GetType().Name}");
+        }
+    }
+
+    private static AgyQuotaSnapshot BuildSnapshotFromCachedAccounts(
+        List<AgyCachedAccountEntry> ordered,
+        string? activeKey,
+        HashSet<string>? liveKeys,
+        long nowMs)
+    {
+        if (ordered.Count == 0)
+            return AgyQuotaParser.CreateEmptySnapshot(nowMs);
+
+        var effectiveActiveKey = activeKey;
+        if (string.IsNullOrEmpty(effectiveActiveKey)
+            || !ordered.Any(a => string.Equals(a.AccountKey, effectiveActiveKey, StringComparison.Ordinal)))
+        {
+            AgyCachedAccountEntry? best = null;
+            for (var i = 0; i < ordered.Count; i++)
+            {
+                var cand = ordered[i];
+                var candTs = cand.LastSampleAtMs ?? long.MinValue;
+                var bestTs = best?.LastSampleAtMs ?? long.MinValue;
+                if (best is null
+                    || candTs > bestTs
+                    || (candTs == bestTs && cand.Index < best.Index))
+                {
+                    best = cand;
+                }
+            }
+            effectiveActiveKey = best!.AccountKey;
+        }
+
+        var accountSnapshots = new AgyAccountQuota[ordered.Count];
+        AgyPoolGroup[] activePools = [];
+        AgyPoolWindow? activeLowest = null;
+        string? activeLowestShort = null;
+        var activeTone = AgyQuotaTone.Unknown;
+        long? activeLastSample = null;
+
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var entry = ordered[i];
+            var samples = new AgyQuotaParser.CachedBucketSample[entry.Pools.Count];
+            for (var b = 0; b < entry.Pools.Count; b++)
+            {
+                var pb = entry.Pools[b];
+                samples[b] = new AgyQuotaParser.CachedBucketSample(
+                    BucketId: pb.BucketId,
+                    WindowKind: pb.WindowKind,
+                    RawFraction: pb.RawFraction,
+                    ResetTimeMs: pb.ResetTimeMs,
+                    LastSampleAtMs: pb.LastSampleAtMs,
+                    ObservedTokens: pb.ObservedTokens,
+                    ObservedRequests: pb.ObservedRequests);
+            }
+
+            var (pools, lowestWin, lowestShort, tone) = AgyQuotaParser.BuildPoolsFromBuckets(samples, nowMs);
+            var isActive = string.Equals(entry.AccountKey, effectiveActiveKey, StringComparison.Ordinal);
+            var isCachedStandby = liveKeys is null || !liveKeys.Contains(entry.AccountKey);
+
+            accountSnapshots[i] = new AgyAccountQuota(
+                Index: entry.Index,
+                Label: $"Account {entry.Index}",
+                IsActive: isActive,
+                Pools: pools,
+                LastSampleAtMs: entry.LastSampleAtMs,
+                AccountKey: entry.AccountKey)
+            {
+                IsCachedStandby = isCachedStandby,
+            };
+
+            if (isActive)
+            {
+                activePools = pools;
+                activeLowest = lowestWin;
+                activeLowestShort = lowestShort;
+                activeTone = tone;
+                activeLastSample = entry.LastSampleAtMs;
+            }
+        }
+
+        return new AgyQuotaSnapshot(
+            Pools: activePools,
+            LowestWindow: activeLowest,
+            LowestPoolShortName: activeLowestShort,
+            OverallTone: activeTone,
+            ActiveModelName: null,
+            ActiveModelShortName: null,
+            TopModels: [],
+            LastQuotaSyncMs: activeLastSample,
+            BuiltAtMs: nowMs,
+            HasQuotaData: activePools.Length > 0,
+            Running: [],
+            Accounts: accountSnapshots,
+            RunningTasks: [],
+            FiveHourEstimatedDepletion: null);
+    }
+
+    private static List<AgyCachedPoolBucket> ExtractLiveBuckets(IReadOnlyList<AgyPoolGroup> pools)
+    {
+        var result = new List<AgyCachedPoolBucket>(pools.Count * 2);
+
+        static void AddIfValid(List<AgyCachedPoolBucket> sink, AgyPoolWindow? win)
+        {
+            if (win is null || !IsPrivacySafeBucketId(win.BucketId) || !double.IsFinite(win.RawFraction))
+                return;
+
+            var kind = string.Equals(win.WindowKind, "weekly", StringComparison.OrdinalIgnoreCase) ? "weekly" : "5h";
+            var resetMs = win.ResetTimeMs is { } rt && rt > 0 && rt <= MaxSafeUnixMs ? rt : (long?)null;
+            var sampleMs = Math.Clamp(win.LastSampleAtMs, 0L, MaxSafeUnixMs);
+            sink.Add(new AgyCachedPoolBucket(
+                BucketId: win.BucketId.Trim(),
+                WindowKind: kind,
+                RawFraction: Math.Clamp(win.RawFraction, 0.0, 1.0),
+                ResetTimeMs: resetMs,
+                LastSampleAtMs: sampleMs,
+                ObservedTokens: Math.Max(0L, win.ObservedTokens),
+                ObservedRequests: Math.Max(0, win.ObservedRequests)));
+        }
+
+        for (var i = 0; i < pools.Count; i++)
+        {
+            AddIfValid(result, pools[i].Window5h);
+            AddIfValid(result, pools[i].WindowWeekly);
+        }
+        return result;
+    }
+
+    private static bool IsLiveBucketPreferred(AgyCachedPoolBucket live, AgyCachedPoolBucket cached) =>
+        live.LastSampleAtMs >= cached.LastSampleAtMs;
+
+    private static List<AgyCachedPoolBucket> SortBucketsCanonically(IEnumerable<AgyCachedPoolBucket> buckets) =>
+        buckets
+            .OrderBy(b => b.BucketId, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(b => b.BucketId, StringComparer.Ordinal)
+            .ToList();
+
+    private static long? ComputeAccountLastSampleAtMs(
+        long? existingMs,
+        long? liveMs,
+        List<AgyCachedPoolBucket> buckets)
+    {
+        long best = 0;
+        if (existingMs is { } e && e > best) best = e;
+        if (liveMs is { } l && l > best) best = l;
+        for (var i = 0; i < buckets.Count; i++)
+        {
+            if (buckets[i].LastSampleAtMs > best)
+                best = buckets[i].LastSampleAtMs;
+        }
+        return best > 0 ? best : null;
+    }
+
+    private static string? SelectEvictionVictimKey(
+        IEnumerable<AgyCachedAccountEntry> entries,
+        HashSet<string>? liveKeys,
+        string? activeKey)
+    {
+        AgyCachedAccountEntry? PickOldest(bool standbysOnly)
+        {
+            AgyCachedAccountEntry? victim = null;
+            foreach (var entry in entries)
+            {
+                if (!string.IsNullOrEmpty(activeKey)
+                    && string.Equals(entry.AccountKey, activeKey, StringComparison.Ordinal))
+                {
+                    continue;
+                }
+
+                if (standbysOnly && liveKeys is not null && liveKeys.Contains(entry.AccountKey))
+                    continue;
+
+                if (victim is null || IsOlderForEviction(entry, victim))
+                    victim = entry;
+            }
+            return victim;
+        }
+
+        var chosen = PickOldest(standbysOnly: true) ?? PickOldest(standbysOnly: false);
+        return chosen?.AccountKey;
+    }
+
+    private static bool IsOlderForEviction(AgyCachedAccountEntry candidate, AgyCachedAccountEntry current)
+    {
+        var candSample = candidate.LastSampleAtMs ?? 0L;
+        var currSample = current.LastSampleAtMs ?? 0L;
+        if (candSample != currSample)
+            return candSample < currSample;
+
+        if (candidate.FirstSeenMs != current.FirstSeenMs)
+            return candidate.FirstSeenMs < current.FirstSeenMs;
+
+        if (candidate.Index != current.Index)
+            return candidate.Index < current.Index;
+
+        return string.CompareOrdinal(candidate.AccountKey, current.AccountKey) < 0;
+    }
+
+    private static bool CachedAccountListsEqual(List<AgyCachedAccountEntry> a, List<AgyCachedAccountEntry> b)
+    {
+        if (a.Count != b.Count) return false;
+        for (var i = 0; i < a.Count; i++)
+        {
+            var ea = a[i];
+            var eb = b[i];
+            if (!string.Equals(ea.AccountKey, eb.AccountKey, StringComparison.Ordinal)
+                || ea.Index != eb.Index
+                || ea.FirstSeenMs != eb.FirstSeenMs
+                || ea.LastSampleAtMs != eb.LastSampleAtMs
+                || ea.Pools.Count != eb.Pools.Count)
+            {
+                return false;
+            }
+
+            for (var j = 0; j < ea.Pools.Count; j++)
+            {
+                var pa = ea.Pools[j];
+                var pb = eb.Pools[j];
+                if (!string.Equals(pa.BucketId, pb.BucketId, StringComparison.Ordinal)
+                    || !string.Equals(pa.WindowKind, pb.WindowKind, StringComparison.Ordinal)
+                    || BitConverter.DoubleToInt64Bits(pa.RawFraction) != BitConverter.DoubleToInt64Bits(pb.RawFraction)
+                    || pa.ResetTimeMs != pb.ResetTimeMs
+                    || pa.LastSampleAtMs != pb.LastSampleAtMs
+                    || pa.ObservedTokens != pb.ObservedTokens
+                    || pa.ObservedRequests != pb.ObservedRequests)
+                {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private static bool IsPrivacySafeAccountKey(string? key)
+    {
+        if (string.IsNullOrEmpty(key) || key.Length != 16)
+            return false;
+
+        for (var i = 0; i < key.Length; i++)
+        {
+            var c = key[i];
+            var isHex = (c >= '0' && c <= '9')
+                || (c >= 'A' && c <= 'F')
+                || (c >= 'a' && c <= 'f');
+            if (!isHex) return false;
+        }
+        return true;
+    }
+
+    private static bool IsPrivacySafeBucketId(string? bucketId)
+    {
+        if (string.IsNullOrWhiteSpace(bucketId) || bucketId.Length > 64)
+            return false;
+
+        for (var i = 0; i < bucketId.Length; i++)
+        {
+            var c = bucketId[i];
+            if (c == '@' || c == '/' || c == '\\' || char.IsControl(c))
+                return false;
+        }
+        return true;
     }
 
     private bool IsCurrentRun(AgyUsageReader reader)
@@ -1957,28 +2878,24 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
         var refreshStartTicks = Stopwatch.GetTimestamp();
         var nowMs = _clockMs();
         AgyUsageReader reader;
+        int suspendGen;
         lock (_stateGate)
         {
-            if (_disposed || (requireStarted && !_started)) return AgyQuotaParser.CreateEmptySnapshot(nowMs);
+            if (_disposed || (requireStarted && (!_started || _suspended)))
+                return AgyQuotaParser.CreateEmptySnapshot(nowMs);
             reader = _usageReader;
+            suspendGen = _suspendGeneration;
         }
         var quotaSnapshot = ReadBestQuotaSnapshot(nowMs, out var incompleteQuota);
         if (!IsCurrentRun(reader)) return AgyQuotaParser.CreateEmptySnapshot(nowMs);
         var usageSummary = reader.ReadUsage(_conversationsDir, nowMs);
         AgyQuotaSnapshot snapshot;
 
-        IslandActivity? activityToEmit = null;
-        var shouldEmitActivity = false;
-        long? nextResetDelayMs = null;
-        long? stopTimerDelayMs = null;
-        long? toastRestoreDelayMs = null;
-        var shouldArmTimers = false;
         bool debouncedRunning;
-        List<AgyMilestoneEvent> milestones;
 
         lock (_stateGate)
         {
-            if (_disposed || reader != _usageReader || (requireStarted && !_started))
+            if (_disposed || reader != _usageReader || (requireStarted && (!_started || _suspended || suspendGen != _suspendGeneration)))
                 return AgyQuotaParser.CreateEmptySnapshot(nowMs);
 
             // A writer may have truncated the file before replacing its JSON. Keep the last
@@ -2015,12 +2932,16 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             snapshot = ApplyAliasesLocked(enrichedRaw);
             _currentSnapshot = snapshot;
             var rawRunning = snapshot.Running.Count > 0 || snapshot.RunningTasks.Count > 0;
+            long? stopTimerDelayMs;
             (debouncedRunning, _, stopTimerDelayMs) = UpdateRunningLocked(rawRunning, nowMs, usageSummary.HostAlive);
-            milestones = [];
+            List<AgyMilestoneEvent> milestones = [];
             var notification = retainQuota ? null : EvaluateNotificationsLocked(snapshot, nowMs, out milestones);
             if (contextMilestones.Count > 0)
                 milestones.AddRange(contextMilestones);
 
+            IslandActivity? activityToEmit = null;
+            var shouldEmitActivity = false;
+            long? toastRestoreDelayMs = null;
             if (notification is not null)
             {
                 var dwellMs = (long)(notification.AutoDismissAfter?.TotalMilliseconds ?? 4_000.0);
@@ -2056,40 +2977,41 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 }
             }
 
-            if (_started)
-            {
-                shouldArmTimers = true;
-                nextResetDelayMs = ComputeNext5hResetDelayMs(snapshot, nowMs);
-            }
-        }
+            QueueSnapshotPublishLocked(snapshot);
+            if (shouldEmitActivity)
+                QueueActivityPublishLocked(activityToEmit);
+            if (milestones.Count > 0)
+                QueueMilestonesLocked(milestones, _pendingSnapshotSeq);
 
-        if (shouldArmTimers && IsCurrentRun(reader))
-        {
-            try
+            if (_started && !_suspended)
             {
-                _resetTimer.Change(
-                    nextResetDelayMs is { } delayMs ? TimeSpan.FromMilliseconds(delayMs) : Timeout.InfiniteTimeSpan,
-                    Timeout.InfiniteTimeSpan);
-            }
-            catch (ObjectDisposedException) { }
-
-            try
-            {
-                _stopDebounceTimer.Change(
-                    stopTimerDelayMs is { } stopMs ? TimeSpan.FromMilliseconds(Math.Max(20L, stopMs)) : Timeout.InfiniteTimeSpan,
-                    Timeout.InfiniteTimeSpan);
-            }
-            catch (ObjectDisposedException) { }
-
-            if (toastRestoreDelayMs is { } restoreMs)
-            {
+                var nextResetDelayMs = ComputeNext5hResetDelayMs(snapshot, nowMs);
                 try
                 {
-                    _toastRestoreTimer.Change(
-                        TimeSpan.FromMilliseconds(Math.Max(100L, restoreMs)),
+                    _resetTimer.Change(
+                        nextResetDelayMs is { } delayMs ? TimeSpan.FromMilliseconds(delayMs) : Timeout.InfiniteTimeSpan,
                         Timeout.InfiniteTimeSpan);
                 }
                 catch (ObjectDisposedException) { }
+
+                try
+                {
+                    _stopDebounceTimer.Change(
+                        stopTimerDelayMs is { } stopMs ? TimeSpan.FromMilliseconds(Math.Max(20L, stopMs)) : Timeout.InfiniteTimeSpan,
+                        Timeout.InfiniteTimeSpan);
+                }
+                catch (ObjectDisposedException) { }
+
+                if (toastRestoreDelayMs is { } restoreMs)
+                {
+                    try
+                    {
+                        _toastRestoreTimer.Change(
+                            TimeSpan.FromMilliseconds(Math.Max(100L, restoreMs)),
+                            Timeout.InfiniteTimeSpan);
+                    }
+                    catch (ObjectDisposedException) { }
+                }
             }
         }
 
@@ -2098,17 +3020,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             + $"running={snapshot.Running.Count} isRun={debouncedRunning} tone={snapshot.OverallTone} "
             + $"dbScan={usageSummary.ScannedDatabases} dbHit={usageSummary.CacheHits} ms={usageSummary.ElapsedMs}");
 
-        if (IsCurrentRun(reader))
-        {
-            SnapshotChanged?.Invoke(snapshot);
-            if (shouldEmitActivity && IsCurrentRun(reader))
-                ActivityChanged?.Invoke(activityToEmit);
-            foreach (var milestone in milestones)
-            {
-                if (IsContextMilestone(milestone.Kind) && !ReferenceEquals(CurrentSnapshot, snapshot)) continue;
-                MilestoneTriggered?.Invoke(milestone);
-            }
-        }
+        DrainPublications();
 
         return snapshot;
     }

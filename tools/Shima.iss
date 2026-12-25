@@ -2,6 +2,9 @@
 [Setup]
 AppId=Miruku-H.Shima
 AppName=Shima
+AppMutex=Local\Shima.SingleInstance.v1
+CloseApplications=force
+CloseApplicationsFilter=Shima.exe
 AppVersion={#AppVersion}
 AppPublisher=Miruku-H
 AppPublisherURL=https://shima.miruku.tech/
@@ -40,7 +43,7 @@ Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 Name: "startup"; Description: "{cm:Startup}"; Flags: unchecked
 
 [Files]
-Source: "..\dist\Shima.exe"; DestDir: "{app}"; Flags: replacesameversion
+Source: "..\dist\Shima.exe"; DestDir: "{app}"; Flags: replacesameversion restartreplace
 
 [Icons]
 Name: "{userprograms}\Shima"; Filename: "{app}\Shima.exe"

@@ -96,12 +96,33 @@ public sealed class AudioDeviceService : IDisposable
     private System.Threading.Timer? _pollTimer;
 
     private bool _running;
+    private bool _suspended;
+    private bool _pollTimerArmed;
     private bool _disposed;
     private long _generation;
     private int _refreshRunning;
     private int _pendingRefreshMode;
+    private int _resumeRefreshCountForTest;
     private RefreshDeadline _refreshDeadline;
     private TimeSpan _currentPollInterval = MicPollInterval;
+
+    internal bool IsSuspendedForTest
+    {
+        get
+        {
+            lock (_lifecycleLock) return _suspended;
+        }
+    }
+
+    internal bool IsPollTimerActiveForTest
+    {
+        get
+        {
+            lock (_lifecycleLock) return _running && !_disposed && !_suspended && _pollTimer is not null && _pollTimerArmed;
+        }
+    }
+
+    internal int ResumeRefreshCountForTest => Volatile.Read(ref _resumeRefreshCountForTest);
 
     public AudioDeviceService(AirPodsService? airPods = null)
     {
@@ -189,37 +210,56 @@ public sealed class AudioDeviceService : IDisposable
                 Diag.Log($"[AudioDevice] 注册端点通知失败: 0x{ex.HResult:X8}");
             }
 
+            AudioInterop.IMMDeviceEnumerator? enumeratorToRelease = null;
+            EndpointNotificationClient? clientToRelease = null;
+            bool aborted = false;
+
             lock (_lifecycleLock)
             {
                 if (_disposed || !_running || _generation != generation)
                 {
-                    // Start 期间已收到 Stop/Dispose，立即清理刚创建的 COM 对象
-                    ReleaseNotificationRegistration(enumerator, registered ? client : null);
-                    return;
-                }
-
-                if (registered)
-                {
-                    _notifyEnumerator = enumerator;
-                    _notificationClient = client;
+                    // Start 期间已收到 Stop/Dispose：记录待释放对象并在释放 _lifecycleLock 后反注册，
+                    // 防止 CoreAudio 回调在 ScheduleRefresh -> lock (_lifecycleLock) 上形成 AB-BA 死锁。
+                    enumeratorToRelease = enumerator;
+                    clientToRelease = registered ? client : null;
+                    aborted = true;
                 }
                 else
                 {
-                    ReleaseNotificationRegistration(enumerator, null);
-                }
+                    if (registered)
+                    {
+                        _notifyEnumerator = enumerator;
+                        _notificationClient = client;
+                    }
+                    else
+                    {
+                        enumeratorToRelease = enumerator;
+                    }
 
-                var initialPollInterval = registered ? IdleMicPollInterval : MicPollInterval;
-                _currentPollInterval = initialPollInterval;
-                _refreshDeadline = default;
-                _refreshDeadline.TakeIfDue(Environment.TickCount64, registered);
-                _pollTimer = new System.Threading.Timer(
-                    OnPollTimerTick,
-                    generation,
-                    initialPollInterval,
-                    initialPollInterval);
+                    var initialPollInterval = registered ? IdleMicPollInterval : MicPollInterval;
+                    _currentPollInterval = initialPollInterval;
+                    _refreshDeadline = default;
+                    _refreshDeadline.TakeIfDue(Environment.TickCount64, registered);
+                    var dueTime = _suspended ? Timeout.InfiniteTimeSpan : initialPollInterval;
+                    var period = _suspended ? Timeout.InfiniteTimeSpan : initialPollInterval;
+                    _pollTimerArmed = !_suspended;
+                    _pollTimer = new System.Threading.Timer(
+                        OnPollTimerTick,
+                        generation,
+                        dueTime,
+                        period);
+                }
             }
 
-            // 首轮完整快照（受 generation 保护，Stop/Dispose 后自动跳过）
+            if (enumeratorToRelease is not null)
+            {
+                ReleaseNotificationRegistration(enumeratorToRelease, clientToRelease);
+            }
+
+            if (aborted)
+                return;
+
+            // 首轮完整快照（受 generation 与挂起态保护，Stop/Dispose/Suspended 后自动跳过）
             ScheduleRefresh(generation, fullRefresh: true);
         });
     }
@@ -252,6 +292,7 @@ public sealed class AudioDeviceService : IDisposable
 
                 timer = _pollTimer;
                 _pollTimer = null;
+                _pollTimerArmed = false;
 
                 enumerator = _notifyEnumerator;
                 _notifyEnumerator = null;
@@ -273,6 +314,59 @@ public sealed class AudioDeviceService : IDisposable
         if (enumerator is not null)
         {
             RunOnMta(() => ReleaseNotificationRegistration(enumerator, client));
+        }
+    }
+
+    /// <summary>
+    /// 挂起或恢复后台周期轮询：岛体隐藏、全屏让位或锁屏时停止周期定时器（0% 空闲 CPU），
+    /// 恢复时重新武装定时器并立即触发一次后台轻量刷新对齐最新音频状态。
+    /// </summary>
+    public void SetSuspended(bool suspended)
+    {
+        long resumeGeneration = 0;
+        bool shouldRefresh = false;
+
+        lock (_lifecycleLock)
+        {
+            if (_disposed || _suspended == suspended)
+                return;
+
+            _suspended = suspended;
+
+            if (suspended)
+            {
+                Interlocked.Exchange(ref _pendingRefreshMode, RefreshModeNone);
+                _pollTimerArmed = false;
+                if (_pollTimer is not null)
+                {
+                    try { _pollTimer.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan); }
+                    catch (ObjectDisposedException) { }
+                }
+            }
+            else if (_running)
+            {
+                if (_pollTimer is not null)
+                {
+                    var interval = _currentPollInterval;
+                    try
+                    {
+                        _pollTimer.Change(interval, interval);
+                        _pollTimerArmed = true;
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        _pollTimerArmed = false;
+                    }
+                }
+                resumeGeneration = _generation;
+                shouldRefresh = true;
+            }
+        }
+
+        if (shouldRefresh)
+        {
+            Interlocked.Increment(ref _resumeRefreshCountForTest);
+            ScheduleRefresh(resumeGeneration, fullRefresh: true);
         }
     }
 
@@ -1313,8 +1407,16 @@ public sealed class AudioDeviceService : IDisposable
                 : IdleMicPollInterval;
             if (desired == _currentPollInterval) return;
             _currentPollInterval = desired;
-            try { _pollTimer.Change(desired, desired); }
-            catch (ObjectDisposedException) { }
+            if (_suspended) return;
+            try
+            {
+                _pollTimer.Change(desired, desired);
+                _pollTimerArmed = true;
+            }
+            catch (ObjectDisposedException)
+            {
+                _pollTimerArmed = false;
+            }
         }
     }
 
@@ -1324,7 +1426,7 @@ public sealed class AudioDeviceService : IDisposable
         bool fullRefresh;
         lock (_lifecycleLock)
         {
-            if (_disposed || !_running || _generation != generation) return;
+            if (_disposed || !_running || _suspended || _generation != generation) return;
             fullRefresh = _refreshDeadline.TakeIfDue(Environment.TickCount64, _notificationClient is not null);
         }
         ScheduleRefresh(generation, fullRefresh);
@@ -1335,7 +1437,7 @@ public sealed class AudioDeviceService : IDisposable
         long generation;
         lock (_lifecycleLock)
         {
-            if (_disposed || !_running) return;
+            if (_disposed || !_running || _suspended) return;
             generation = _generation;
         }
         ScheduleRefresh(generation, fullRefresh: true);
@@ -1386,7 +1488,7 @@ public sealed class AudioDeviceService : IDisposable
     {
         lock (_lifecycleLock)
         {
-            if (_disposed || !_running || _generation != generation)
+            if (_disposed || !_running || _suspended || _generation != generation)
                 return;
         }
 
@@ -1414,7 +1516,7 @@ public sealed class AudioDeviceService : IDisposable
 
                     lock (_lifecycleLock)
                     {
-                        if (_disposed || !_running || _generation != generation)
+                        if (_disposed || !_running || _suspended || _generation != generation)
                             break;
                     }
 
@@ -1424,7 +1526,7 @@ public sealed class AudioDeviceService : IDisposable
 
                         lock (_lifecycleLock)
                         {
-                            if (_disposed || !_running || _generation != generation)
+                            if (_disposed || !_running || _suspended || _generation != generation)
                                 break;
                         }
 
@@ -1436,7 +1538,7 @@ public sealed class AudioDeviceService : IDisposable
 
                         lock (_lifecycleLock)
                         {
-                            if (_disposed || !_running || _generation != generation)
+                            if (_disposed || !_running || _suspended || _generation != generation)
                                 break;
                         }
 
@@ -1458,7 +1560,7 @@ public sealed class AudioDeviceService : IDisposable
                 long activeGeneration = 0;
                 lock (_lifecycleLock)
                 {
-                    if (!_disposed && _running)
+                    if (!_disposed && _running && !_suspended)
                     {
                         remainingMode = Volatile.Read(ref _pendingRefreshMode);
                         activeGeneration = _generation;

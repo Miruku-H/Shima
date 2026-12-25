@@ -1,7 +1,6 @@
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
-using System.Windows.Controls;
 using Microsoft.Win32;
 using Shima.Core;
 using Shima.Interop;
@@ -13,8 +12,10 @@ namespace Shima.Tray;
 /// <summary>
 /// 托盘驻留入口。
 ///
-/// 左键单击直接切换岛体展开态；右键弹出自定义 WPF 菜单
-/// （<see cref="TrayMenuWindow"/>），复用同一窗口实例与 HWND，不再挂载旧版 WinForms <c>ContextMenuStrip</c>。
+/// 左键单击直接切换岛体展开态；右键优先弹出自定义 WPF 菜单
+/// （<see cref="TrayMenuWindow"/>），复用同一窗口实例与 HWND；
+/// 当 WPF 渲染管线异常降级或弹层不可用时，立即降级为不依赖 WPF 渲染的原生 WinForms
+/// <see cref="WinForms.ContextMenuStrip"/>，确保用户始终可重启或退出 Shima。
 /// </summary>
 public sealed class TrayIconHost : IDisposable
 {
@@ -26,10 +27,11 @@ public sealed class TrayIconHost : IDisposable
     private static readonly TimeSpan PopupIdleReleaseDelay = TimeSpan.FromMinutes(10);
 
     private readonly SettingsBridge _bridge;
+    private readonly RenderHealthGuard? _renderHealth;
     private WinForms.NotifyIcon? _notifyIcon;
     private Icon? _trayIcon;
     private TrayMenuWindow? _popup;
-    private ContextMenu? _fallbackMenu;
+    private WinForms.ContextMenuStrip? _fallbackMenu;
     private System.Windows.Threading.DispatcherTimer? _popupReleaseTimer;
     private bool _releasingStalePopup;
 
@@ -37,9 +39,12 @@ public sealed class TrayIconHost : IDisposable
     private long _lastDeactivatedCloseTick;
     private bool _disposed;
 
-    public TrayIconHost(SettingsBridge bridge)
+    public TrayIconHost(SettingsBridge bridge) : this(bridge, null) { }
+
+    internal TrayIconHost(SettingsBridge bridge, RenderHealthGuard? renderHealth)
     {
         _bridge = bridge;
+        _renderHealth = renderHealth;
 
         try
         {
@@ -59,14 +64,21 @@ public sealed class TrayIconHost : IDisposable
             _notifyIcon.MouseClick += (_, e) =>
             {
                 if (_disposed || e.Button != WinForms.MouseButtons.Left) return;
+                _renderHealth?.CheckDwmRestart("TrayLeftClick");
                 PostOnUiThread(() => _bridge.ToggleExpanded());
             };
 
-            // 右键抬起弹出/收起自定义 WPF 弹层菜单（异步脱离 WinForms 回调，避免 Window.Show 重入）
+            // 右键抬起弹出/收起自定义 WPF 弹层菜单；若渲染管线已降级则直接走原生 WinForms 菜单
             _notifyIcon.MouseUp += (_, e) =>
             {
                 if (_disposed || e.Button != WinForms.MouseButtons.Right) return;
                 var cursor = WinForms.Cursor.Position;
+                _renderHealth?.CheckDwmRestart("TrayRightClick");
+                if (_renderHealth?.IsRenderDegraded == true)
+                {
+                    ShowFallbackMenu(cursor);
+                    return;
+                }
                 PostOnUiThread(() => ToggleMenuAt(cursor));
             };
         }
@@ -75,6 +87,25 @@ public sealed class TrayIconHost : IDisposable
             Dispose();
             throw;
         }
+    }
+
+    internal void RestoreTrayIconAfterTaskbarCreated()
+    {
+        if (_disposed) return;
+        InvokeOnUiThread(() =>
+        {
+            if (_disposed || _notifyIcon is null) return;
+            try
+            {
+                _notifyIcon.Visible = false;
+                _notifyIcon.Visible = true;
+                Diag.Log("[tray] 收到 TaskbarCreated，已重新注册托盘图标");
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[tray] TaskbarCreated 重新注册托盘图标失败: {ex.GetType().Name}");
+            }
+        });
     }
 
     internal void RefreshMenuState()
@@ -95,9 +126,15 @@ public sealed class TrayIconHost : IDisposable
     {
         if (_disposed) return;
 
-        if (_fallbackMenu is { IsOpen: true })
+        if (_fallbackMenu is { Visible: true })
         {
-            _fallbackMenu.IsOpen = false;
+            _fallbackMenu.Close();
+            return;
+        }
+
+        if (_renderHealth?.IsRenderDegraded == true)
+        {
+            ShowFallbackMenu(cursorScreenPx);
             return;
         }
 
@@ -136,15 +173,21 @@ public sealed class TrayIconHost : IDisposable
             if (_popup is { } popup) DiscardPopup(popup);
         }
 
-        if (!TryShowPopup(Show, Discard) && !_disposed)
+        if (!TryShowPopup(Show, Discard, out var failure) && !_disposed)
         {
-            ShowFallbackMenu();
+            if (failure is not null && IsRenderOrComPopupFailure(failure))
+                _renderHealth?.NotifyTrayPopupFailure(failure);
+            ShowFallbackMenu(cursorScreenPx);
         }
     }
 
-    // 创建窗口和 Show 都可能失败。仅旧窗口状态损坏时重建一次，缺失的组件不会因重试而恢复。
-    internal static bool TryShowPopup(Action show, Action discard)
+    // 创建窗口和 Show 都可能失败。仅旧窗口状态损坏时重建一次，缺失组件或渲染线程故障直接降级。
+    internal static bool TryShowPopup(Action show, Action discard) =>
+        TryShowPopup(show, discard, out _);
+
+    internal static bool TryShowPopup(Action show, Action discard, out Exception? lastError)
     {
+        lastError = null;
         for (var attempt = 0; ; attempt++)
         {
             try
@@ -154,34 +197,55 @@ public sealed class TrayIconHost : IDisposable
             }
             catch (Exception ex) when (IsRecoverablePopupShowException(ex))
             {
+                lastError = ex;
                 discard();
                 Diag.Log($"[tray] Menu unavailable: {ex.GetType().Name} / {ex.GetBaseException().GetType().Name}");
-                if (attempt != 0 || IsPopupLoadFailure(ex)) return false;
+                if (attempt != 0 || IsPopupLoadFailure(ex) || IsRenderOrComPopupFailure(ex)) return false;
             }
         }
     }
 
-    // 不解析应用 XAML，确保菜单资源无法加载时仍能控制和正常退出驻留实例。
-    private void ShowFallbackMenu()
+    // 纯原生 WinForms ContextMenuStrip：完全脱离 WPF 渲染管线（MIL/DWM），即使渲染线程假死仍可重启或退出。
+    private void ShowFallbackMenu(Point cursorScreenPx)
     {
+        if (_disposed) return;
         try
         {
+            if (_fallbackMenu is { Visible: true })
+            {
+                _fallbackMenu.Close();
+                return;
+            }
+
+            var old = _fallbackMenu;
             _fallbackMenu = CreateFallbackMenu(_bridge);
-            _fallbackMenu.IsOpen = true;
+            old?.Dispose();
+
+            var handle = _fallbackMenu.Handle;
+            if (handle != IntPtr.Zero)
+                _ = SetForegroundWindow(handle);
+            _fallbackMenu.Show(cursorScreenPx);
         }
-        catch (Exception ex) when (IsRecoverablePopupShowException(ex))
+        catch (Exception ex)
         {
             Diag.Log($"[tray] Fallback unavailable: {ex.GetBaseException().GetType().Name}");
         }
     }
 
-    internal static ContextMenu CreateFallbackMenu(SettingsBridge bridge)
+    internal static WinForms.ContextMenuStrip CreateFallbackMenu(SettingsBridge bridge)
     {
-        var menu = new ContextMenu();
-        var toggle = new MenuItem { Header = Loc.Tray.ToggleExpand };
-        var exit = new MenuItem { Header = Loc.Tray.QuitShima };
-        toggle.Click += (_, _) => PostOnUiThread(bridge.ToggleExpanded);
-        exit.Click += (_, _) => PostOnUiThread(bridge.Exit);
+        var menu = new WinForms.ContextMenuStrip();
+        var restart = new WinForms.ToolStripMenuItem(Loc.Tray.RestartShima);
+        var toggle = new WinForms.ToolStripMenuItem(Loc.Tray.FallbackToggleIsland);
+        var exit = new WinForms.ToolStripMenuItem(Loc.Tray.QuitShima);
+
+        // 直接执行回调（ToolStripMenuItem.Click 本身就在创建托盘的 UI STA 线程上触发），
+        // 彻底脱离 WPF Dispatcher，确保 WPF 管线异常时重启/退出仍立即可用。
+        restart.Click += (_, _) => bridge.Restart();
+        toggle.Click += (_, _) => bridge.ToggleExpanded();
+        exit.Click += (_, _) => bridge.Exit();
+
+        menu.Items.Add(restart);
         menu.Items.Add(toggle);
         menu.Items.Add(exit);
         return menu;
@@ -198,8 +262,20 @@ public sealed class TrayIconHost : IDisposable
         finally { _releasingStalePopup = false; }
     }
 
-    internal static bool IsRecoverablePopupShowException(Exception ex) =>
-        !App.IsFatalException(ex) && (ex is ArgumentException or InvalidOperationException || IsPopupLoadFailure(ex));
+    internal static bool IsRecoverablePopupShowException(Exception ex)
+    {
+        if (App.IsNonRenderFatalException(ex))
+            return false;
+
+        return IsRenderOrComPopupFailure(ex)
+            || ex is ArgumentException or InvalidOperationException
+            || IsPopupLoadFailure(ex);
+    }
+
+    internal static bool IsRenderOrComPopupFailure(Exception ex) =>
+        RenderHealthGuard.IsRenderThreadFailure(ex)
+        || ex is COMException
+        || ex.GetBaseException() is COMException;
 
     private static bool IsPopupLoadFailure(Exception ex) =>
         ex is System.Windows.Markup.XamlParseException ||
@@ -298,6 +374,10 @@ public sealed class TrayIconHost : IDisposable
     private const int MDT_EFFECTIVE_DPI = 0;
 
     [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetForegroundWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
     private static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);
 
     [DllImport("user32.dll")]
@@ -383,7 +463,15 @@ public sealed class TrayIconHost : IDisposable
         if (_fallbackMenu is { } fallback)
         {
             _fallbackMenu = null;
-            InvokeOnUiThread(() => fallback.IsOpen = false);
+            InvokeOnUiThread(() =>
+            {
+                try
+                {
+                    fallback.Close();
+                    fallback.Dispose();
+                }
+                catch { }
+            });
         }
 
         var releaseTimer = _popupReleaseTimer;

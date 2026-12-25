@@ -138,26 +138,148 @@ internal static class SettingsTests
                     && !plugins.Monitor.Enabled && !plugins.Monitor.Installed, name + " cancel focus, boundary columns, no grant");
             }
             CancelConsent("consent-zh");
+            Check(!page.IsToolbarPromptVisible, "Canceled consent does not show hidden-toolbar banner");
             var help = (Button)page.HelpHost.Content;
             Check(help.ActualWidth == 28 && help.ActualHeight == 28 &&
                 AutomationProperties.GetName(help).Length > 1, "Named 28 DIP target");
             help.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-            Check(help.Tag is "Open" && !plugins.Enabled, "Help does not toggle plugin");
+            Check(help.Tag is "Open" && !plugins.Enabled && !page.IsToolbarPromptVisible, "Help does not toggle plugin or show banner");
             Escape(win);
             Check(help.Tag is null && help.IsKeyboardFocused && !win.IsClosedForTest, "Esc dismisses help and returns focus");
+
+            // Verify all 6 built-in plugin cards mount non-null vector schematics with live metadata (ZH)
+            void CheckBuiltInSchematic(PluginSettings p, string pluginId, PluginPreviewMode expectedMode, bool expectedRamClockOnly = false)
+            {
+                var el = p.GetBuiltInPreviewElementForTest(pluginId);
+                Check(el is not null, $"Schematic mounted on '{pluginId}' card");
+                var meta = PluginPreviewSchematics.GetMetadata(el!);
+                Check(meta is not null
+                    && meta.PluginId == pluginId
+                    && meta.Mode == expectedMode
+                    && meta.RamClockOnly == expectedRamClockOnly
+                    && meta.ModeBadgeText == PluginPreviewSchematics.ModePillLabel(expectedMode)
+                    && meta.Caption == (Loc.Current == UiLanguage.Zh ? "灵动岛示意图" : "Island preview"),
+                    $"Schematic metadata on '{pluginId}' matches {expectedMode} (ramClockOnly={expectedRamClockOnly}, lang={Loc.Current})");
+            }
+
+            CheckBuiltInSchematic(page, JapaneseStudyPlugin.Id, PluginPreviewMode.DedicatedModule);
+            CheckBuiltInSchematic(page, RamCleanerPlugin.Id, PluginPreviewMode.ClockEmbedded, expectedRamClockOnly: true);
+            CheckBuiltInSchematic(page, CodexPackage.Id, PluginPreviewMode.DedicatedModule);
+            CheckBuiltInSchematic(page, QuotaSample.Id, PluginPreviewMode.DedicatedModule);
+            CheckBuiltInSchematic(page, SedentaryReminderPlugin.Id, PluginPreviewMode.DedicatedModule);
+            CheckBuiltInSchematic(page, QuickNotesPlugin.Id, PluginPreviewMode.DedicatedModule);
+            Check(!page.IsRamDedicatedRowVisibleForTest
+                && page.JpDedicatedSwitch.IsChecked == true
+                && page.MonitorDedicatedSwitch.IsChecked == true
+                && page.SampleDedicatedSwitch.IsChecked == true
+                && page.SedentaryDedicatedSwitch.IsChecked == true
+                && page.NotesDedicatedSwitch.IsChecked == true
+                && page.SampleDedicatedLabel.Text == Loc.Plugins.DedicatedToolbarTileLabel
+                && page.SampleDedicatedDesc.Text == Loc.Plugins.DedicatedToolbarTileDesc,
+                "All 6 built-in dedicated toggles initialized with localized labels and RAM row hidden in Clock-only mode");
+
+            // Focus-safe signature cache: bridge refresh with unchanged preview state must NOT replace WPF schematic element
+            var cachedSamplePreview = page.GetBuiltInPreviewElementForTest(QuotaSample.Id);
+            bridge.NotifyChanged();
+            Drain();
+            Check(ReferenceEquals(cachedSamplePreview, page.GetBuiltInPreviewElementForTest(QuotaSample.Id)),
+                "Unchanged Refresh/Bridge notification keeps schematic instance without tearing down WPF tree");
+
+            // Embedded-only RAM Cleaner (default) must NOT show the standalone "plugins" toolbar banner
+            page.RamSwitch.IsChecked = true;
+            Drain();
+            Check(plugins.RamCleaner.Enabled && !plugins.RamCleaner.ShowStandaloneCard
+                && plugins.Store.Find(RamCleanerPlugin.Id) is null && !page.IsToolbarPromptVisible
+                && !page.IsRamDedicatedRowVisibleForTest,
+                "Enabling embedded-only RAM Cleaner does not add standalone plugin, dedicated toggle, or toolbar banner");
+            CheckBuiltInSchematic(page, RamCleanerPlugin.Id, PluginPreviewMode.ClockEmbedded, expectedRamClockOnly: true);
+
+            // Opting into standalone RAM card switches schematic to DedicatedModule, reveals dedicated toggle, and shows ZERO false-alarm banner
+            page.RamStandaloneSwitch.IsChecked = true;
+            Drain();
+            Check(plugins.RamCleaner.ShowStandaloneCard && plugins.Store.Find(RamCleanerPlugin.Id) is not null
+                && page.IsRamDedicatedRowVisibleForTest && page.RamDedicatedSwitch.IsChecked == true
+                && !page.IsToolbarPromptVisible,
+                "Opting into standalone RAM card publishes plugin with visible dedicated tile and zero false-alarm banner");
+            CheckBuiltInSchematic(page, RamCleanerPlugin.Id, PluginPreviewMode.DedicatedModule, expectedRamClockOnly: false);
+
+            // Explicitly hiding plugin:ram-cleaner DOES trigger the hidden-toolbar banner
+            var ramTileId = Shima.App.ToolbarCatalog.PluginTileId(RamCleanerPlugin.Id);
+            bridge.ApplyToolbarItemVisible(ramTileId, false);
+            Drain();
+            Check(page.IsToolbarPromptVisible,
+                "Explicitly hiding enabled dedicated RAM tile triggers hidden-toolbar banner");
+            bridge.ApplyToolbarItemVisible(ramTileId, true);
+            Drain();
+            Check(!page.IsToolbarPromptVisible,
+                "Unhiding dedicated RAM tile clears hidden-toolbar banner");
+
+            page.RamStandaloneSwitch.IsChecked = false;
+            page.RamSwitch.IsChecked = false;
+            Drain();
+            Check(!plugins.RamCleaner.Enabled && !page.IsToolbarPromptVisible && !page.IsRamDedicatedRowVisibleForTest,
+                "Disabling RAM Cleaner cleanly hides dedicated toggle and toolbar banner");
+            CheckBuiltInSchematic(page, RamCleanerPlugin.Id, PluginPreviewMode.ClockEmbedded, expectedRamClockOnly: true);
+
+            // Record other toolbar items and shortcuts before enabling sample
+            var beforeOtherItems = bridge.ToolbarItems
+                .Where(t => t.ProviderId != "plugins")
+                .Select(t => (t.ProviderId, t.IsVisibleInToolbar))
+                .ToArray();
+            var beforePluginsHotkey = cfg.PluginsHotkey;
+
             page.EnabledSwitch.IsChecked = true;
             Until(() => plugins.Store.Enabled.FirstOrDefault()?.Snapshot is not null, "Master switch enables local sample");
+            Drain();
+            var sampleTileId = Shima.App.ToolbarCatalog.PluginTileId(QuotaSample.Id);
+            Check(!page.IsToolbarPromptVisible
+                && bridge.ToolbarItems.Single(t => t.ProviderId == sampleTileId).IsVisibleInToolbar
+                && !bridge.ToolbarItems.Single(t => t.ProviderId == "plugins").IsVisibleInToolbar,
+                "Enabling sample in default Dedicated mode exposes dedicated tile immediately with zero false-alarm banner");
+            Check(plugins.Store.RightId is null, "Right capsule stays independent when enabling plugin");
+
+            // Toggling dedicated switch OFF switches schematic to GroupedHub and auto-unhides Plugins hub
+            page.SampleDedicatedSwitch.IsChecked = false;
+            Drain();
+            Check(!bridge.IsPluginDedicatedInToolbar(QuotaSample.Id)
+                && bridge.HasGroupedStandalonePlugins()
+                && bridge.ToolbarItems.Single(t => t.ProviderId == "plugins").IsVisibleInToolbar
+                && !page.IsToolbarPromptVisible,
+                "Turning off dedicated toggle groups sample into Plugins hub and auto-unhides hub");
+            CheckBuiltInSchematic(page, QuotaSample.Id, PluginPreviewMode.GroupedHub);
+
+            // Explicitly hiding Plugins hub while grouped sample is enabled triggers inline banner
+            bridge.ApplyToolbarItemVisible("plugins", false);
+            Drain();
+            Check(page.IsToolbarPromptVisible && !bridge.ToolbarItems.Single(t => t.ProviderId == "plugins").IsVisibleInToolbar,
+                "Hiding Plugins hub while a grouped plugin is enabled shows inline banner");
+            Save(win.RenderRoot, "plugins-toolbar-banner-zh");
+
             page.RightChoice.SelectedIndex = 1;
             Check(plugins.Store.RightId == QuotaSample.Id, "Settings selects right capsule");
             page.Manage.IsExpanded = true;
             Drain();
             Save(win.RenderRoot, "plugins-zh");
+
             cfg.Language = UiLanguage.En;
             Loc.SetLanguage(UiLanguage.En);
             Drain();
             page = Panel();
             CancelConsent("consent-en");
-            Check(page.SampleTitle.Text.Contains("sample") && page.Manage.IsExpanded, "English labels preserve drawer state");
+            Check(page.SampleTitle.Text.Contains("sample") && page.Manage.IsExpanded && page.IsToolbarPromptVisible,
+                "English labels preserve drawer state and hidden-toolbar banner");
+            Check(page.SampleDedicatedLabel.Text == Loc.Plugins.DedicatedToolbarTileLabel
+                && page.SampleDedicatedDesc.Text == Loc.Plugins.DedicatedToolbarTileDesc
+                && page.SampleDedicatedSwitch.IsChecked == false,
+                "English switch re-localizes dedicated tile labels and preserves grouped toggle state");
+            CheckBuiltInSchematic(page, JapaneseStudyPlugin.Id, PluginPreviewMode.DedicatedModule);
+            CheckBuiltInSchematic(page, RamCleanerPlugin.Id, PluginPreviewMode.ClockEmbedded, expectedRamClockOnly: true);
+            CheckBuiltInSchematic(page, CodexPackage.Id, PluginPreviewMode.DedicatedModule);
+            CheckBuiltInSchematic(page, QuotaSample.Id, PluginPreviewMode.GroupedHub);
+            CheckBuiltInSchematic(page, SedentaryReminderPlugin.Id, PluginPreviewMode.DedicatedModule);
+            CheckBuiltInSchematic(page, QuickNotesPlugin.Id, PluginPreviewMode.DedicatedModule);
+            Save(win.RenderRoot, "plugins-toolbar-banner-en");
+
             win.Width = 640;
             win.Height = 480;
             Drain();
@@ -165,6 +287,76 @@ internal static class SettingsTests
             Check(win.ContentScroll.ExtentWidth <= win.ContentScroll.ViewportWidth + 1 &&
                 page.Samples.ActualWidth > 0 && win.NavAbout.ActualHeight > 0, "Small window width and controls");
             Save(win.RenderRoot, "plugins-en-small");
+
+            // 1-click button unhides "plugins" hub for grouped sample, hides banner, and touches nothing else
+            var beforeRevealOtherItems = bridge.ToolbarItems
+                .Where(t => t.ProviderId != "plugins")
+                .Select(t => (t.ProviderId, t.IsVisibleInToolbar))
+                .ToArray();
+            Check(beforeOtherItems.SequenceEqual(beforeRevealOtherItems),
+                "Grouped sample leaves all core toolbar items untouched");
+            page.ShowToolbarPluginsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Check(!page.IsToolbarPromptVisible && bridge.ToolbarItems.Single(t => t.ProviderId == "plugins").IsVisibleInToolbar,
+                "One-click button reveals plugins toolbar item and hides banner");
+            var afterOtherItems = bridge.ToolbarItems
+                .Where(t => t.ProviderId != "plugins")
+                .Select(t => (t.ProviderId, t.IsVisibleInToolbar))
+                .ToArray();
+            Check(beforeRevealOtherItems.SequenceEqual(afterOtherItems) && cfg.PluginsHotkey == beforePluginsHotkey &&
+                plugins.Store.RightId == QuotaSample.Id,
+                "Toolbar reveal preserves other items, shortcuts and right capsule");
+
+            // Toggling dedicated switch back ON restores DedicatedModule schematic and plugin:<id> tile
+            page.SampleDedicatedSwitch.IsChecked = true;
+            Drain();
+            Check(bridge.IsPluginDedicatedInToolbar(QuotaSample.Id)
+                && !bridge.HasGroupedStandalonePlugins()
+                && bridge.ToolbarItems.Single(t => t.ProviderId == sampleTileId).IsVisibleInToolbar,
+                "Turning dedicated toggle back ON restores dedicated sample toolbar tile");
+            CheckBuiltInSchematic(page, QuotaSample.Id, PluginPreviewMode.DedicatedModule);
+
+            // Hiding "plugins" hub when 0 plugins are grouped must NOT trigger false-alarm banner
+            bridge.ApplyToolbarItemVisible("plugins", false);
+            Drain();
+            Check(!page.IsToolbarPromptVisible,
+                "Hiding unused Plugins hub while sample is Dedicated does not show false-alarm banner");
+
+            // Explicitly hiding dedicated sample tile DOES trigger banner; 1-click Show reveals ONLY sample tile (keeps unused hub hidden)
+            bridge.ApplyToolbarItemVisible(sampleTileId, false);
+            Drain();
+            Check(page.IsToolbarPromptVisible,
+                "Explicitly hiding enabled dedicated plugin tile shows inline banner");
+            page.ShowToolbarPluginsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Check(!page.IsToolbarPromptVisible
+                && bridge.ToolbarItems.Single(t => t.ProviderId == sampleTileId).IsVisibleInToolbar
+                && cfg.IsToolbarItemHidden("plugins"),
+                "One-click Show unhides dedicated plugin tile without needlessly unhiding unused Plugins hub");
+
+            // Enabling another dedicated plugin when visible suppresses banner
+            plugins.Store.Upsert(new PluginView("already-visible-test", "Test", "Built-in", null, PluginFreshness.Fresh));
+            Drain();
+            Check(!page.IsToolbarPromptVisible, "Visible dedicated tile suppresses banner on new plugin");
+
+            // Simultaneous hidden grouped hub + hidden dedicated tile -> 1-click Show unhides BOTH cleanly
+            bridge.ApplyPluginDedicatedInToolbar("already-visible-test", false);
+            bridge.ApplyToolbarItemVisible("plugins", false);
+            bridge.ApplyToolbarItemVisible(sampleTileId, false);
+            Drain();
+            Check(page.IsToolbarPromptVisible,
+                "Simultaneously hiding grouped Plugins hub and dedicated tile triggers inline banner");
+            page.ShowToolbarPluginsButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Drain();
+            Check(!page.IsToolbarPromptVisible
+                && !cfg.IsToolbarItemHidden("plugins")
+                && !cfg.IsToolbarItemHidden(sampleTileId),
+                "One-click Show unhides both hidden Plugins hub and hidden dedicated tile together");
+
+            plugins.Store.Remove("already-visible-test");
+            bridge.ApplyPluginDedicatedInToolbar("already-visible-test", true);
+            bridge.ApplyToolbarItemVisible("plugins", false);
+            Drain();
             win.SetValue(SettingsWindow.HighContrastModeProperty, true);
             Drain();
             help = (Button)page.HelpHost.Content;

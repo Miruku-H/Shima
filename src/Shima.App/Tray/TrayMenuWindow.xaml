@@ -681,6 +681,17 @@
                         </Grid>
                     </Button>
 
+                    <Button x:Name="RestartButton" Style="{StaticResource MenuActionRow}">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Style="{StaticResource MenuIcon}" Text="&#xE777;"/>
+                            <TextBlock x:Name="RestartButtonLabel" Grid.Column="1" Style="{StaticResource MenuLabel}" Text="Restart Shima"/>
+                        </Grid>
+                    </Button>
+
                     <Button x:Name="ExitButton" Style="{StaticResource MenuDangerRow}">
                         <Grid>
                             <Grid.ColumnDefinitions>

@@ -331,6 +331,7 @@ public partial class IslandWindow : Window
     {
         StandardActivity,
         PluginCard,
+        PluginPeek,
         Shelf,
         AirPods,
         RecentMedia,
@@ -675,12 +676,36 @@ public partial class IslandWindow : Window
     public Action? OnOpenWeatherSettings { get; set; }
 
     private readonly SystemPowerStateService _powerState;
+    private RenderHealthGuard? _renderHealth;
+    private uint _taskbarCreatedMsg;
+    private volatile bool _isWindowVisible;
+    private WindowCentering.CrossMonitorRepositionGuard _crossMonitorRepositionGuard;
+    private WindowInterop.ForegroundGuardCache _foregroundGuardCache;
+    internal event Action? TaskbarCreated;
     internal bool IsVisualSuspended => _renderingSuspended;
+    internal bool IsDesktopPausedForHealth
+    {
+        get
+        {
+            var visible = Dispatcher.CheckAccess() ? IsVisible : _isWindowVisible;
+            return _powerState.DesktopPaused || _renderingSuspended || _manuallyHidden || !visible;
+        }
+    }
     internal event Action<bool>? VisualSuspensionChanged;
     internal event Action? AudioDemandChanged;
     internal bool NeedsMainSpectrum { get; private set; }
     internal bool NeedsBackgroundSpectrum { get; private set; }
     internal event Action<bool>? DesktopSuspensionChanged;
+
+    internal void BindRenderHealthGuard(RenderHealthGuard? guard) => _renderHealth = guard;
+
+    internal void ResetRenderHealthRecoveryTriggered() => _renderHealth?.ResetRecoveryTriggered();
+
+    internal void RequestRenderHealthInvalidation()
+    {
+        if (_isClosed || !IsVisible) return;
+        InvalidateVisual();
+    }
 
     public IslandWindow()
     {
@@ -695,6 +720,8 @@ public partial class IslandWindow : Window
             _contentSwap, _split, _splitWidth, _transientGlyphOpacity, _privacyGlyphOpacity, _milestoneBannerOpacity, _mediaBannerOpacity, _agyBannerOpacity, _agySpinnerOpacity, _mediaPulseOpacity,
             _lyricSwap, _titleHold, _roseMix, _instrumentalMix,
             _pluginCardOpacity,
+            _pluginPeekOpacity,
+            _pluginSwap,         // 插件卡片切换的底层统一快照交叉淡化（IslandWindow.Plugins.cs）
             _shelfOpacity,       // 中转卡的淡入淡出（IslandWindow.Shelf.cs）
             _shelfSwap,          // 中转卡内切页与实时刷新的快照交叉淡化（IslandWindow.Shelf.cs）
             _airpodsOpacity,     // AirPods 卡片的淡入淡出（IslandWindow.AirPods.cs）
@@ -764,6 +791,7 @@ public partial class IslandWindow : Window
 
         // 封面缩略图尺寸固定，G3 圆角只需生成一次
         CompactArt.Clip = Squircle.Build(new Rect(0, 0, CompactArtSize, CompactArtSize), 9);
+        PluginPeekArt.Clip = Squircle.Build(new Rect(0, 0, CompactArtSize, CompactArtSize), 9);
         ExpandedArt.Clip = Squircle.Build(new Rect(0, 0, ExpandedArtSize, ExpandedArtSize), 22);
         ExpandedArtGoldRim.Data = Squircle.Build(new Rect(0.9, 0.9, ExpandedArtSize - 1.8, ExpandedArtSize - 1.8), 21.1);
         ProgressTrack.SizeChanged += (_, _) =>
@@ -798,6 +826,8 @@ public partial class IslandWindow : Window
         SourceInitialized += (_, _) =>
         {
             _hwnd = new WindowInteropHelper(this).Handle;
+            if (_taskbarCreatedMsg == 0)
+                _taskbarCreatedMsg = NativeMethods.RegisterWindowMessage("TaskbarCreated");
             WindowInterop.MakeOverlay(this);
             RegisterHotKeys();
             if (_hwndSource is not null) _powerState.Attach(_hwnd);
@@ -844,6 +874,7 @@ public partial class IslandWindow : Window
                     sub = BeatSubs[_beatIndex % BeatSubs.Length];
                 }
 #endif
+                (line, sub) = FormatCompactLyricWithPlugins(act, line, sub);
                 var activeLine = _titleHold.Target > 0.5 && _lyricText.Length > 0 ? _lyricText : line;
                 var activeSub = activeLine is null ? null : (_titleHold.Target > 0.5 && _lyricText.Length > 0 ? _lyricSub : sub);
                 _pillWidth = MeasurePillWidth(act, activeLine, activeSub, dpi);
@@ -859,12 +890,16 @@ public partial class IslandWindow : Window
                 ApplyState(animate: true);
             }
 
+            if (_agyTasksPopoverOpen)
+                InvalidateAgyTasksPopoverLayoutCache();
+
             ScheduleReposition();
         };
 
         WireInteractions();
         IsVisibleChanged += (_, _) =>
         {
+            _isWindowVisible = IsVisible;
             SyncExpandedClock();
             if (!IsVisible)
             {
@@ -909,6 +944,13 @@ public partial class IslandWindow : Window
         SyncExpandedClock();
 
         if (PluginCardOpen) RenderPluginCard();
+        if (_pluginPeekActive || PluginPeekContent.Visibility == Visibility.Visible)
+        {
+            var prevW = _pluginPeekWidth;
+            RenderPluginPeek(_pluginPeekLastCapWidth);
+            if (_pluginPeekActive && !PluginCardOpen && Math.Abs(prevW - _pluginPeekWidth) > 0.5)
+                ApplyState(animate: true);
+        }
         if (_toolbarButtons.Count > 0)
             RefreshToolbarStates();
 
@@ -928,6 +970,7 @@ public partial class IslandWindow : Window
 
         UpdatePowerSaverVisuals();
         UpdateWeatherSettingsButtonVisuals();
+        SyncClockRamVisuals(resizePill: true);
         UpdateBatteryAirPodsLink(_activity);
         if (_updateBannerActive)
             UpdateView.DisplayLanguage = Loc.Current;
@@ -1026,6 +1069,17 @@ public partial class IslandWindow : Window
 
     private IntPtr OnWndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (_taskbarCreatedMsg != 0 && (uint)msg == _taskbarCreatedMsg)
+        {
+            TaskbarCreated?.Invoke();
+            _renderHealth?.CheckDwmRestart("TaskbarCreated");
+            return IntPtr.Zero;
+        }
+        if (msg == NativeMethods.WM_DWMCOMPOSITIONCHANGED)
+        {
+            _renderHealth?.OnDwmCompositionChanged();
+            return IntPtr.Zero;
+        }
         if (msg == 0x0218) _powerState.HandleMessage(hwnd, msg, wParam, lParam);
         if (msg == 0x001E) OnSystemTimeChanged(); // WM_TIMECHANGE
         if (msg == NativeMethods.WM_NCHITTEST)
@@ -1079,6 +1133,11 @@ public partial class IslandWindow : Window
 
         if (WindowCentering.IsDisplayOrDpiChanged(msg))
         {
+            if (msg == NativeMethods.WM_DISPLAYCHANGE)
+            {
+                _crossMonitorRepositionGuard.Reset();
+                _renderHealth?.CheckDwmRestart("WM_DISPLAYCHANGE");
+            }
             ScheduleReposition();
             return IntPtr.Zero;
         }
@@ -1103,12 +1162,13 @@ public partial class IslandWindow : Window
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
+        _isWindowVisible = IsVisible;
         _cachedPixelsPerDip = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         Reposition();
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
         SyncProgressTimer();
-        if (!_powerState.DesktopPaused) _guardTimer.Start();
+        if (!_powerState.DesktopPaused && !_manuallyHidden) _guardTimer.Start();
         InstallForegroundWinEventHook();
         SyncBackdropSamplingTimer();
 
@@ -1163,8 +1223,11 @@ public partial class IslandWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _isClosed = true;
+        StopChristmasSeason();
         DetachPlugins();
         _powerState.Dispose();
+        TaskbarCreated = null;
+        _renderHealth = null;
         VisualSuspensionChanged = null;
         AudioDemandChanged = null;
         DesktopSuspensionChanged = null;
@@ -1174,6 +1237,7 @@ public partial class IslandWindow : Window
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplaySettingsChanged;
         _progressTimer.Stop();
         _guardTimer.Stop();
+        _foregroundGuardCache.Invalidate();
         StopFollowCursorTimer();
         UninstallForegroundWinEventHook();
         _collapseTimer.Stop();
@@ -1224,7 +1288,11 @@ public partial class IslandWindow : Window
         base.OnClosed(e);
     }
 
-    private void OnDisplaySettingsChanged(object? sender, EventArgs e) => ScheduleReposition();
+    private void OnDisplaySettingsChanged(object? sender, EventArgs e)
+    {
+        _crossMonitorRepositionGuard.Reset();
+        ScheduleReposition();
+    }
 
     private int _repositionScheduled;
 
@@ -1257,6 +1325,8 @@ public partial class IslandWindow : Window
 
         _monitorTargetMode = normalizedMode;
         _targetMonitorDeviceName = normalizedDevice;
+        if (changed)
+            _crossMonitorRepositionGuard.Reset();
 
         SyncFollowCursorTimer();
 
@@ -1318,6 +1388,13 @@ public partial class IslandWindow : Window
             : (!double.IsNaN(ActualWidth) && ActualWidth > 0
                 ? ActualWidth
                 : ScaleWindowDimension(BaseWindowWidth));
+
+    private double OuterWindowHeightDip =>
+        !double.IsNaN(Height) && Height > 0
+            ? Height
+            : (!double.IsNaN(ActualHeight) && ActualHeight > 0
+                ? ActualHeight
+                : ScaleWindowDimension(IdleWindowHeight));
 
     private void ApplyIslandScaleLayout()
     {
@@ -1402,9 +1479,16 @@ public partial class IslandWindow : Window
             return;
 
         RunGuards();
-        if (!_renderingSuspended && _surfaceThemeMode == SurfaceThemeMode.Auto
-            && _adaptiveLightSurfaceEnabled && !_lightSurfaceTestOverride)
+        var afterMon = WindowCentering.GetWindowMonitorHandle(hwnd);
+        if (afterMon != IntPtr.Zero
+            && afterMon != winMon
+            && !_renderingSuspended
+            && _surfaceThemeMode == SurfaceThemeMode.Auto
+            && _adaptiveLightSurfaceEnabled
+            && !_lightSurfaceTestOverride)
+        {
             ScheduleFastBackdropSample();
+        }
     }
 
     /// <summary>
@@ -1455,29 +1539,41 @@ public partial class IslandWindow : Window
                 out var target))
         {
             var currentMonitor = WindowCentering.GetWindowMonitorHandle(hwnd);
-            if (allowCrossMonitorJump
-                && currentMonitor != IntPtr.Zero
-                && target.HMonitor != IntPtr.Zero
-                && target.HMonitor != currentMonitor)
+            if (WindowCentering.CanApplyTargetDipCoordinates(currentMonitor, target.HMonitor))
             {
-                var (physLeft, physTop) = WindowCentering.CalculatePhysicalTopCentered(
+                if (currentMonitor != IntPtr.Zero && target.HMonitor != IntPtr.Zero)
+                    _crossMonitorRepositionGuard.Reset();
+
+                var (targetLeft, targetTop) = WindowCentering.Calculate(
                     target.WorkAreaPx,
                     winWidth,
-                    target.DpiScaleX);
-                if (WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop))
+                    target.DpiScaleX,
+                    target.DpiScaleY);
+                Left = targetLeft;
+                Top = targetTop;
+                return;
+            }
+
+            if (allowCrossMonitorJump
+                && _crossMonitorRepositionGuard.CanAttemptCrossMonitorMove(currentMonitor, target.HMonitor))
+            {
+                var (physLeft, physTop, physWidth, physHeight) = WindowCentering.CalculatePhysicalTopCenteredRect(
+                    target.WorkAreaPx,
+                    winWidth,
+                    OuterWindowHeightDip,
+                    target.DpiScaleX,
+                    target.DpiScaleY);
+                var moved = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop, physWidth, physHeight);
+                var afterMonitor = moved ? WindowCentering.GetWindowMonitorHandle(hwnd) : currentMonitor;
+                if (afterMonitor == target.HMonitor
+                    && _crossMonitorRepositionGuard.ShouldScheduleFollowUp(moved, currentMonitor, afterMonitor))
                 {
                     ScheduleReposition();
-                    return;
                 }
             }
 
-            var (targetLeft, targetTop) = WindowCentering.Calculate(
-                target.WorkAreaPx,
-                winWidth,
-                target.DpiScaleX,
-                target.DpiScaleY);
-            Left = targetLeft;
-            Top = targetTop;
+            // 跨屏未到达 target.HMonitor、迁移失败或已触达重试上限时立即返回，
+            // 绝不回落到 Left/Top（否则会把按 target.DpiScaleX 算出的 DIP 写给旧屏 DPI 的 HWND）。
             return;
         }
 
@@ -1601,6 +1697,7 @@ public partial class IslandWindow : Window
         uint dwEventThread,
         uint dwmsEventTime)
     {
+        _foregroundGuardCache.Invalidate();
         if (_isClosed || _powerState.DesktopPaused) return;
         // 前台切换时立即判定全屏，定时巡检只负责补漏。
         RunGuards();
@@ -1618,7 +1715,7 @@ public partial class IslandWindow : Window
         var follow = _monitorTargetMode == MonitorTargetMode.FollowCursor
             && (_renderingSuspended || CanFollowCursorJumpNow());
         var targetMonitor = follow ? WindowCentering.GetCursorMonitorHandle() : IntPtr.Zero;
-        return WindowInterop.ShouldYieldToFullscreen(_hwnd, _fullscreenBehavior, targetMonitor);
+        return WindowInterop.ShouldYieldToFullscreen(_hwnd, _fullscreenBehavior, targetMonitor, ref _foregroundGuardCache);
     }
 
     private void RunGuards()
@@ -1626,6 +1723,7 @@ public partial class IslandWindow : Window
         if (_isClosed || _manuallyHidden || _powerState.DesktopPaused || ApplyFullscreenYield(ShouldYieldAtTarget()) || _renderingSuspended)
             return;
 
+        // IB-02：DWM 重启检测由真实 DWM/显示/会话/激活事件驱动，绝不在 3s UI 定时或切窗热路径扫系统进程快照。
         WindowInterop.ReassertTopmost(this);
 
         // 居中看门狗：防止屏幕旋转、DPI 变动或分辨率切换后胶囊位置漂移
@@ -1804,12 +1902,16 @@ public partial class IslandWindow : Window
             _instrumentalAge = 0;
         }
         _activity = activity;
+        if (activity is null || string.Equals(activity.ProviderId, MediaViewId, StringComparison.Ordinal))
+        {
+            _pluginHost?.OnMediaActivity(activity);
+        }
         ObserveRoseCue(activity);
         if (activity?.Priority == ActivityPriority.Critical)
         {
             DismissUpdateAnimationForCritical();
         }
-        else if (_pendingUpdateAnimation is not null && !_welcomeActive && !_updateBannerActive)
+        else if ((_pendingUpdateAnimation is not null || _christmasGreetingPending) && !_welcomeActive && !_updateBannerActive)
         {
             TryDrainPendingUpdateAnimation();
         }
@@ -1838,6 +1940,7 @@ public partial class IslandWindow : Window
             ApplyActivityTypographyAndLyrics(activity, prevActivity, titleOrSubChanged, ppd, out var line, out var sub, out lyricChanged);
             ApplyActivityArtwork(activity, prevActivity, prevArtwork, contentChanged);
             ApplyActivityProgressChartAndSpectrum(activity, prevActivity, prevHadChart, contentChanged);
+            UpdateClockRamButtonVisuals();
 
             _pillWidth = MeasurePillWidth(activity, line, line is null ? null : sub);
             _expandedWidth = MeasureExpandedWidth(activity);
@@ -1848,6 +1951,7 @@ public partial class IslandWindow : Window
         else
         {
             ResetVisualsForEmptyActivity(prevHadChart, ppd);
+            UpdateClockRamButtonVisuals();
         }
 
         HandleArtistIntroOnActivity(activity, prevActivity);
@@ -1866,10 +1970,10 @@ public partial class IslandWindow : Window
 #endif
         }
 
-        if (lyricChanged || !_titleHold.IsAtRest || _lyricDirty)
+        if (lyricChanged || !_titleHold.IsAtRest || _lyricDirty || _kineticActive)
         {
             ApplyLyricVisuals();
-            if (lyricChanged || !_titleHold.IsAtRest || !_lyricSwap.IsAtRest)
+            if (lyricChanged || !_titleHold.IsAtRest || !_lyricSwap.IsAtRest || _kineticActive)
                 HookRender();
             else
                 _lyricDirty = false;
@@ -1975,10 +2079,23 @@ public partial class IslandWindow : Window
 #if DEBUG
         if (LyricBeatMs > 0 && line is not null) sub = BeatSubs[_beatIndex % BeatSubs.Length];
 #endif
+        (line, sub) = FormatCompactLyricWithPlugins(activity, line, sub);
 
+        var prevLyric = _lyricText;
+        var prevSub = _lyricSub;
         var wasShowingTitle = _titleHold.Current < 0.35
             && _titleHold.Target < 0.5
             && _lyricText.Length == 0
+            && prevActivity is not null
+            && prevActivity.Cue?.End is null
+            && !prevActivity.IsInstrumental
+            && string.Equals(prevActivity.ProviderId, MediaViewId, StringComparison.Ordinal)
+            && string.Equals(activity.ProviderId, MediaViewId, StringComparison.Ordinal)
+            && !titleOrSubChanged;
+
+        var wasShowingLyric = !string.IsNullOrWhiteSpace(prevLyric)
+            && _titleHold.Current > 0.65
+            && _titleHold.Target > 0.5
             && prevActivity is not null
             && prevActivity.Cue?.End is null
             && !prevActivity.IsInstrumental
@@ -1994,13 +2111,22 @@ public partial class IslandWindow : Window
             && activity.Cue is { } cue && cue.Start > previous.Start
             && activity.LyricPosition - cue.Start < TimeSpan.FromMilliseconds(350);
         lyricChanged = line is not null && (enteringFromTitle || line != _lyricText || (sub != _lyricSub && !sameRun));
+        var keepReverseKinetic = _kineticActive
+            && _kineticReverse
+            && line is null
+            && activity.Cue?.End is null
+            && !titleOrSubChanged
+            && activity.IsPlaying
+            && !activity.IsInstrumental;
         if (lyricChanged || line is null || prevActivity?.Cue != activity.Cue)
         {
             FinishEcho();
-            FinishKineticTitleToLyric();
+            if (!keepReverseKinetic)
+                FinishKineticTitleToLyric();
         }
 
         var startedKinetic = false;
+        var startedReverseKinetic = false;
         if (lyricChanged)
         {
             _lyricOutStartOpacity = enteringFromTitle ? 0.0 : ComputeLyricOutStartOpacity(_lyricText, _lyricSwap.Current);
@@ -2037,6 +2163,23 @@ public partial class IslandWindow : Window
             LyricIn.SetText(line!, sub, LyricFontSize, ppd, preserveScroll: true);
             _lyricSub = sub;
         }
+        else if (line is null
+            && activity.Cue?.End is null
+            && wasShowingLyric
+            && activity.IsPlaying
+            && !activity.IsInstrumental
+            && TryStartKineticLyricToTitle(prevLyric, prevSub, activity.Title, activity.Subtitle, ppd))
+        {
+            startedReverseKinetic = true;
+            ResetLyricsForActivityChange(ppd);
+            LyricA.Opacity = 0;
+            LyricB.Opacity = 0;
+            LyricAShift.Y = 0;
+            LyricBShift.Y = 0;
+            LyricA.SetBlur(0);
+            LyricB.SetBlur(0);
+            _lyricSwap.SnapTo(1);
+        }
         if (line is not null)
         {
             if (reattack && !MotionPreferences.IsReducedMotion && !_expanded)
@@ -2051,6 +2194,10 @@ public partial class IslandWindow : Window
         if (startedKinetic)
         {
             _titleHold.SnapTo(1);
+        }
+        else if (startedReverseKinetic)
+        {
+            _titleHold.SnapTo(0);
         }
         else
         {
@@ -2171,6 +2318,7 @@ public partial class IslandWindow : Window
         UpdateTransportAndAudioOutputVisibility();
         UpdatePowerSaverVisuals();
         UpdateWeatherSettingsButtonVisuals();
+        SyncClockRamVisuals(resizePill: true);
 
         var hasProgress = activity.Progress is not null;
         ProgressArea.Visibility = hasProgress ? Visibility.Visible : Visibility.Collapsed;
@@ -2319,6 +2467,7 @@ public partial class IslandWindow : Window
         UpdateTransportAndAudioOutputVisibility();
         UpdatePowerSaverVisuals();
         UpdateWeatherSettingsButtonVisuals();
+        SyncClockRamVisuals(resizePill: true);
     }
 
     /// <summary>
@@ -2332,7 +2481,7 @@ public partial class IslandWindow : Window
         // 从工具栏点开列表时正好走这条路径：工具栏收起 → SetPeek(null) → 活动变化 → 快照。
         if (_welcomeActive || _updateBannerActive || _bootGreetingActive
             || _welcomeOpacity.Current > 0.01 || _updateBannerOpacity.Current > 0.01 || _bootGreetingOpacity.Current > 0.01
-            || PluginCardOpen || _shelfMode is not null || _airpodsActive || IsAgyQuotaCardVisible || _agyQuotaOpacity.Current > 0.01 || IsRecentMediaCardVisible || _recentMediaOpacity.Current > 0.01) return;
+            || PluginCardOpen || _pluginPeekActive || _pluginPeekOpacity.Current > 0.01 || _shelfMode is not null || _airpodsActive || IsAgyQuotaCardVisible || _agyQuotaOpacity.Current > 0.01 || IsRecentMediaCardVisible || _recentMediaOpacity.Current > 0.01) return;
 
         // 上一次转场还没结束就又切歌了，直接硬接下一次，不叠加快照
         if (_snapshotActive) return;
@@ -2473,6 +2622,8 @@ public partial class IslandWindow : Window
         && !_updateBannerActive
         && !_bootGreetingActive
         && !IsArtistIntroActive
+        && !_pluginPeekActive
+        && !PluginCardOpen
         && _shelfMode is null
         && !_airpodsActive
         && !IsAgyQuotaCardVisible
@@ -3694,9 +3845,11 @@ public partial class IslandWindow : Window
 
         WireProgressSeekInteractions();
         WireWeatherSettingsButtonInteractions();
+        WireClockRamButtonInteractions();
         WireAudioOutputInteraction();
         EnsurePowerSaverWired();
         EnsureAgyTasksPopoverWired();
+        EnsurePluginSplitHitWired();
     }
 
     private void ClearPressedTransportButton()
@@ -3997,8 +4150,31 @@ public partial class IslandWindow : Window
         return SplitGap + bubbleW;
     }
 
+    private bool IsPointerInteractionSuspended()
+    {
+        if (_isClosed || _renderingSuspended)
+            return true;
+
+        // 真实窗口（或未注入离屏测试光标的窗口）必须处于实际可见态（IsVisible == true）；
+        // 未 Show() 的离屏 STA 单测（WPF Window.Visibility 默认为 Collapsed、_hwnd == 0、!IsLoaded）
+        // 通过 CursorPositionOverrideForTest 驱动虚拟指针，此时仅在被挂起、手动隐藏或显式 Hidden 时拦截。
+        if (!IsVisible)
+        {
+            if (_cursorPositionOverrideForTest is null || _hwnd != IntPtr.Zero || IsLoaded || Visibility == Visibility.Hidden)
+                return true;
+        }
+
+        return false;
+    }
+
+    internal bool IsCursorInsideCurrentDotHoverBoundsForTest(Point? cursor = null)
+        => IsCursorInsideCurrentDotHoverBounds(cursor);
+
     private bool IsCursorInsideCurrentDotHoverBounds(Point? cursor = null)
     {
+        if (IsPointerInteractionSuspended())
+            return false;
+
         var pt = cursor ?? TryGetCursorInWindowDip();
         if (pt is not { } p) return false;
 
@@ -4099,7 +4275,7 @@ public partial class IslandWindow : Window
         {
             _hoverAutoExpandSuppressedUntilLeave = false;
 
-            if (_expanded)
+            if (IsAutoCollapsibleCardOpen)
             {
                 if (_hoverAutoExpand)
                 {
@@ -4143,7 +4319,7 @@ public partial class IslandWindow : Window
     {
         _dotLeaveTimer.Stop();
 
-        if (_isClosed || !_dotMode || !_dotHoverEngaged) return;
+        if (_isClosed || _renderingSuspended || !_dotMode || !_dotHoverEngaged) return;
         if (_expanded || ComputeState() == IslandVisualState.Expanded) return;
 
         // 只要右键工具栏仍开着、指针回落到岛体/工具栏、正在查看运行任务浮层/拖拽/拖动进度，
@@ -4166,6 +4342,7 @@ public partial class IslandWindow : Window
         if (_welcomeActive || _manuallyHidden) return;
         if (_updateBannerActive) StopUpdateAvailableAnimation(applyState: false, invokeOnDone: true);
         if (_bootGreetingActive) DismissBootGreeting(applyState: false);
+        if (_pluginPeekActive) { OpenPluginCardFromPeek(); return; }
 
         // AirPods 弹窗开着时，点岛体是平滑收回
         if (_airpodsActive)
@@ -4236,9 +4413,11 @@ public partial class IslandWindow : Window
         }
     }
 
+    private bool IsAutoCollapsibleCardOpen => _expanded || PluginCardOpen;
+
     private void ScheduleAutoCollapse(TimeSpan delay)
     {
-        if (_isClosed || !_expanded) return;
+        if (_isClosed || _renderingSuspended || !IsAutoCollapsibleCardOpen) return;
         _collapseTimer.Stop();
         _collapseTimer.Interval = delay;
         _collapseTimer.Start();
@@ -4253,7 +4432,7 @@ public partial class IslandWindow : Window
             || _toolbarOpen
             || _islandBodyPressed
             || _pressedTransportButton is not null
-            || PluginCardOpen
+            || _pluginTextInputActive
             || _shelfMode is not null)
         {
             return true;
@@ -4265,7 +4444,7 @@ public partial class IslandWindow : Window
     private void OnCollapseTimerTick()
     {
         _collapseTimer.Stop();
-        if (_isClosed || !_expanded) return;
+        if (_isClosed || _renderingSuspended || !IsAutoCollapsibleCardOpen) return;
 
         if (IsInteractionPreventingAutoCollapse())
         {
@@ -4280,7 +4459,7 @@ public partial class IslandWindow : Window
 
     private void HandleLeaveAutoCollapse()
     {
-        if (!_expanded) return;
+        if (!IsAutoCollapsibleCardOpen) return;
         if (_hoverAutoExpand)
         {
             if (!IsInteractionPreventingAutoCollapse())
@@ -4363,7 +4542,7 @@ public partial class IslandWindow : Window
         Reposition();
         WindowInterop.ReassertTopmost(this);
 
-        if (_activity is not null && !_expanded && !PluginCardOpen && !_airpodsActive && _shelfMode is null && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible)
+        if (_activity is not null && !_expanded && !PluginCardOpen && !_pluginPeekActive && !_airpodsActive && _shelfMode is null && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible)
         {
             _expanded = true;
             ApplyState(animate: true);
@@ -4376,7 +4555,7 @@ public partial class IslandWindow : Window
         {
             ApplyState(animate: true);
             ApplyActivationBounce();
-            if (_expanded && _collapseTimer.IsEnabled)
+            if (IsAutoCollapsibleCardOpen && _collapseTimer.IsEnabled)
             {
                 ScheduleAutoCollapse(_collapseTimer.Interval);
             }
@@ -4437,7 +4616,13 @@ public partial class IslandWindow : Window
         }
 
         if (_lockedView is not null && !string.Equals(_lockedView, MediaViewId, StringComparison.Ordinal))
+        {
+            if (IsPluginToolbarViewId(_lockedView))
+                ExitPluginPeek(unlockToolbar: true, applyState: false);
             _lockedView = null;
+        }
+        if (_pluginPeekActive)
+            ExitPluginPeek(unlockToolbar: true, applyState: false);
         if (_peeking is not null && !string.Equals(_peeking, MediaViewId, StringComparison.Ordinal))
             _peeking = null;
 
@@ -4464,7 +4649,7 @@ public partial class IslandWindow : Window
         if (_agyQuotaDemoActive) return IslandVisualState.Expanded;
         if (_recentMediaActive && !IsLiveMediaActivity) return IslandVisualState.Expanded;
 
-        if (_activity is null) return IslandVisualState.Dot;
+        if (_activity is null && !_pluginPeekActive) return IslandVisualState.Dot;
         if (_expanded) return IslandVisualState.Expanded;
 
         // 灵动条模式下只要摄像头/麦克风/定位任一隐私点亮起，自动平滑切换为常规胶囊岛伴随隐私点；全部消失后再自动缩回灵动条
@@ -4490,7 +4675,17 @@ public partial class IslandWindow : Window
     {
         var state = ComputeState();
         var specialBanner = _welcomeActive || _updateBannerActive || _bootGreetingActive;
+        var showPluginPeek = !specialBanner
+            && !PluginCardOpen
+            && _pluginPeekActive
+            && state == IslandVisualState.Pill
+            && _shelfMode is null
+            && !_airpodsActive
+            && !_recentMediaActive
+            && !_agyQuotaDemoActive;
         if (IsArtistIntroActive && (specialBanner
+            || showPluginPeek
+            || PluginCardOpen
             || state != IslandVisualState.Pill
             || _shelfMode is not null
             || _airpodsActive
@@ -4500,8 +4695,8 @@ public partial class IslandWindow : Window
         }
 
         var wasRoseVisible = _roseMix.Target > 0.5 || _roseMix.Current > 0.45;
-        var rrharilOverride = IsRrharilShowOverrideActive;
-        var inInterlude = !specialBanner && !IsArtistIntroActive && !rrharilOverride && state == IslandVisualState.Pill && _activity?.Cue?.End is not null;
+        var rrharilOverride = !showPluginPeek && !PluginCardOpen && IsRrharilShowOverrideActive;
+        var inInterlude = !specialBanner && !showPluginPeek && !PluginCardOpen && !IsArtistIntroActive && !rrharilOverride && state == IslandVisualState.Pill && _activity?.Cue?.End is not null;
         var roseOpening = inInterlude && _activity!.IsPlaying && _activity.OpeningAfterInterlude;
         var rose = inInterlude && !roseOpening;
         if (rose)
@@ -4545,7 +4740,7 @@ public partial class IslandWindow : Window
             }
         }
 
-        var instrumental = !specialBanner && !IsArtistIntroActive && !rrharilOverride && state == IslandVisualState.Pill && _activity?.IsInstrumental == true && !inInterlude;
+        var instrumental = !specialBanner && !showPluginPeek && !PluginCardOpen && !IsArtistIntroActive && !rrharilOverride && state == IslandVisualState.Pill && _activity?.IsInstrumental == true && !inInterlude;
         _instrumentalMix.Configure(instrumental ? 220 : 380, instrumental ? 29 : 39);
         _instrumentalMix.SetTarget(instrumental ? 1 : 0);
 
@@ -4583,6 +4778,8 @@ public partial class IslandWindow : Window
 
         // 所有跑马灯严格按当前可见态起停：不可见、被歌词替代、纯音乐棱镜接管或卡片收起时立刻摘除渲染回调（0% 空闲 CPU）
         var showCompactMarquees = !specialBanner
+            && !showPluginPeek
+            && !PluginCardOpen
             && !IsArtistIntroActive
             && !instrumental
             && state == IslandVisualState.Pill
@@ -4600,6 +4797,25 @@ public partial class IslandWindow : Window
             CompactSubtitleMarquee.Resume();
         else
             CompactSubtitleMarquee.Pause();
+
+        var showPluginPeekMarquees = !_renderingSuspended
+            && !specialBanner
+            && showPluginPeek
+            && !PluginCardOpen
+            && state == IslandVisualState.Pill
+            && _shelfMode is null
+            && !_airpodsActive
+            && !showRecentMedia
+            && !showAgyQuota;
+        if (showPluginPeekMarquees && PluginPeekTitle.Visibility == Visibility.Visible)
+            PluginPeekTitle.Resume();
+        else
+            PluginPeekTitle.Pause();
+
+        if (showPluginPeekMarquees && PluginPeekSubtitle.Visibility == Visibility.Visible)
+            PluginPeekSubtitle.Resume();
+        else
+            PluginPeekSubtitle.Pause();
 
         var showExpandedStandard = !specialBanner && !PluginCardOpen
             && state == IslandVisualState.Expanded
@@ -4650,7 +4866,7 @@ public partial class IslandWindow : Window
             AgySplitSpinner.SetAlertTone(AgyContextTone.Unknown);
         var wantMediaPulse = _backgroundMusicOrbEnabled && !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && !wantAgyBanner && !wantAgySpinner && !IsOnMediaView && state == IslandVisualState.Pill && ResolveBackgroundMediaPlaying();
         // Demand cannot depend on AudioPulse.IsAvailable: the capture thread may still be stopped.
-        var wantMain = !specialBanner && state == IslandVisualState.Pill && _activity is { HasTransportControls: true };
+        var wantMain = !specialBanner && !showPluginPeek && !PluginCardOpen && state == IslandVisualState.Pill && _activity is { HasTransportControls: true };
         if (NeedsMainSpectrum != wantMain || NeedsBackgroundSpectrum != wantMediaPulse)
         {
             NeedsMainSpectrum = wantMain;
@@ -4658,7 +4874,8 @@ public partial class IslandWindow : Window
             AudioDemandChanged?.Invoke();
         }
         var wantSplit = wantTransient || wantHintGlyph || wantPrivacy || wantMilestoneBanner || wantMediaBanner || wantAgyBanner || wantAgySpinner || wantMediaPulse;
-        _showPluginSplit = !wantSplit && !specialBanner && state == IslandVisualState.Pill && _pluginSplitValue != null;
+        var redundantPluginSplit = showPluginPeek && string.Equals(_plugins?.RightId, _pluginPeekId, StringComparison.Ordinal);
+        _showPluginSplit = !wantSplit && !specialBanner && !redundantPluginSplit && state == IslandVisualState.Pill && _pluginSplitValue != null;
         wantSplit |= _showPluginSplit;
         var targetBubbleW = _showPluginSplit ? PluginSplit.Width : wantSplit
             ? ResolveSplitBubbleWidth(wantTransient || wantHintGlyph, wantPrivacy, wantMilestoneBanner, wantMediaBanner, wantAgyBanner, wantAgySpinner, effectivePrivacy)
@@ -4702,7 +4919,8 @@ public partial class IslandWindow : Window
                     }
                     else if (PluginCardOpen)
                     {
-                        targetWidth = ShelfWidth;
+                        EnsurePluginCardCanvasHeight(_pluginCardHeight);
+                        targetWidth = _pluginCardWidth;
                         targetHeight = _pluginCardHeight;
                     }
                     else if (_shelfMode is not null)
@@ -4734,6 +4952,22 @@ public partial class IslandWindow : Window
                     break;
 
                 case IslandVisualState.Pill:
+                    if (showPluginPeek)
+                    {
+                        var peekCap = PillMaxWidth;
+                        if (wantSplit)
+                        {
+                            var winHalf = (CurrentWindowWidth / 2.0) - 8.0;
+                            peekCap = Math.Min(PillMaxWidth, Math.Max(PillMinWidth, (winHalf - SplitGap - targetBubbleW) * 2.0));
+                        }
+                        if (Math.Abs(peekCap - _pluginPeekLastCapWidth) > 0.5 || PluginPeekContent.Visibility != Visibility.Visible)
+                            RenderPluginPeek(peekCap);
+                        var rawPeekWidth = (!_dotMode && _hovering) ? _pluginPeekWidth * PeekScale : _pluginPeekWidth;
+                        targetWidth = Math.Min(peekCap, rawPeekWidth);
+                        targetHeight = PillHeight;
+                        targetRadius = PillRadius;
+                        break;
+                    }
                     if (rrharilOverride)
                     {
                         var (rw, rh, rr) = GetActiveRrharilPillSize();
@@ -4959,9 +5193,11 @@ public partial class IslandWindow : Window
             _expandedOpacity.Configure(200, 28);
             _airpodsOpacity.Configure(460, 42.9);
         }
-        _compactOpacity.SetTarget(!specialBanner && state == IslandVisualState.Pill ? 1 : 0);
+        _compactOpacity.SetTarget(!specialBanner && !showPluginPeek && state == IslandVisualState.Pill ? 1 : 0);
         _expandedOpacity.SetTarget(showExpandedStandard ? 1 : 0);
         _pluginCardOpacity.SetTarget(!specialBanner && PluginCardOpen ? 1 : 0);
+        _pluginPeekOpacity.SetTarget(showPluginPeek ? 1 : 0);
+        SyncCodexVisibility();
         SyncExpandedClock();
 
         if (_welcomeActive) _welcomeOpacity.Configure(260, 32.25);
@@ -5223,7 +5459,7 @@ public partial class IslandWindow : Window
             airpodsActive: _airpodsActive,
             agyQuotaDemoActive: _agyQuotaDemoActive,
             recentMediaActive: _recentMediaActive,
-            shelfActive: PluginCardOpen || _shelfMode is not null,
+            shelfActive: PluginCardOpen || _pluginPeekActive || _shelfMode is not null,
             toolbarOpen: _toolbarOpen)
         && ComputeState() != IslandVisualState.Expanded;
 
@@ -5297,7 +5533,7 @@ public partial class IslandWindow : Window
     }
     internal void SetDraggingOutForTest(bool dragging) => _draggingOut = dragging;
 
-    private bool ResolveAgyRunning()
+    private bool ResolveAgyOnlyRunning()
     {
         if (_agyRunningOverride is { } forced) return forced;
         if (_agyQuota is { IsRunning: true }) return true;
@@ -5306,13 +5542,35 @@ public partial class IslandWindow : Window
         return false;
     }
 
-    private int ResolveAgyRunningCount()
+    private bool ResolveCodexOnlyRunning()
     {
-        if (!ResolveAgyRunning()) return 0;
+        if (_codexRunningOverrideForTest is { } forced) return forced;
+        return _codexLiveHost?.IsCodexRunning == true;
+    }
+
+    private bool ResolveAgyRunning() => ResolveAgyOnlyRunning() || ResolveCodexOnlyRunning();
+
+    private int ResolveAgyOnlyRunningCount()
+    {
+        if (!ResolveAgyOnlyRunning()) return 0;
         if (_agyRunningCountOverride is { } forcedCount) return Math.Max(0, forcedCount);
         if (_agyQuotaDemoActive && !_agyQuotaDemoUseLive)
             return _agyQuotaDemoSnapshot?.Running.Count ?? 0;
         return _agyQuota?.CurrentSnapshot?.Running.Count ?? 0;
+    }
+
+    private int ResolveCodexOnlyRunningCount()
+    {
+        if (!ResolveCodexOnlyRunning()) return 0;
+        var telemetry = GetLiveCodexTelemetry();
+        if (telemetry is null) return 0;
+        return Math.Max(telemetry.Running.Count, telemetry.RunningTasks.Count);
+    }
+
+    private int ResolveAgyRunningCount()
+    {
+        if (!ResolveAgyRunning()) return 0;
+        return ResolveAgyOnlyRunningCount() + ResolveCodexOnlyRunningCount();
     }
 
     private void SyncAgySplitSpinnerState()
@@ -5395,7 +5653,11 @@ public partial class IslandWindow : Window
     {
         _agyRunningOverride = agyRunningOverride;
         _agyRunningCountOverride = agyRunningOverride == false ? 0 : agyRunningCountOverride;
-        if (agyRunningOverride == false) ResetAgyBannerState();
+        if (agyRunningOverride == false)
+        {
+            _agyBannerSnapshotOverrideForTest = null;
+            if (!ResolveAgyRunning()) ResetAgyBannerState();
+        }
         SetActivity(activity);
     }
 
@@ -5404,7 +5666,11 @@ public partial class IslandWindow : Window
     {
         _agyRunningOverride = running;
         _agyRunningCountOverride = running ? runningCount : 0;
-        if (!running) ResetAgyBannerState();
+        if (!running)
+        {
+            _agyBannerSnapshotOverrideForTest = null;
+            if (!ResolveAgyRunning()) ResetAgyBannerState();
+        }
         ApplyState(animate: true);
     }
 
@@ -5431,7 +5697,7 @@ public partial class IslandWindow : Window
     private MarqueeText[] _marquees = [];
 
     /// <summary>
-    /// 5 个跑马灯统一由主渲染循环驱动（遵循限帧分频），不再各自挂接 CompositionTarget.Rendering 逐 vsync 重绘；
+    /// 7 个跑马灯统一由主渲染循环驱动（遵循限帧分频），不再各自挂接 CompositionTarget.Rendering 逐 vsync 重绘；
     /// 任一跑马灯转入滚动时唤醒主循环。
     /// </summary>
     private void InitMarqueeDriver()
@@ -5439,6 +5705,7 @@ public partial class IslandWindow : Window
         _marquees =
         [
             CompactAgyMarquee, CompactSubtitleMarquee, ExpandedTitleMarquee, ExpandedSubtitleMarquee, BatteryAirPodsLinkMarquee,
+            PluginPeekTitle, PluginPeekSubtitle,
         ];
         foreach (var m in _marquees)
         {
@@ -5480,10 +5747,10 @@ public partial class IslandWindow : Window
         StepFrame(dtSeconds, morphing, slowTail: false);
     }
 
-    private bool _renderingSuspended;
+    private volatile bool _renderingSuspended;
     private bool _restoringVisuals;
     private bool _hiddenForFullscreen;
-    private bool _manuallyHidden;
+    private volatile bool _manuallyHidden;
 
     /// <summary>用户是否通过托盘「隐藏灵动岛」开关主动暂时隐藏岛体（仅当前会话生效，不落盘）。</summary>
     public bool IsManuallyHidden => _manuallyHidden;
@@ -5517,6 +5784,11 @@ public partial class IslandWindow : Window
             ClearCompetingOverlaysFor(OverlayTarget.StandardActivity);
             ApplyState(animate: false);
 
+            // IA-04：手动隐藏期间停止 _guardTimer 并复位正常间隔，避免在全屏态点隐藏后永久锁死在 200ms/5Hz。
+            _guardTimer.Stop();
+            if (_guardTimer.Interval != GuardNormalInterval)
+                _guardTimer.Interval = GuardNormalInterval;
+
             // 先置 ManualHide 立即停转渲染循环、音频采集与看门狗，再隐藏主窗（避免离屏测试与实窗出现二次切换）
             _powerState.Set(VisualPauseReason.ManualHide, true);
             if (Visibility != Visibility.Hidden)
@@ -5532,11 +5804,15 @@ public partial class IslandWindow : Window
             {
                 _hiddenForFullscreen = true;
                 _powerState.Set(VisualPauseReason.Fullscreen, true);
+                if (_guardTimer.Interval != GuardHiddenRecoveryInterval)
+                    _guardTimer.Interval = GuardHiddenRecoveryInterval;
             }
             else
             {
                 _hiddenForFullscreen = false;
                 _powerState.Set(VisualPauseReason.Fullscreen, false);
+                if (_guardTimer.Interval != GuardNormalInterval)
+                    _guardTimer.Interval = GuardNormalInterval;
                 if (Visibility != Visibility.Visible)
                 {
                     if (_hwnd != IntPtr.Zero && _monitorTargetMode == MonitorTargetMode.FollowCursor)
@@ -5552,6 +5828,8 @@ public partial class IslandWindow : Window
             }
 
             _powerState.Set(VisualPauseReason.ManualHide, false);
+            if (!_powerState.DesktopPaused && (IsLoaded || _hwnd != IntPtr.Zero))
+                _guardTimer.Start();
         }
 
         ManuallyHiddenChanged?.Invoke(hidden);
@@ -5575,10 +5853,14 @@ public partial class IslandWindow : Window
             }
             else if (IsLoaded && _hwnd != IntPtr.Zero)
             {
+                _crossMonitorRepositionGuard.Reset();
                 // Recheck the target screen before releasing the last pause bit.
                 // Visibility changes can synchronously re-enter this callback.
-                ApplyFullscreenYield(ShouldYieldAtTarget());
-                _guardTimer.Start();
+                if (!_manuallyHidden)
+                {
+                    ApplyFullscreenYield(ShouldYieldAtTarget());
+                    _guardTimer.Start();
+                }
             }
             DesktopSuspensionChanged?.Invoke(_powerState.DesktopPaused);
         }
@@ -5591,11 +5873,30 @@ public partial class IslandWindow : Window
         _renderingSuspended = suspended;
         if (suspended)
         {
+            _renderHealth?.OnVisualPaused();
             UnhookRender();
+            foreach (var m in _marquees)
+                m.Pause();
             _progressTimer.Stop();
             StopFollowCursorTimer();
             StopExpandedClock();
             StopAgyQuotaTickTimer();
+            StopPluginLiveTickTimer();
+            _collapseTimer.Stop();
+            _dotLeaveTimer.Stop();
+            _toolbarCloseTimer?.Stop();
+            _powerPeekTimer?.Stop();
+            _shelfIdleTimer?.Stop();
+            _shelfClearArmTimer?.Stop();
+            _shelfHintTimer?.Stop();
+            StopAgyBannerTimer();
+            StopMediaBannerTimer();
+            StopMilestoneBannerTimer();
+            _milestoneBannerTimerArmedForCurrent = false;
+            _airpodsDismissTimer?.Stop();
+            StopScroll();
+            _foregroundGuardCache.Invalidate();
+            SyncCodexVisibility();
             SyncBackdropSamplingTimer();
             SetChildRenderingSuspended(true);
             VisualSuspensionChanged?.Invoke(true);
@@ -5617,6 +5918,7 @@ public partial class IslandWindow : Window
         _restoringVisuals = true;
         try
         {
+            _crossMonitorRepositionGuard.Reset();
             _clockProvider?.RefreshSystemTime();
             _shelfStore?.EvictExpired();
             VisualSuspensionChanged?.Invoke(false);
@@ -5626,11 +5928,22 @@ public partial class IslandWindow : Window
             SyncExpandedClock();
             SyncFollowCursorTimer();
             SyncProgressTimer();
+            SyncPowerPeekTimer();
+            if (_shelfMode is not null) RestartShelfIdle();
+            if (_toolbarOpen) ScheduleToolbarClose();
+            if (_agyBannerActive) StartAgyBannerTimer();
+            if (_mediaBannerActive) StartMediaBannerTimer();
+            if (_airpodsActive) RestartAirPodsDismissTimer();
             if (IsAgyQuotaCardVisible)
             {
                 OnAgyQuotaTick(null, EventArgs.Empty);
                 StartAgyQuotaTickTimer();
             }
+            if (PluginCardOpen && Plugins.CodexQuotaModelBuilder.IsCodexPlugin(_pluginId))
+                RenderPluginCard();
+            else if (_pluginPeekActive && !PluginCardOpen)
+                RenderPluginPeek(_pluginPeekLastCapWidth);
+            SyncCodexVisibility();
             if (IsLoaded) EnsureCentered();
             SyncBackdropSamplingTimer();
             ScheduleFastBackdropSample(displayChanged: true);
@@ -5640,6 +5953,8 @@ public partial class IslandWindow : Window
             _restoringVisuals = false;
             if (!_renderingSuspended && !_isClosed) SetChildRenderingSuspended(false);
         }
+        if (!_renderingSuspended && !_isClosed && !_manuallyHidden && IsVisible)
+            _renderHealth?.OnDesktopResumed();
         if (AnyAnimationActive()) HookRender();
     }
 
@@ -5739,7 +6054,7 @@ public partial class IslandWindow : Window
         // 且取消弹簧收尾半帧率降频，全程丝滑到底；所有动画归稳后立即摘除回调保持空闲 0% CPU。
         var target = ResolveTargetFps(
             morphing,
-            LyricFxMoving,
+            HighFpsLyricFxMoving,
             IsScrolling,
             IsLyricScrolling,
             _kineticActive || IsArtistIntroActive || IsRrharilShowAnimating || _roseExitActive,
@@ -5902,6 +6217,7 @@ public partial class IslandWindow : Window
         MaybeCollapseAgyQuotaContent();
         MaybeCollapseAgyTasksPopover();
         MaybeCollapsePluginContent();
+        MaybeCollapsePluginPeekContent();
         MaybeCollapseShelfContent();
         MaybeCollapseRecentMediaContent();
         if (!IsRecentMediaCardVisible && _recentMediaOpacity.IsAtRest && _recentMediaOpacity.Current <= 0.004)
@@ -5921,7 +6237,7 @@ public partial class IslandWindow : Window
 
         UpdateHoverZoneScale(w, h);
 
-        var compact = ApplyOverlayLayerOpacitiesAndTransforms(w, offsetY);
+        var compact = ApplyOverlayLayerOpacitiesAndTransforms(w, offsetY, frameDt);
         ApplyMediaCardSpecialTheme(_lightSurface.Current);
         ApplyAgyTasksPopoverAnimationVisuals();
         StepActiveTransitionsAndSubAnimations();
@@ -5981,6 +6297,7 @@ public partial class IslandWindow : Window
         _geoCanvas = _canvasHeight;
 
         if (!Skip("size")) LayoutShift.Y = -offsetY;
+        PlaceChristmasHat(w, h, r, split);
 
 #if DEBUG
         _geoClock.Restart();
@@ -6092,7 +6409,7 @@ public partial class IslandWindow : Window
         if (Math.Abs(s.ScaleY - scale) > 1e-6) s.ScaleY = scale;
     }
 
-    private double ApplyOverlayLayerOpacitiesAndTransforms(double w, double offsetY)
+    private double ApplyOverlayLayerOpacitiesAndTransforms(double w, double offsetY, double frameDt)
     {
         var compact = Math.Clamp(_compactOpacity.Current, 0, 1);
         var expanded = Math.Clamp(_expandedOpacity.Current, 0, 1);
@@ -6108,12 +6425,18 @@ public partial class IslandWindow : Window
         {
             var oldVisible = Math.Max(compact, expanded);
             var plugin = Math.Clamp(_pluginCardOpacity.Current, 0, 1);
+            var pluginPeek = Math.Clamp(_pluginPeekOpacity.Current, 0, 1);
             var specialOverlay = Math.Max(welcome, Math.Max(updateBanner, bootGreeting));
-            var competing = Math.Max(specialOverlay, Math.Max(oldVisible, Math.Max(Math.Max(shelf, airpods), Math.Max(agyQuota, recentMedia))));
-            SetOpacityIfChanged(PluginContent, plugin * Math.Clamp(1 - ShelfCrossGate * competing, 0, 1));
-            SetTranslateYIfChanged(PluginShift, (1 - plugin) * ContentShift);
-            SetHitTestIfChanged(PluginContent, PluginCardOpen && PluginContent.Opacity > 0.5);
-            specialOverlay = Math.Max(specialOverlay, plugin);
+            var competingCard = Math.Max(specialOverlay, Math.Max(Math.Max(oldVisible, pluginPeek), Math.Max(Math.Max(shelf, airpods), Math.Max(agyQuota, recentMedia))));
+            SetOpacityIfChanged(PluginContentHost, plugin * Math.Clamp(1 - ShelfCrossGate * competingCard, 0, 1));
+            SetTranslateYIfChanged(PluginShift, offsetY + _pluginCardPadV + ((1 - plugin) * ContentShift));
+            SetHitTestIfChanged(PluginContentHost, PluginCardOpen && PluginContentHost.Opacity > 0.5);
+
+            var competingPeek = Math.Max(specialOverlay, Math.Max(Math.Max(oldVisible, plugin), Math.Max(Math.Max(shelf, airpods), Math.Max(agyQuota, recentMedia))));
+            SetOpacityIfChanged(PluginPeekContent, pluginPeek * Math.Clamp(1 - ShelfCrossGate * competingPeek, 0, 1));
+            SetTranslateYIfChanged(PluginPeekTransform, (1 - pluginPeek) * -ContentShift);
+
+            specialOverlay = Math.Max(specialOverlay, Math.Max(plugin, pluginPeek));
             var shelfShown = shelf * Math.Clamp(1 - (ShelfCrossGate * Math.Max(Math.Max(Math.Max(Math.Max(oldVisible, airpods), agyQuota), recentMedia), specialOverlay)), 0, 1);
             var airpodsShown = airpods * Math.Clamp(1 - (ShelfCrossGate * Math.Max(Math.Max(Math.Max(shelf, agyQuota), recentMedia), specialOverlay)), 0, 1);
             var agyQuotaShown = agyQuota * Math.Clamp(1 - Math.Max(ShelfCrossGate * Math.Max(Math.Max(Math.Max(oldVisible, shelf), recentMedia), specialOverlay), 3.0 * airpods), 0, 1);
@@ -6151,6 +6474,9 @@ public partial class IslandWindow : Window
 
             var half = w / 2;
             SetTranslateXIfChanged(CompactArtShift, -half + CompactPadLeft + (CompactArtSize / 2));
+            SetTranslateXIfChanged(PluginPeekArtShift, -half + CompactPadLeft + (CompactArtSize / 2));
+            var (peekLeft, peekRight) = PluginPeekSides();
+            SetTranslateXIfChanged(PluginPeekTextShift, (peekLeft - peekRight) / 2);
 
             if (Spectrum.Visibility == Visibility.Visible && Spectrum.Width > 0)
                 SetTranslateXIfChanged(SpectrumShift, half - CompactPadRight - (Spectrum.Width / 2));
@@ -6161,13 +6487,13 @@ public partial class IslandWindow : Window
                 SetTranslateXIfChanged(CompactTextShift, (left - right) / 2);
             }
             ApplyInstrumental(w, compact * oldGate);
-            ApplyRose(w, compact * oldGate);
+            ApplyRose(w, compact * oldGate, frameDt);
             ApplyArtistIntro();
             ApplyRrharilShow(compact * oldGate);
         }
 
-        SetHitTestIfChanged(CompactContent, !PluginCardOpen && compact > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible);
-        SetHitTestIfChanged(ExpandedContent, !PluginCardOpen && expanded > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible);
+        SetHitTestIfChanged(CompactContent, !PluginCardOpen && !_pluginPeekActive && compact > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible);
+        SetHitTestIfChanged(ExpandedContent, !PluginCardOpen && !_pluginPeekActive && expanded > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible);
         SetHitTestIfChanged(ShelfContent, _shelfMode is not null && shelf > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive);
         SetHitTestIfChanged(AirPodsContent, _airpodsActive && airpods > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive);
         SetHitTestIfChanged(AgyQuotaContent, IsAgyQuotaCardVisible && agyQuota > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive);
@@ -6193,6 +6519,12 @@ public partial class IslandWindow : Window
         {
             ApplyShelfSwapVisuals();
             if (_shelfSwap.IsAtRest) EndShelfSwapTransition();
+        }
+
+        if (_pluginSwapActive)
+        {
+            ApplyPluginSwapVisuals();
+            if (_pluginSwap.IsAtRest) EndPluginSwapTransition();
         }
 
         if (_artworkFadeActive)
@@ -6281,10 +6613,21 @@ public partial class IslandWindow : Window
         {
             var competing = Math.Max(Math.Max(transientOp, privacyOp), Math.Max(activeBannerOp, Math.Max(agySpinnerOp, mediaPulseOp)));
             var reveal = Math.Clamp((liveSplitW - SplitDotSize) / (PluginSplit.Width - SplitDotSize), 0, 1);
-            SetTranslateIfChanged(PluginSplitShift, bubbleCenter.X - PluginSplit.Width / 2, bubbleCenter.Y - 16);
-            SetOpacityIfChanged(PluginSplit, reveal * Math.Clamp(1 - 2 * competing, 0, 1));
+            var pluginSplitOp = reveal * Math.Clamp(1 - 2 * competing, 0, 1);
+            var leftX = bubbleCenter.X - (PluginSplit.Width / 2.0);
+            var topY = bubbleCenter.Y - 16.0;
+            SetTranslateIfChanged(PluginSplitShift, leftX, topY);
+            SetOpacityIfChanged(PluginSplit, pluginSplitOp);
+            if (Math.Abs(PluginSplitHitTarget.Width - PluginSplit.Width) > 0.25)
+                PluginSplitHitTarget.Width = PluginSplit.Width;
+            SetTranslateIfChanged(PluginSplitHitShift, leftX, topY);
+            SetSenseHitTargetActive(PluginSplitHitTarget, pluginSplitOp > 0.5 && split > 0.8);
         }
-        else SetOpacityIfChanged(PluginSplit, 0);
+        else
+        {
+            SetOpacityIfChanged(PluginSplit, 0);
+            SetSenseHitTargetActive(PluginSplitHitTarget, false);
+        }
 
         if (split > 0.01 && (_transient is not null || _hintGlyphDisplayed) && transientOp > 0.001)
         {
@@ -6674,7 +7017,22 @@ public partial class IslandWindow : Window
         if (_agyTasksPopoverOpen)
             CloseAgyTasksPopover();
 
-        if (target != OverlayTarget.PluginCard) UnsubscribePluginCard();
+        if (target != OverlayTarget.PluginCard)
+        {
+            var hadDedicatedCardOnly = PluginCardOpen && _pluginCardDedicatedMode && !_pluginPeekActive;
+            UnsubscribePluginCard();
+            if (hadDedicatedCardOnly && App.ToolbarCatalog.TryExtractPluginId(_lockedView, out _))
+                _lockedView = null;
+        }
+
+        if (target != OverlayTarget.PluginCard && target != OverlayTarget.PluginPeek && target != OverlayTarget.AirPods && _pluginPeekActive)
+        {
+            _pluginPeekActive = false;
+            _pluginPeekDedicatedMode = false;
+            if (IsPluginToolbarViewId(_lockedView))
+                _lockedView = null;
+            StopPluginLiveTickTimer();
+        }
 
         if (target != OverlayTarget.Shelf && _shelfMode is not null)
         {
@@ -7024,11 +7382,12 @@ public partial class IslandWindow : Window
         if (_mediaPulseDisplayed)
             ApplyMediaSplitSpectrumAccent(force: true);
 
-        // 4. 媒体传输按钮、节电按钮、AirPods 入口与天气设置按钮
+        // 4. 媒体传输按钮、节电按钮、AirPods 入口、天气设置按钮与时钟内存清理按钮
         ApplyTransportButtonColors(t);
         UpdatePowerSaverVisuals();
         ApplyBatteryAirPodsLinkStyle();
         UpdateWeatherSettingsButtonVisuals();
+        UpdateClockRamButtonVisuals();
 
         // 5. 右侧 Split 气泡内容
         var bannerFg = LerpFrozenBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF), Color.FromArgb(0xF2, 0x1D, 0x1D, 0x1F), t);
@@ -7125,7 +7484,15 @@ public partial class IslandWindow : Window
 
     private bool IsViewingProvider(string ownerProviderId)
     {
-        if (PluginCardOpen || string.IsNullOrEmpty(ownerProviderId)) return false;
+        if (string.IsNullOrEmpty(ownerProviderId)) return false;
+
+        if (string.Equals(ownerProviderId, Plugins.CodexPackage.Id, StringComparison.Ordinal))
+        {
+            // 收起态 Codex 胶囊不展示多号与明细全貌，仅在展开完整 Codex 配额卡片时才免打扰
+            return PluginCardOpen && string.Equals(_pluginId, Plugins.CodexPackage.Id, StringComparison.Ordinal);
+        }
+
+        if (PluginCardOpen || _pluginPeekActive) return false;
 
         if (string.Equals(ownerProviderId, Providers.AgyQuotaProvider.ProviderKey, StringComparison.Ordinal))
         {
@@ -7167,11 +7534,14 @@ public partial class IslandWindow : Window
         if (item.Kind == SideBannerKind.PluginNotice) return item.OwnerProviderId == _pluginId;
         if (IsAgyContextMilestoneKind(item.Kind))
         {
-            // 上下文横幅仅在用户正查看任务浮层/预览卡或展开完整 AGY 卡片（此时 Split 隐藏）时免打扰；
-            // 主岛处于 AGY 收起胶囊时（只显示额度），仍允许弹出上下文告警横幅。
+            // 上下文横幅仅在用户正查看任务浮层/预览卡或展开对应完整配额卡片（此时 Split 隐藏）时免打扰；
+            // 主岛处于 AGY / Codex 收起胶囊时（只显示额度），仍允许弹出上下文告警横幅。
+            var viewingOwnerCard = string.Equals(item.OwnerProviderId, Plugins.CodexPackage.Id, StringComparison.Ordinal)
+                ? (PluginCardOpen && string.Equals(_pluginId, Plugins.CodexPackage.Id, StringComparison.Ordinal))
+                : IsAgyQuotaCardVisible;
             return _agyTasksPopoverOpen
                 || IsAgyContextPreviewWindowVisible
-                || IsAgyQuotaCardVisible;
+                || viewingOwnerCard;
         }
 
         return IsViewingProvider(item.OwnerProviderId);
@@ -7226,13 +7596,20 @@ public partial class IslandWindow : Window
         TryEnqueueMilestoneBanner(item);
     }
 
+    private static bool IsCodexMilestone(AgyMilestoneEvent ev) =>
+        !string.IsNullOrWhiteSpace(ev.PoolLabel)
+        && ev.PoolLabel.StartsWith("Codex", StringComparison.OrdinalIgnoreCase);
+
     private void OnAgyMilestoneTriggered(AgyMilestoneEvent ev)
     {
+        var isCodex = IsCodexMilestone(ev);
+        var ownerId = isCodex ? Plugins.CodexPackage.Id : Providers.AgyQuotaProvider.ProviderKey;
+
         if (ev.Kind == AgyMilestoneKind.AltFiveHourReady)
         {
             var item = new SideBannerItem(
                 Kind: SideBannerKind.AgyAltReady,
-                OwnerProviderId: Providers.AgyQuotaProvider.ProviderKey,
+                OwnerProviderId: ownerId,
                 Text: Loc.Island.AgyAltFiveHourReady(ev.AccountLabel),
                 Glyph: null,
                 UseDot: true,
@@ -7250,10 +7627,14 @@ public partial class IslandWindow : Window
                     ? (Color.FromArgb(0xFF, 0xFF, 0xD6, 0x0A), Color.FromArgb(0xFF, 0xB2, 0x50, 0x00))
                     : (Color.FromArgb(0xFF, 0x60, 0xA5, 0xFA), Color.FromArgb(0xFF, 0x00, 0x66, 0xCC));
 
+            var dropText = isCodex
+                ? $"{ev.PoolLabel} · {ev.Percent}%"
+                : Loc.Island.AgyQuotaDropMilestone(ev.PoolLabel, ev.Percent);
+
             var item = new SideBannerItem(
                 Kind: SideBannerKind.AgyQuotaDrop,
-                OwnerProviderId: Providers.AgyQuotaProvider.ProviderKey,
-                Text: Loc.Island.AgyQuotaDropMilestone(ev.PoolLabel, ev.Percent),
+                OwnerProviderId: ownerId,
+                Text: dropText,
                 Glyph: null,
                 UseDot: false,
                 DarkAccent: darkAcc,
@@ -7266,7 +7647,7 @@ public partial class IslandWindow : Window
         {
             TryEnqueueMilestoneBanner(new SideBannerItem(
                 Kind: SideBannerKind.AgyContextWarning,
-                OwnerProviderId: Providers.AgyQuotaProvider.ProviderKey,
+                OwnerProviderId: ownerId,
                 Text: Loc.Island.AgyContextMilestoneWarning(ev.Percent),
                 Glyph: null,
                 UseDot: true,
@@ -7281,7 +7662,7 @@ public partial class IslandWindow : Window
         {
             TryEnqueueMilestoneBanner(new SideBannerItem(
                 Kind: SideBannerKind.AgyContextCritical,
-                OwnerProviderId: Providers.AgyQuotaProvider.ProviderKey,
+                OwnerProviderId: ownerId,
                 Text: Loc.Island.AgyContextMilestoneCritical(ev.Percent),
                 Glyph: null,
                 UseDot: true,
@@ -7296,7 +7677,7 @@ public partial class IslandWindow : Window
         {
             TryEnqueueMilestoneBanner(new SideBannerItem(
                 Kind: SideBannerKind.AgyContextOverflow,
-                OwnerProviderId: Providers.AgyQuotaProvider.ProviderKey,
+                OwnerProviderId: ownerId,
                 Text: Loc.Island.AgyContextMilestoneOverflow,
                 Glyph: null,
                 UseDot: true,
@@ -7312,7 +7693,7 @@ public partial class IslandWindow : Window
             var savedLabel = AgyQuotaFormat.FormatTokens(Math.Max(0L, ev.SavedTokens));
             TryEnqueueMilestoneBanner(new SideBannerItem(
                 Kind: SideBannerKind.AgyContextCompacted,
-                OwnerProviderId: Providers.AgyQuotaProvider.ProviderKey,
+                OwnerProviderId: ownerId,
                 Text: Loc.Island.AgyContextMilestoneCompacted(savedLabel),
                 Glyph: null,
                 UseDot: true,

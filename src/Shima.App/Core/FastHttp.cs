@@ -2,6 +2,7 @@ using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
+using System.Text;
 
 namespace Shima.Core;
 
@@ -21,6 +22,12 @@ internal static class FastHttp
 {
     private static readonly TimeSpan DefaultConnectTimeout = TimeSpan.FromMilliseconds(2500);
     private static readonly TimeSpan HappyEyeballsDelay = TimeSpan.FromMilliseconds(150);
+
+    /// <summary>常规文本/JSON 响应上限（2 MB），防止无 Content-Length 或压缩炸弹撑爆内存。</summary>
+    internal const int DefaultMaxResponseBytes = 2 * 1024 * 1024;
+
+    /// <summary>大型 JSON 列表响应上限（4 MB，如全国气象预警全量列表）。</summary>
+    internal const int LargeMaxResponseBytes = 4 * 1024 * 1024;
 
     /// <summary>
     /// 统一的可识别 User-Agent（含版本与项目地址），供 Nominatim / 天气等第三方服务识别来源。
@@ -74,6 +81,119 @@ internal static class FastHttp
     }
 
     /// <summary>
+    /// 流式读取 HTTP 文本响应并强制施加字节上限：
+    /// 因 <see cref="SocketsHttpHandler.AutomaticDecompression"/> 启用解压后会剥离 <c>Content-Length</c>，
+    /// 本方法先检查声明长度，再按块从解压流读取并累计字节数，一旦超限立即中止并返回 <c>null</c>，
+    /// 绝不将无界响应或压缩炸弹缓冲进内存。
+    /// </summary>
+    internal static async Task<string?> ReadStringCappedAsync(
+        HttpResponseMessage response,
+        int maxBytes,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
+
+        if (response.Content.Headers.ContentLength is long declared && declared > maxBytes)
+            return null;
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+
+        var initialCapacity = response.Content.Headers.ContentLength is long len && len > 0
+            ? (int)Math.Min(len, Math.Min(maxBytes, 64 * 1024))
+            : 0;
+        using var buffer = initialCapacity > 0 ? new MemoryStream(initialCapacity) : new MemoryStream();
+
+        var chunkSize = Math.Min(16 * 1024, maxBytes);
+        var chunk = new byte[chunkSize];
+        long totalRead = 0;
+
+        while (true)
+        {
+            var remaining = maxBytes - totalRead;
+            // 超限检测：当恰好读满 maxBytes 后，额外探读 1 字节以确认流是否已到达 EOF
+            var toRead = remaining == 0 ? 1 : (int)Math.Min(chunk.Length, remaining);
+            var read = await stream.ReadAsync(chunk.AsMemory(0, toRead), ct).ConfigureAwait(false);
+            if (read == 0)
+                break;
+
+            totalRead += read;
+            if (totalRead > maxBytes)
+                return null;
+
+            buffer.Write(chunk, 0, read);
+        }
+
+        if (buffer.Length == 0)
+            return "";
+
+        buffer.Position = 0;
+        using var reader = new StreamReader(
+            buffer,
+            ResolveResponseEncoding(response),
+            detectEncodingFromByteOrderMarks: true,
+            leaveOpen: true);
+        return reader.ReadToEnd();
+    }
+
+    /// <summary>
+    /// 使用 <see cref="HttpCompletionOption.ResponseHeadersRead"/> 发送请求并流式读取有界正文，
+    /// 同时将 <see cref="HttpClient.Timeout"/> 覆盖到正文读取阶段（弥补 ResponseHeadersRead 不计正文超时的问题）。
+    /// </summary>
+    internal static async Task<string?> SendAndReadStringCappedAsync(
+        HttpClient client,
+        HttpRequestMessage request,
+        int maxBytes,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+        ArgumentNullException.ThrowIfNull(request);
+
+        CancellationTokenSource? timeoutCts = null;
+        var effectiveCt = ct;
+        if (client.Timeout != Timeout.InfiniteTimeSpan)
+        {
+            timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeoutCts.CancelAfter(client.Timeout);
+            effectiveCt = timeoutCts.Token;
+        }
+
+        try
+        {
+            using var response = await client
+                .SendAsync(request, HttpCompletionOption.ResponseHeadersRead, effectiveCt)
+                .ConfigureAwait(false);
+            response.EnsureSuccessStatusCode();
+            return await ReadStringCappedAsync(response, maxBytes, effectiveCt).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException ex) when (ex is not TaskCanceledException && !ct.IsCancellationRequested && timeoutCts is { IsCancellationRequested: true })
+        {
+            throw new TaskCanceledException("HTTP response read timed out", ex);
+        }
+        finally
+        {
+            timeoutCts?.Dispose();
+        }
+    }
+
+    private static Encoding ResolveResponseEncoding(HttpResponseMessage response)
+    {
+        var charset = response.Content.Headers.ContentType?.CharSet;
+        if (!string.IsNullOrWhiteSpace(charset))
+        {
+            try
+            {
+                return Encoding.GetEncoding(charset.Trim().Trim('"'));
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        return Encoding.UTF8;
+    }
+
+    /// <summary>
     /// 检测目标 URI 在当前系统配置下是否存在可用代理。
     /// 若系统仅配置了“直接连接”且无 PAC/Proxy，回落代理通道没有意义。
     /// </summary>
@@ -109,7 +229,37 @@ internal static class FastHttp
         return ordered;
     }
 
-    private static async ValueTask<Stream> ConnectHappyEyeballsAsync(
+    /// <summary>
+    /// RFC 8305 风格地址族交错排序（IPv4 优先起手，IPv4/IPv6 交替排列，保持同族相对顺序）。
+    /// 保证在上限（如 4 条）截断时双栈域名同时覆盖 IPv4 与 IPv6（双方均 ≥2 条时各占 2 条），
+    /// 既避免国内双栈环境下 IPv6 黑洞拖慢首包，又杜绝纯 IPv6 网络下因 CDN 返回 ≥4 条 A 记录而被截光。
+    /// </summary>
+    internal static IReadOnlyList<IPAddress> OrderAddressesInterleaved(IReadOnlyList<IPAddress> addresses)
+    {
+        if (addresses.Count <= 1) return addresses;
+
+        var ipv4 = new List<IPAddress>(addresses.Count);
+        var other = new List<IPAddress>(addresses.Count);
+        foreach (var addr in addresses)
+        {
+            if (addr.AddressFamily == AddressFamily.InterNetwork) ipv4.Add(addr);
+            else other.Add(addr);
+        }
+
+        if (ipv4.Count == 0) return other;
+        if (other.Count == 0) return ipv4;
+
+        var ordered = new List<IPAddress>(addresses.Count);
+        var max = Math.Max(ipv4.Count, other.Count);
+        for (var i = 0; i < max; i++)
+        {
+            if (i < ipv4.Count) ordered.Add(ipv4[i]);
+            if (i < other.Count) ordered.Add(other[i]);
+        }
+        return ordered;
+    }
+
+    internal static async ValueTask<Stream> ConnectHappyEyeballsAsync(
         SocketsHttpConnectionContext context, CancellationToken cancellationToken)
     {
         var host = context.DnsEndPoint.Host;
@@ -126,7 +276,7 @@ internal static class FastHttp
             throw new SocketException((int)SocketError.HostNotFound);
         }
 
-        var ordered = OrderAddressesIpv4First(rawAddresses);
+        var ordered = OrderAddressesInterleaved(rawAddresses);
         if (ordered.Count == 1)
         {
             return await ConnectSingleAsync(ordered[0], port, cancellationToken).ConfigureAwait(false);
@@ -250,6 +400,10 @@ internal static class FastHttp
                 if (t.IsCompletedSuccessfully && !ReferenceEquals(t.Result, winner))
                 {
                     try { t.Result.Dispose(); } catch { }
+                }
+                else if (t.IsFaulted)
+                {
+                    _ = t.Exception;
                 }
             }, TaskScheduler.Default);
         }

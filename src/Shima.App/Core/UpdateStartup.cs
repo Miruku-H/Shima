@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 
 namespace Shima.Core;
@@ -6,6 +7,9 @@ public sealed partial class UpdateService
 {
     private const string StartupReadyArg = "--update-ready";
     private const int StartupTimeoutMs = 90_000;
+
+    private static readonly Lock StartupConfirmGate = new();
+    private static readonly HashSet<Guid> ConfirmedStartupIds = [];
 
     // 事件由更新助手创建，只在本次启动的两个进程间使用。助手就是刚下载的新版，
     // 因此升级前的旧版无需了解确认协议，也无需在磁盘上遗留确认文件。
@@ -17,11 +21,25 @@ public sealed partial class UpdateService
         if (index < 0 || index + 1 >= args.Length || !Guid.TryParseExact(args[index + 1], "N", out var id))
             return false;
 
+        lock (StartupConfirmGate)
+        {
+            if (ConfirmedStartupIds.Contains(id))
+                return true;
+        }
+
         try
         {
             using var ready = EventWaitHandle.OpenExisting(ReadyEventName(id));
             if (!ready.Set()) return false;
-            QueueUpdateCleanup(args);
+
+            bool firstConfirm;
+            lock (StartupConfirmGate)
+            {
+                firstConfirm = ConfirmedStartupIds.Add(id);
+            }
+
+            if (firstConfirm)
+                QueueUpdateCleanup(args);
             return true;
         }
         catch (Exception ex)
@@ -60,12 +78,7 @@ public sealed partial class UpdateService
             started = true;
             return WaitForStartup(ready, new StartupProbe(
                 () => child.HasExited,
-                () =>
-                {
-                    // 只使用本次 Process.Start 返回的句柄。绝不能按进程名或外部传入的 PID 结束进程。
-                    if (!child.HasExited) child.Kill();
-                    return child.WaitForExit(FileUnlockRetryMs);
-                },
+                () => StopAndWaitProcess(child, FileUnlockRetryMs),
                 StartupTimeoutMs));
         }
         catch (Exception ex)
@@ -109,5 +122,36 @@ public sealed partial class UpdateService
             Diag.Log($"[update-apply] 等待未确认启动的新版退出异常: {ex.GetType().Name}");
         }
         return child.HasExited() ? StartupResult.TimedOut : StartupResult.StillRunning;
+    }
+
+    internal static bool StopAndWaitProcess(Process child, int waitTimeoutMs) =>
+        StopAndWaitCore(
+            () => child.HasExited,
+            child.Kill,
+            child.WaitForExit,
+            waitTimeoutMs);
+
+    internal static bool StopAndWaitCore(
+        Func<bool> hasExited,
+        Action kill,
+        Func<int, bool> waitForExit,
+        int waitTimeoutMs)
+    {
+        // 只使用本次 Process.Start 返回的句柄。绝不能按进程名或外部传入的 PID 结束进程。
+        if (!hasExited())
+        {
+            try
+            {
+                kill();
+            }
+            catch (Exception ex) when (ex is InvalidOperationException or Win32Exception)
+            {
+                // 子进程可能在 HasExited 与 Kill 之间刚刚退出或正在退出：绝不能跳过 WaitForExit，
+                // 否则 WaitForStartup 会误判 StillRunning 并放弃回滚。
+                Diag.Log($"[update-apply] 终止超时新版进程时返回 {ex.GetType().Name}，继续等待退出句柄");
+            }
+        }
+
+        return waitForExit(waitTimeoutMs);
     }
 }

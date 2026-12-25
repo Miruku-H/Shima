@@ -72,6 +72,17 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
     private int _repickPending;
     private int _refreshPending;
+    private int _attachFailureRepickCount;
+    private int _delayedRepickScheduled;
+    private const int MaxAttachFailureAutoRepicks = 2;
+    private const int AttachFailureRepickDelayMs = 200;
+
+    private static readonly object PidNameCacheLock = new();
+    private static readonly Dictionary<uint, (string? Name, long ExpiresAtMs)> PidNameCache = new();
+    private const long PidNameCacheValidTtlMs = 5_000;
+    private const long PidNameCacheMissTtlMs = 1_500;
+    private const int MaxPidNameCacheEntries = 64;
+    private const int ErrorInsufficientBuffer = 122;
 
     /// <summary>
     /// 快照发布重入门闩（0 = 空闲，1 = 发布中）与合并挂起标志。
@@ -267,6 +278,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private int _lyricOffsetMs;
     private int _outputLatencyMs;
     private readonly PipelineLatencyCalibrator _pipelineCalibrator = new();
+    private readonly RoseInterludeStabilizer _roseStabilizer = new();
     private AudioPulse? _audioPulse;
     private Action<long>? _audioOnsetHandler;
     private int _currentPipelineCalibrationDeltaMs;
@@ -516,6 +528,74 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         return null;
     }
 
+    private static string? TryGetProcessNameFast(uint pid)
+    {
+        if (pid == 0) return null;
+
+        var now = Environment.TickCount64;
+        lock (PidNameCacheLock)
+        {
+            if (PidNameCache.TryGetValue(pid, out var cached) && now < cached.ExpiresAtMs)
+                return cached.Name;
+        }
+
+        string? resolved = null;
+        var hProc = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
+        if (hProc != IntPtr.Zero)
+        {
+            try
+            {
+                var buf = new char[512];
+                var len = (uint)buf.Length;
+                var ok = NativeMethods.QueryFullProcessImageName(hProc, 0, buf, ref len);
+                if (!ok && Marshal.GetLastWin32Error() == ErrorInsufficientBuffer)
+                {
+                    buf = new char[2048];
+                    len = (uint)buf.Length;
+                    ok = NativeMethods.QueryFullProcessImageName(hProc, 0, buf, ref len);
+                }
+                if (ok && len > 0)
+                {
+                    var stem = Path.GetFileNameWithoutExtension(buf.AsSpan(0, (int)len));
+                    if (!stem.IsWhiteSpace())
+                        resolved = stem.ToString();
+                }
+            }
+            catch { }
+            finally
+            {
+                _ = NativeMethods.CloseHandle(hProc);
+            }
+        }
+
+        var ttl = resolved is not null ? PidNameCacheValidTtlMs : PidNameCacheMissTtlMs;
+        var expiresAt = now + ttl;
+        lock (PidNameCacheLock)
+        {
+            if (PidNameCache.Count >= MaxPidNameCacheEntries && !PidNameCache.ContainsKey(pid))
+            {
+                List<uint>? expired = null;
+                foreach (var kv in PidNameCache)
+                {
+                    if (now >= kv.Value.ExpiresAtMs)
+                    {
+                        expired ??= new List<uint>();
+                        expired.Add(kv.Key);
+                    }
+                }
+                if (expired is not null)
+                {
+                    foreach (var k in expired) PidNameCache.Remove(k);
+                }
+                if (PidNameCache.Count >= MaxPidNameCacheEntries)
+                    PidNameCache.Clear();
+            }
+            PidNameCache[pid] = (resolved, expiresAt);
+        }
+
+        return resolved;
+    }
+
     private static bool? IsPlayerAudioSessionAudible(string? sourceAppId, string? genreTag)
     {
         var procName = TryExtractPlayerProcessName(sourceAppId, genreTag);
@@ -557,8 +637,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                             if (session is not ICalAudioSessionControl2 info || info.GetProcessId(out uint pid) != 0
                                 || pid is 0 or > int.MaxValue) continue;
 
-                            using var process = Process.GetProcessById((int)pid);
-                            if (!string.Equals(process.ProcessName, procName, StringComparison.OrdinalIgnoreCase))
+                            var sessionProcName = TryGetProcessNameFast(pid);
+                            if (!string.Equals(sessionProcName, procName, StringComparison.OrdinalIgnoreCase))
                                 continue;
 
                             if (session is ICalSimpleAudioVolume vol
@@ -1341,13 +1421,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private void DetachAndUnsubscribeSession(GlobalSystemMediaTransportControlsSession? session)
     {
         if (session is null) return;
-        try
-        {
-            session.MediaPropertiesChanged -= OnMediaPropertiesChanged;
-            session.PlaybackInfoChanged -= OnPlaybackInfoChanged;
-            session.TimelinePropertiesChanged -= OnTimelinePropertiesChanged;
-        }
-        catch { }
+        try { session.MediaPropertiesChanged -= OnMediaPropertiesChanged; } catch { }
+        try { session.PlaybackInfoChanged -= OnPlaybackInfoChanged; } catch { }
+        try { session.TimelinePropertiesChanged -= OnTimelinePropertiesChanged; } catch { }
     }
 
     private void RollbackDisposedStartup(GlobalSystemMediaTransportControlsSessionManager? manager)
@@ -1785,8 +1861,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
             var duration = seekPrep.Duration;
             var clamped = ClampPosition(targetPosition, duration);
+            var seekTargetTicks = (seekPrep.StartTime + clamped).Ticks;
 
-            Task<bool> seek;
             lock (_stateLock)
             {
                 if (_disposed || expectedGeneration != _seekGeneration || !ReferenceEquals(_session, session)
@@ -1802,11 +1878,31 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 _optimisticSeekTickMs = nowTick;
                 _optimisticSeekBaseRaw = seekPrep.CurrentRaw;
                 _optimisticSeekBaseUpdatedUtc = seekPrep.UpdatedUtc;
-
-                seek = session.TryChangePlaybackPositionAsync((seekPrep.StartTime + clamped).Ticks).AsTask();
             }
 
-            var ok = await seek.ConfigureAwait(false);
+            // WinRT RPC 必须在锁外发起并受超时保护，避免卡死播放器阻断 _stateLock 或永久挂起
+            var seekOp = session.TryChangePlaybackPositionAsync(seekTargetTicks);
+            var seekTask = seekOp.AsTask();
+            bool ok;
+            try
+            {
+                ok = await seekTask.WaitAsync(WinRtCallTimeout).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                try { seekOp.Cancel(); } catch { }
+                _ = seekTask.ContinueWith(
+                    static t => _ = t.Exception,
+                    CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
+                RollbackOptimisticIfOwned();
+                LogDiagRateLimited(
+                    "seek",
+                    $"TryChangePlaybackPositionAsync 超时 (target={FormatTrackTime(clamped)}/{FormatTrackTime(duration)})",
+                    minIntervalMs: 1000);
+                return false;
+            }
 
             if (!ok)
             {
@@ -1872,6 +1968,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         _awaitingPostSeekTimeline = true;
         _postSeekBypassUntilTickMs = nowTick + OptimisticSeekHoldMs + 1500;
         _pipelineCalibrator.InvalidatePending(resetPauseBaseline: true);
+        _roseStabilizer.Reset();
         _audioPulse?.SetCalibrationArmed(false);
 
         _optimisticSeekPosition = clamped;
@@ -1892,6 +1989,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             _optimisticSeekTickMs = _clockMs();
             _optimisticSeekBaseRaw = _cachedTimelineRaw;
             _optimisticSeekBaseUpdatedUtc = _cachedTimelineUpdatedUtc;
+            _roseStabilizer.Reset();
             return (_seekGeneration, token);
         }
     }
@@ -2938,6 +3036,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         GlobalSystemMediaTransportControlsSessionManager sender, CurrentSessionChangedEventArgs args)
     {
         if (IsDisposed) return;
+        Interlocked.Exchange(ref _attachFailureRepickCount, 0);
         _ = AttachBestAsync(sender);
     }
 
@@ -2945,7 +3044,30 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         GlobalSystemMediaTransportControlsSessionManager sender, SessionsChangedEventArgs args)
     {
         if (IsDisposed) return;
+        Interlocked.Exchange(ref _attachFailureRepickCount, 0);
         _ = AttachBestAsync(sender);
+    }
+
+    private void ScheduleAttachFailureRepick(GlobalSystemMediaTransportControlsSessionManager manager)
+    {
+        if (IsDisposed) return;
+        if (Interlocked.Increment(ref _attachFailureRepickCount) > MaxAttachFailureAutoRepicks) return;
+        if (Interlocked.CompareExchange(ref _delayedRepickScheduled, 1, 0) != 0) return;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(AttachFailureRepickDelayMs).ConfigureAwait(false);
+                if (!IsDisposed)
+                    await AttachBestAsync(manager).ConfigureAwait(false);
+            }
+            catch { }
+            finally
+            {
+                Interlocked.Exchange(ref _delayedRepickScheduled, 0);
+            }
+        });
     }
 
     /// <summary>复选一次并接管。<see cref="_pickGate"/> + pending 标志保证既不并发踩踏也不丢失事件。</summary>
@@ -3674,6 +3796,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         _awaitingPostSeekTimeline = false;
         _postSeekBypassUntilTickMs = 0;
         _pipelineCalibrator.InvalidatePending(resetPauseBaseline: true);
+        _roseStabilizer.Reset();
         _audioPulse?.SetCalibrationArmed(false);
         _netEaseEvidence.Reset();
         if (clearTrackAndArtwork)
@@ -3768,6 +3891,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
         if (session is null)
         {
+            Interlocked.Exchange(ref _attachFailureRepickCount, 0);
             UpdatePipelineCalibrationDelta(0, republish: false);
             if (IsDisposed) return;
             DebugLyricState = lyricsEnabled ? "nosession" : "off";
@@ -3775,11 +3899,59 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             return;
         }
 
-        // 幂等挂接：先摘再挂，即使同一会话被重复 AttachSession 也只保留一份 handler
+        // 幂等挂接：先摘再挂，即使同一会话被重复 AttachSession 也只保留一份 handler；
+        // 若播放器恰在此刻退出导致 WinRT 事件订阅抛异常，立刻摘除已挂事件、清空 _session 与发布态并允许复选。
         DetachAndUnsubscribeSession(session);
-        session.MediaPropertiesChanged += OnMediaPropertiesChanged;
-        session.PlaybackInfoChanged += OnPlaybackInfoChanged;
-        session.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
+        try
+        {
+            session.MediaPropertiesChanged += OnMediaPropertiesChanged;
+            session.PlaybackInfoChanged += OnPlaybackInfoChanged;
+            session.TimelinePropertiesChanged += OnTimelinePropertiesChanged;
+        }
+        catch (Exception ex)
+        {
+            DetachAndUnsubscribeSession(session);
+
+            bool clearedFailedSession = false;
+            bool failedSourceReset = false;
+            bool disposedDuringFailure;
+            GlobalSystemMediaTransportControlsSessionManager? managerToRepick = null;
+            lock (_stateLock)
+            {
+                disposedDuringFailure = _disposed;
+                if (ReferenceEquals(_session, session))
+                {
+                    _session = null;
+                    _seekGeneration++;
+                    _earPlaybackGeneration++;
+                    _hasActiveOrPausedMedia = false;
+                    _lastPublishedMediaState = PublishedMediaState.None;
+                    _trackNotifyBaselineEstablished = true;
+                    ResetCachedStateLocked(clearTrackAndArtwork: true);
+                    failedSourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
+                    try { _tickTimer.Change(Timeout.Infinite, Timeout.Infinite); } catch { }
+                    clearedFailedSession = true;
+                    if (!disposedDuringFailure)
+                        managerToRepick = _manager;
+                }
+            }
+
+            if (failedSourceReset) NotifyLyricSourceChanged(LyricSourceKind.None);
+            if (clearedFailedSession)
+            {
+                UpdatePipelineCalibrationDelta(0, republish: false);
+                System.Diagnostics.Debug.WriteLine($"[media] 订阅会话事件失败，已回滚并清理死会话: {ex.Message}");
+                LogDiagRateLimited("attach", $"订阅会话事件失败 ({ex.GetType().Name}): {ex.Message}", minIntervalMs: 1000);
+                if (!disposedDuringFailure)
+                {
+                    DebugLyricState = lyricsEnabled ? "nosession" : "off";
+                    ActivityChanged?.Invoke(null);
+                    if (managerToRepick is not null)
+                        ScheduleAttachFailureRepick(managerToRepick);
+                }
+            }
+            return;
+        }
 
         bool shouldRollback;
         bool isDisposed;
@@ -3800,6 +3972,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             return;
         }
 
+        Interlocked.Exchange(ref _attachFailureRepickCount, 0);
         _ = RefreshAsync();
     }
 
@@ -3999,7 +4172,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         long ArtVersion,
         long RecentWriteGeneration,
         long RecentWriteEpoch,
-        MediaTrackBannerInfo? TrackBannerToNotify);
+        MediaTrackBannerInfo? TrackBannerToNotify,
+        TimeSpan? EffectiveDuration);
 
     /// <summary>重新拉取标题/艺人/封面。多个事件同时到达时合并串行化，不丢更新也不重复解码。</summary>
     private async Task RefreshAsync()
@@ -4310,6 +4484,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         long recentWriteGen;
         long recentWriteEpoch;
         MediaTrackBannerInfo? trackBannerToNotify = null;
+        TimeSpan? effectiveDuration = null;
         bool trackChanged;
         bool lyricSourceReset = false;
 
@@ -4365,7 +4540,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 var prevDuration = _committedDuration ?? _cachedDuration;
                 var nowUtc = DateTime.UtcNow;
                 var nowTick = _clockMs();
-                var effectiveDuration = snap.TrackDuration;
+                effectiveDuration = snap.TrackDuration;
                 if (trackChanged && IsStalePreSwitchTimeline(
                     hadPreviousTrack, nowUtc, nowTick, prevTimelineUpdatedUtc, snap.TimelineUpdatedUtc, nowTick,
                     sampleRaw: snap.TrackPosition, prevTrackDuration: prevDuration, sampleDuration: snap.TrackDuration))
@@ -4510,7 +4685,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             artVersion,
             recentWriteGen,
             recentWriteEpoch,
-            trackBannerToNotify);
+            trackBannerToNotify,
+            effectiveDuration);
     }
 
     private void PublishAndScheduleFollowups(
@@ -4532,7 +4708,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 commit.ArtBytesToRecord,
                 RecentMediaStore.FormatAccentHex(commit.AccentToRecord),
                 sourceTrackId: ExtractSourceTrackId(snap.SourceAppId, snap.Genre),
-                durationSeconds: snap.TrackDuration?.TotalSeconds,
+                durationSeconds: commit.EffectiveDuration?.TotalSeconds,
                 expectedGeneration: commit.RecentWriteGeneration,
                 expectedEpoch: commit.RecentWriteEpoch);
         }
@@ -4554,7 +4730,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 snap.Artist,
                 snap.SourceAppId,
                 snap.Album,
-                snap.TrackDuration?.TotalSeconds,
+                commit.EffectiveDuration?.TotalSeconds,
                 ExtractSourceTrackId(snap.SourceAppId, snap.Genre),
                 expectedGeneration: commit.RecentWriteGeneration,
                 expectedEpoch: commit.RecentWriteEpoch);
@@ -4574,7 +4750,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 snap.Artist,
                 snap.RawArtist,
                 snap.Album,
-                snap.TrackDuration,
+                commit.EffectiveDuration,
                 snap.Genre,
                 snap.HasRealTitle,
                 snap.Thumbnail,
@@ -4591,7 +4767,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         if (commit.ShouldFallbackArtwork)
         {
             _ = FetchFallbackArtworkAsync(
-                snap.Title, snap.Artist, snap.RawArtist, snap.Genre, snap.Album, snap.TrackDuration);
+                snap.Title, snap.Artist, snap.RawArtist, snap.Genre, snap.Album, commit.EffectiveDuration);
         }
     }
 
@@ -5409,6 +5585,21 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         if (sourceReset) NotifyLyricSourceChanged(LyricSourceKind.None);
     }
 
+    internal void SetSyntheticLyricsForTest(LyricLine[]? lines, bool bypassTitleHold = true)
+    {
+        lock (_stateLock)
+        {
+            if (_disposed) return;
+            _lyrics ??= new LyricsService();
+            _lyricLines = lines;
+            _lyricConfigGeneration++;
+            _roseStabilizer.Reset();
+            if (bypassTitleHold)
+                _trackChangedAt = DateTimeOffset.Now.AddMilliseconds(-(TitleHoldMs + 500));
+            TrySetCurrentLyricSourceLocked(lines is { Length: > 0 } ? LyricSourceKind.NetEaseLrc : LyricSourceKind.None);
+        }
+    }
+
     internal void PublishSyntheticStateForTest(
         PlaybackStatus? status,
         TimeSpan? timelineRaw = null,
@@ -5581,6 +5772,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         int lyricOffsetMs;
         int outputLatencyMs;
         long osSleepMs = 0;
+        long publishPosTickMs = nowTick;
+        bool explicitSeekForLyric = false;
         bool suppressEmit = false;
         bool emitNullInstead = false;
         bool emitExitedFallbackPaused = false;
@@ -5747,8 +5940,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 _lastPublishedMediaState = isPlaying ? PublishedMediaState.Playing : PublishedMediaState.PausedDwell;
 
                 var posNowTick = _clockMs();
+                publishPosTickMs = posNowTick;
                 var posNowUnbiased = _unbiasedClockMs();
                 osSleepMs = SampleOsSleepGapLocked(posNowTick, posNowUnbiased);
+
+                explicitSeekForLyric = _optimisticSeekPosition is not null
+                    || (_awaitingPostSeekTimeline && posNowTick <= _postSeekBypassUntilTickMs);
 
                 if (isPlaying && !_timerWasPlaying) _earPlaybackGeneration++;
                 AdvanceTimerLocked(isPlaying, posNowTick, osSleepMs, playbackRate);
@@ -5861,6 +6058,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
         string? lyric = null;
         string? lyricSub = null;
+        string? lyricPhonetic = null;
+        string? lyricOriginal = null;
         TimeSpan? lyricQueryPosition = null;
         double? titleHoldRemainingMs = null;
         LyricCue? cue = null;
@@ -5961,10 +6160,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
             staleDurationLyricsToCancel?.CancelPendingLyricFetches();
 
-            (lyric, lyricSub) = CurrentLyric(
+            (lyric, lyricSub, lyricPhonetic, lyricOriginal) = CurrentLyric(
                 lyrics, ref lines, cachedLyricSource, hasRealTitle, title, searchArtist, album, cachedDuration, genre,
                 trackChangedAt, position, lastValidPosition, timerElapsed, sourceAppId,
                 effectiveLyricOffsetMs, outputLatencyMs, pipelineCalDeltaMs,
+                isPlaying, playbackRate, publishPosTickMs, explicitSeekForLyric,
                 out lyricQueryPosition, out titleHoldRemainingMs, out var resolvedLyricSource, out cue, out isInstrumental,
                 suppressNewFetch: lyricFetchSuspended);
 
@@ -6057,7 +6257,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 title, artist, isPlaying, usingNetEaseFallback ? null : ComputeProgress(position, duration),
                 lyric, lyricSub, artwork, accent, cue, lyricQueryPosition.GetValueOrDefault(), isInstrumental,
                 usingNetEaseFallback ? 1.0 : playbackRate,
-                album, activityTrackDuration, trackPosForActivity));
+                album, activityTrackDuration, trackPosForActivity,
+                lyricPhonetic, lyricOriginal));
         }
 
         if (freshPlaybackStarted && !IsDisposed)
@@ -6088,7 +6289,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         double playbackRate = 1.0,
         string? albumTitle = null,
         TimeSpan? trackDuration = null,
-        TimeSpan? trackPosition = null) => new()
+        TimeSpan? trackPosition = null,
+        string? lyricPhonetic = null,
+        string? lyricOriginal = null) => new()
     {
         Id = "media:current",
         ProviderId = ProviderId,
@@ -6100,6 +6303,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         Progress = progress,
         Lyric = lyric,
         LyricSub = lyricSub,
+        LyricPhonetic = lyricPhonetic,
+        LyricOriginal = lyricOriginal,
         Cue = cue,
         LyricPosition = lyricPosition,
         TrackPosition = trackPosition,
@@ -6141,7 +6346,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     /// 这时返回 null 而不是从第一句开始猜 —— 一句对不上的歌词比没有歌词更碍眼。
     /// 网易云需要装 InfLink 插件才有 timeline（见 README）。
     /// </summary>
-    private (string? Main, string? Sub) CurrentLyric(
+    private (string? Main, string? Sub, string? Phonetic, string? Original) CurrentLyric(
         LyricsService? lyrics,
         ref LyricLine[]? lines,
         LyricSourceKind cachedSource,
@@ -6159,6 +6364,10 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         int lyricOffsetMs,
         int outputLatencyMs,
         int pipelineCalibrationDeltaMs,
+        bool isPlaying,
+        double playbackRate,
+        long nowTickMs,
+        bool explicitSeek,
         out TimeSpan? queryPosition,
         out double? titleHoldRemainingMs,
         out LyricSourceKind? resolvedLyricSource,
@@ -6176,14 +6385,14 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         {
             resolvedLyricSource = LyricSourceKind.None;
             DebugLyricState = "off";
-            return (null, null);
+            return (null, null, null, null);
         }
 
         if (!hasRealTitle && LyricsService.ExtractNcmId(genre) is null)
         {
             resolvedLyricSource = LyricSourceKind.None;
             DebugLyricState = "notitle";
-            return (null, null);
+            return (null, null, null, null);
         }
 
         var activeSource = cachedSource;
@@ -6192,7 +6401,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         if (lines is null)
         {
             if (suppressNewFetch)
-                return (null, null);
+                return (null, null, null, null);
 
             if (!lyrics.TryGetWithSource(
                 title,
@@ -6208,7 +6417,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             {
                 resolvedLyricSource = LyricSourceKind.None;
                 DebugLyricState = $"fetching/c{lyrics.CacheHits}/n{lyrics.Fetches}";
-                return (null, null);
+                return (null, null, null, null);
             }
 
             lines = fetched;
@@ -6230,7 +6439,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     $"歌词未命中 title={title} stat={stat} err={lyrics.LastError}",
                     minIntervalMs: 30_000);
             }
-            return (null, null);
+            return (null, null, null, null);
         }
 
         // 换歌后先让歌名站一会儿。返回 null，岛体那边就显示「歌名 + 艺人」——
@@ -6241,28 +6450,41 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             var remaining = TitleHoldMs - held;
             titleHoldRemainingMs = remaining;
             DebugLyricState = $"{lines.Length}line/hold{remaining:F0}ms/{stat}";
-            return (null, null);
+            return (null, null, null, null);
         }
 
         // 真实 timeline 优先；没有就用 3s 容错平滑值或自己数的秒兜底。
         // 叠加独立动画前瞻，再扣掉播放器上报领先出声的固定量、输出设备自动延迟与用户微调偏移。
         var effective = reported ?? (lastValidPosition ?? timerElapsed);
-        var position = ComputeLyricQueryPosition(effective, sourceAppId, lyricOffsetMs, outputLatencyMs, pipelineCalibrationDeltaMs, genre);
-        queryPosition = position;
+        var rawPosition = ComputeLyricQueryPosition(effective, sourceAppId, lyricOffsetMs, outputLatencyMs, pipelineCalibrationDeltaMs, genre);
         var source = reported is not null ? "smtc" : (lastValidPosition is not null ? "smooth" : "timer");
 
-        var display = Lyrics.ResolveDisplay(lines, position);
-        var line = display.Line;
-        cue = display.Cue;
+        var (line, resolvedCue, position) = _roseStabilizer.Resolve(
+            lines,
+            rawPosition,
+            isPlaying,
+            playbackRate,
+            nowTickMs,
+            lyricOffsetMs + outputLatencyMs,
+            explicitSeek);
+        queryPosition = position;
+        cue = resolvedCue;
         isInstrumental = line is { Text: var rawText } && Lyrics.IsInstrumentalNotice(rawText);
         var (main, sub) = Lyrics.Present(line, TranslationMode);
+        var phonetic = !isInstrumental && line is { Text: var t, Phonetic: var ph }
+            && !string.IsNullOrWhiteSpace(t) && !string.IsNullOrWhiteSpace(ph)
+            ? ph.Trim()
+            : null;
+        var original = !isInstrumental && line is { Text: var orig } && !string.IsNullOrWhiteSpace(orig)
+            ? orig.Trim()
+            : null;
 
         DebugLyricState = $"{lines.Length}line/{source}@{position.TotalSeconds:F0}s/{stat}"
             + $"/{FormatTranslationCode(TranslationMode)}"
             + (sub is not null ? "+t" : "")
             + (isInstrumental ? "/inst" : cue?.End is not null ? "/rose" : line is null ? "/intro-or-outro" : $"/x{cue?.Repeat}");
 
-        return (main, sub);
+        return (main, sub, phonetic, original);
     }
 
     /// <summary>该播放器上报位置领先实际出声的固定毫秒数；没有实测数据的播放器返回 0。</summary>

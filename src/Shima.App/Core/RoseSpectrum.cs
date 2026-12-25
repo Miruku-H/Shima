@@ -4,33 +4,43 @@ namespace Shima.Core;
 internal sealed class RoseSpectrum
 {
     internal const int Count = 36;
+    internal const long ReadStaleMs = 350;
+    internal const long ResetGapMs = 1500;
+    private const long RequestKeepAliveMs = 600;
+    private const long UnsetPublishedAt = -10_000;
     private readonly float[][] _frames = [new float[Count], new float[Count], new float[Count]];
     private readonly double[] _average = new double[Count];
     private int _index;
-    private long _requestedUntil;
-    private long _publishedAt;
+    private long _requestedUntil = UnsetPublishedAt;
+    private long _publishedAt = UnsetPublishedAt;
+
+    internal Func<long>? ClockMsForTest { get; set; }
+    internal ReadOnlySpan<double> AverageForTest => _average;
+
+    private long NowMs() => ClockMsForTest?.Invoke() ?? Environment.TickCount64;
 
     internal ReadOnlySpan<float> Read()
     {
-        var now = Environment.TickCount64;
-        Volatile.Write(ref _requestedUntil, now + 400);
-        // A stopped capture or a disconnected endpoint must never leave a frozen peak on the dial.
-        return now - Volatile.Read(ref _publishedAt) <= 150
+        var now = NowMs();
+        Volatile.Write(ref _requestedUntil, now + RequestKeepAliveMs);
+        // A stopped capture or a disconnected endpoint must never leave a frozen peak on the dial,
+        // while tolerating normal WASAPI poll jitter (20–30ms) and brief quiet passages without a cliff.
+        return now - Volatile.Read(ref _publishedAt) <= ReadStaleMs
             ? _frames[Volatile.Read(ref _index)] : default;
     }
 
     internal void Reset()
     {
-        Volatile.Write(ref _publishedAt, -1000);
+        Volatile.Write(ref _publishedAt, UnsetPublishedAt);
         Array.Clear(_average);
         foreach (var frame in _frames) Array.Clear(frame);
     }
 
     internal void Update(ReadOnlySpan<double> real, ReadOnlySpan<double> imag, int sampleRate)
     {
-        var now = Environment.TickCount64;
+        var now = NowMs();
         if (now > Volatile.Read(ref _requestedUntil)) return;
-        if (now - _publishedAt > 150) Reset();
+        if (now - _publishedAt > ResetGapMs) Reset();
 
         var previous = _frames[_index];
         var next = (_index + 1) % _frames.Length;

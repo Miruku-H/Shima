@@ -21,12 +21,16 @@ public partial class App : Application
 
     private const string MediaProviderId = "media";
     private const string AgySyncToolRepoUrl = "https://github.com/Miruku-H/shima-quota-sync";
+    private const string ClearExitFilesOnStartArg = "--clear-exit-files";
     private const int AutoUpdateCheckDelayMs = 8_000;
     private const int PreviewUpdateCheckDelayMs = 1_500;
 
     private SingleInstanceGuard? _singleInstance;
+    private RenderHealthGuard? _renderHealth;
+    private int _relaunchInitiated;
     private IslandWindow? _island;
     private PluginHost? _plugins;
+    private string _lastToolbarPluginSignature = string.Empty;
     private TrayIconHost? _tray;
     private ActivityScheduler? _scheduler;
     private ClockProvider? _clock;
@@ -41,6 +45,7 @@ public partial class App : Application
     private ClipboardProvider? _clipboard;
     private SideAlertsProvider? _sideAlerts;
     private AgyQuotaProvider? _agyQuota;
+    private Action? _agyAccountsChanged;
     private UsbDeviceProvider? _usb;
     private NetworkStatusProvider? _network;
     private AirPodsService? _airPods;
@@ -54,6 +59,7 @@ public partial class App : Application
     private SettingsBridge? _bridge;
     private bool _isAutoStartLaunch;
     private bool _justUpdatedLaunch;
+    private bool _clearExitFilesOnStart;
     private readonly CancellationTokenSource _shutdownCts = new();
 
     /// <summary>歌词偏移滑块的提交防抖（落盘 + 通知设置页），见 <see cref="ScheduleLyricOffsetCommit"/>。</summary>
@@ -64,6 +70,12 @@ public partial class App : Application
     private bool _wantAudioPulseRunning;
     private readonly Lock _audioPulseSyncGate = new();
     private volatile bool _isExiting;
+    private int _updateStartupConfirmed;
+    private bool _relaunchClearedExitFiles;
+    private bool _relaunchStoppedMedia;
+    private bool _relaunchFlushedShelf;
+    private bool _relaunchSuspendedPlugins;
+    private bool _sessionClearedExitFiles;
     private long? _firstFrameMs;
     private long? _fullInitMs;
     private bool _benchWritten;
@@ -98,6 +110,20 @@ public partial class App : Application
         {
             Diag.Log($"!!! UI 未处理异常: {args.Exception}");
             Diag.WriteCrash("UI", args.Exception);
+
+            // MIL/D3D 渲染线程故障不能静默吞掉：尝试触发带防循环预算的自愈重启，
+            // 预算耗尽或无法恢复时放行崩溃，绝不留下无响应僵死壳子
+            if (RenderHealthGuard.IsRenderThreadFailure(args.Exception))
+            {
+                if (_renderHealth?.HandleRenderException(args.Exception, "DispatcherUnhandledException") == true)
+                {
+                    args.Handled = true;
+                    return;
+                }
+
+                Diag.Log("!!! 渲染线程异常且无法自愈（预算耗尽或未就绪），放行崩溃");
+                return;
+            }
 
             // 非致命异常吞掉继续运行：一条坏数据不该让整个岛体退出。
             // 致命异常（内存耗尽、栈溢出、访问冲突、SEH）以及短时间内反复出错（崩溃循环）
@@ -140,22 +166,15 @@ public partial class App : Application
                 return;
             }
 
-            _singleInstance.StartListeningForAcceptance(() =>
-            {
-                if (_isExiting || Dispatcher.HasShutdownStarted || _island is null) return false;
-                // 立即向 UI 线程高优派发唤醒并立刻 ACK，避免次实例阻塞等待完整布局/渲染
-                _ = Dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
-                {
-                    if (!_isExiting && !Dispatcher.HasShutdownStarted)
-                        _island?.RevealFromActivation();
-                });
-                return true;
-            });
+            AttachSingleInstanceAcceptance(_singleInstance);
 
             LegacyIdentity.ImportProfile();
             _isAutoStartLaunch = AutoStart.IsAutoStartLaunch(e.Args);
             var justUpdated = UpdateService.TryGetJustUpdatedFromVersion(e.Args, out _);
-            InitializePrimaryInstance(startupSw, _isAutoStartLaunch, justUpdated);
+            var isRecoveredLaunch = RenderHealthGuard.IsRecoveredLaunch(e.Args);
+            _clearExitFilesOnStart = Array.Exists(e.Args,
+                a => string.Equals(a, ClearExitFilesOnStartArg, StringComparison.OrdinalIgnoreCase));
+            InitializePrimaryInstance(startupSw, _isAutoStartLaunch, justUpdated, isRecoveredLaunch);
         }
         catch (Exception ex)
         {
@@ -182,7 +201,7 @@ public partial class App : Application
     private static readonly TimeSpan UiCrashLoopWindow = TimeSpan.FromSeconds(10);
     private readonly Queue<long> _handledUiExceptionTicks = new();
 
-    internal static bool IsFatalException(Exception? ex)
+    internal static bool IsNonRenderFatalException(Exception? ex)
     {
         for (var e = ex; e is not null; e = e.InnerException)
         {
@@ -200,6 +219,9 @@ public partial class App : Application
         return false;
     }
 
+    internal static bool IsFatalException(Exception? ex) =>
+        IsNonRenderFatalException(ex) || RenderHealthGuard.IsRenderThreadFailure(ex);
+
     /// <summary>10 秒内吞掉超过 5 次即视为崩溃循环（只在 UI 线程调用）。</summary>
     private bool IsUiCrashLoop()
     {
@@ -216,7 +238,11 @@ public partial class App : Application
     /// 第一阶段（同步极速首帧）：仅加载轻量配置、创建岛体窗口与兜底时钟并立即 Show()，
     /// 不在首帧前阻塞等待蓝牙 WinRT、WASAPI、WinForms GDI+ 托盘或中转站磁盘 I/O。
     /// </summary>
-    private void InitializePrimaryInstance(Stopwatch startupSw, bool isAutoStartLaunch, bool justUpdatedLaunch = false)
+    private void InitializePrimaryInstance(
+        Stopwatch startupSw,
+        bool isAutoStartLaunch,
+        bool justUpdatedLaunch = false,
+        bool isRecoveredLaunch = false)
     {
         _justUpdatedLaunch = justUpdatedLaunch;
 
@@ -235,6 +261,14 @@ public partial class App : Application
         var island = new IslandWindow();
         island.PrepareHotkeys(config);
         _island = island;
+        var renderHealth = new RenderHealthGuard(
+            requestRelaunch: (reason, cause) => PerformCleanRelaunch(reason, cause, isAutomaticRecovery: true),
+            dispatcher: Dispatcher,
+            isDesktopPaused: () => _island?.IsDesktopPausedForHealth ?? false,
+            invalidateVisual: () => _island?.RequestRenderHealthInvalidation());
+        _renderHealth = renderHealth;
+        island.BindRenderHealthGuard(renderHealth);
+        island.TaskbarCreated += OnTaskbarCreated;
         island.VisualSuspensionChanged += OnVisualSuspensionChanged;
         island.AudioDemandChanged += OnAudioDemandChanged;
         island.DesktopSuspensionChanged += Settings.SettingsWindowHost.SetDesktopSuspended;
@@ -301,6 +335,7 @@ public partial class App : Application
         };
 
         island.Show();
+        island.StartChristmasSeason();
 
         // 兜底：若极端无头环境未触发 ContentRendered，120ms 后同样启动后台挂载
         _ = Task.Delay(120, _shutdownCts.Token).ContinueWith(
@@ -313,8 +348,34 @@ public partial class App : Application
             && !string.IsNullOrWhiteSpace(config.LastLaunchedVersion)
             && UpdateService.IsNewerVersion(currentAppVersion, config.LastLaunchedVersion);
 
+        // 渲染自愈/手动重启（--recovered）：静默恢复，跳过首次欢迎、版本欢迎与开机问候
+        if (isRecoveredLaunch)
+        {
+            Diag.Log("[startup] 恢复启动（--recovered），静默跳过欢迎与问候动画");
+            if (!config.IsReadOnly && !string.Equals(config.LastLaunchedVersion, currentAppVersion, StringComparison.Ordinal))
+            {
+                config.LastLaunchedVersion = currentAppVersion;
+                config.Save();
+            }
+        }
+        else if (string.IsNullOrWhiteSpace(previewWelcomeVer)
+                 && IslandWindow.ShouldGreetOnChristmas(DateTime.Now, config, isRecoveredLaunch))
+        {
+            // On a fresh install preserve onboarding. On an upgrade retain the version welcome.
+            config.HasSeenChristmas2026 = true;
+            config.LastLaunchedVersion = currentAppVersion;
+            var firstRun = !config.HasSeenWelcome;
+            config.HasSeenWelcome = true;
+            config.Save();
+            if (firstRun)
+                island.PlayFirstLaunchWelcome(island.PlayChristmasGreeting);
+            else if (justUpdatedLaunch || upgradedFromPrevious)
+                island.PlayVersionWelcomeAnimation(currentAppVersion, island.PlayChristmasGreeting);
+            else
+                island.PlayChristmasGreeting();
+        }
         // 只读会话（config.json 被占用读不到）拿到的是默认值，HasSeenWelcome 恒为 false —— 不能据此重放欢迎引导
-        if (!config.HasSeenWelcome && !config.IsReadOnly)
+        else if (!config.HasSeenWelcome && !config.IsReadOnly)
         {
             config.HasSeenWelcome = true;
             config.LastLaunchedVersion = currentAppVersion;
@@ -383,7 +444,7 @@ public partial class App : Application
         {
             try
             {
-                _tray = new TrayIconHost(bridge);
+                _tray = new TrayIconHost(bridge, _renderHealth);
                 return;
             }
             catch (Exception trayEx)
@@ -469,6 +530,7 @@ public partial class App : Application
         // 音频输出一键切换（扬声器 ↔ AirPods）与实时麦克风占用检测（零 NuGet CoreAudio）
         var audioDevice = new AudioDeviceService(airPods);
         _audioDevice = audioDevice;
+        if (island.IsVisualSuspended) audioDevice.SetSuspended(true);
         // 扬声器 ↔ 耳机切换时歌词偏移与自动设备延迟跟着换，并重查网易云 Opened 音频证据，通知已打开的设置页刷新状态行
         audioDevice.OutputChanged += state =>
         {
@@ -500,6 +562,7 @@ public partial class App : Application
         // 独立右侧 Split 隐私指示气泡（摄像头 / 麦克风 / 位置，后台线程首轮注册表扫描，零 UI 卡顿）
         var privacy = new PrivacyIndicatorService(audioDevice);
         _privacy = privacy;
+        if (island.IsVisualSuspended) privacy.SetSuspended(true);
         island.BindPrivacyIndicator(privacy);
         _ = Task.Run(() =>
         {
@@ -538,8 +601,12 @@ public partial class App : Application
                 config.PowerSaverRestoreThreshold,
                 config.PowerSaverEnabledByShima,
                 config.PowerSaverAppliedThreshold, config.PowerSaverSchemeId);
-            powerSaver.PersistState = ps => !_isExiting && !Dispatcher.HasShutdownStarted &&
-                (Dispatcher.CheckAccess() ? PersistPowerSaverState(ps) : Dispatcher.Invoke(() => PersistPowerSaverState(ps)));
+            var shutdownToken = _shutdownCts.Token;
+            powerSaver.PersistState = ps => InvokePersistPowerSaverState(
+                Dispatcher,
+                shutdownToken,
+                () => _isExiting,
+                () => PersistPowerSaverState(ps));
             _ = Task.Run(() =>
             {
                 if (_isExiting) return;
@@ -576,12 +643,35 @@ public partial class App : Application
             config.EffectiveFilesRetentionTtl);
         island.BindShelf(shelf);
         island.SetShelfDropEnabled(_config?.ShelfEnabled ?? true);
-        _ = Task.Run(() =>
-        {
-            if (_isExiting) return;
-            try { shelf.Load(); }
-            catch (Exception ex) { Diag.Log($"[startup] ShelfStore 加载异常: {ex.Message}"); }
-        });
+        _ = shelf.LoadAsync(Dispatcher, _shutdownCts.Token).ContinueWith(
+            t =>
+            {
+                if (t.IsFaulted && t.Exception is { } ex)
+                {
+                    Diag.Log($"[startup] ShelfStore 加载异常: {ex.GetBaseException().Message}");
+                    return;
+                }
+
+                if (_clearExitFilesOnStart
+                    && t.IsCompletedSuccessfully
+                    && !_isExiting
+                    && _config?.FilesRetention == FilesRetentionMode.ClearOnExit
+                    && ReferenceEquals(_shelf, shelf))
+                {
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        if (!_isExiting
+                            && _config?.FilesRetention == FilesRetentionMode.ClearOnExit
+                            && ReferenceEquals(_shelf, shelf))
+                        {
+                            shelf.ClearFiles();
+                        }
+                    });
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.None,
+            TaskScheduler.Default);
         var clipboard = new ClipboardProvider(shelf);
         _clipboard = clipboard;
         RegisterToggleable(clipboard, Loc.ProviderLabel(clipboard.Id, "Clipboard & Screenshots"));
@@ -598,10 +688,20 @@ public partial class App : Application
         // AGY 本地配额监控（纯只读本地缓存，0 网络 / 0 CDP / 0 凭据）
         var agyQuota = new AgyQuotaProvider();
         _agyQuota = agyQuota;
+        if (island.IsVisualSuspended) agyQuota.SetSuspended(true);
         // 解析器在 AgyQuotaProvider 的后台线程上调用：只读 AppConfig 的不可变别名快照，
         // 绝不碰 UI 线程会改动的那个字典
         agyQuota.SetAliasResolver(ResolveAgyAlias);
         agyQuota.SetHiddenAccountFilter(IsAgyAccountHidden);
+        _agyAccountsChanged = () =>
+        {
+            if (_isExiting || Dispatcher.HasShutdownStarted) return;
+            if (Dispatcher.CheckAccess())
+                _bridge?.NotifyChanged();
+            else
+                _ = Dispatcher.BeginInvoke(() => { if (!_isExiting) _bridge?.NotifyChanged(); });
+        };
+        agyQuota.AccountsChanged += _agyAccountsChanged;
         RegisterToggleable(agyQuota, Loc.ProviderLabel(agyQuota.Id, "AGY Quota"));
         island.BindAgyQuota(agyQuota);
 
@@ -642,6 +742,7 @@ public partial class App : Application
                 }
                 _island.ToggleExpanded();
             },
+            Restart = () => PerformCleanRelaunch("ManualRestart", cause: null, isAutomaticRecovery: false),
             Exit = Shutdown,
             ResetPosition = () => _island?.RevealFromActivation(),
             GetIslandHidden = () => _island?.IsManuallyHidden ?? false,
@@ -951,6 +1052,21 @@ public partial class App : Application
                     _config.Save();
                 }
                 RebuildToolbarViews();
+                _island?.OnPluginToolbarGroupingChanged(null, dedicated: true);
+                _bridge?.NotifyChanged();
+            },
+            GetPluginDedicatedInToolbar = pluginId => _config?.IsPluginDedicatedInToolbar(pluginId) ?? true,
+            SetPluginDedicatedInToolbar = (pluginId, dedicated) =>
+            {
+                if (_config is null || string.IsNullOrWhiteSpace(pluginId)) return;
+                var changed = _config.SetPluginGroupedInToolbar(pluginId, !dedicated);
+                if (!dedicated)
+                    changed |= _config.SetToolbarItemHidden("plugins", false);
+                if (!changed) return;
+
+                _config.Save();
+                RebuildToolbarViews();
+                _island?.OnPluginToolbarGroupingChanged(pluginId, dedicated);
                 _bridge?.NotifyChanged();
             },
             GetLocalDataUsage = ComputeLocalDataUsage,
@@ -1103,13 +1219,25 @@ public partial class App : Application
         island.CanOpenShelfFromHotkey = mode => mode == ShelfMode.Clipboard
             ? IsEffectiveProviderEnabled("clipboard") : _config?.ShelfEnabled == true;
         _plugins.Store.SettingsRequested += () => SettingsWindowHost.Show(bridge, SettingsNavigationTarget.Plugins);
+        _plugins.Store.Changed += _ =>
+        {
+            if (_isExiting || _config is null) return;
+            var nextSig = ComputeToolbarPluginSignature();
+            if (string.Equals(nextSig, _lastToolbarPluginSignature, StringComparison.Ordinal)) return;
+            RebuildToolbarViews();
+            _bridge?.NotifyChanged();
+        };
+        island.BindPluginGroupingPredicate(id => _config?.IsPluginGroupedInToolbar(id) == true);
         island.AttachPlugins(_plugins);
+        island.BindCodexLiveStatus(_plugins);
         _plugins.Start();
+        if (_scheduler?.Peek() is { ProviderId: MediaProviderId } initialMedia)
+            _plugins.OnMediaActivity(initialMedia);
 
         await Dispatcher.Yield(DispatcherPriority.Background);
         if (_isExiting) return;
 
-        _tray = new TrayIconHost(bridge);
+        _tray = new TrayIconHost(bridge, _renderHealth);
 
         // 岛体右键工具栏能切换的视图（按已启用模块动态组装，关闭模块立即隐藏入口）。
         var clockId = _clock?.Id ?? "clock";
@@ -1224,7 +1352,36 @@ public partial class App : Application
         var fullMs = startupSw.ElapsedMilliseconds;
         _fullInitMs = fullMs;
         Diag.Log($"[startup] 后台服务挂载完成: {fullMs}ms");
+        TryConfirmUpdateStartup();
         TryWriteStartupBenchFile();
+    }
+
+    internal static bool TryConfirmUpdateStartupCore(
+        string[] args,
+        long? fullInitMs,
+        bool isExiting,
+        ref int confirmedFlag,
+        Func<string[], bool>? confirmOverride = null)
+    {
+        if (isExiting || fullInitMs is null)
+            return false;
+
+        if (Interlocked.Exchange(ref confirmedFlag, 1) != 0)
+            return true;
+
+        var confirm = confirmOverride ?? UpdateService.ConfirmUpdateStartup;
+        return confirm(args);
+    }
+
+    private void TryConfirmUpdateStartup()
+    {
+        // 锁屏或息屏自启时 ContentRendered 可能不会触发；只要后台服务全部挂载完成即确认健康启动，
+        // 避免更新助手 90s 超时误杀并回滚已正常启动的新版。
+        _ = TryConfirmUpdateStartupCore(
+            Environment.GetCommandLineArgs(),
+            _fullInitMs,
+            _isExiting,
+            ref _updateStartupConfirmed);
     }
 
     private void TryWriteStartupBenchFile()
@@ -1233,7 +1390,6 @@ public partial class App : Application
             return;
 
         _benchWritten = true;
-        if (!_isExiting) UpdateService.ConfirmUpdateStartup(Environment.GetCommandLineArgs());
         var benchPath = Environment.GetEnvironmentVariable("SHIMA_STARTUP_BENCH_FILE");
         if (string.IsNullOrWhiteSpace(benchPath)) return;
 
@@ -1272,13 +1428,11 @@ public partial class App : Application
     {
         if (_isExiting) return;
         SyncMediaVisualSuspension(suspended);
-        if (suspended) return;
-
-        // Enumerating CoreAudio endpoints can block. Reacquire independently of
-        // STA rendering and allow OutputChanged to refresh the latency offset.
-        if (_audioDevice is { } device)
-            Task.Run(device.RefreshNow).SafeFireAndForget("AudioDevice.Resume");
-        _agyQuota?.RequestRefresh();
+        _audioDevice?.SetSuspended(suspended);
+        _privacy?.SetSuspended(suspended);
+        // AudioDeviceService / PrivacyIndicatorService / AgyQuotaProvider 的 SetSuspended(false)
+        // 已各自在后台恢复监听/定时器并触发一次状态对齐（无需重复并发刷新）。
+        _agyQuota?.SetSuspended(suspended);
     }
 
     private MediaSessionProvider CreateAndBindMedia(AppConfig config)
@@ -1353,7 +1507,11 @@ public partial class App : Application
         var isPlaying = activity is { HasTransportControls: true, IsPlaying: true };
         _ = Dispatcher.BeginInvoke(() =>
         {
-            if (!_isExiting && ReferenceEquals(sender, _media)) UpdateAudioPulseForPlayback(isPlaying);
+            if (!_isExiting && ReferenceEquals(sender, _media))
+            {
+                UpdateAudioPulseForPlayback(isPlaying);
+                _plugins?.OnMediaActivity(activity);
+            }
         });
     }
 
@@ -1528,6 +1686,7 @@ public partial class App : Application
                 oldMedia.Stop();
             }
             _scheduler?.Clear(MediaProviderId);
+            _plugins?.OnMediaActivity(null);
         }
 
         SyncAudioPulse();
@@ -1595,25 +1754,92 @@ public partial class App : Application
         _bridge?.NotifyChanged();
     }
 
+    private bool HasActiveStandalonePlugins() => _plugins?.Store.Enabled.Count > 0;
+
+    private IReadOnlyList<ToolbarCatalog.DedicatedPluginDescriptor> BuildDedicatedPluginDescriptors() =>
+        _config is { } config
+            ? ToolbarCatalog.BuildDedicatedDescriptors(config, _plugins?.Store)
+            : [];
+
+    private bool HasGroupedStandalonePlugins()
+    {
+        if (_config is not { } config || _plugins is not { } plugins) return false;
+        var enabled = plugins.Store.Enabled;
+        for (var i = 0; i < enabled.Count; i++)
+        {
+            if (config.IsPluginGroupedInToolbar(enabled[i].Id))
+                return true;
+        }
+        return false;
+    }
+
+    private string ComputeToolbarPluginSignature()
+    {
+        var dedicated = BuildDedicatedPluginDescriptors();
+        var hasGrouped = HasGroupedStandalonePlugins();
+        return ComputeToolbarPluginSignature(dedicated, hasGrouped);
+    }
+
+    private static string ComputeToolbarPluginSignature(
+        IReadOnlyList<ToolbarCatalog.DedicatedPluginDescriptor> dedicated,
+        bool hasGrouped)
+    {
+        if (dedicated.Count == 0)
+            return hasGrouped ? "G1" : "G0";
+
+        var sb = new System.Text.StringBuilder(dedicated.Count * 40 + 4);
+        sb.Append(hasGrouped ? "G1" : "G0");
+        for (var i = 0; i < dedicated.Count; i++)
+        {
+            var d = dedicated[i];
+            sb.Append('|').Append(d.PluginId)
+              .Append(':').Append(d.Label)
+              .Append(':').Append(d.Glyph)
+              .Append(':').Append(d.IconPath ?? string.Empty)
+              .Append(':').Append(d.PackageDirectory ?? string.Empty);
+        }
+        return sb.ToString();
+    }
+
     /// <summary>
     /// 计算底部工具栏应显示的视图 ID 列表（顺序即左到右排列）。
-    /// 规则：凡在设置中关闭的模块/功能，一律不出现在底栏中；时钟作为兜底始终保留。
+    /// 规则：凡在设置中关闭的模块/功能，以及无归入合集的插件时的「插件」格子，一律不出现在底栏中；
+    /// 已启用的独立插件按默认专属格子（<c>plugin:&lt;pluginId&gt;</c>）呈现，时钟作为兜底始终保留。
     /// </summary>
-    internal static IReadOnlyList<string> ResolveToolbarViewIds(AppConfig config, bool hasLocalAgyInstall) =>
-        ToolbarCatalog.Visible(config, id => ResolveEffectiveProviderEnabled(config, id, hasLocalAgyInstall));
+    internal static IReadOnlyList<string> ResolveToolbarViewIds(
+        AppConfig config,
+        bool hasLocalAgyInstall,
+        bool hasActiveStandalonePlugins = true,
+        IReadOnlyList<ToolbarCatalog.DedicatedPluginDescriptor>? dedicatedPlugins = null) =>
+        ToolbarCatalog.Visible(
+            config,
+            id => string.Equals(id, "plugins", StringComparison.Ordinal)
+                ? hasActiveStandalonePlugins
+                : ResolveEffectiveProviderEnabled(config, id, hasLocalAgyInstall),
+            dedicatedPlugins);
 
     private IReadOnlyList<ToolbarItemOption> BuildToolbarItemOptions()
     {
         if (_config is not { } config) return [];
         var installed = AgyQuotaProvider.HasLocalInstall();
-        return ToolbarCatalog.Options(config, id => ResolveEffectiveProviderEnabled(config, id, installed));
+        var dedicated = BuildDedicatedPluginDescriptors();
+        var hasGrouped = HasGroupedStandalonePlugins();
+        return ToolbarCatalog.Options(
+            config,
+            id => string.Equals(id, "plugins", StringComparison.Ordinal)
+                ? hasGrouped
+                : ResolveEffectiveProviderEnabled(config, id, installed),
+            dedicated);
     }
 
     private void RebuildToolbarViews()
     {
         if (_island is not { } island || _config is not { } config) return;
-        var ids = ResolveToolbarViewIds(config, AgyQuotaProvider.HasLocalInstall());
-        island.BindViews(ToolbarCatalog.Views(this, island, ids));
+        var dedicated = BuildDedicatedPluginDescriptors();
+        var hasGrouped = HasGroupedStandalonePlugins();
+        _lastToolbarPluginSignature = ComputeToolbarPluginSignature(dedicated, hasGrouped);
+        var ids = ResolveToolbarViewIds(config, AgyQuotaProvider.HasLocalInstall(), hasGrouped, dedicated);
+        island.BindViews(ToolbarCatalog.Views(this, island, ids, dedicated));
     }
 
     private void RegisterToggleable(IIslandProvider provider, string label)
@@ -1741,6 +1967,7 @@ public partial class App : Application
                 oldMedia.Stop();
             }
             _scheduler?.Clear(MediaProviderId);
+            _plugins?.OnMediaActivity(null);
         }
 
         SyncAudioPulse();
@@ -2130,8 +2357,6 @@ public partial class App : Application
         if (_config is not { } config || !TryResetSettingsCore(config, section)) return false;
 
         ApplySectionLive(section);
-        if (section == SettingsSection.General)
-            _updateService?.ClearSkippedVersion();
         RebuildToolbarViews();
         _bridge?.NotifyChanged();
         return true;
@@ -2150,6 +2375,7 @@ public partial class App : Application
 
         RebuildToolbarViews();
         _agyQuota?.NotifyAliasesChanged();
+        _agyQuota?.NotifyHiddenAccountsChanged();
         _bridge?.NotifyChanged();
         return true;
     }
@@ -2296,6 +2522,35 @@ public partial class App : Application
         }, token).SafeFireAndForget("Startup.UpdateFailureNoticeDelay");
     }
 
+    internal static bool InvokePersistPowerSaverState(
+        Dispatcher dispatcher,
+        CancellationToken shutdownToken,
+        Func<bool> isExiting,
+        Func<bool> persist)
+    {
+        if (isExiting() || shutdownToken.IsCancellationRequested || dispatcher.HasShutdownStarted || dispatcher.HasShutdownFinished)
+            return false;
+
+        if (dispatcher.CheckAccess())
+            return !isExiting() && !shutdownToken.IsCancellationRequested && persist();
+
+        try
+        {
+            return dispatcher.Invoke(
+                () => !isExiting() && !shutdownToken.IsCancellationRequested && persist(),
+                DispatcherPriority.Normal,
+                shutdownToken);
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        catch (ObjectDisposedException)
+        {
+            return false;
+        }
+    }
+
     private bool PersistPowerSaverState(PowerSaverPersistenceState ps)
     {
         if (_isExiting || _config is not { } cfg) return false;
@@ -2429,27 +2684,409 @@ public partial class App : Application
         }
     }
 
+    private void OnTaskbarCreated() => _tray?.RestoreTrayIconAfterTaskbarCreated();
+
+    private void AttachSingleInstanceAcceptance(SingleInstanceGuard guard)
+    {
+        guard.StartListeningForAcceptance(() =>
+        {
+            if (_isExiting || Dispatcher.HasShutdownStarted || _island is null) return false;
+            _renderHealth?.OnSingleInstanceActivation();
+            // 立即向 UI 线程高优派发唤醒并立刻 ACK，避免次实例阻塞等待完整布局/渲染
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
+            {
+                if (!_isExiting && !Dispatcher.HasShutdownStarted)
+                    _island?.RevealFromActivation();
+            });
+            return true;
+        });
+    }
+
+    private void TryReacquireSingleInstanceAfterFailedRelaunch()
+    {
+        if (Volatile.Read(ref _singleInstance) is not null) return;
+        try
+        {
+            var reacquired = SingleInstanceGuard.AcquireOrSignal();
+            if (reacquired.IsPrimaryInstance)
+            {
+                if (Interlocked.CompareExchange(ref _singleInstance, reacquired, null) is null)
+                {
+                    AttachSingleInstanceAcceptance(reacquired);
+                }
+                else
+                {
+                    reacquired.Dispose();
+                }
+            }
+            else
+            {
+                reacquired.Dispose();
+                Diag.Log("[relaunch] 重启失败回滚期间已有其他实例接管单实例锁");
+            }
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[relaunch] 回滚重获单实例锁失败: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
+    internal static bool ExecuteRelaunchPlan(
+        ref int relaunchInitiated,
+        Func<bool> validateTarget,
+        Action<bool> setExiting,
+        Action flushState,
+        Func<bool> releaseSingleInstance,
+        Func<bool> startChildProcess,
+        Action reacquireSingleInstance,
+        Action? onRollback = null,
+        Action? onSuccess = null,
+        Action<Exception>? onError = null,
+        bool alreadyAcquired = false)
+    {
+        if (!alreadyAcquired && Interlocked.Exchange(ref relaunchInitiated, 1) != 0)
+            return false;
+
+        var singleInstanceReleased = false;
+        var started = false;
+        try
+        {
+            if (!validateTarget())
+            {
+                Interlocked.Exchange(ref relaunchInitiated, 0);
+                return false;
+            }
+
+            setExiting(true);
+            flushState();
+            singleInstanceReleased = releaseSingleInstance();
+
+            if (!startChildProcess())
+                throw new InvalidOperationException("Process.Start returned null.");
+
+            started = true;
+            onSuccess?.Invoke();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            onError?.Invoke(ex);
+            if (!started)
+            {
+                setExiting(false);
+                try { onRollback?.Invoke(); } catch { }
+                if (singleInstanceReleased)
+                {
+                    try { reacquireSingleInstance(); } catch { }
+                }
+                Interlocked.Exchange(ref relaunchInitiated, 0);
+            }
+            return false;
+        }
+    }
+
+    private void RestoreMediaAfterRelaunchRollback(AppConfig config)
+    {
+        void Restore()
+        {
+            if (_isExiting || _media is not null || !config.MediaEnabled) return;
+            var restored = CreateAndBindMedia(config);
+            _mediaStarted = true;
+            _ = restored.StartAsync();
+            SyncAudioPulse();
+        }
+
+        if (Dispatcher.CheckAccess())
+            Restore();
+        else if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+            _ = Dispatcher.BeginInvoke(Restore);
+    }
+
+    private void PerformCleanRelaunch(string reason, Exception? cause, bool isAutomaticRecovery)
+    {
+        if (Interlocked.Exchange(ref _relaunchInitiated, 1) != 0)
+            return;
+
+        void ExecuteRelaunch()
+        {
+            var exePath = Environment.ProcessPath;
+            var mediaStopped = false;
+            var clipboardStopped = false;
+            var pluginsSuspended = false;
+
+            _ = ExecuteRelaunchPlan(
+                ref _relaunchInitiated,
+                validateTarget: () =>
+                {
+                    if (string.IsNullOrWhiteSpace(exePath) || !File.Exists(exePath))
+                    {
+                        Diag.Log($"[relaunch] 无法定位可执行文件 ({reason})，放弃重启");
+                        if (isAutomaticRecovery)
+                            _island?.ResetRenderHealthRecoveryTriggered();
+                        return false;
+                    }
+                    Diag.Log($"[relaunch] 开始干净重启 ({reason}, auto={isAutomaticRecovery})");
+                    return true;
+                },
+                setExiting: value => _isExiting = value,
+                flushState: () =>
+                {
+                    if (Dispatcher.CheckAccess())
+                        FlushPendingLyricOffsetCommit(notifyBridge: false);
+                    _config?.FlushPending();
+
+                    // 无论手动重启还是自动恢复，都在释放单实例锁之前完成媒体停机刷盘、中转站落盘与插件暂停，
+                    // 并打标避免后续 OnExit 在子进程启动后再写盘或重复释放导致竞态。
+                    var mediaToStop = Interlocked.Exchange(ref _media, null);
+                    if (mediaToStop is not null)
+                    {
+                        mediaStopped = true;
+                        if (Dispatcher.CheckAccess())
+                            _mediaStarted = false;
+                        mediaToStop.FreshPlaybackStarted -= _mediaFresh;
+                        mediaToStop.ActivityChanged -= _mediaActivity;
+                        mediaToStop.LyricSourceChanged -= _mediaLyricSource;
+                        mediaToStop.CurrentTrackChanged -= _mediaTrackChanged;
+                        _scheduler?.Unregister(mediaToStop);
+                        mediaToStop.StopForShutdown();
+                    }
+                    else
+                    {
+                        MediaSessionProvider.FlushDefaultRecentWritesForShutdown();
+                    }
+                    _relaunchStoppedMedia = true;
+
+                    if (Dispatcher.CheckAccess() && _clipboard is not null)
+                    {
+                        _clipboard.Stop();
+                        clipboardStopped = true;
+                    }
+
+                    // ClearOnExit 规则：
+                    // 1) 自动自愈重启（isAutomaticRecovery）绝不清空 shelf.json，且标记 _relaunchClearedExitFiles=true
+                    //    防止 OnExit 在 --recovered 子进程拉起后误删文件架；
+                    // 2) 手动重启（!isAutomaticRecovery）在 Process.Start 成功前绝不删文件，保证失败回滚 100% 无损；
+                    //    启动成功时由新子进程携带 --clear-exit-files 在独占单实例锁后清理，零跨进程竞态。
+                    _shelf?.Flush();
+                    _relaunchFlushedShelf = true;
+                    _relaunchClearedExitFiles = true;
+
+                    if (Dispatcher.CheckAccess() && _plugins is not null)
+                    {
+                        _plugins.SetDesktopSuspended(true);
+                        pluginsSuspended = true;
+                        _relaunchSuspendedPlugins = true;
+                    }
+                },
+                releaseSingleInstance: () =>
+                {
+                    // 先释放单实例互斥锁，确保新实例立即接管而不必等待旧实例退出超时
+                    var singleInstance = Interlocked.Exchange(ref _singleInstance, null);
+                    singleInstance?.Dispose();
+                    return singleInstance is not null;
+                },
+                startChildProcess: () =>
+                {
+                    var psi = new ProcessStartInfo
+                    {
+                        FileName = exePath!,
+                        UseShellExecute = false,
+                        WorkingDirectory = Path.GetDirectoryName(exePath!) ?? AppContext.BaseDirectory,
+                    };
+                    psi.ArgumentList.Add(RenderHealthGuard.RecoveredArg);
+                    if (!isAutomaticRecovery && _config?.FilesRetention == FilesRetentionMode.ClearOnExit)
+                        psi.ArgumentList.Add(ClearExitFilesOnStartArg);
+                    using var child = Process.Start(psi);
+                    return child is not null;
+                },
+                reacquireSingleInstance: TryReacquireSingleInstanceAfterFailedRelaunch,
+                onRollback: () =>
+                {
+                    _relaunchClearedExitFiles = false;
+                    _relaunchStoppedMedia = false;
+                    _relaunchFlushedShelf = false;
+                    _relaunchSuspendedPlugins = false;
+                    if (pluginsSuspended && Dispatcher.CheckAccess())
+                        _plugins?.SetDesktopSuspended(false);
+                    if (clipboardStopped && _clipboard is not null && Dispatcher.CheckAccess()
+                        && _config?.IsProviderEnabled(_clipboard.Id) == true)
+                        _ = _clipboard.StartAsync();
+                    if (mediaStopped && _config is { MediaEnabled: true } cfg)
+                        RestoreMediaAfterRelaunchRollback(cfg);
+                    if (isAutomaticRecovery)
+                        _island?.ResetRenderHealthRecoveryTriggered();
+                },
+                onSuccess: () =>
+                {
+                    _config?.FlushForShutdown();
+
+                    // 兜底后台线程：若已死 MIL 卡死 WPF Shutdown()，1500ms 后强制退出避免僵死
+                    var exitFailsafe = new Thread(() =>
+                    {
+                        Thread.Sleep(1500);
+                        Environment.Exit(0);
+                    })
+                    {
+                        IsBackground = true,
+                        Name = "Shima.RecoveryExitFailsafe",
+                    };
+                    exitFailsafe.Start();
+
+                    if (Dispatcher.CheckAccess())
+                    {
+                        if (!Dispatcher.HasShutdownStarted)
+                            Shutdown(0);
+                    }
+                    else if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+                    {
+                        _ = Dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
+                        {
+                            if (!Dispatcher.HasShutdownStarted)
+                                Shutdown(0);
+                        });
+                    }
+                },
+                onError: ex =>
+                {
+                    Diag.Log($"[relaunch] 重启失败 ({reason}): {ex}");
+                    if (isAutomaticRecovery)
+                        Diag.WriteCrash("RenderRecovery", $"RelaunchFailed ({reason}): {ex}");
+                },
+                alreadyAcquired: true);
+        }
+
+        if (Dispatcher.CheckAccess())
+        {
+            ExecuteRelaunch();
+            return;
+        }
+
+        var executed = 0;
+        void RunOnce()
+        {
+            if (Interlocked.Exchange(ref executed, 1) == 0)
+                ExecuteRelaunch();
+        }
+
+        if (!Dispatcher.HasShutdownStarted && !Dispatcher.HasShutdownFinished)
+        {
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Send, RunOnce);
+            var uiStuckFallback = new Thread(() =>
+            {
+                Thread.Sleep(1500);
+                RunOnce();
+            })
+            {
+                IsBackground = true,
+                Name = "Shima.RecoveryUiFallback",
+            };
+            uiStuckFallback.Start();
+        }
+        else
+        {
+            RunOnce();
+        }
+    }
+
+    protected override void OnSessionEnding(SessionEndingCancelEventArgs e)
+    {
+        base.OnSessionEnding(e);
+        try
+        {
+            Diag.Log($"[lifecycle] OnSessionEnding ({e.ReasonSessionEnding})");
+            FlushPendingLyricOffsetCommit(notifyBridge: false);
+            // Windows 注销/关机宽限期极短：先落盘配置并提前处理 ClearOnExit 文件架，
+            // 保留防抖器以防关机被其他应用取消（真正退出时 OnExit 仍会执行 FlushForShutdown）。
+            _config?.FlushPending();
+            if (!_relaunchClearedExitFiles && _config?.FilesRetention == FilesRetentionMode.ClearOnExit)
+            {
+                _shelf?.ClearFiles();
+                _sessionClearedExitFiles = true;
+            }
+            else
+            {
+                _shelf?.Flush();
+            }
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[lifecycle] OnSessionEnding 处理异常: {ex.GetType().Name}: {ex.Message}");
+        }
+    }
+
     protected override void OnExit(ExitEventArgs e)
     {
+        // 在置 _isExiting = true / 取消 _shutdownCts / 释放之前归还 Shima 接管的旧版电源方案 DC 阈值，
+        // 让 PersistPowerSaverState 在 _config.FlushForShutdown() 前正常落盘清除标记。
+        _power?.PowerSaver?.RestoreForCleanExit();
+
         _isExiting = true;
+        // 尽早取消 _shutdownCts，确保后台线程阻塞在 Dispatcher.Invoke(..., shutdownToken) 时立即解除，
+        // 避免后续 _power.Dispose() / _scheduler.StopAll() 同步退订系统事件时与 UI 线程产生 AB-BA 死锁。
+        _shutdownCts.Cancel();
+
         if (_island is { } island)
         {
+            island.TaskbarCreated -= OnTaskbarCreated;
             island.VisualSuspensionChanged -= OnVisualSuspensionChanged;
             island.AudioDemandChanged -= OnAudioDemandChanged;
             island.DesktopSuspensionChanged -= Settings.SettingsWindowHost.SetDesktopSuspended;
         }
-        _plugins?.Dispose();
+        _renderHealth?.Dispose();
+        _renderHealth = null;
         _audioIdleSuspendTimer?.Stop();
 
         // 还没到点的偏移提交：直接落盘（配置里已是最新值），不再广播
         FlushPendingLyricOffsetCommit(notifyBridge: false);
 
-        // 单实例互斥锁**不能**一上来就释放：那样新实例会在本进程还在写 config / 中转站文件时
-        // 起来并读到半截状态。改为在配置落盘、中转站与各 Provider 释放之后立即释放（见下方）
+        // 尽早撤除托盘图标并刷盘配置：确保即使 RecoveryExitFailsafe（1500ms）或系统关机提前终止进程，
+        // 也不会丢失设置或留下托盘幽灵图标。
+        _tray?.Dispose();
+        _tray = null;
 
-        _shutdownCts.Cancel();
-        _shutdownCts.Dispose();
+        _config?.FlushForShutdown();
 
+        // 先停剪贴板监听，再收尾中转站，避免清理期间新剪贴板事件写入 shelf.json
+        (_clipboard as IDisposable)?.Dispose();
+        _clipboard = null;
+
+        var shelf = Interlocked.Exchange(ref _shelf, null);
+        if (shelf is not null && !_relaunchFlushedShelf)
+        {
+            if (!_relaunchClearedExitFiles
+                && (!_sessionClearedExitFiles || shelf.FilesCount > 0)
+                && _config?.FilesRetention == FilesRetentionMode.ClearOnExit)
+            {
+                shelf.ClearFiles();
+                _sessionClearedExitFiles = true;
+            }
+            shelf.Dispose();
+        }
+
+        // 媒体与插件若尚未在重启放锁前收尾，在此统一停机刷盘；重启路径已停机时绝不重复写盘
+        var media = Interlocked.Exchange(ref _media, null);
+        if (media is not null)
+        {
+            media.FreshPlaybackStarted -= _mediaFresh;
+            media.ActivityChanged -= _mediaActivity;
+            media.LyricSourceChanged -= _mediaLyricSource;
+            media.CurrentTrackChanged -= _mediaTrackChanged;
+            media.StopForShutdown();
+        }
+        else if (!_relaunchStoppedMedia)
+        {
+            MediaSessionProvider.FlushDefaultRecentWritesForShutdown();
+        }
+
+        var plugins = Interlocked.Exchange(ref _plugins, null);
+        if (plugins is not null)
+        {
+            if (!_relaunchSuspendedPlugins)
+                plugins.SetDesktopSuspended(true);
+            plugins.Dispose();
+        }
+
+        // 单实例互斥锁在正常退出路径保留到各 Provider 清理收尾后释放（重启路径已在放锁前刷盘并置 null）。
         if (_updateService is not null)
         {
             _updateService.SnapshotChanged -= OnUpdateSnapshotChanged;
@@ -2473,27 +3110,20 @@ public partial class App : Application
         (_scheduler as IDisposable)?.Dispose();
         _scheduler = null;
 
-        if (_media is not null)
-        {
-            _media.FreshPlaybackStarted -= _mediaFresh;
-            _media.ActivityChanged -= _mediaActivity;
-            _media.LyricSourceChanged -= _mediaLyricSource;
-            _media.StopForShutdown();
-            _media = null;
-        }
-        else MediaSessionProvider.FlushDefaultRecentWritesForShutdown();
-
         (_weather as IDisposable)?.Dispose();
         _weather = null;
-
-        (_clipboard as IDisposable)?.Dispose();
-        _clipboard = null;
 
         _sideAlerts?.Dispose();
         _sideAlerts = null;
 
-        _agyQuota?.Dispose();
-        _agyQuota = null;
+        if (_agyQuota is not null)
+        {
+            if (_agyAccountsChanged is not null)
+                _agyQuota.AccountsChanged -= _agyAccountsChanged;
+            _agyAccountsChanged = null;
+            _agyQuota.Dispose();
+            _agyQuota = null;
+        }
 
         _usb?.Dispose();
         _usb = null;
@@ -2509,20 +3139,8 @@ public partial class App : Application
         _toggleable.Clear();
         _power = null;
 
-        if (_config?.FilesRetention == FilesRetentionMode.ClearOnExit)
-        {
-            _shelf?.ClearFiles();
-        }
-
-        _shelf?.Dispose();
-        _shelf = null;
-
-        // 待写的防抖保存立即落盘，之后的写入一律同步
-        _config?.FlushForShutdown();
-
-        // 所有会写盘的对象都已收尾：此刻释放单实例锁，剩下的频谱 / 托盘 / 窗口清理不再挡住新实例
-        _singleInstance?.Dispose();
-        _singleInstance = null;
+        // 所有会写盘的对象都已收尾：此刻释放单实例锁，剩下的频谱 / 窗口清理不再挡住新实例
+        Interlocked.Exchange(ref _singleInstance, null)?.Dispose();
 
         if (_audio is { } closingAudio)
         {
@@ -2533,12 +3151,11 @@ public partial class App : Application
             }).SafeFireAndForget("AudioPulse.Shutdown");
         }
 
-        _tray?.Dispose();
-        _tray = null;
-
         _island?.Close();
         _island = null;
         _bridge = null;
+
+        _shutdownCts.Dispose();
 
         base.OnExit(e);
     }

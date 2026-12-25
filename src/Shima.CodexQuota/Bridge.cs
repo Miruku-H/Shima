@@ -1,5 +1,7 @@
 #nullable enable
 using System;
+using System.Security.Cryptography;
+using System.Text;
 using System.Xml.Linq;
 
 namespace Shima.CodexQuota;
@@ -7,24 +9,78 @@ namespace Shima.CodexQuota;
 // All server events, host controls and deadlines are serialized on the adapter's main thread.
 internal sealed class Bridge
 {
+    public const int ActivePollSeconds = 60;
+    public const int BackgroundPollSeconds = 300;
+
     private readonly Action<string, object> _notify;
     private readonly Action<object> _send;
     private readonly Quota _quota;
-    private bool _initialized, _paused, _connected;
+    private bool _initialized, _paused, _connected, _foreground;
     private string? _account;
+    private string? _readAccountKey;
+    private string? _planType;
+    private string? _lastStatus;
     private int _request;
+    private int _consecutiveRetries;
     private string? _awaiting;
     private DateTimeOffset _until, _poll;
+    private DateTimeOffset? _lastSuccess;
     private long? _reset;
-    public bool Incompatible { get; private set; }
 
-    public Bridge(bool english, Action<string, object> notify, Action<object> send, Quota? quota = null)
+    private int PollSeconds => _foreground ? ActivePollSeconds : BackgroundPollSeconds;
+    public bool Incompatible { get; private set; }
+    public bool NeedsReconnect { get; private set; }
+    public bool ShouldRecycleOnRefresh => _lastStatus is "retry" or "login" or "unsupported" or "missing";
+    public bool IsForeground => _foreground;
+
+    public Bridge(bool english, Action<string, object> notify, Action<object> send, Quota? quota = null, bool foreground = false)
     {
         _send = send;
         _notify = notify;
+        _foreground = foreground;
         _quota = quota ?? new Quota(english, notify);
         _quota.Baseline();
         _quota.SetLanguage(english);
+    }
+
+    internal static string? ComputeOpaqueAccountKey(string? rawIdentity)
+    {
+        if (string.IsNullOrWhiteSpace(rawIdentity)) return null;
+        var normalized = rawIdentity!.Trim().ToLowerInvariant();
+        var bytes = Encoding.UTF8.GetBytes(normalized);
+        using var sha = SHA256.Create();
+        var hash = sha.ComputeHash(bytes);
+        var chars = new char[16];
+        const string Hex = "0123456789abcdef";
+        for (int i = 0; i < 8; i++)
+        {
+            var b = hash[i];
+            chars[i * 2] = Hex[b >> 4];
+            chars[i * 2 + 1] = Hex[b & 0x0F];
+        }
+        return new string(chars);
+    }
+
+    internal static string? SanitizePlanType(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw!.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 24) return null;
+        for (int i = 0; i < trimmed.Length; i++)
+        {
+            var c = trimmed[i];
+            var ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                || c == '-' || c == '_' || c == ' ';
+            if (!ok) return null;
+        }
+        return trimmed;
+    }
+
+    private static string? NonBlank(XElement? element)
+    {
+        if (!Quota.Present(element)) return null;
+        var value = (string?)element;
+        return string.IsNullOrWhiteSpace(value) ? null : value!.Trim();
     }
 
     private void Request(string method, object parameters, DateTimeOffset now)
@@ -40,9 +96,34 @@ internal sealed class Bridge
     public void Refresh(DateTimeOffset now)
     {
         if (!_initialized || _paused || _awaiting != null) return;
-        _poll = now.AddSeconds(300);
+        _poll = now.AddSeconds(PollSeconds);
         _reset = null;
         Request("account/read", new { refreshToken = false }, now);
+    }
+
+    public void SetForeground(bool active, DateTimeOffset now)
+    {
+        if (_foreground == active) return;
+        _foreground = active;
+        if (!_initialized || _paused) return;
+        if (active)
+        {
+            if (!_lastSuccess.HasValue || (now - _lastSuccess.Value).TotalSeconds >= ActivePollSeconds)
+            {
+                Refresh(now);
+            }
+            else
+            {
+                var next = _lastSuccess.Value.AddSeconds(ActivePollSeconds);
+                if (next < _poll) _poll = next;
+            }
+        }
+        else
+        {
+            var anchor = _lastSuccess ?? now;
+            var next = anchor.AddSeconds(BackgroundPollSeconds);
+            if (next > _poll) _poll = next;
+        }
     }
 
     public void SetLanguage(bool english, DateTimeOffset now)
@@ -77,29 +158,70 @@ internal sealed class Bridge
         }
     }
 
-    private void Status(string code)
+    private void Status(string code, bool forceReconnect = false)
     {
+        _lastStatus = code;
         Incompatible = code == "missing";
-        if (code != "retry") { _quota.Baseline(); _connected = false; _reset = null; }
+        if (code == "retry")
+        {
+            _consecutiveRetries++;
+            if (forceReconnect || _consecutiveRetries >= 2)
+                NeedsReconnect = true;
+        }
+        else
+        {
+            _consecutiveRetries = 0;
+            NeedsReconnect = forceReconnect && code != "missing";
+            _quota.Baseline();
+            _connected = false;
+            _reset = null;
+        }
         _notify("state.status", new { code });
     }
 
+    // Emitted ONLY on logout/login/unsupported, never as a destructive wipe during account switch.
     private void Clear()
     {
         _notify("state.clear", new { });
         _connected = false;
         _account = null;
+        _readAccountKey = null;
+        _planType = null;
         _reset = null;
+        _lastSuccess = null;
         _quota.Baseline();
         if (_initialized) _awaiting = null;
     }
 
     private void Publish(XElement data, DateTimeOffset now, bool push)
     {
+        var limitsAccountId = NonBlank(data.Element("accountId"))
+            ?? NonBlank(data.Element("rateLimits")?.Element("accountId"))
+            ?? NonBlank(data.Element("rateLimitsByLimitId")?.Element("codex")?.Element("accountId"));
+        var limitsKey = ComputeOpaqueAccountKey(limitsAccountId);
+        var limitsPlanType = SanitizePlanType(
+            NonBlank(data.Element("planType"))
+            ?? NonBlank(data.Element("rateLimits")?.Element("planType"))
+            ?? NonBlank(data.Element("rateLimitsByLimitId")?.Element("codex")?.Element("planType")));
+        var effectivePlan = limitsPlanType ?? _planType;
+        if (limitsKey != null && !string.Equals(_account, limitsKey, StringComparison.Ordinal))
+        {
+            _account = limitsKey;
+            _quota.SetAccount(_account, effectivePlan);
+        }
+        else if (effectivePlan != null)
+        {
+            _quota.SetPlanType(effectivePlan);
+        }
+
         if (_quota.Publish(data, now))
         {
+            _lastStatus = null;
+            _consecutiveRetries = 0;
+            NeedsReconnect = false;
+            _lastSuccess = now;
             _reset = _quota.NextReset;
-            _poll = now.AddSeconds(300);
+            _poll = now.AddSeconds(PollSeconds);
         }
         else if (!push) Status("unsupported"); // Ignore push updates about unrelated metered buckets.
     }
@@ -109,7 +231,15 @@ internal sealed class Bridge
         var method = (string?)frame.Element("method");
         if (method == "account/updated")
         {
-            Clear();
+            // Invalidate any in-flight rate-limit read and reset burn-rate baseline without wiping host cache.
+            _connected = false;
+            _account = null;
+            _readAccountKey = null;
+            _planType = null;
+            _reset = null;
+            _lastSuccess = null;
+            _quota.Baseline();
+            if (_initialized) _awaiting = null;
             Refresh(now);
             return;
         }
@@ -126,7 +256,10 @@ internal sealed class Bridge
         if (result == null || !Quota.Present(result))
         {
             var code = (string?)frame.Element("error")?.Element("code");
-            Status(!_initialized || code == "-32601" ? "missing" : code == "401" ? "login" : "retry");
+            var statusCode = !_initialized || code == "-32601" ? "missing" : code == "401" ? "login" : "retry";
+            // A 401 on account/rateLimits/read after account/read succeeded signals a stale cached token.
+            var staleTokenAuthError = statusCode == "login" && kind == "account/rateLimits/read";
+            Status(statusCode, forceReconnect: staleTokenAuthError);
             return;
         }
         switch (kind)
@@ -140,10 +273,31 @@ internal sealed class Bridge
                 var account = result.Element("account");
                 if (account == null || !Quota.Present(account)) { Clear(); Status("login"); return; }
                 if ((string?)account.Element("type") != "chatgpt") { Clear(); Status("unsupported"); return; }
-                // Local comparison only. Never forward account data to Shima, diagnostics or disk.
-                var key = (string?)account.Element("id") ?? (string?)account.Element("email") ?? "";
-                if (_account != null && _account != key) Clear();
-                _account = key;
+                // Hash locally to an opaque 16-hex key. Never forward raw email, userId, or workspaceName.
+                var rawIdentity =
+                    NonBlank(result.Element("accountId"))
+                    ?? NonBlank(result.Element("workspaceRouting")?.Element("chatgptAccountId"))
+                    ?? NonBlank(account.Element("accountId"))
+                    ?? NonBlank(account.Element("id"))
+                    ?? NonBlank(result.Element("userId"))
+                    ?? NonBlank(account.Element("userId"))
+                    ?? NonBlank(account.Element("email"));
+                var readKey = ComputeOpaqueAccountKey(rawIdentity);
+                var planType = SanitizePlanType(NonBlank(account.Element("planType")) ?? NonBlank(result.Element("planType")));
+                var switched = _readAccountKey != null && !string.Equals(_readAccountKey, readKey, StringComparison.Ordinal);
+                if (switched)
+                {
+                    _account = readKey;
+                    _reset = null;
+                    _lastSuccess = null;
+                }
+                else if (_account == null)
+                {
+                    _account = readKey;
+                }
+                _readAccountKey = readKey;
+                _planType = planType;
+                _quota.SetAccount(_account, planType);
                 _connected = true;
                 Request("account/rateLimits/read", new { }, now);
                 break;

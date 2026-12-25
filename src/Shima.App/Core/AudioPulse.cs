@@ -100,6 +100,9 @@ public sealed class AudioPulse : IDisposable
     internal int StopTimeoutMs { get; init; } = 1500;
     private bool _disposed;
     private long _deviceEpoch;
+    private long _pendingOnsetTick = long.MinValue;
+    private int _onsetDispatchQueued;
+    private int _signalResumedQueued;
     private readonly AutoResetEvent _wakeEvent = new(false);
     private string? _currentDeviceId;
     private AudioNotificationClient? _notificationClient;
@@ -150,10 +153,10 @@ public sealed class AudioPulse : IDisposable
         }
     }
 
-    /// <summary>声音从静音恢复时触发（在采集线程上）。岛体据此把渲染循环叫醒。</summary>
+    /// <summary>声音从静音恢复时触发（释放捕获缓冲后在线程池异步派发）。岛体据此把渲染循环叫醒。</summary>
     public event Action? SignalResumed;
 
-    /// <summary>静音 ≥ 450ms 后检测到首帧有效出声时触发（在采集线程上，传入单调时钟 ms），供播放器管道延迟自校准。</summary>
+    /// <summary>静音 ≥ 450ms 后检测到首帧有效出声时触发（释放捕获缓冲后在 MTA 线程池异步派发，传入单调时钟 ms），供播放器管道延迟自校准。</summary>
     public event Action<long>? AudioOnsetDetected;
 
     /// <summary>采集是否可用。WASAPI 初始化失败时为 false，岛体照常工作、只是没有律动。</summary>
@@ -174,10 +177,18 @@ public sealed class AudioPulse : IDisposable
         var frames = (uint)(samples.Length / channels);
         if (frames == 0) return;
 
+        long? pendingOnsetTick;
+        bool signalResumed;
         fixed (float* ptr = samples)
         {
-            Analyze((IntPtr)ptr, frames, channels, isFloat: true, bitsPerSample: 32);
+            Analyze((IntPtr)ptr, frames, channels, isFloat: true, bitsPerSample: 32,
+                qpcPosition100Ns: 0, out pendingOnsetTick, out signalResumed);
         }
+
+        if (pendingOnsetTick is { } onsetTick)
+            DispatchAudioOnsetAsync(onsetTick);
+        if (signalResumed)
+            DispatchSignalResumedAsync();
     }
 
     internal bool TriggerDefaultDeviceChangedForTest(int flow, int role, string? defaultDeviceId, string? currentDeviceId = null)
@@ -201,6 +212,7 @@ public sealed class AudioPulse : IDisposable
             _running = true;
             Interlocked.Exchange(ref _lastSignalTicks, 0);
             Interlocked.Exchange(ref _captureReadyTickMs, 0);
+            Interlocked.Exchange(ref _pendingOnsetTick, long.MinValue);
             Volatile.Write(ref _sessionStartCount, 0);
             try { _wakeEvent.Reset(); } catch (ObjectDisposedException) { return; }
             _roseSpectrum.Reset();
@@ -623,10 +635,13 @@ public sealed class AudioPulse : IDisposable
                         break;
                     }
 
+                    long? pendingOnsetTick = null;
+                    var signalResumed = false;
                     try
                     {
                         if (count > 0 && data != IntPtr.Zero && (flags & AUDCLNT_BUFFERFLAGS_SILENT) == 0)
-                            Analyze(data, count, channels, isFloat, bitsPerSample, qpcPosition100Ns);
+                            Analyze(data, count, channels, isFloat, bitsPerSample, qpcPosition100Ns,
+                                out pendingOnsetTick, out signalResumed);
                         else
                             Decay();
                     }
@@ -634,6 +649,12 @@ public sealed class AudioPulse : IDisposable
                     {
                         capture.ReleaseBuffer(count);
                     }
+
+                    // 严禁在持有 WASAPI 捕获缓冲区期间同步触发订阅者回调：先释放缓冲，再异步卸载到 MTA 线程池
+                    if (pendingOnsetTick is { } onsetTick)
+                        DispatchAudioOnsetAsync(onsetTick);
+                    if (signalResumed)
+                        DispatchSignalResumedAsync();
 
                     Check(capture.GetNextPacketSize(out frames));
                 }
@@ -668,8 +689,18 @@ public sealed class AudioPulse : IDisposable
         }
     }
 
-    private unsafe void Analyze(IntPtr data, uint frames, int channels, bool isFloat, int bitsPerSample, ulong qpcPosition100Ns = 0)
+    private unsafe void Analyze(
+        IntPtr data,
+        uint frames,
+        int channels,
+        bool isFloat,
+        int bitsPerSample,
+        ulong qpcPosition100Ns,
+        out long? pendingOnsetTick,
+        out bool signalResumed)
     {
+        pendingOnsetTick = null;
+        signalResumed = false;
         if (data == IntPtr.Zero || frames == 0 || channels <= 0) return;
 
         double sumSq = 0;
@@ -722,7 +753,7 @@ public sealed class AudioPulse : IDisposable
         }
 
         var rms = Math.Sqrt(sumSq / frames);
-        Publish(double.IsFinite(rms) ? rms : 0, qpcPosition100Ns);
+        Publish(double.IsFinite(rms) ? rms : 0, qpcPosition100Ns, out pendingOnsetTick, out signalResumed);
     }
 
     /// <summary>累积单声道采样，攒满一帧就做一次 FFT。</summary>
@@ -870,8 +901,10 @@ public sealed class AudioPulse : IDisposable
         return nowTickMs - (long)Math.Round(ageMs);
     }
 
-    private void Publish(double rms, ulong qpcPosition100Ns = 0)
+    private void Publish(double rms, ulong qpcPosition100Ns, out long? pendingOnsetTick, out bool signalResumed)
     {
+        pendingOnsetTick = null;
+        signalResumed = false;
         if (!double.IsFinite(rms) || rms < 0) rms = 0;
 
         _peakLevel = Math.Max(_peakLevel * PeakDecay, rms);
@@ -895,13 +928,71 @@ public sealed class AudioPulse : IDisposable
             Interlocked.Exchange(ref _lastSignalTicks, onsetTick);
 
             if (silenceGapMs >= PipelineLatencyCalibrator.MinSilenceBeforeResumeMs)
-                AudioOnsetDetected?.Invoke(onsetTick);
+                pendingOnsetTick = onsetTick;
 
             // 从"静了很久"回到有声：叫醒岛体的渲染循环。
             // 只靠媒体事件那一次触发不够 —— 那一刻常常还没有声音（前奏、缓冲、切歌间隙），
             // 循环会在形变结束后按 IsPulsing=false 停掉，之后没人再叫醒它，
             // 频谱就永久冻在 0（表现就是"音频条死了"）。
-            if (wasStale) SignalResumed?.Invoke();
+            if (wasStale)
+                signalResumed = true;
+        }
+    }
+
+    private void DispatchAudioOnsetAsync(long onsetTick)
+    {
+        if (AudioOnsetDetected is null || Volatile.Read(ref _disposed)) return;
+        Interlocked.Exchange(ref _pendingOnsetTick, onsetTick);
+        if (Interlocked.CompareExchange(ref _onsetDispatchQueued, 1, 0) != 0) return;
+        ThreadPool.UnsafeQueueUserWorkItem(static state => ((AudioPulse)state!).DrainAudioOnset(), this);
+    }
+
+    private void DrainAudioOnset()
+    {
+        try
+        {
+            while (true)
+            {
+                var tick = Interlocked.Exchange(ref _pendingOnsetTick, long.MinValue);
+                if (tick != long.MinValue && !Volatile.Read(ref _disposed))
+                {
+                    var handler = AudioOnsetDetected;
+                    if (handler is not null)
+                    {
+                        try { handler(tick); } catch { }
+                    }
+                }
+
+                Interlocked.Exchange(ref _onsetDispatchQueued, 0);
+                if (Volatile.Read(ref _disposed)
+                    || Volatile.Read(ref _pendingOnsetTick) == long.MinValue
+                    || Interlocked.CompareExchange(ref _onsetDispatchQueued, 1, 0) != 0)
+                {
+                    return;
+                }
+            }
+        }
+        catch
+        {
+            Interlocked.Exchange(ref _onsetDispatchQueued, 0);
+        }
+    }
+
+    private void DispatchSignalResumedAsync()
+    {
+        if (SignalResumed is null || Volatile.Read(ref _disposed)) return;
+        if (Interlocked.CompareExchange(ref _signalResumedQueued, 1, 0) != 0) return;
+        ThreadPool.UnsafeQueueUserWorkItem(static state => ((AudioPulse)state!).DrainSignalResumed(), this);
+    }
+
+    private void DrainSignalResumed()
+    {
+        Interlocked.Exchange(ref _signalResumedQueued, 0);
+        if (Volatile.Read(ref _disposed)) return;
+        var handler = SignalResumed;
+        if (handler is not null)
+        {
+            try { handler(); } catch { }
         }
     }
 

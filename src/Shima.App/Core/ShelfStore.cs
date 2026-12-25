@@ -104,6 +104,8 @@ public sealed class ShelfEntry
     internal static DateTime ToUtc(DateTime value) =>
         value.Kind == DateTimeKind.Utc ? value : value.ToUniversalTime();
 
+    internal const int MaxTitlePreviewChars = 160;
+
     public string Title => Kind switch
     {
         ShelfKind.File => Path.GetFileName(Text),
@@ -112,7 +114,7 @@ public sealed class ShelfEntry
             : _rawImage is { } bmp
                 ? $"{bmp.PixelWidth} × {bmp.PixelHeight}"
                 : Loc.Island.ShelfImageTitleFallback,
-        _ => Text.ReplaceLineEndings(" ").Trim(),
+        _ => ShelfStore.FormatSingleLinePreview(Text, MaxTitlePreviewChars, appendEllipsis: true),
     };
 
     public string Detail => Kind switch
@@ -124,6 +126,8 @@ public sealed class ShelfEntry
 
     private string DescribeSize()
     {
+        if (Text.StartsWith(@"\\", StringComparison.Ordinal))
+            return LocalAt.ToString("HH:mm");
         try
         {
             if (Directory.Exists(Text)) return $"{Loc.Pick("Folder", "文件夹")} · {LocalAt:HH:mm}";
@@ -159,15 +163,76 @@ public sealed class ShelfStore : IDisposable
     internal const int MaxClipboardText = 30;
     internal const int MaxClipboardImages = 10;
     internal const int MaxFiles = 100;
+    /// <summary>单条剪贴板文本上限（512 KiB UTF-16 = 262,144 字符），超大文本跳过入库以防 UI 线程与 DPAPI/JSON 内存峰值。</summary>
+    internal const int MaxClipboardTextBytes = 512 * 1024;
+    internal const int MaxClipboardTextChars = MaxClipboardTextBytes / sizeof(char);
+    /// <summary>单张剪贴板图片上限（最高 16 Mi 像素 / 4096×4096 像素面积，单边不超过 8192px）。</summary>
+    internal const int MaxClipboardImageDimension = 8192;
+    internal const long MaxClipboardImagePixels = 16L * 1024 * 1024;
+    private const int MaxClipboardFileScan = 256;
     private const int ThumbnailMaxPixels = 96;
     private const int MaxTraversalDepth = 32;
     private const int MaxTraversalEntries = 10_000;
     private static readonly TimeSpan SelfCopyCooldown = TimeSpan.FromSeconds(2.5);
 
+    internal static bool IsImageWithinLimits(int width, int height) =>
+        width > 0
+        && height > 0
+        && width <= MaxClipboardImageDimension
+        && height <= MaxClipboardImageDimension
+        && (long)width * height <= MaxClipboardImagePixels;
+
+    /// <summary>
+    /// 以有界前缀生成单行预览，绝不在 UI 线程对数百 KB 整串执行 <c>ReplaceLineEndings</c> 分配。
+    /// 裁剪前后空白、将所有行结束符归一化为单个空格；若有效内容超出 <paramref name="maxChars"/>，按需追加省略号。
+    /// </summary>
+    internal static string FormatSingleLinePreview(string? text, int maxChars, bool appendEllipsis)
+    {
+        if (string.IsNullOrEmpty(text) || maxChars <= 0) return "";
+
+        var start = 0;
+        while (start < text.Length && char.IsWhiteSpace(text[start])) start++;
+        if (start >= text.Length) return "";
+
+        var end = text.Length - 1;
+        while (end > start && char.IsWhiteSpace(text[end])) end--;
+
+        var slice = text.AsSpan(start, end - start + 1);
+        var buf = maxChars <= 256
+            ? stackalloc char[maxChars + 1]
+            : new char[maxChars + 1];
+
+        var written = 0;
+        var truncated = false;
+        for (var i = 0; i < slice.Length; i++)
+        {
+            var ch = slice[i];
+            if (ch is '\r' or '\n' or '\u0085' or '\u2028' or '\u2029')
+            {
+                if (ch == '\r' && i + 1 < slice.Length && slice[i + 1] == '\n') i++;
+                ch = ' ';
+            }
+
+            if (written >= maxChars)
+            {
+                truncated = true;
+                break;
+            }
+
+            buf[written++] = ch;
+        }
+
+        if (truncated && appendEllipsis)
+            buf[written++] = '…';
+
+        return new string(buf[..written]);
+    }
+
     private readonly string _dataDir;
     private readonly string _dataPath;
     private readonly string _tempDir;
     private readonly Func<DateTime> _clock;
+    private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _cleanupTimer;
     private DateTime? _nextExpiryUtc;
     internal DateTime? NextExpiryUtc { get { lock (_gate) return _nextExpiryUtc; } }
@@ -267,10 +332,16 @@ public sealed class ShelfStore : IDisposable
     private readonly Timer _saveTimer;
     private readonly Lock _writeGate = new();
     private Persisted? _pendingSave;   // 受 _gate 保护
-    // 首次读取被占用时，实时集合只有本次启动后的增量。恢复并合并前禁止整份覆盖。
+    // 首次读取被占用或异步初始加载进行中时，实时集合只有本次启动后的增量。恢复并合并前禁止整份覆盖。
     private bool _hasLoaded;
     private volatile bool _needsInitialRead;
+    private int _asyncLoadInFlight;
+    internal Action? BeforeDiskReadHookForTest { get; set; }
+    internal Func<string, string>? ProtectTextForTest { get; set; }
+    internal bool NeedsInitialReadForTest => _needsInitialRead;
+    internal bool HasPendingSaveForTest { get { lock (_gate) return _pendingSave is not null; } }
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(5);
+    internal TimeSpan RetryDelayForTest { get; set; } = RetryDelay;
 
     public string DataDir => _dataDir;
     public string DataPath => _dataPath;
@@ -489,8 +560,8 @@ public sealed class ShelfStore : IDisposable
         _clock = clock ?? (static () => DateTime.Now);
 
         // DispatcherTimer 只排一个 UI 回调，重排或退出时 Stop 会撤销尚未执行的操作。
-        _cleanupTimer = new DispatcherTimer(DispatcherPriority.Normal,
-            Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher);
+        _dispatcher = Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
+        _cleanupTimer = new DispatcherTimer(DispatcherPriority.Normal, _dispatcher);
         _cleanupTimer.Tick += OnCleanupTick;
         _saveTimer = new Timer(static s => ((ShelfStore)s!).WritePendingSave(fromTimer: true), this, Timeout.Infinite, Timeout.Infinite);
     }
@@ -691,10 +762,21 @@ public sealed class ShelfStore : IDisposable
         }
     }
 
-    private bool ConsumeSelfCopyLocked(string? text, bool image, string[]? files = null, string? imageFingerprint = null)
+    private bool IsSelfCopyMatchPeekLocked(bool image, string? imageFingerprint, DateTime nowUtc)
     {
         if (_selfCopyKind is null) return false;
-        if (UtcNow() - _selfCopyAt > SelfCopyCooldown)
+        if (nowUtc - _selfCopyAt > SelfCopyCooldown) return false;
+        if (!image || _selfCopyKind != ShelfKind.Image || !_selfCopyImage) return false;
+        if (_selfCopyImageFingerprint is not null && imageFingerprint is not null)
+            return string.Equals(_selfCopyImageFingerprint, imageFingerprint, StringComparison.Ordinal);
+        return true;
+    }
+
+    private bool ConsumeSelfCopyLocked(string? text, bool image, string[]? files = null, string? imageFingerprint = null, DateTime? nowUtcOverride = null)
+    {
+        if (_selfCopyKind is null) return false;
+        var nowUtc = nowUtcOverride ?? UtcNow();
+        if (nowUtc - _selfCopyAt > SelfCopyCooldown)
         {
             ClearSelfCopyLocked();
             return false;
@@ -770,8 +852,9 @@ public sealed class ShelfStore : IDisposable
             var now = Now();
             changed = EvictExpiredLocked(now) > 0;
 
-            if (string.IsNullOrWhiteSpace(text))
+            if (string.IsNullOrEmpty(text) || text.Length > MaxClipboardTextChars || string.IsNullOrWhiteSpace(text))
             {
+                if (text is { Length: > MaxClipboardTextChars }) ClearSelfCopyLocked();
                 if (changed) SaveLocked();
                 absorbedAsSelfCopy = true;
             }
@@ -913,12 +996,19 @@ public sealed class ShelfStore : IDisposable
     {
         ArgumentNullException.ThrowIfNull(image);
 
+        var pixelWidth = image.PixelWidth;
+        var pixelHeight = image.PixelHeight;
+        if (!IsImageWithinLimits(pixelWidth, pixelHeight))
+        {
+            lock (_gate) ClearSelfCopyLocked();
+            thumbnail = null;
+            return false;
+        }
+
         bool checkEcho;
         lock (_gate) checkEcho = _selfCopyImage;
         var echoFingerprint = checkEcho ? ComputeImageFingerprint(image, ignoreAlpha: true) : null;
         var fingerprint = ComputeImageFingerprint(image);
-        var pixelWidth = image.PixelWidth;
-        var pixelHeight = image.PixelHeight;
         bool evicted;
         ShelfPng? reusedPngBytes = null;
         BitmapSource? reusedThumb = null;
@@ -932,9 +1022,8 @@ public sealed class ShelfStore : IDisposable
 
             if (ConsumeSelfCopyLocked(null, image: true, imageFingerprint: echoFingerprint))
             {
-                if (evicted) RaiseChanged();
                 thumbnail = null;
-                return false;
+                goto DoneRejected;
             }
 
             if (fingerprint is not null
@@ -943,9 +1032,8 @@ public sealed class ShelfStore : IDisposable
                 && string.Equals(Clipboard[0].ImageFingerprint, fingerprint, StringComparison.Ordinal))
             {
                 // 最新一条已是同一张图片，不重复插入
-                if (evicted) RaiseChanged();
                 thumbnail = Clipboard[0].Thumbnail ?? CreateRasterizedThumbnail(image);
-                return true;
+                goto DoneTopMatch;
             }
 
             if (fingerprint is not null)
@@ -1040,6 +1128,219 @@ public sealed class ShelfStore : IDisposable
 
         RaiseChanged();
         return true;
+
+    DoneRejected:
+        if (evicted) RaiseChanged();
+        return false;
+
+    DoneTopMatch:
+        if (evicted) RaiseChanged();
+        return true;
+    }
+
+    /// <summary>
+    /// 异步图片摄取：先在 UI 线程校验尺寸上限并冻结 <see cref="BitmapSource"/>，
+    /// 将耗时的像素指纹计算、无损 PNG 编码与缩略图光栅化卸载到后台线程池，再切回 UI Dispatcher 安全提交。
+    /// </summary>
+    internal async Task<(bool Added, BitmapSource? Thumbnail)> TryAddImageAsync(
+        BitmapSource image,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+        if (_isDisposed || ct.IsCancellationRequested) return (false, null);
+
+        var pixelWidth = image.PixelWidth;
+        var pixelHeight = image.PixelHeight;
+        if (!IsImageWithinLimits(pixelWidth, pixelHeight))
+        {
+            lock (_gate) ClearSelfCopyLocked();
+            return (false, null);
+        }
+
+        if (image.CanFreeze && !image.IsFrozen) image.Freeze();
+        if (!image.IsFrozen)
+        {
+            var syncOk = TryAddImage(image, out var syncThumb);
+            return (syncOk, syncThumb);
+        }
+
+        bool checkEcho;
+        DateTime capturedNowUtc;
+        lock (_gate)
+        {
+            if (_isDisposed) return (false, null);
+            checkEcho = _selfCopyImage;
+            capturedNowUtc = UtcNow();
+        }
+
+        var prepared = await Task.Run(() =>
+        {
+            ct.ThrowIfCancellationRequested();
+            var echoFp = checkEcho ? ComputeImageFingerprint(image, ignoreAlpha: true) : null;
+            var fp = ComputeImageFingerprint(image);
+
+            ShelfPng? reusedPng = null;
+            BitmapSource? reusedThumb = null;
+            var needEncode = true;
+
+            lock (_gate)
+            {
+                if (_isDisposed)
+                    return (Abort: true, EchoMatched: false, TopMatched: false, Fingerprint: fp, EchoFingerprint: echoFp, Png: (ShelfPng?)null, Thumb: (BitmapSource?)null, EncodePeak: 0L);
+
+                if (IsSelfCopyMatchPeekLocked(image: true, imageFingerprint: echoFp, nowUtc: capturedNowUtc))
+                    return (Abort: false, EchoMatched: true, TopMatched: false, Fingerprint: fp, EchoFingerprint: echoFp, Png: (ShelfPng?)null, Thumb: (BitmapSource?)null, EncodePeak: 0L);
+
+                if (fp is not null
+                    && Clipboard.Count > 0
+                    && Clipboard[0].Kind == ShelfKind.Image
+                    && string.Equals(Clipboard[0].ImageFingerprint, fp, StringComparison.Ordinal))
+                {
+                    return (Abort: false, EchoMatched: false, TopMatched: true, Fingerprint: fp, EchoFingerprint: echoFp, Png: (ShelfPng?)null, Thumb: Clipboard[0].Thumbnail, EncodePeak: 0L);
+                }
+
+                if (fp is not null)
+                {
+                    for (var i = Clipboard.Count - 1; i > 0; i--)
+                    {
+                        var existing = Clipboard[i];
+                        if (existing.Kind == ShelfKind.Image
+                            && string.Equals(existing.ImageFingerprint, fp, StringComparison.Ordinal))
+                        {
+                            reusedPng ??= existing.ImagePngBytes;
+                            reusedThumb ??= existing.Thumbnail;
+                            break;
+                        }
+                    }
+                }
+
+                needEncode = reusedPng is null;
+            }
+
+            ct.ThrowIfCancellationRequested();
+            long encodePeak = 0;
+            var png = needEncode ? EncodePngBytes(image, out encodePeak) : reusedPng;
+            var thumb = reusedThumb
+                ?? CreateRasterizedThumbnail(image)
+                ?? (png is { Length: > 0 } ? CreateThumbnailFromPng(png, pixelWidth, pixelHeight) : null);
+
+            return (Abort: false, EchoMatched: false, TopMatched: false, Fingerprint: fp, EchoFingerprint: echoFp, Png: png, Thumb: thumb, EncodePeak: encodePeak);
+        }, ct).ConfigureAwait(false);
+
+        if (prepared.Abort || _isDisposed || ct.IsCancellationRequested)
+            return (false, null);
+
+        (bool Added, BitmapSource? Thumbnail) CommitOnUi()
+        {
+            if (_isDisposed || ct.IsCancellationRequested) return (false, null);
+
+            var evicted = false;
+            var inserted = false;
+            var rejected = false;
+            var topMatched = false;
+            BitmapSource? finalThumb = prepared.Thumb;
+            ShelfPng? pngToStore = prepared.Png;
+            var encodePeak = prepared.EncodePeak;
+
+            lock (_gate)
+            {
+                if (_isDisposed) return (false, null);
+                var now = Now();
+                evicted = EvictExpiredLocked(now) > 0;
+                if (evicted) SaveLocked();
+
+                if (ConsumeSelfCopyLocked(null, image: true, imageFingerprint: prepared.EchoFingerprint, nowUtcOverride: capturedNowUtc))
+                {
+                    rejected = true;
+                }
+                else if (prepared.Fingerprint is not null
+                    && Clipboard.Count > 0
+                    && Clipboard[0].Kind == ShelfKind.Image
+                    && string.Equals(Clipboard[0].ImageFingerprint, prepared.Fingerprint, StringComparison.Ordinal))
+                {
+                    finalThumb ??= Clipboard[0].Thumbnail ?? CreateRasterizedThumbnail(image);
+                    topMatched = true;
+                }
+                else
+                {
+                    string? reusedTempPath = null;
+                    if (prepared.Fingerprint is not null)
+                    {
+                        for (var i = Clipboard.Count - 1; i > 0; i--)
+                        {
+                            var existing = Clipboard[i];
+                            if (existing.Kind == ShelfKind.Image
+                                && string.Equals(existing.ImageFingerprint, prepared.Fingerprint, StringComparison.Ordinal))
+                            {
+                                pngToStore ??= existing.ImagePngBytes;
+                                finalThumb ??= existing.Thumbnail;
+                                if (reusedTempPath is null
+                                    && !string.IsNullOrWhiteSpace(existing.DragTempPath)
+                                    && File.Exists(existing.DragTempPath))
+                                {
+                                    reusedTempPath = existing.DragTempPath;
+                                }
+                                else
+                                {
+                                    TryDeleteDragTempFile(existing);
+                                }
+
+                                Clipboard.RemoveAt(i);
+                            }
+                        }
+                    }
+
+                    if (pngToStore is null && (prepared.TopMatched || prepared.EchoMatched))
+                    {
+                        pngToStore = EncodePngBytes(image, out encodePeak);
+                        finalThumb ??= CreateRasterizedThumbnail(image)
+                            ?? (pngToStore is { Length: > 0 } ? CreateThumbnailFromPng(pngToStore, pixelWidth, pixelHeight) : null);
+                    }
+
+                    if (pngToStore is not null && encodePeak > 0)
+                        _lastEncodePeakBytes = encodePeak;
+
+                    var entry = pngToStore is { Length: > 0 }
+                        ? new ShelfEntry
+                        {
+                            Kind = ShelfKind.Image,
+                            ImagePngBytes = pngToStore,
+                            ImagePixelWidth = pixelWidth,
+                            ImagePixelHeight = pixelHeight,
+                            Thumbnail = finalThumb,
+                            ImageFingerprint = prepared.Fingerprint,
+                            DragTempPath = reusedTempPath,
+                            At = ShelfEntry.ToUtc(now),
+                        }
+                        : new ShelfEntry
+                        {
+                            Kind = ShelfKind.Image,
+                            Image = image,
+                            ImagePixelWidth = pixelWidth,
+                            ImagePixelHeight = pixelHeight,
+                            Thumbnail = finalThumb,
+                            ImageFingerprint = prepared.Fingerprint,
+                            DragTempPath = reusedTempPath,
+                            At = ShelfEntry.ToUtc(now),
+                        };
+
+                    Clipboard.Insert(0, entry);
+                    TrimClipboardLocked();
+                    inserted = true;
+                }
+            }
+
+            if (inserted || evicted) RaiseChanged();
+            if (rejected) return (false, null);
+            return (inserted || topMatched, finalThumb);
+        }
+
+        if (_dispatcher.CheckAccess())
+            return CommitOnUi();
+        if (_dispatcher.HasShutdownStarted || _dispatcher.HasShutdownFinished || !_dispatcher.Thread.IsAlive)
+            return (false, null);
+
+        return await _dispatcher.InvokeAsync(CommitOnUi, DispatcherPriority.Normal, ct).Task.ConfigureAwait(false);
     }
 
     /// <summary>
@@ -1055,47 +1356,66 @@ public sealed class ShelfStore : IDisposable
         var added = 0;
         var absorbedAsSelfCopy = false;
 
-        var validPaths = paths
-            .Where(p => !string.IsNullOrWhiteSpace(p) && (File.Exists(p) || Directory.Exists(p)))
-            .ToArray();
+        var rawPaths = paths as IReadOnlyList<string> ?? paths.ToList();
+        var selectedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var selected = new List<string>(Math.Min(rawPaths.Count, MaxClipboardText));
+        var checkedLocal = 0;
+
+        // 从尾部反向收集最多 MaxClipboardText 条去重有效路径（与旧版逐条 Insert(0) 后裁剪结果一致）：
+        // UNC (\\) 路径跳过同步 File.Exists/Directory.Exists，避免卡死 UI 线程；HashSet O(N) 去重并提前截断。
+        for (var i = rawPaths.Count - 1; i >= 0 && selected.Count < MaxClipboardText; i--)
+        {
+            var path = rawPaths[i];
+            if (string.IsNullOrWhiteSpace(path)) continue;
+            if (!selectedSet.Add(path)) continue;
+
+            if (path.StartsWith(@"\\", StringComparison.Ordinal))
+            {
+                selected.Add(path);
+            }
+            else if (checkedLocal < MaxClipboardFileScan)
+            {
+                checkedLocal++;
+                if (File.Exists(path) || Directory.Exists(path))
+                    selected.Add(path);
+            }
+        }
 
         lock (_gate)
         {
             var now = Now();
             evicted = EvictExpiredLocked(now) > 0;
 
-            if (validPaths.Length == 0)
+            if (selected.Count == 0)
             {
                 if (evicted) SaveLocked();
                 absorbedAsSelfCopy = true;
             }
-            else if (ConsumeSelfCopyLocked(null, image: false, files: validPaths))
+            else if (ConsumeSelfCopyLocked(null, image: false, files: [.. selected]))
             {
                 if (evicted) SaveLocked();
                 absorbedAsSelfCopy = true;
+            }
+            else if (selected.Count == 1
+                && Clipboard.Count > 0
+                && Clipboard[0].Kind == ShelfKind.File
+                && string.Equals(Clipboard[0].Text, selected[0], StringComparison.OrdinalIgnoreCase))
+            {
+                if (evicted) SaveLocked();
             }
             else
             {
-                foreach (var path in validPaths)
+                var keepSet = new HashSet<string>(selected, StringComparer.OrdinalIgnoreCase);
+                for (var i = Clipboard.Count - 1; i >= 0; i--)
                 {
-                    // 和最新一条相同就忽略；与更早的某条相同则挪到最前面
-                    if (Clipboard.Count > 0
-                        && Clipboard[0].Kind == ShelfKind.File
-                        && string.Equals(Clipboard[0].Text, path, StringComparison.OrdinalIgnoreCase))
-                    {
-                        continue;
-                    }
+                    if (Clipboard[i].Kind == ShelfKind.File && keepSet.Contains(Clipboard[i].Text))
+                        Clipboard.RemoveAt(i);
+                }
 
-                    for (var i = Clipboard.Count - 1; i > 0; i--)
-                    {
-                        if (Clipboard[i].Kind == ShelfKind.File
-                            && string.Equals(Clipboard[i].Text, path, StringComparison.OrdinalIgnoreCase))
-                        {
-                            Clipboard.RemoveAt(i);
-                        }
-                    }
-
-                    Clipboard.Insert(0, new ShelfEntry
+                for (var i = 0; i < selected.Count; i++)
+                {
+                    var path = selected[i];
+                    Clipboard.Insert(i, new ShelfEntry
                     {
                         Kind = ShelfKind.File,
                         Text = path,
@@ -1144,24 +1464,38 @@ public sealed class ShelfStore : IDisposable
             var now = Now();
             evicted = EvictExpiredLocked(now) > 0;
 
+            var existing = new HashSet<string>(Files.Count, StringComparer.OrdinalIgnoreCase);
+            for (var i = 0; i < Files.Count; i++)
+                existing.Add(Files[i].Text);
+
+            // O(N) HashSet 去重并只保留最后 MaxFiles 条新增项，避免海量拖入触发 O(N^2) 扫描与 UI 卡顿
+            var pending = new Queue<string>(Math.Min(MaxFiles, 16));
             foreach (var path in paths)
             {
                 if (string.IsNullOrWhiteSpace(path)) continue;
-                if (Files.Any(f => string.Equals(f.Text, path, StringComparison.OrdinalIgnoreCase))) continue;
-
-                var temp = isTemporary ?? IsTemporaryPath(path);
-                Files.Insert(0, new ShelfEntry
-                {
-                    Kind = ShelfKind.File,
-                    Text = path,
-                    IsTemporary = temp,
-                    At = ShelfEntry.ToUtc(now)
-                });
-                added++;
+                if (!existing.Add(path)) continue;
+                if (pending.Count == MaxFiles) pending.Dequeue();
+                pending.Enqueue(path);
             }
 
-            if (added > 0)
+            if (pending.Count > 0)
             {
+                var toInsert = pending.ToArray();
+                var insertAt = 0;
+                for (var i = toInsert.Length - 1; i >= 0; i--)
+                {
+                    var path = toInsert[i];
+                    var temp = isTemporary ?? IsTemporaryPath(path);
+                    Files.Insert(insertAt++, new ShelfEntry
+                    {
+                        Kind = ShelfKind.File,
+                        Text = path,
+                        IsTemporary = temp,
+                        At = ShelfEntry.ToUtc(now)
+                    });
+                    added++;
+                }
+
                 TrimListLocked(Files, MaxFiles);
                 SaveLocked();
             }
@@ -1717,13 +2051,28 @@ public sealed class ShelfStore : IDisposable
     {
         if (_needsInitialRead)
         {
+            // 异步初始加载正在后台读取/解密时，暂缓防抖定时落盘，等其回到 UI 线程合并后再统一落盘，
+            // 绝不用只有启动增量的快照覆盖磁盘上尚未读入的历史。
+            if (fromTimer && Volatile.Read(ref _asyncLoadInFlight) > 0)
+            {
+                return;
+            }
+
             // 恢复读取会改动绑定集合，只在 UI 线程（或测试宿主显式 Flush）执行。
             if (fromTimer)
             {
-                if (!_isDisposed && System.Windows.Application.Current?.Dispatcher is { HasShutdownStarted: false } dispatcher)
+                if (!_isDisposed && _dispatcher is { HasShutdownStarted: false, HasShutdownFinished: false } dispatcher && dispatcher.Thread.IsAlive)
                     dispatcher.InvokeAsync(() => { if (!_isDisposed) Flush(); });
                 return;
             }
+
+            // 仅在释放路径且无待写盘增量时跳过初始重读；正常运行期间即便 _pendingSave 为 null，
+            // 也必须执行 TryLoad 恢复启动瞬时文件锁，不得令中转站永久空白（SW-01）。
+            lock (_gate)
+            {
+                if (_isDisposed && _pendingSave is null) return;
+            }
+
             if (!TryLoad(flushChanges: false)) return;
         }
 
@@ -1735,6 +2084,11 @@ public sealed class ShelfStore : IDisposable
                 if (_needsInitialRead) return;
                 payload = _pendingSave;
                 _pendingSave = null;
+                if (!_isDisposed && payload is not null)
+                {
+                    try { _saveTimer.Change(Timeout.Infinite, Timeout.Infinite); }
+                    catch (ObjectDisposedException) { }
+                }
             }
             if (payload is null || TryWritePayload(payload, nameof(WritePendingSave))) return;
 
@@ -1742,7 +2096,7 @@ public sealed class ShelfStore : IDisposable
             lock (_gate)
             {
                 _pendingSave ??= payload;
-                if (!_isDisposed) _saveTimer.Change(RetryDelay, Timeout.InfiniteTimeSpan);
+                if (!_isDisposed) _saveTimer.Change(RetryDelayForTest, Timeout.InfiniteTimeSpan);
             }
         }
     }
@@ -1752,24 +2106,35 @@ public sealed class ShelfStore : IDisposable
         try
         {
             // 剪贴板文字可能含密码等敏感内容：落盘前以 DPAPI（CurrentUser）加密。
-            // 加密放在写入路径执行，不占 UI 线程；加密失败的条目宁可不存也不写明文。
+            // 任一非空剪贴板条目加密失败时立即中止整次写盘并返回 false（保留 _pendingSave 待重试），
+            // 绝不用空 Clipboard: [] 覆盖磁盘已有历史（SW-02）。
+            var protect = ProtectTextForTest ?? SecureText.Protect;
             var encrypted = new List<PersistedItem>(payload.Clipboard.Count);
             foreach (var item in payload.Clipboard)
             {
+                if (item is null || string.IsNullOrEmpty(item.Text)) continue;
+                string cipher;
                 try
                 {
-                    encrypted.Add(new PersistedItem
-                    {
-                        Text = SecureText.Protect(item.Text),
-                        At = item.At,
-                        IsTemporary = item.IsTemporary,
-                        Order = item.Order,
-                    });
+                    cipher = protect(item.Text);
                 }
                 catch (Exception ex)
                 {
-                    Diag.Log($"ShelfStore.{operationName} DPAPI 加密跳过条目: {ex.GetType().Name}: {ex.Message}");
+                    Diag.Log($"ShelfStore.{operationName} DPAPI 加密失败，中止写盘保留现有历史: {ex.GetType().Name}: {ex.Message}");
+                    return false;
                 }
+                if (string.IsNullOrEmpty(cipher))
+                {
+                    Diag.Log($"ShelfStore.{operationName} DPAPI 加密返回空密文，中止写盘保留现有历史");
+                    return false;
+                }
+                encrypted.Add(new PersistedItem
+                {
+                    Text = cipher,
+                    At = item.At,
+                    IsTemporary = item.IsTemporary,
+                    Order = item.Order,
+                });
             }
             AtomicFile.WriteJson(_dataPath, new Persisted
             {
@@ -1838,32 +2203,268 @@ public sealed class ShelfStore : IDisposable
         return payload;
     }
 
-    /// <summary>从本地 <c>shelf.json</c> 加载历史条目并立即淘汰超期项。须在 UI 线程调用。</summary>
+    private sealed record PreparedLoadData(
+        List<ShelfEntry> Clipboard,
+        List<ShelfEntry> Files,
+        List<ShelfEntry> ExpiredEntries,
+        bool Dirty,
+        bool TransientError,
+        bool PayloadMissing);
+
+    /// <summary>从本地 <c>shelf.json</c> 同步加载历史条目并立即淘汰超期项。须在 UI 线程（或单线程测试宿主）调用。</summary>
     public void Load() => _ = TryLoad(flushChanges: true);
 
-    private bool TryLoad(bool flushChanges)
+    /// <summary>
+    /// 两阶段异步加载：先在后台线程无锁完成磁盘读取、JSON 反序列化、DPAPI 解密与路径探测，
+    /// 再切回 UI <see cref="Dispatcher"/> 线程合并并提交到 <see cref="Clipboard"/> / <see cref="Files"/>，
+    /// 完整保留并去重加载完成前已经复制/拖入的新增条目，且绝不跨线程修改 WPF 集合。
+    /// </summary>
+    public async Task<bool> LoadAsync(Dispatcher? dispatcher = null, CancellationToken ct = default)
     {
+        if (ct.IsCancellationRequested)
+            return false;
+
+        var uiDispatcher = dispatcher ?? _dispatcher;
+        TimeSpan? clipTtl;
+        TimeSpan? filesTtl;
+        lock (_gate)
+        {
+            if (_isDisposed) return false;
+            if (!_hasLoaded) _needsInitialRead = true;
+            clipTtl = _clipboardTtl;
+            filesTtl = _filesTtl;
+        }
+
+        Interlocked.Increment(ref _asyncLoadInFlight);
+        try
+        {
+            var prepared = await Task.Run(
+                () => PrepareLoadFromDisk(clipTtl, filesTtl, Now()),
+                ct).ConfigureAwait(false);
+
+            if (ct.IsCancellationRequested || _isDisposed)
+                return false;
+
+            bool ok;
+            bool needFlush;
+            bool shouldRaiseChanged;
+
+            if (uiDispatcher.CheckAccess())
+            {
+                ok = CommitPreparedLoad(prepared, onlyIfInitialLoad: true, out needFlush, out shouldRaiseChanged);
+                if (shouldRaiseChanged && !_isDisposed) RaiseChanged();
+            }
+            else if (!uiDispatcher.HasShutdownStarted && !uiDispatcher.HasShutdownFinished && uiDispatcher.Thread.IsAlive)
+            {
+                var commitResult = await uiDispatcher.InvokeAsync(
+                    () =>
+                    {
+                        var committed = CommitPreparedLoad(prepared, onlyIfInitialLoad: true, out var flush, out var raise);
+                        if (raise && !_isDisposed) RaiseChanged();
+                        return (Committed: committed, NeedFlush: flush);
+                    },
+                    DispatcherPriority.Normal,
+                    ct).Task.ConfigureAwait(false);
+                ok = commitResult.Committed;
+                needFlush = commitResult.NeedFlush;
+            }
+            else
+            {
+                return false;
+            }
+
+            if (needFlush && !_isDisposed)
+            {
+                await Task.Run(Flush, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            return ok;
+        }
+        catch (OperationCanceledException)
+        {
+            return false;
+        }
+        finally
+        {
+            Interlocked.Decrement(ref _asyncLoadInFlight);
+        }
+    }
+
+    private PreparedLoadData PrepareLoadFromDisk(TimeSpan? clipboardTtl, TimeSpan? filesTtl, DateTime now)
+    {
+        BeforeDiskReadHookForTest?.Invoke();
+
+        Persisted? payload;
+        bool isTransientError;
+        bool readOk;
+        lock (_writeGate)
+        {
+            readOk = TryReadPersistedPayload(out payload, out isTransientError);
+        }
+
+        if (!readOk && isTransientError)
+        {
+            return new PreparedLoadData([], [], [], Dirty: false, TransientError: true, PayloadMissing: false);
+        }
+
+        if (payload is null)
+        {
+            return new PreparedLoadData([], [], [], Dirty: false, TransientError: false, PayloadMissing: true);
+        }
+
+        var dirty = false;
+        var expiredEntries = new List<ShelfEntry>();
+        var loadedClip = new List<(ShelfEntry Entry, int? Order)>();
+
+        foreach (var item in payload.Clipboard ?? [])
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.Text))
+            {
+                dirty = true;
+                continue;
+            }
+
+            string text;
+            if (SecureText.IsProtected(item.Text))
+            {
+                // 换用户 / 换机器后解不开：丢弃该条
+                if (!SecureText.TryUnprotect(item.Text, out text) || string.IsNullOrWhiteSpace(text))
+                {
+                    dirty = true;
+                    continue;
+                }
+            }
+            else
+            {
+                // 旧版明文条目：照常读入，并标脏以便立即以密文重写
+                text = item.Text;
+                dirty = true;
+            }
+
+            var entry = new ShelfEntry
+            {
+                Kind = ShelfKind.Text,
+                Text = text,
+                At = item.At,
+                IsTemporary = item.IsTemporary,
+            };
+
+            if (entry.IsExpired(now, clipboardTtl))
+            {
+                dirty = true;
+                continue;
+            }
+
+            loadedClip.Add((entry, item.Order));
+        }
+
+        // ClipboardFiles 存的是用户曾经复制过的系统文件路径，本质上是瞬时剪贴板历史：
+        // 重启时若本地路径已失效则直接剪枝（UNC \\ 路径跳过探测避免启动阻塞网络）。
+        foreach (var item in payload.ClipboardFiles ?? [])
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.Text))
+            {
+                dirty = true;
+                continue;
+            }
+
+            var entry = new ShelfEntry
+            {
+                Kind = ShelfKind.File,
+                Text = item.Text,
+                At = item.At,
+                IsTemporary = item.IsTemporary,
+            };
+
+            if (entry.IsExpired(now, clipboardTtl))
+            {
+                dirty = true;
+                expiredEntries.Add(entry);
+                continue;
+            }
+
+            if (item.Text.StartsWith(@"\\", StringComparison.Ordinal)
+                || File.Exists(item.Text)
+                || Directory.Exists(item.Text))
+            {
+                loadedClip.Add((entry, item.Order));
+            }
+            else
+            {
+                dirty = true;
+            }
+        }
+
+        var orderedClip = RestoreOrder(loadedClip);
+
+        // Files 页是用户显式拖入的中转站：故意保留本地已缺失的文件条目，
+        // 让列表继续显示 "missing / 文件已不在"，提醒用户文件已被移动或删除而非静默消失。
+        var loadedFiles = new List<(ShelfEntry Entry, int? Order)>();
+        foreach (var item in payload.Files ?? [])
+        {
+            if (item is null || string.IsNullOrWhiteSpace(item.Text))
+            {
+                dirty = true;
+                continue;
+            }
+
+            var entry = new ShelfEntry
+            {
+                Kind = ShelfKind.File,
+                Text = item.Text,
+                At = item.At,
+                IsTemporary = item.IsTemporary,
+            };
+
+            if (entry.IsExpired(now, filesTtl))
+            {
+                dirty = true;
+                expiredEntries.Add(entry);
+                continue;
+            }
+
+            loadedFiles.Add((entry, item.Order));
+        }
+
+        var orderedFiles = RestoreOrder(loadedFiles);
+        return new PreparedLoadData(orderedClip, orderedFiles, expiredEntries, dirty, TransientError: false, PayloadMissing: false);
+    }
+
+    private bool CommitPreparedLoad(
+        PreparedLoadData prepared,
+        bool onlyIfInitialLoad,
+        out bool needFlush,
+        out bool shouldRaiseChanged)
+    {
+        needFlush = false;
+        shouldRaiseChanged = false;
         var evicted = 0;
-        var needFlush = false;
         var changed = false;
 
         lock (_writeGate)
         lock (_gate)
         {
-            if (!TryReadPersistedPayload(out var payload, out var isTransientError) && isTransientError)
+            if (onlyIfInitialLoad && (_isDisposed || (_hasLoaded && !_needsInitialRead)))
+            {
+                return !_isDisposed;
+            }
+
+            if (prepared.TransientError)
             {
                 if (!_hasLoaded)
                 {
                     _needsInitialRead = true;
-                    if (!_isDisposed) _saveTimer.Change(RetryDelay, Timeout.InfiniteTimeSpan);
+                    if (!_isDisposed) _saveTimer.Change(RetryDelayForTest, Timeout.InfiniteTimeSpan);
                 }
                 return false;
             }
 
-            var mergeLocal = _needsInitialRead;
+            var mergeLocal = _needsInitialRead || !_hasLoaded;
             _needsInitialRead = false;
             _hasLoaded = true;
-            if (payload is null && !mergeLocal)
+            var now = Now();
+
+            if (prepared.PayloadMissing && !mergeLocal)
             {
                 if (Clipboard.Count > 0 || Files.Count > 0)
                 {
@@ -1874,133 +2475,62 @@ public sealed class ShelfStore : IDisposable
             }
             else
             {
-                payload ??= new Persisted();
-                var now = Now();
-                var dirty = mergeLocal && _pendingSave is not null;
-                // 先在临时集合内完成解析、校验、过期淘汰与容量裁剪，再原子替换实时集合，
-                // 保证重复 Load() 幂等，且读取/解析阶段失败不会撕裂或清空现有内存状态。
-                var loadedClip = new List<(ShelfEntry Entry, int? Order)>();
+                var dirty = prepared.Dirty;
+                var expiredToDelete = new List<ShelfEntry>(prepared.ExpiredEntries);
 
-                foreach (var item in payload.Clipboard ?? [])
+                var orderedClip = new List<ShelfEntry>(prepared.Clipboard.Count);
+                foreach (var entry in prepared.Clipboard)
                 {
-                    if (item is null || string.IsNullOrWhiteSpace(item.Text))
-                    {
-                        dirty = true;
-                        continue;
-                    }
-
-                    string text;
-                    if (SecureText.IsProtected(item.Text))
-                    {
-                        // 换用户 / 换机器后解不开：丢弃该条
-                        if (!SecureText.TryUnprotect(item.Text, out text) || string.IsNullOrWhiteSpace(text))
-                        {
-                            dirty = true;
-                            continue;
-                        }
-                    }
-                    else
-                    {
-                        // 旧版明文条目：照常读入，并标脏以便立即以密文重写
-                        text = item.Text;
-                        dirty = true;
-                    }
-
-                    var entry = new ShelfEntry
-                    {
-                        Kind = ShelfKind.Text,
-                        Text = text,
-                        At = item.At,
-                        IsTemporary = item.IsTemporary,
-                    };
-
                     if (entry.IsExpired(now, _clipboardTtl))
                     {
                         dirty = true;
+                        if (entry.Kind == ShelfKind.File) expiredToDelete.Add(entry);
                         continue;
                     }
-
-                    loadedClip.Add((entry, item.Order));
+                    orderedClip.Add(entry);
                 }
 
-                // ClipboardFiles 存的是用户曾经复制过的系统文件路径，本质上是瞬时剪贴板历史：
-                // 重启时若本地路径已失效则直接剪枝（UNC \\ 路径跳过探测避免启动阻塞网络）。
-                foreach (var item in payload.ClipboardFiles ?? [])
+                var orderedFiles = new List<ShelfEntry>(prepared.Files.Count);
+                foreach (var entry in prepared.Files)
                 {
-                    if (item is null || string.IsNullOrWhiteSpace(item.Text))
+                    if (entry.IsExpired(now, _filesTtl))
                     {
                         dirty = true;
+                        expiredToDelete.Add(entry);
                         continue;
                     }
-
-                    var entry = new ShelfEntry
-                    {
-                        Kind = ShelfKind.File,
-                        Text = item.Text,
-                        At = item.At,
-                        IsTemporary = item.IsTemporary,
-                    };
-
-                    if (entry.IsExpired(now, _clipboardTtl))
-                    {
-                        dirty = true;
-                        TryDeletePhysicalFile(entry);
-                        continue;
-                    }
-
-                    if (item.Text.StartsWith(@"\\", StringComparison.Ordinal)
-                        || File.Exists(item.Text)
-                        || Directory.Exists(item.Text))
-                    {
-                        loadedClip.Add((entry, item.Order));
-                    }
-                    else
-                    {
-                        dirty = true;
-                    }
+                    orderedFiles.Add(entry);
                 }
 
-                var orderedClip = RestoreOrder(loadedClip);
-                if (mergeLocal) MergeNewEntries(orderedClip, Clipboard);
+                var hasPersistableLocal = mergeLocal
+                    && (_pendingSave is not null
+                        || Clipboard.Any(static e => e.Kind != ShelfKind.Image)
+                        || Files.Count > 0);
+                dirty |= hasPersistableLocal;
+
+                if (mergeLocal)
+                {
+                    MergeNewEntries(orderedClip, Clipboard);
+                    MergeNewEntries(orderedFiles, Files);
+                }
+
                 if (TrimClipboardListLocked(orderedClip) > 0)
                 {
                     dirty = true;
                 }
 
-                // Files 页是用户显式拖入的中转站：故意保留本地已缺失的文件条目，
-                // 让列表继续显示 "missing / 文件已不在"，提醒用户文件已被移动或删除而非静默消失。
-                var loadedFiles = new List<(ShelfEntry Entry, int? Order)>();
-                foreach (var item in payload.Files ?? [])
-                {
-                    if (item is null || string.IsNullOrWhiteSpace(item.Text))
-                    {
-                        dirty = true;
-                        continue;
-                    }
-
-                    var entry = new ShelfEntry
-                    {
-                        Kind = ShelfKind.File,
-                        Text = item.Text,
-                        At = item.At,
-                        IsTemporary = item.IsTemporary,
-                    };
-
-                    if (entry.IsExpired(now, _filesTtl))
-                    {
-                        dirty = true;
-                        TryDeletePhysicalFile(entry);
-                        continue;
-                    }
-
-                    loadedFiles.Add((entry, item.Order));
-                }
-
-                var orderedFiles = RestoreOrder(loadedFiles);
-                if (mergeLocal) MergeNewEntries(orderedFiles, Files);
                 if (TrimListLocked(orderedFiles, MaxFiles) > 0)
                 {
                     dirty = true;
+                }
+
+                foreach (var expired in expiredToDelete)
+                {
+                    if (PhysicalPath(expired) is not { } expPath) continue;
+                    var stillReferenced = orderedClip.Any(e => PhysicalPath(e) is { } p && string.Equals(p, expPath, StringComparison.OrdinalIgnoreCase))
+                        || orderedFiles.Any(e => PhysicalPath(e) is { } p && string.Equals(p, expPath, StringComparison.OrdinalIgnoreCase));
+                    if (!stillReferenced)
+                        TryDeletePhysicalFile(expired);
                 }
 
                 if (Clipboard.Count > 0 || orderedClip.Count > 0)
@@ -2037,13 +2567,31 @@ public sealed class ShelfStore : IDisposable
             }
         }
 
+        shouldRaiseChanged = changed || evicted > 0;
+        return true;
+    }
+
+    private bool TryLoad(bool flushChanges)
+    {
+        TimeSpan? clipTtl;
+        TimeSpan? filesTtl;
+        lock (_gate)
+        {
+            clipTtl = _clipboardTtl;
+            filesTtl = _filesTtl;
+        }
+
+        var prepared = PrepareLoadFromDisk(clipTtl, filesTtl, Now());
+        if (!CommitPreparedLoad(prepared, onlyIfInitialLoad: false, out var needFlush, out var shouldRaiseChanged))
+            return false;
+
         // 启动时的剪枝 / 超限裁剪 / 明文转密文重写直接同步落盘，不等防抖
         if (needFlush && flushChanges)
         {
             Flush();
         }
 
-        if (changed || evicted > 0)
+        if (shouldRaiseChanged)
         {
             RaiseChanged();
         }

@@ -317,6 +317,88 @@ public static class WindowCentering
         return (physLeft, physTop);
     }
 
+    /// <summary>
+    /// 计算跨屏迁移时的目标物理像素矩形（左上角居中 + 按目标屏有效 DPI 换算的物理宽高），
+    /// 供混合 DPI 跨屏迁移时在单次 SetWindowPos 中同步尺寸与位置，避免 SWP_NOSIZE 导致旧高 DPI 尺寸超半数留在旧屏。
+    /// </summary>
+    public static (int PhysicalLeft, int PhysicalTop, int PhysicalWidth, int PhysicalHeight) CalculatePhysicalTopCenteredRect(
+        MonitorWorkArea workAreaPx,
+        double windowWidthDip,
+        double windowHeightDip,
+        double targetDpiScaleX,
+        double targetDpiScaleY = 0)
+    {
+        if (!double.IsFinite(targetDpiScaleX) || targetDpiScaleX <= 0) targetDpiScaleX = 1.0;
+        if (!double.IsFinite(targetDpiScaleY) || targetDpiScaleY <= 0) targetDpiScaleY = targetDpiScaleX;
+        if (!double.IsFinite(windowWidthDip) || windowWidthDip <= 0) windowWidthDip = 880.0;
+        if (!double.IsFinite(windowHeightDip) || windowHeightDip <= 0) windowHeightDip = 168.0;
+
+        var physWidth = Math.Max(1, (int)Math.Round(windowWidthDip * targetDpiScaleX));
+        var physHeight = Math.Max(1, (int)Math.Round(windowHeightDip * targetDpiScaleY));
+        var physLeft = workAreaPx.Left + (workAreaPx.Width - physWidth) / 2;
+        var physTop = workAreaPx.Top;
+        return (physLeft, physTop, physWidth, physHeight);
+    }
+
+    /// <summary>
+    /// 只有窗口已与目标显示器位于同一块屏（或显示器句柄不可用）时，才允许直接用目标屏 DPI 换算出的 DIP
+    /// 赋值 WPF <c>Left</c>/<c>Top</c>；跨屏未落屏时直接写目标屏 DIP 会按旧屏 DPI 换算把窗口甩出屏幕外。
+    /// </summary>
+    internal static bool CanApplyTargetDipCoordinates(IntPtr currentMonitor, IntPtr targetMonitor)
+        => currentMonitor == IntPtr.Zero || targetMonitor == IntPtr.Zero || currentMonitor == targetMonitor;
+
+    /// <summary>
+    /// 跨显示器 SetWindowPos 迁移重试保护：同一目标显示器最多触发 1 次跨屏迁移重排，
+    /// 且迁移后 MonitorFromWindow 未变化时立即停止递归 ScheduleReposition，根治混合 DPI 死循环。
+    /// </summary>
+    internal struct CrossMonitorRepositionGuard
+    {
+        internal const int MaxRetriesPerTarget = 1;
+
+        private IntPtr _targetMonitor;
+        private int _attemptsForTarget;
+
+        internal int AttemptsForCurrentTarget => _attemptsForTarget;
+
+        internal bool CanAttemptCrossMonitorMove(IntPtr currentMonitor, IntPtr targetMonitor)
+        {
+            if (currentMonitor == IntPtr.Zero || targetMonitor == IntPtr.Zero || currentMonitor == targetMonitor)
+            {
+                Reset();
+                return false;
+            }
+
+            if (_targetMonitor != targetMonitor)
+            {
+                _targetMonitor = targetMonitor;
+                _attemptsForTarget = 0;
+            }
+
+            if (_attemptsForTarget >= MaxRetriesPerTarget)
+                return false;
+
+            _attemptsForTarget++;
+            return true;
+        }
+
+        internal bool ShouldScheduleFollowUp(bool moveSucceeded, IntPtr monitorBefore, IntPtr monitorAfter)
+        {
+            if (!moveSucceeded)
+                return false;
+
+            if (monitorAfter == IntPtr.Zero || monitorAfter == monitorBefore)
+                return false;
+
+            return true;
+        }
+
+        internal void Reset()
+        {
+            _targetMonitor = IntPtr.Zero;
+            _attemptsForTarget = 0;
+        }
+    }
+
     /// <summary>纯逻辑辅助：在给定显示器列表中按模式挑选目标（Specific 失配时回落 Primary，不改原配置）。</summary>
     public static MonitorOption? ResolveMonitorSelection(
         IReadOnlyList<MonitorOption> monitors,
@@ -358,18 +440,40 @@ public static class WindowCentering
             ? NativeMethods.MonitorFromWindow(hwnd, NativeMethods.MONITOR_DEFAULTTONEAREST)
             : IntPtr.Zero;
 
-    /// <summary>将窗口移动到指定物理像素坐标（不改尺寸、不抢焦点、不改 Z 序），供跨屏迁移触发干净的 WM_DPICHANGED。</summary>
-    internal static bool MoveWindowPhysicalTopLeft(IntPtr hwnd, int physicalLeft, int physicalTop)
+    /// <summary>
+    /// 计算跨屏 SetWindowPos 参数：当提供有效物理宽高时省略 SWP_NOSIZE 并传入目标物理尺寸，
+    /// 避免高 DPI 窗口携旧尺寸迁往较窄低 DPI 屏时仍被 MonitorFromWindow 留在旧屏。
+    /// </summary>
+    internal static (int Cx, int Cy, uint Flags) ComputePhysicalMoveWindowPosArgs(int physicalWidth, int physicalHeight)
+    {
+        const uint baseFlags = NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE;
+        if (physicalWidth > 0 && physicalHeight > 0)
+            return (physicalWidth, physicalHeight, baseFlags);
+
+        return (0, 0, NativeMethods.SWP_NOSIZE | baseFlags);
+    }
+
+    /// <summary>
+    /// 将窗口移动到指定物理像素坐标（不抢焦点、不改 Z 序）；
+    /// 当提供有效的目标物理宽高时同步更新窗口物理尺寸（省略 SWP_NOSIZE），供混合 DPI 跨屏迁移触发干净的 WM_DPICHANGED。
+    /// </summary>
+    internal static bool MoveWindowPhysicalTopLeft(
+        IntPtr hwnd,
+        int physicalLeft,
+        int physicalTop,
+        int physicalWidth = 0,
+        int physicalHeight = 0)
     {
         if (hwnd == IntPtr.Zero) return false;
+        var (cx, cy, flags) = ComputePhysicalMoveWindowPosArgs(physicalWidth, physicalHeight);
         return NativeMethods.SetWindowPos(
             hwnd,
             IntPtr.Zero,
             physicalLeft,
             physicalTop,
-            0,
-            0,
-            NativeMethods.SWP_NOSIZE | NativeMethods.SWP_NOZORDER | NativeMethods.SWP_NOACTIVATE);
+            cx,
+            cy,
+            flags);
     }
 
     internal static (double ScaleX, double ScaleY) ResolveEffectiveDpiScale(IntPtr hMonitor, IntPtr fallbackHwnd)

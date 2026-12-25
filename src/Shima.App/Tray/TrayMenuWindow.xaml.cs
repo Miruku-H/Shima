@@ -334,6 +334,12 @@ public partial class TrayMenuWindow : Window
             SettingsWindowHost.Show(_bridge);
         };
 
+        RestartButton.Click += (_, _) =>
+        {
+            HideMenu();
+            _bridge.Restart();
+        };
+
         ExitButton.Click += (_, _) =>
         {
             HideMenu();
@@ -471,6 +477,7 @@ public partial class TrayMenuWindow : Window
         ThemeLightButton.Content = Loc.Settings.SurfaceLight;
         HideIslandLabel.Text = Loc.Tray.HideIsland;
         SettingsButtonLabel.Text = Loc.Tray.SettingsItem;
+        RestartButtonLabel.Text = Loc.Tray.RestartShima;
         ExitButtonLabel.Text = Loc.Tray.QuitShima;
         UpdateStatePill(_bridge.Config.DotMode, _bridge.IsIslandHidden);
         UpdateLanguageSelection(Loc.Current, animateThumb: false);
@@ -814,6 +821,31 @@ public partial class TrayMenuWindow : Window
         var (scaleX, scaleY) = ResolveDpiScale(cursorScreenPx);
         var workPx = WinForms.Screen.FromPoint(cursorScreenPx).WorkingArea;
 
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd != IntPtr.Zero)
+        {
+            var (physLeft, physTop, physWidth, physHeight) =
+                ComputePhysicalWindowRect(cursorScreenPx, workPx, cardSize, scaleX, scaleY);
+            var targetMonitor = MonitorFromPoint(
+                new NativeMethods.POINT { X = cursorScreenPx.X, Y = cursorScreenPx.Y },
+                NativeMethods.MONITOR_DEFAULTTONEAREST);
+            var currentMonitor = WindowCentering.GetWindowMonitorHandle(hwnd);
+            var crossMonitor = currentMonitor != IntPtr.Zero
+                && targetMonitor != IntPtr.Zero
+                && currentMonitor != targetMonitor;
+
+            // ST-02：混合 DPI 多屏切换时直接按目标屏物理像素走 SetWindowPos，避免用目标屏 DIP
+            // 写给旧屏 DPI 的 HWND 导致菜单飞出屏幕外；跨屏同步传入目标物理宽高以触发干净 WM_DPICHANGED。
+            if (crossMonitor)
+            {
+                _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop, physWidth, physHeight);
+            }
+            _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop);
+            return;
+        }
+
+        // 首次 Show() 前 HWND 尚未创建（MenuSurface.Opacity == 0）：先给粗略 DIP 起点，
+        // Show() 后紧接的第二次 PositionWindowForCursor 立即走物理像素 SetWindowPos 精确落位。
         var cursorDip = new Point(cursorScreenPx.X / scaleX, cursorScreenPx.Y / scaleY);
         var workDip = new Rect(
             workPx.Left / scaleX,
@@ -824,6 +856,35 @@ public partial class TrayMenuWindow : Window
         var origin = ComputeWindowOrigin(cursorDip, workDip, cardSize, ShadowMargin, WorkAreaEdgeMargin);
         Left = origin.X;
         Top = origin.Y;
+    }
+
+    /// <summary>按目标显示器物理工作区与有效 DPI 换算托盘菜单窗口的物理像素外框（供 SetWindowPos 定位）。</summary>
+    internal static (int PhysicalLeft, int PhysicalTop, int PhysicalWidth, int PhysicalHeight) ComputePhysicalWindowRect(
+        DrawingPoint cursorScreenPx,
+        System.Drawing.Rectangle workAreaPx,
+        Size cardSize,
+        double scaleX,
+        double scaleY)
+    {
+        if (!double.IsFinite(scaleX) || scaleX <= 0) scaleX = 1.0;
+        if (!double.IsFinite(scaleY) || scaleY <= 0) scaleY = scaleX;
+
+        var cursorDip = new Point(cursorScreenPx.X / scaleX, cursorScreenPx.Y / scaleY);
+        var workDip = new Rect(
+            workAreaPx.Left / scaleX,
+            workAreaPx.Top / scaleY,
+            workAreaPx.Width / scaleX,
+            workAreaPx.Height / scaleY);
+
+        var originDip = ComputeWindowOrigin(cursorDip, workDip, cardSize, ShadowMargin, WorkAreaEdgeMargin);
+        var winWidthDip = Math.Max(WindowFixedWidth, cardSize.Width + ShadowMargin.Left + ShadowMargin.Right);
+        var winHeightDip = Math.Max(1.0, cardSize.Height + ShadowMargin.Top + ShadowMargin.Bottom);
+
+        var physLeft = (int)Math.Round(originDip.X * scaleX);
+        var physTop = (int)Math.Round(originDip.Y * scaleY);
+        var physWidth = Math.Max(1, (int)Math.Round(winWidthDip * scaleX));
+        var physHeight = Math.Max(1, (int)Math.Round(winHeightDip * scaleY));
+        return (physLeft, physTop, physWidth, physHeight);
     }
 
     internal static bool IsUpperTaskbarRegion(double cursorDipY, double workTopDip, double workHeightDip)

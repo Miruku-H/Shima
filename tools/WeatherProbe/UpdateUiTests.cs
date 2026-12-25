@@ -18,6 +18,68 @@ namespace WeatherProbe;
 
 internal static class UpdateUiTests
 {
+    public static bool ChristmasShots(string folder) => RunSta(() =>
+    {
+        Directory.CreateDirectory(folder);
+        var win = new IslandWindow();
+        try
+        {
+            var eve = new DateTime(2026,12,24);
+            var day = eve.AddDays(1);
+            var cfg = new AppConfig();
+            if (IslandWindow.HasChristmasHat(eve.AddTicks(-1)) || !IslandWindow.HasChristmasHat(eve)
+                || !IslandWindow.HasChristmasHat(day) || IslandWindow.HasChristmasHat(day.AddDays(1))
+                || IslandWindow.ShouldGreetOnChristmas(eve,cfg,false)
+                || !IslandWindow.ShouldGreetOnChristmas(day,cfg,false)
+                || IslandWindow.ShouldGreetOnChristmas(day,cfg,true)) return false;
+            cfg.HasSeenChristmas2026 = true;
+            if (IslandWindow.ShouldGreetOnChristmas(day,cfg,false)) return false;
+            win.ShowChristmasHatForDate(day);
+            foreach (var (w,h,r) in new[] { (68,8,4), (160,40,20), (194,54,27), (340,72,36), (380,140,26) })
+            foreach (var split in new[] { 0.0,.5,1.0 })
+            {
+                var matrix = IslandWindow.ChristmasHatPlacement(w,h,r,split,140);
+                var x = (560 + w) / 2.0;
+                var y = (140 - h) / 2.0;
+                var point = matrix.Transform(new Point(ChristmasHatView.AnchorX,ChristmasHatView.AnchorY));
+                var radial = (point - new Point(x-r,y+r)).Length;
+                if (Math.Abs(radial-r) > 1e-6 || matrix.Transform(new Point(24,0)).Y < y-6
+                    || (split == 1 && matrix.Transform(new Point(37,20)).X > x+10)) return false;
+            }
+            win.ExpandedClockSourceForTest = () => (new DateTimeOffset(2026,12,25,10,15,0,TimeSpan.Zero),TimeZoneInfo.Utc);
+            win.SetActivityForTest(MakeClockActivity("10:15", "Fri, Dec 25"), agyRunningOverride: false);
+            StepUntilSettled(win);
+            RenderIslandPng(win.IslandBody,Path.Combine(folder,"Clock.png"),560,140,304,76,3,false);
+            win.ToggleExpanded();
+            StepUntilSettled(win);
+            // The expanded shell uses every row in IslandBody. Include the actual top margin
+            // from the scale root or the capture itself would truncate the crown.
+            RenderIslandPng(win.IslandScaleRoot,Path.Combine(folder,"Expanded.png"),880,168,460,168,2,false);
+            win.ToggleExpanded();
+            StepUntilSettled(win);
+            var opened = false;
+            win.OnOpenAboutSettings = () => opened = true;
+            win.PlayChristmasGreeting();
+            if (!win.IsUpdateBannerActiveForTest || !win.TriggerUpdateBannerClickForTest()
+                || opened || win.IsUpdateBannerActiveForTest || win.UpdateView.IsRenderHookedForTest) return false;
+            foreach (var light in new[] { false,true })
+            {
+                win.SnapChristmasForTest(2.85,light);
+                var (ok,info) = RenderIslandPng(win.IslandBody,Path.Combine(folder,light ? "Christmas-Light.png":"Christmas-Dark.png"),560,140,408,108,2,light);
+                Console.WriteLine(info);
+                if(!ok || win.ChristmasHat.Visibility != Visibility.Visible || win.ChristmasHat.IsHitTestVisible) return false;
+            }
+            win.SnapChristmasForTest(1.05,false);
+            RenderIslandPng(win.IslandBody,Path.Combine(folder,"Writing.png"),560,140,408,108,2,false);
+            win.SnapChristmasForTest(2.85,false);
+            RenderIslandPng(win.IslandBody,Path.Combine(folder,"Detail.png"),560,140,394,92,4,false);
+            win.ShowChristmasHatForDate(day.AddDays(1));
+            Console.WriteLine("Christmas: calendar, replay, click, two themes, end date OK");
+            return win.ChristmasHat.Visibility == Visibility.Collapsed;
+        }
+        finally { win.Close(); }
+    });
+
     public static (int Passed, int Failed) Run()
     {
         Console.WriteLine("=== Shima 发现更新动画与设置/托盘 UI（UpdateUiTests）STA 自检 ===");

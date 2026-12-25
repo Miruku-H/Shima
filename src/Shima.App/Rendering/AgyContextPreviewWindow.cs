@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using Shima.Core;
@@ -28,6 +29,22 @@ internal sealed class AgyContextPreviewWindow : Window
         double CaretTopDip,
         bool CaretOnRightEdge);
 
+    internal readonly record struct PhysicalPreviewPlacement(
+        int PhysicalLeft,
+        int PhysicalTop,
+        int PhysicalWidth,
+        int PhysicalHeight,
+        double CaretTopDip,
+        bool CaretOnRightEdge);
+
+    private readonly record struct ActivePhysicalAnchor(
+        Rect PopoverScreenPx,
+        Rect RowScreenPx,
+        Rect WorkAreaPx,
+        double TargetDpiScaleX,
+        double TargetDpiScaleY,
+        IntPtr TargetMonitor);
+
     private readonly Grid _hostGrid;
     private readonly AgyContextPreviewCard _card;
     private readonly Border _caret;
@@ -39,7 +56,10 @@ internal sealed class AgyContextPreviewWindow : Window
     private bool _isDisposing;
     private bool _isHidingAnimation;
     private bool _caretOnRightEdge;
+    private bool _suppressDpiReposition;
     private int _animationGeneration;
+    private ActivePhysicalAnchor? _activePhysicalAnchor;
+    private PhysicalPreviewPlacement? _lastPhysicalPlacement;
 
     internal AgyContextPreviewCard Card => _card;
     internal event Action? HiddenCompleted;
@@ -52,6 +72,7 @@ internal sealed class AgyContextPreviewWindow : Window
         ShowInTaskbar = false;
         ShowActivated = false;
         Topmost = true;
+        WindowStartupLocation = WindowStartupLocation.Manual;
         ResizeMode = ResizeMode.NoResize;
         SizeToContent = SizeToContent.WidthAndHeight;
         UseLayoutRounding = true;
@@ -151,6 +172,59 @@ internal sealed class AgyContextPreviewWindow : Window
             CaretOnRightEdge: flipLeft);
     }
 
+    /// <summary>
+    /// Pure deterministic placement calculator in virtual-screen physical pixels.
+    /// Converts anchor/work-area bounds using the target monitor's effective DPI scale so mixed-DPI
+    /// multi-monitor positioning never borrows an unowned WPF Window's stale DPI.
+    /// </summary>
+    internal static PhysicalPreviewPlacement ComputePhysicalPreviewPlacement(
+        Rect popoverScreenPx,
+        Rect rowScreenPx,
+        Size cardSizeDip,
+        Rect workAreaPx,
+        double targetDpiScaleX,
+        double targetDpiScaleY)
+    {
+        var scaleX = double.IsFinite(targetDpiScaleX) && targetDpiScaleX > 0 ? targetDpiScaleX : 1.0;
+        var scaleY = double.IsFinite(targetDpiScaleY) && targetDpiScaleY > 0 ? targetDpiScaleY : scaleX;
+
+        var cardWDip = Math.Max(AgyContextPreviewCard.CardWidthDip, cardSizeDip.Width);
+        var cardHDip = Math.Max(64.0, cardSizeDip.Height);
+
+        var popoverTargetDip = new Rect(
+            popoverScreenPx.Left / scaleX,
+            popoverScreenPx.Top / scaleY,
+            popoverScreenPx.Width / scaleX,
+            popoverScreenPx.Height / scaleY);
+        var rowTargetDip = new Rect(
+            rowScreenPx.Left / scaleX,
+            rowScreenPx.Top / scaleY,
+            rowScreenPx.Width / scaleX,
+            rowScreenPx.Height / scaleY);
+        var workAreaTargetDip = new Rect(
+            workAreaPx.Left / scaleX,
+            workAreaPx.Top / scaleY,
+            workAreaPx.Width / scaleX,
+            workAreaPx.Height / scaleY);
+
+        var dipPlacement = ComputePreviewPlacement(
+            popoverTargetDip,
+            rowTargetDip,
+            new Size(cardWDip, cardHDip),
+            workAreaTargetDip);
+
+        var winWDip = cardWDip + (2.0 * PadLeftRightDip);
+        var winHDip = cardHDip + PadTopDip + PadBottomDip;
+
+        return new PhysicalPreviewPlacement(
+            PhysicalLeft: (int)Math.Round(dipPlacement.WindowLeftDip * scaleX),
+            PhysicalTop: (int)Math.Round(dipPlacement.WindowTopDip * scaleY),
+            PhysicalWidth: Math.Max(1, (int)Math.Round(winWDip * scaleX)),
+            PhysicalHeight: Math.Max(1, (int)Math.Round(winHDip * scaleY)),
+            CaretTopDip: dipPlacement.CaretTopDip,
+            CaretOnRightEdge: dipPlacement.CaretOnRightEdge);
+    }
+
     internal void ApplyTheme(bool lightSurface)
     {
         _lightSurface = lightSurface;
@@ -173,19 +247,130 @@ internal sealed class AgyContextPreviewWindow : Window
         var wasHiding = _isHidingAnimation;
         _isHidingAnimation = false;
         _animationGeneration++;
+        _activePhysicalAnchor = null;
+        _lastPhysicalPlacement = null;
         IsHitTestVisible = true;
         _lightSurface = lightSurface;
         _card.Update(task, lightSurface, uiFont);
 
-        _card.Measure(new Size(AgyContextPreviewCard.CardWidthDip, 520.0));
-        var cardSize = new Size(AgyContextPreviewCard.CardWidthDip, Math.Max(64.0, _card.DesiredSize.Height));
+        var cardSize = MeasureCardSize();
         var placement = ComputePreviewPlacement(popoverScreenDip, rowScreenDip, cardSize, workAreaDip);
         _caretOnRightEdge = placement.CaretOnRightEdge;
 
-        UpdateCaretGeometry(placement, cardSize.Width);
+        UpdateCaretGeometry(placement.CaretTopDip, placement.CaretOnRightEdge, cardSize.Width);
         Left = placement.WindowLeftDip;
         Top = placement.WindowTopDip;
 
+        PresentAndAnimate(
+            wasVisible,
+            wasHiding,
+            placement.CaretOnRightEdge,
+            animate,
+            postShowPositionAction: () => WindowInterop.ReassertTopmost(this));
+    }
+
+    internal void ShowForRowPhysical(
+        AgyRunningTaskInfo task,
+        Rect popoverScreenPx,
+        Rect rowScreenPx,
+        Rect workAreaPx,
+        double targetDpiScaleX,
+        double targetDpiScaleY,
+        IntPtr targetMonitor,
+        bool lightSurface,
+        FontFamily? uiFont,
+        bool animate = true)
+    {
+        if (_isDisposing) return;
+
+        var wasVisible = IsVisible;
+        var wasHiding = _isHidingAnimation;
+        _isHidingAnimation = false;
+        _animationGeneration++;
+        IsHitTestVisible = true;
+        _lightSurface = lightSurface;
+        _card.Update(task, lightSurface, uiFont);
+
+        var cardSize = MeasureCardSize();
+        var placement = ComputePhysicalPreviewPlacement(
+            popoverScreenPx,
+            rowScreenPx,
+            cardSize,
+            workAreaPx,
+            targetDpiScaleX,
+            targetDpiScaleY);
+        _caretOnRightEdge = placement.CaretOnRightEdge;
+        UpdateCaretGeometry(placement.CaretTopDip, placement.CaretOnRightEdge, cardSize.Width);
+
+        var hwnd = new WindowInteropHelper(this).EnsureHandle();
+        var dpiBefore = VisualTreeHelper.GetDpi(this);
+        var currentMonitor = WindowCentering.GetWindowMonitorHandle(hwnd);
+        var crossingMonitor = targetMonitor != IntPtr.Zero
+            && currentMonitor != IntPtr.Zero
+            && currentMonitor != targetMonitor;
+        var dpiDiffers = Math.Abs(dpiBefore.DpiScaleX - targetDpiScaleX) > 0.01
+            || Math.Abs(dpiBefore.DpiScaleY - targetDpiScaleY) > 0.01;
+
+        _activePhysicalAnchor = new ActivePhysicalAnchor(
+            popoverScreenPx,
+            rowScreenPx,
+            workAreaPx,
+            targetDpiScaleX,
+            targetDpiScaleY,
+            targetMonitor);
+        _lastPhysicalPlacement = placement;
+
+        if (!wasVisible || crossingMonitor || dpiDiffers)
+        {
+            var includeSize = crossingMonitor || dpiDiffers || !wasVisible;
+            ApplyPhysicalWindowPos(hwnd, placement, includeSize);
+
+            var dpiAfter = VisualTreeHelper.GetDpi(this);
+            if (Math.Abs(dpiAfter.DpiScaleX - dpiBefore.DpiScaleX) > 0.01
+                || Math.Abs(dpiAfter.DpiScaleY - dpiBefore.DpiScaleY) > 0.01)
+            {
+                var effScaleX = dpiAfter.DpiScaleX > 0 ? dpiAfter.DpiScaleX : targetDpiScaleX;
+                var effScaleY = dpiAfter.DpiScaleY > 0 ? dpiAfter.DpiScaleY : targetDpiScaleY;
+                cardSize = MeasureCardSize();
+                placement = ComputePhysicalPreviewPlacement(
+                    popoverScreenPx,
+                    rowScreenPx,
+                    cardSize,
+                    workAreaPx,
+                    effScaleX,
+                    effScaleY);
+                _caretOnRightEdge = placement.CaretOnRightEdge;
+                _lastPhysicalPlacement = placement;
+                UpdateCaretGeometry(placement.CaretTopDip, placement.CaretOnRightEdge, cardSize.Width);
+                ApplyPhysicalWindowPos(hwnd, placement, includeSize: true);
+            }
+            else if (crossingMonitor || dpiDiffers)
+            {
+                ApplyPhysicalWindowPos(hwnd, placement, includeSize: false);
+            }
+        }
+
+        PresentAndAnimate(
+            wasVisible,
+            wasHiding,
+            placement.CaretOnRightEdge,
+            animate,
+            postShowPositionAction: () => ApplyPhysicalWindowPos(hwnd, _lastPhysicalPlacement ?? placement, includeSize: false));
+    }
+
+    private Size MeasureCardSize()
+    {
+        _card.Measure(new Size(AgyContextPreviewCard.CardWidthDip, 520.0));
+        return new Size(AgyContextPreviewCard.CardWidthDip, Math.Max(64.0, _card.DesiredSize.Height));
+    }
+
+    private void PresentAndAnimate(
+        bool wasVisible,
+        bool wasHiding,
+        bool caretOnRightEdge,
+        bool animate,
+        Action postShowPositionAction)
+    {
         var canAnimate = animate && !MotionPreferences.IsReducedMotion;
         if (!wasVisible || wasHiding)
         {
@@ -194,13 +379,13 @@ internal sealed class AgyContextPreviewWindow : Window
             _popScale.BeginAnimation(ScaleTransform.ScaleXProperty, null);
             _popScale.BeginAnimation(ScaleTransform.ScaleYProperty, null);
 
-            _hostGrid.RenderTransformOrigin = placement.CaretOnRightEdge ? new Point(1.0, 0.5) : new Point(0.0, 0.5);
+            _hostGrid.RenderTransformOrigin = caretOnRightEdge ? new Point(1.0, 0.5) : new Point(0.0, 0.5);
             if (canAnimate)
             {
                 if (!wasVisible)
                 {
                     _hostGrid.Opacity = 0.0;
-                    _popShift.X = placement.CaretOnRightEdge ? 6.0 : -6.0;
+                    _popShift.X = caretOnRightEdge ? 6.0 : -6.0;
                     _popScale.ScaleX = 0.96;
                     _popScale.ScaleY = 0.96;
                 }
@@ -214,7 +399,7 @@ internal sealed class AgyContextPreviewWindow : Window
             }
 
             if (!wasVisible) Show();
-            WindowInterop.ReassertTopmost(this);
+            postShowPositionAction();
 
             if (canAnimate)
             {
@@ -228,8 +413,77 @@ internal sealed class AgyContextPreviewWindow : Window
         }
         else
         {
-            WindowInterop.ReassertTopmost(this);
+            postShowPositionAction();
         }
+    }
+
+    private void ApplyPhysicalWindowPos(IntPtr hwnd, PhysicalPreviewPlacement placement, bool includeSize)
+    {
+        if (hwnd == IntPtr.Zero) return;
+
+        var prevSuppress = _suppressDpiReposition;
+        _suppressDpiReposition = true;
+        try
+        {
+            uint flags = NativeMethods.SWP_NOACTIVATE;
+            int cx = placement.PhysicalWidth;
+            int cy = placement.PhysicalHeight;
+            if (!includeSize)
+            {
+                flags |= NativeMethods.SWP_NOSIZE;
+                cx = 0;
+                cy = 0;
+            }
+
+            _ = NativeMethods.SetWindowPos(
+                hwnd,
+                NativeMethods.HWND_TOPMOST,
+                placement.PhysicalLeft,
+                placement.PhysicalTop,
+                cx,
+                cy,
+                flags);
+
+            if (includeSize && SizeToContent != SizeToContent.WidthAndHeight)
+            {
+                ClearValue(WidthProperty);
+                ClearValue(HeightProperty);
+                SizeToContent = SizeToContent.WidthAndHeight;
+            }
+        }
+        finally
+        {
+            _suppressDpiReposition = prevSuppress;
+        }
+    }
+
+    protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
+    {
+        base.OnDpiChanged(oldDpi, newDpi);
+
+        if (_isDisposing || _suppressDpiReposition || !IsVisible)
+            return;
+
+        if (_activePhysicalAnchor is not { } anchor)
+            return;
+
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+
+        var cardSize = MeasureCardSize();
+        var scaleX = newDpi.DpiScaleX > 0 ? newDpi.DpiScaleX : anchor.TargetDpiScaleX;
+        var scaleY = newDpi.DpiScaleY > 0 ? newDpi.DpiScaleY : anchor.TargetDpiScaleY;
+        var placement = ComputePhysicalPreviewPlacement(
+            anchor.PopoverScreenPx,
+            anchor.RowScreenPx,
+            cardSize,
+            anchor.WorkAreaPx,
+            scaleX,
+            scaleY);
+        _caretOnRightEdge = placement.CaretOnRightEdge;
+        _lastPhysicalPlacement = placement;
+        UpdateCaretGeometry(placement.CaretTopDip, placement.CaretOnRightEdge, cardSize.Width);
+        ApplyPhysicalWindowPos(hwnd, placement, includeSize: false);
     }
 
     internal void HidePreview(bool animate = false)
@@ -258,6 +512,8 @@ internal sealed class AgyContextPreviewWindow : Window
             {
                 if (_isDisposing || gen != _animationGeneration || !_isHidingAnimation) return;
                 _isHidingAnimation = false;
+                _activePhysicalAnchor = null;
+                _lastPhysicalPlacement = null;
                 _hostGrid.Opacity = 0.0;
                 Hide();
                 if (!_isDisposing)
@@ -271,6 +527,8 @@ internal sealed class AgyContextPreviewWindow : Window
         }
 
         _isHidingAnimation = false;
+        _activePhysicalAnchor = null;
+        _lastPhysicalPlacement = null;
         IsHitTestVisible = true;
         _hostGrid.Opacity = 0.0;
         Hide();
@@ -287,13 +545,13 @@ internal sealed class AgyContextPreviewWindow : Window
         catch { }
     }
 
-    private void UpdateCaretGeometry(PreviewPlacement placement, double cardWidth)
+    private void UpdateCaretGeometry(double caretTopDip, bool caretOnRightEdge, double cardWidth)
     {
-        UpdateCaretTheme(placement.CaretOnRightEdge);
-        _caretShift.X = placement.CaretOnRightEdge
+        UpdateCaretTheme(caretOnRightEdge);
+        _caretShift.X = caretOnRightEdge
             ? PadLeftRightDip + cardWidth - (CaretSizeDip * 0.5)
             : PadLeftRightDip - (CaretSizeDip * 0.5);
-        _caretShift.Y = PadTopDip + placement.CaretTopDip;
+        _caretShift.Y = PadTopDip + caretTopDip;
     }
 
     private void UpdateCaretTheme(bool caretOnRightEdge)

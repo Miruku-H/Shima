@@ -133,7 +133,58 @@ jobs:
             $body = "Shima $tag 发布。详细变更见仓库 docs/CHANGELOG.md。"
           }
 
-          # 支持在 CHANGELOG 章节内嵌 <!-- notesEn: ... --> 可选英文摘要；否则回落匹配同 tag 的 site/update.json 或标准英文说明
+          # 隐藏音乐彩蛋防剧透脱敏过滤器：剥离含隐藏彩蛋关键词的列表项（含其缩进子项）及独立剧透行，确保公开 update.json 绝不泄露隐藏彩蛋
+          $spoilerPattern = "(?i)(?:Rrhar'?il|\bAT\s*17\b|02:10\.105|Phigros|Alan\s+Walker|\bAW-2\b|花[譜谱]|(?<![A-Za-z])KAF(?![A-Za-z])|初音|(?<![A-Za-z])Miku(?![A-Za-z])|圣殿光棱|琉璃圣光|绯樱星轨|青瓷折光|V7-A|字母磁吸|R1\s*(?:重复)?回声|隐藏彩蛋|单曲彩蛋)"
+          function Remove-HiddenEasterEggSpoilers {
+            param([string]$Text)
+            if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+            $rawLines = $Text -split "\r?\n"
+            $kept = [System.Collections.Generic.List[string]]::new()
+            $skipIndent = -1
+            foreach ($line in $rawLines) {
+              if ($skipIndent -ge 0) {
+                if ([string]::IsNullOrWhiteSpace($line)) { continue }
+                $leadLen = ($line.Length - $line.TrimStart().Length)
+                if ($leadLen -gt $skipIndent) { continue }
+                $skipIndent = -1
+              }
+              if ($line -match $spoilerPattern) {
+                if ($line -match '^(\s*)[-*+]\s') {
+                  $skipIndent = $Matches[1].Length
+                }
+                continue
+              }
+              $kept.Add($line)
+            }
+            # 移除因全部子项被剥离而变空的次级小标题（### ...）
+            $pruned = [System.Collections.Generic.List[string]]::new()
+            for ($idx = 0; $idx -lt $kept.Count; $idx++) {
+              $cur = $kept[$idx]
+              if ($cur -match '^###\s+') {
+                $hasContent = $false
+                for ($k = $idx + 1; $k -lt $kept.Count; $k++) {
+                  if ([string]::IsNullOrWhiteSpace($kept[$k])) { continue }
+                  if ($kept[$k] -match '^#{2,3}\s+') { break }
+                  $hasContent = $true
+                  break
+                }
+                if (-not $hasContent) { continue }
+              }
+              $pruned.Add($cur)
+            }
+            $joined = ($pruned -join "`n")
+            $joined = [regex]::Replace($joined, "`n{3,}", "`n`n")
+            return $joined.Trim()
+          }
+
+          # 支持在 CHANGELOG 章节内嵌 <!-- notesZh: ... --> 与 <!-- notesEn: ... --> 可选公开发布摘要
+          $notesZh = ''
+          $zhMatch = [regex]::Match($body, '<!--\s*notesZh\s*:?\s*([\s\S]*?)\s*-->')
+          if ($zhMatch.Success) {
+            $notesZh = $zhMatch.Groups[1].Value.Trim()
+            $body = ([regex]::Replace($body, '<!--\s*notesZh\s*:?\s*[\s\S]*?-->', '')).Trim()
+          }
+
           $notesEn = ''
           $enMatch = [regex]::Match($body, '<!--\s*notesEn\s*:?\s*([\s\S]*?)\s*-->')
           if ($enMatch.Success) {
@@ -147,14 +198,26 @@ jobs:
               }
             } catch { }
           }
+
+          $body = Remove-HiddenEasterEggSpoilers $body
+          if ([string]::IsNullOrWhiteSpace($notesZh)) {
+            $notesZh = $body
+          } else {
+            $notesZh = Remove-HiddenEasterEggSpoilers $notesZh
+          }
+          $notesEn = Remove-HiddenEasterEggSpoilers $notesEn
+
           if ([string]::IsNullOrWhiteSpace($body)) {
             $body = "Shima $tag 发布。详细变更见仓库 docs/CHANGELOG.md。"
+          }
+          if ([string]::IsNullOrWhiteSpace($notesZh)) {
+            $notesZh = "Shima $tag 发布。详细变更见仓库 docs/CHANGELOG.md。"
           }
           if ([string]::IsNullOrWhiteSpace($notesEn)) {
             $notesEn = "Shima $tag release. See docs/CHANGELOG.md and GitHub Release notes for details."
           }
 
-          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'notes-zh.txt'), $body, $utf8NoBom)
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'notes-zh.txt'), $notesZh, $utf8NoBom)
           [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'notes-en.txt'), $notesEn, $utf8NoBom)
 
           $releaseBody = $body + "`n`n---`n校验：下载后对照附件 ``SHA256SUMS.txt``（PowerShell：``Get-FileHash Shima.exe``）。" +
@@ -246,6 +309,10 @@ jobs:
           }
           if ([string]::IsNullOrWhiteSpace($parsed.notesZh) -or [string]::IsNullOrWhiteSpace($parsed.notesEn)) {
             throw "dist/update.json notesZh 或 notesEn 为空"
+          }
+          $spoilerCheck = "(?i)(?:Rrhar'?il|\bAT\s*17\b|02:10\.105|Phigros|Alan\s+Walker|\bAW-2\b|花[譜谱]|(?<![A-Za-z])KAF(?![A-Za-z])|初音|(?<![A-Za-z])Miku(?![A-Za-z])|圣殿光棱|琉璃圣光|绯樱星轨|青瓷折光|V7-A|字母磁吸|R1\s*(?:重复)?回声|隐藏彩蛋|单曲彩蛋)"
+          if ($parsed.notesZh -match $spoilerCheck -or $parsed.notesEn -match $spoilerCheck) {
+            throw "dist/update.json 检测到未过滤的隐藏音乐彩蛋剧透关键词"
           }
           Write-Host "Verified dist/update.json: version=$($parsed.version) tag=$($parsed.tag) exeSize=$($parsed.exeSize) exeSha256=$($parsed.exeSha256)"
 

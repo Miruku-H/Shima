@@ -144,6 +144,7 @@ public partial class IslandWindow
     // 点击 / 拖出
     private Point? _dragOrigin;
     private ShelfEntry? _dragEntry;
+    private UIElement? _dragCaptureElement;
     private bool _pressStoppedScroll;
     private bool _draggingOut;
     private bool _dragDispatchedForPress;
@@ -152,6 +153,7 @@ public partial class IslandWindow
     internal Action<ShelfEntry>? ShelfCopyOverrideForTest { get; set; }
     internal Action? SendPasteOverrideForTest { get; set; }
     internal bool IsShelfDraggingOutForTest => _draggingOut;
+    internal bool HasPendingShelfDragStateForTest => _dragOrigin is not null || _dragEntry is not null || _dragCaptureElement is not null;
     internal bool IsPasteTimerPendingForTest => _pasteTimer?.IsEnabled == true;
     internal void SimulateShelfRowRightClickForTest(ShelfEntry entry) => CopyShelfEntry(entry);
     internal void FlushPendingPasteForTest()
@@ -192,6 +194,17 @@ public partial class IslandWindow
     internal string ShelfClearButtonLabelForTest => ShelfClearButtonText.Text;
     internal void ClickShelfClearButtonForTest() => HandleShelfClearClick();
     internal void ExpireShelfClearConfirmForTest() => OnShelfClearArmTimeout(null, EventArgs.Empty);
+    internal bool IsShelfIdleTimerRunningForTest => _shelfIdleTimer?.IsEnabled == true;
+    internal bool IsShelfClearArmTimerRunningForTest => _shelfClearArmTimer?.IsEnabled == true;
+    internal bool IsShelfHintTimerRunningForTest => _shelfHintTimer?.IsEnabled == true;
+    internal bool IsShelfScrollingForTest => IsScrolling;
+    internal void TriggerShelfIdleTimeoutForTest() => OnShelfIdleTimeout(null, EventArgs.Empty);
+    internal void FlashShelfHintForTest(string text) => FlashShelfHint(text);
+    internal void StartShelfScrollForTest(double velocity = 400.0)
+    {
+        _scrollVelocity = velocity;
+        HookSmoothScroll();
+    }
 
     // 写完剪贴板稍等一拍再发 Ctrl+V：SetText 返回不代表别的进程已经读得到
     private DispatcherTimer? _pasteTimer;
@@ -241,8 +254,30 @@ public partial class IslandWindow
         // 滚轮挂在整座岛上而不是行上：行与行之间、标题区域滚轮也要有效
         IslandBody.PreviewMouseWheel += OnShelfWheel;
 
-        // 指针回到岛体/工具栏上 = 还在使用，静默倒计时重来
-        IslandBody.MouseEnter += (_, _) => RestartShelfIdle();
+        // 指针回到岛体/工具栏上 = 还在使用，静默倒计时重来；若左键已松开顺手清理残留拖拽态（SW-04）
+        IslandBody.MouseEnter += (_, _) =>
+        {
+            if (Mouse.LeftButton != MouseButtonState.Pressed) ClearShelfDragState();
+            RestartShelfIdle();
+        };
+        IslandBody.PreviewMouseMove += (_, e) =>
+        {
+            if (e.LeftButton != MouseButtonState.Pressed && (_dragOrigin is not null || _dragEntry is not null || _dragCaptureElement is not null))
+                ClearShelfDragState();
+        };
+        // UIElement.MouseLeftButtonUpEvent 是 Direct 路由且 IslandWindow.xaml.cs 会先置 e.Handled = true；
+        // 同时在 IslandBody（Direct）与窗口级（Bubbling Mouse.MouseUpEvent）以 handledEventsToo: true 挂接，
+        // 确保在行外任何位置松开左键都必然清理拖拽态且不干扰正常行点击（SW-04）。
+        void ClearDragOnOutsideRelease(object sender, MouseButtonEventArgs e)
+        {
+            if (e.ChangedButton == MouseButton.Left && (_dragOrigin is not null || _dragEntry is not null || _dragCaptureElement is not null))
+                ClearShelfDragState();
+        }
+        IslandBody.AddHandler(UIElement.MouseLeftButtonUpEvent, new MouseButtonEventHandler(ClearDragOnOutsideRelease), handledEventsToo: true);
+        AddHandler(Mouse.MouseUpEvent, new MouseButtonEventHandler(ClearDragOnOutsideRelease), handledEventsToo: true);
+        ShelfContent.IsVisibleChanged += (_, e) => { if (e.NewValue is false) ClearShelfDragState(); };
+        IsVisibleChanged += (_, e) => { if (e.NewValue is false) ClearShelfDragState(); };
+        VisualSuspensionChanged += OnShelfVisualSuspensionChanged;
         Toolbar.MouseEnter += (_, _) => RestartShelfIdle();
 
         // 标题行一键清空按钮：阻止事件冒泡到岛体，两步内联确认防误触
@@ -346,8 +381,7 @@ public partial class IslandWindow
         EndShelfSwapTransition();
         StopScroll();
         StopShelfIdleTimer();
-        _dragOrigin = null;
-        _dragEntry = null;
+        ClearShelfDragState();
 
         // 画布不在这里缩：形状还在收，立刻缩会把下半截裁掉。
         // 由渲染帧在形状进了 140 以内之后再还原（MaybeShrinkShelfCanvas）
@@ -555,6 +589,9 @@ public partial class IslandWindow
         RebuildShelfInternal(isTabSwitch: false, preCapturedSnapshot: false);
     }
 
+    private const int FingerprintTextPrefixChars = 128;
+    private const int FingerprintTextSuffixChars = 32;
+
     private string ComputeShelfFingerprint(ShelfMode mode, IReadOnlyList<ShelfEntry> source)
     {
         var sb = new StringBuilder(128 + (source.Count * 48));
@@ -575,7 +612,19 @@ public partial class IslandWindow
             }
             else
             {
-                sb.Append(entry.Text);
+                var text = entry.Text;
+                sb.Append(RuntimeHelpers.GetHashCode(entry)).Append('#')
+                  .Append(text.Length).Append(':');
+                if (text.Length <= FingerprintTextPrefixChars + FingerprintTextSuffixChars)
+                {
+                    sb.Append(text);
+                }
+                else
+                {
+                    sb.Append(text.AsSpan(0, FingerprintTextPrefixChars))
+                      .Append('\u2026')
+                      .Append(text.AsSpan(text.Length - FingerprintTextSuffixChars));
+                }
             }
             sb.Append('|');
         }
@@ -688,6 +737,7 @@ public partial class IslandWindow
             ResetShelfClearConfirm(updateVisuals: false);
         UpdateShelfClearButtonVisuals();
 
+        if (!_draggingOut) ClearShelfDragState();
         ShelfRows.Children.Clear();
 
         var light = _lightSurface.Current > 0.5;
@@ -985,6 +1035,7 @@ public partial class IslandWindow
 
         row.MouseEnter += (_, _) =>
         {
+            if (Mouse.LeftButton != MouseButtonState.Pressed) ClearShelfDragState();
             row.Background = rowHover;
             remove.Opacity = 1;
             remove.IsHitTestVisible = true;
@@ -995,24 +1046,36 @@ public partial class IslandWindow
             remove.Opacity = 0;
             remove.IsHitTestVisible = false;
             if (Mouse.LeftButton != MouseButtonState.Pressed)
-            {
-                _dragOrigin = null;
-                _dragEntry = null;
-                _pressStoppedScroll = false;
-                _dragDispatchedForPress = false;
-            }
+                ClearShelfDragState();
         };
 
         row.MouseLeftButtonDown += (_, e) =>
         {
             e.Handled = true;
-            BeginShelfRowPress(entry, e.GetPosition(this));
+            BeginShelfRowPress(entry, e.GetPosition(this), row);
         };
 
         row.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;   // 不让它冒泡到岛体去把卡片收起
+            var insideRow = row.RenderSize.Width <= 0 || row.RenderSize.Height <= 0
+                || new Rect(row.RenderSize).Contains(e.GetPosition(row));
+            ReleaseShelfDragCapture();
+            if (!insideRow)
+            {
+                ClearShelfDragState();
+                return;
+            }
             CompleteShelfRowRelease(entry);
+        };
+
+        row.LostMouseCapture += (_, _) =>
+        {
+            if (ReferenceEquals(_dragCaptureElement, row))
+            {
+                _dragCaptureElement = null;
+                if (!_draggingOut) ClearShelfDragState();
+            }
         };
 
         // 右键 = 仅复制到剪贴板（吞掉 Down/Up 绝不冒泡呼出工具栏，也不粘贴）
@@ -1028,8 +1091,31 @@ public partial class IslandWindow
         return row;
     }
 
-    private void BeginShelfRowPress(ShelfEntry entry, Point position)
+    private void OnShelfVisualSuspensionChanged(bool suspended)
     {
+        if (suspended) ClearShelfDragState();
+    }
+
+    private void ReleaseShelfDragCapture()
+    {
+        var captured = _dragCaptureElement;
+        _dragCaptureElement = null;
+        if (captured is not null && captured.IsMouseCaptured)
+            captured.ReleaseMouseCapture();
+    }
+
+    private void ClearShelfDragState()
+    {
+        ReleaseShelfDragCapture();
+        _dragOrigin = null;
+        _dragEntry = null;
+        _pressStoppedScroll = false;
+        _dragDispatchedForPress = false;
+    }
+
+    private void BeginShelfRowPress(ShelfEntry entry, Point position, UIElement? captureTarget = null)
+    {
+        ClearShelfDragState();
         CapturePreviousForegroundWindow();
 
         // iOS 的规矩：滑动中点一下是"停住"，不是"点中那一行"
@@ -1044,15 +1130,14 @@ public partial class IslandWindow
         _dragOrigin = position;
         _dragEntry = entry;
         _dragDispatchedForPress = false;
+        if (captureTarget is not null && captureTarget.CaptureMouse())
+            _dragCaptureElement = captureTarget;
     }
 
     private bool CompleteShelfRowRelease(ShelfEntry entry)
     {
-        var wasPress = _dragEntry == entry && !_pressStoppedScroll && !_dragDispatchedForPress;
-        _dragOrigin = null;
-        _dragEntry = null;
-        _pressStoppedScroll = false;
-        _dragDispatchedForPress = false;
+        var wasPress = _shelfMode is not null && _dragEntry == entry && !_pressStoppedScroll && !_dragDispatchedForPress;
+        ClearShelfDragState();
 
         if (!wasPress) return false;
 
@@ -1305,6 +1390,12 @@ public partial class IslandWindow
 
     private void StartShelfIdleTimer()
     {
+        if (_isClosed || _renderingSuspended || _shelfMode is null)
+        {
+            _shelfIdleTimer?.Stop();
+            return;
+        }
+
         _shelfIdleTimer ??= new DispatcherTimer { Interval = TimeSpan.FromSeconds(ShelfIdleCloseSeconds) };
         _shelfIdleTimer.Stop();
         _shelfIdleTimer.Tick -= OnShelfIdleTimeout;
@@ -1317,14 +1408,15 @@ public partial class IslandWindow
     /// <summary>有任何交互就重置倒计时。</summary>
     private void RestartShelfIdle()
     {
-        if (_shelfMode is null) return;
+        if (_shelfMode is null || _renderingSuspended) return;
         StartShelfIdleTimer();
     }
 
     private void OnShelfIdleTimeout(object? sender, EventArgs e)
     {
         _shelfIdleTimer?.Stop();
-        if (_isClosed) return;
+        if (_shelfMode is null) return;
+        if (_isClosed || _renderingSuspended) return;
 
         // 拖出文件是模态循环，收卡片会把行从指针底下拆掉 —— 拖着就接着等
         if (_draggingOut)
@@ -1378,6 +1470,11 @@ public partial class IslandWindow
 
     private bool TryDispatchShelfRowDrag(DependencyObject? dragSource, Point currentPos)
     {
+        if (_shelfMode is null)
+        {
+            ClearShelfDragState();
+            return false;
+        }
         if (_dragOrigin is not { } origin || _dragEntry is not { } entry) return false;
         if (!ExceedsShelfDragThreshold(origin, currentPos)) return false;
 
@@ -1387,6 +1484,7 @@ public partial class IslandWindow
         _dragDispatchedForPress = true;
         _dragOrigin = null;
         _dragEntry = null;
+        ReleaseShelfDragCapture();
 
         try
         {
@@ -1412,6 +1510,7 @@ public partial class IslandWindow
         finally
         {
             _draggingOut = false;
+            ClearShelfDragState();
             RestartShelfIdle();
         }
     }
@@ -1431,7 +1530,12 @@ public partial class IslandWindow
     /// <summary>按住剪贴板（文字 / 图片 / 文件）或文件暂存行往外拖 —— 直接落到聊天框、桌面或资源管理器，零点击冲突。</summary>
     private void OnShelfRowMove(object sender, MouseEventArgs e)
     {
-        if (e.LeftButton != MouseButtonState.Pressed) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            if (_dragOrigin is not null || _dragEntry is not null || _dragCaptureElement is not null)
+                ClearShelfDragState();
+            return;
+        }
         _ = TryDispatchShelfRowDrag(sender as DependencyObject, e.GetPosition(this));
     }
 

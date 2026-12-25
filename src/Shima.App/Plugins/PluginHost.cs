@@ -1,5 +1,6 @@
 using System.IO;
 using System.Windows.Threading;
+using Shima.Contracts;
 using Shima.Core;
 
 namespace Shima.Plugins;
@@ -7,6 +8,9 @@ namespace Shima.Plugins;
 // Each pinned source has its own lifetime. Nothing in AppConfig can start a source.
 internal sealed class PluginHost : IDisposable
 {
+    private const VisualPauseReason HostSuspendMask =
+        VisualPauseReason.Desktop | VisualPauseReason.ManualHide | VisualPauseReason.Fullscreen;
+
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _expiry;
     private readonly QuotaSample _sample;
@@ -18,15 +22,45 @@ internal sealed class PluginHost : IDisposable
     private SystemPowerStateService? _power;
     private bool _disposed;
     private bool _suspended;
+    private bool _codexVisible;
     public PluginStateStore Store { get; } = new();
     internal CodexMonitor Monitor { get; }
     internal CommunityManager Community { get; }
+    internal JapaneseStudyPlugin JapaneseStudy { get; }
+    internal RamCleanerPlugin RamCleaner { get; }
+    internal SedentaryReminderPlugin Sedentary { get; }
+    internal QuickNotesPlugin Notes { get; }
     public SampleMode Mode { get; private set; } = SampleMode.Dual;
     public bool Enabled => _source is not null;
     public bool StorageError { get; private set; }
+    public bool IsCodexVisible => _codexVisible;
+    internal bool IsCodexRunning => Monitor.IsCodexRunning;
+    internal int HiddenCodexAccountCount => Monitor.HiddenCodexAccountCount;
+    internal CodexMultiAccountSnapshot CodexParitySnapshot => Monitor.GetCodexParitySnapshot();
+    internal bool IsSuspendedForTest => _suspended;
+    internal bool IsExpiryTimerRunningForTest => _expiry.IsEnabled;
     public event Action? Updated;
+    public event Action<bool>? CodexVisibilityChanged;
+    public event Action? LyricFormatChanged;
+    internal event Action? CodexTelemetryChanged;
+    internal event Action<AgyMilestoneEvent>? CodexMilestoneTriggered;
 
-    public PluginHost(Dispatcher dispatcher, string? root = null)
+    internal CodexMultiAccountSnapshot GetCodexParitySnapshot() => Monitor.GetCodexParitySnapshot();
+    internal IReadOnlyList<CodexSettingsAccountItem> GetCodexSettingsAccounts() => Monitor.GetCodexSettingsAccounts();
+    internal void SetCodexAccountAlias(string key, string? alias) => Monitor.SetCodexAccountAlias(key, alias);
+    internal void HideCodexAccount(string key) => Monitor.HideCodexAccount(key);
+    internal void UnhideCodexAccount(string key) => Monitor.UnhideCodexAccount(key);
+    internal void RestoreAllHiddenCodexAccounts() => Monitor.RestoreAllHiddenCodexAccounts();
+
+    public void NotifyCodexVisibility(bool visible)
+    {
+        if (_disposed || _codexVisible == visible) return;
+        _codexVisible = visible;
+        Monitor.SetActiveVisibility(visible);
+        CodexVisibilityChanged?.Invoke(visible);
+    }
+
+    public PluginHost(Dispatcher dispatcher, string? root = null, IMemoryCleanerBackend? memoryBackend = null)
     {
         _dispatcher = dispatcher;
         _sample = new QuotaSample(root ?? Path.Combine(
@@ -34,22 +68,51 @@ internal sealed class PluginHost : IDisposable
         _expiry = new DispatcherTimer(DispatcherPriority.Normal, dispatcher);
         _expiry.Tick += (_, _) => Publish();
         Monitor = new(dispatcher, Store, _sample.Root, () => Updated?.Invoke());
+        Monitor.CodexTelemetryChanged += () => CodexTelemetryChanged?.Invoke();
+        Monitor.CodexMilestoneTriggered += ev => CodexMilestoneTriggered?.Invoke(ev);
         Community = new(_sample.Root, dispatcher, Store);
         Community.Changed += () => Updated?.Invoke();
+        JapaneseStudy = new(dispatcher, Store, _sample.Root, () => Updated?.Invoke(), () => LyricFormatChanged?.Invoke());
+        RamCleaner = new(dispatcher, Store, _sample.Root, memoryBackend);
+        RamCleaner.Changed += () => Updated?.Invoke();
+        Sedentary = new(dispatcher, Store, _sample.Root);
+        Sedentary.Changed += () => Updated?.Invoke();
+        Notes = new(dispatcher, Store, _sample.Root);
+        Notes.Changed += () => Updated?.Invoke();
         Store.RetryRequested += id =>
         {
             if (id == CodexPackage.Id) Monitor.Retry();
+            else if (id == RamCleanerPlugin.Id) RamCleaner.TryStartClean();
             else if (id == QuotaSample.Id) _source?.Refresh();
             else Community.Retry(id);
+        };
+        Store.ActionInvoked += (id, actionId) =>
+        {
+            if (id == JapaneseStudyPlugin.Id) JapaneseStudy.InvokeAction(actionId);
+            else if (id == RamCleanerPlugin.Id) RamCleaner.TryStartClean();
+            else if (id == SedentaryReminderPlugin.Id) Sedentary.HandleAction(actionId);
         };
         Loc.Changed += LanguageChanged;
     }
 
-    private void LanguageChanged(UiLanguage _) { Publish(); Monitor.LanguageChanged(); }
+    private void LanguageChanged(UiLanguage _)
+    {
+        Publish();
+        Monitor.LanguageChanged();
+        JapaneseStudy.LanguageChanged();
+        RamCleaner.LanguageChanged();
+        Sedentary.LanguageChanged();
+        Notes.LanguageChanged();
+    }
+
     public void Start() => Run(() =>
     {
         Monitor.Start();
+        RamCleaner.Start();
+        Sedentary.Start();
+        Notes.Start();
         _ = Community.Start();
+        JapaneseStudy.Start();
         if (_sample.Authorized()) Attach();
     });
 
@@ -71,11 +134,32 @@ internal sealed class PluginHost : IDisposable
     public void ChooseRight(string? id) => Run(() =>
     {
         if (id is not null && Store.Find(id) is null) return;
+        Store.SetRight(id);
         Community.SetRight(id);
         Monitor.SetRight(id == CodexPackage.Id);
+        JapaneseStudy.SetRight(id == JapaneseStudyPlugin.Id);
+        RamCleaner.SetRight(id == RamCleanerPlugin.Id);
+        Sedentary.SetRight(id == SedentaryReminderPlugin.Id);
+        Notes.SetRight(id == QuickNotesPlugin.Id);
         if (CheckAuthorization()) _sample.SaveDisplay(Mode, id == QuotaSample.Id);
-        Store.SetRight(id);
     });
+
+    internal void SetCodexVisibility(bool isForeground)
+    {
+        if (_disposed) return;
+        var changed = _codexVisible != isForeground;
+        _codexVisible = isForeground;
+        Monitor.SetActiveVisibility(isForeground);
+        if (changed) CodexVisibilityChanged?.Invoke(isForeground);
+    }
+
+    /// <summary>供主岛收起态歌词渲染层调用的紧凑歌词钩子（未启用或非日语歌曲零分配原样返回）。</summary>
+    public (string? Line, string? Sub) FormatCompactLyric(IslandActivity activity, string? line, string? sub) =>
+        JapaneseStudy.FormatCompactLyric(activity, line, sub);
+
+    /// <summary>事件驱动接收当前媒体活动，实时同步日语伴学卡。</summary>
+    public void OnMediaActivity(IslandActivity? activity) =>
+        JapaneseStudy.UpdateMediaActivity(activity);
 
     public void ShowSample(SampleMode mode) => Run(() =>
     {
@@ -150,19 +234,24 @@ internal sealed class PluginHost : IDisposable
         if (_power != null) _power.Changed -= PowerChanged;
         _power = power;
         _power.Changed += PowerChanged;
-        SetDesktopSuspended(power.DesktopPaused);
+        Sedentary.UpdatePowerReasons(power.Reasons);
+        SetDesktopSuspended((power.Reasons & HostSuspendMask) != 0);
     }
 
     private void PowerChanged(VisualPauseReason previous, VisualPauseReason current)
     {
-        bool paused = (current & VisualPauseReason.Desktop) != 0;
-        if (((previous & VisualPauseReason.Desktop) != 0) != paused) SetDesktopSuspended(paused);
+        Sedentary.UpdatePowerReasons(current);
+        bool paused = (current & HostSuspendMask) != 0;
+        if (((previous & HostSuspendMask) != 0) != paused) SetDesktopSuspended(paused);
     }
 
     public void SetDesktopSuspended(bool suspended)
     {
         Community.Suspend(suspended);
         Monitor.Suspend(suspended);
+        RamCleaner.Suspend(suspended);
+        if (_power is null)
+            Sedentary.UpdatePowerReasons(suspended ? VisualPauseReason.Desktop : VisualPauseReason.None);
         _suspended = suspended;
         _expiry.Stop();
         if (suspended || !CheckAuthorization()) return;
@@ -230,12 +319,21 @@ internal sealed class PluginHost : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        _codexVisible = false;
+        CodexVisibilityChanged = null;
         if (_power != null) _power.Changed -= PowerChanged;
         _power = null;
         Loc.Changed -= LanguageChanged;
         Community.Dispose();
         Monitor.Dispose();
+        JapaneseStudy.Dispose();
+        RamCleaner.Dispose();
+        Sedentary.Dispose();
+        Notes.Dispose();
         Stop();
         Updated = null;
+        LyricFormatChanged = null;
+        CodexTelemetryChanged = null;
+        CodexMilestoneTriggered = null;
     }
 }

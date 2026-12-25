@@ -43,9 +43,7 @@ internal static class SepPayloadValidator
         if (root.TryGetProperty("dataVersion", out var version)) Require(version.GetInt32() == 1);
         var seq = root.GetProperty("seq").GetInt64();
         Require(seq >= 0);
-        var date = Text(root, "observedAt", 40);
-        Require(Regex.IsMatch(date, @"T.*(?:Z|[+-][0-9]{2}:[0-9]{2})\z"));
-        var observed = root.GetProperty("observedAt").GetDateTimeOffset();
+        var observed = ParseTimestamp(root, "observedAt");
         var lease = Math.Clamp(root.GetProperty("leaseSeconds").GetInt32(), 30, 3600);
         PluginRightSplit? right = null;
         if (root.TryGetProperty("rightSplit", out var split))
@@ -99,9 +97,111 @@ internal static class SepPayloadValidator
             }
         }
 
+        QuotaCardData? quota = null;
+        if (root.TryGetProperty("quota", out var quotaNode))
+            quota = ParseQuota(quotaNode, observed);
+
         return new PluginSnapshot(Text(root, "activityId", 64), seq, observed, lease,
-            Text(root, "summary"), right, blocks.ToImmutable());
+            Text(root, "summary"), right, blocks.ToImmutable(), quota);
     });
+
+    private static QuotaCardData ParseQuota(JsonElement node, DateTimeOffset observed)
+    {
+        Require(node.ValueKind == JsonValueKind.Object);
+        var status = ParseQuotaStatus(Text(node, "status", 24));
+        var isSample = false;
+        if (node.TryGetProperty("isSample", out var sampleNode))
+        {
+            Require(sampleNode.ValueKind is JsonValueKind.True or JsonValueKind.False);
+            isSample = sampleNode.GetBoolean();
+        }
+        var syncedAt = node.TryGetProperty("syncedAt", out var syncedNode) && syncedNode.ValueKind != JsonValueKind.Null
+            ? ParseTimestamp(node, "syncedAt").ToUniversalTime()
+            : observed.ToUniversalTime();
+        var windowsNode = node.GetProperty("windows");
+        Require(windowsNode.ValueKind == JsonValueKind.Array && windowsNode.GetArrayLength() <= 6);
+        var windows = ImmutableArray.CreateBuilder<QuotaWindowData>();
+        foreach (var item in windowsNode.EnumerateArray())
+        {
+            Require(item.ValueKind == JsonValueKind.Object);
+            var key = Text(item, "key", 32);
+            var label = Text(item, "label", 64);
+            var windowMinutes = OptionalPositiveInt(item, "windowMinutes", 525600);
+            var remainingPercent = OptionalRangeDouble(item, "remainingPercent", 0, 100);
+            var resetsAtUtc = OptionalTimestampUtc(item, "resetsAt");
+            var burnRate = OptionalRangeDouble(item, "burnRatePctPerHour", 0.0001, 10000);
+            var estimatedDepletionUtc = OptionalTimestampUtc(item, "estimatedDepletionAt");
+            windows.Add(new QuotaWindowData(key, label, windowMinutes, remainingPercent, resetsAtUtc,
+                burnRate, estimatedDepletionUtc));
+        }
+        var accountKey = OptionalHexKey(node, "accountKey");
+        var planType = OptionalPlanType(node, "planType");
+        return new QuotaCardData(status, isSample, syncedAt, windows.ToImmutable(), accountKey, planType);
+    }
+
+    private static string? OptionalHexKey(JsonElement node, string key)
+    {
+        if (!node.TryGetProperty(key, out var prop) || prop.ValueKind == JsonValueKind.Null) return null;
+        Require(prop.ValueKind == JsonValueKind.String);
+        var value = Text(node, key, 64);
+        Require(Regex.IsMatch(value, @"\A[0-9a-fA-F]{8,64}\z"));
+        return value;
+    }
+
+    private static string? OptionalPlanType(JsonElement node, string key)
+    {
+        if (!node.TryGetProperty(key, out var prop) || prop.ValueKind == JsonValueKind.Null) return null;
+        Require(prop.ValueKind == JsonValueKind.String);
+        var value = Text(node, key, 24);
+        Require(Regex.IsMatch(value, @"\A[A-Za-z0-9 _-]{1,24}\z"));
+        return value;
+    }
+
+    private static QuotaStatus ParseQuotaStatus(string value) => value switch
+    {
+        "ok" => QuotaStatus.Ok,
+        "low" => QuotaStatus.Low,
+        "exhausted" => QuotaStatus.Exhausted,
+        "recovered" => QuotaStatus.Recovered,
+        "connecting" => QuotaStatus.Connecting,
+        "disconnected" => QuotaStatus.Disconnected,
+        "failed" => QuotaStatus.Failed,
+        "missing" => QuotaStatus.Missing,
+        "stale" => QuotaStatus.Stale,
+        "expired" => QuotaStatus.Expired,
+        _ => throw new JsonException("Invalid quota status.")
+    };
+
+    private static DateTimeOffset ParseTimestamp(JsonElement node, string key)
+    {
+        var date = Text(node, key, 40);
+        Require(Regex.IsMatch(date, @"T.*(?:Z|[+-][0-9]{2}:[0-9]{2})\z"));
+        return node.GetProperty(key).GetDateTimeOffset();
+    }
+
+    private static DateTimeOffset? OptionalTimestampUtc(JsonElement node, string key)
+    {
+        if (!node.TryGetProperty(key, out var prop) || prop.ValueKind == JsonValueKind.Null) return null;
+        return ParseTimestamp(node, key).ToUniversalTime();
+    }
+
+    internal static int? OptionalPositiveInt(JsonElement node, string key, int max)
+    {
+        if (!node.TryGetProperty(key, out var prop) || prop.ValueKind == JsonValueKind.Null) return null;
+        Require(prop.ValueKind == JsonValueKind.Number);
+        var value = prop.GetDouble();
+        Require(double.IsFinite(value) && value >= 1 && value <= max && Math.Floor(value) == value);
+        return (int)value;
+    }
+
+    internal static double? OptionalRangeDouble(JsonElement node, string key, double min, double max)
+    {
+        if (!node.TryGetProperty(key, out var prop) || prop.ValueKind == JsonValueKind.Null) return null;
+        Require(prop.ValueKind == JsonValueKind.Number);
+        var value = prop.GetDouble();
+        Require(double.IsFinite(value) && value >= min && value <= max);
+        return value;
+    }
 
     internal static T Parse<T>(byte[] data, Func<JsonElement, T> parse)
     {

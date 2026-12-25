@@ -34,4 +34,7 @@ public sealed record IslandView(
     string Label,
     string ProviderId,
     Func<IslandActivity?> Build,
-    Action? Activate = null);
+    Action? Activate = null,
+    bool PreferPeek = false,
+    string? IconPath = null,
+    string? PackageDirectory = null);

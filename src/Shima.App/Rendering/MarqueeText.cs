@@ -1,7 +1,9 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using Shima.Core;
 
 namespace Shima.Rendering;
 
@@ -89,6 +91,7 @@ internal sealed class MarqueeText : FrameworkElement
     private bool _renderHooked;
     private bool _drivenExternally;
     private bool _externalFramesWanted;
+    private bool _subscribedSystemParams;
     private double _cycleTime;
     private double _lastRenderSec;
     private EdgeMaskCache _maskCache;
@@ -98,10 +101,15 @@ internal sealed class MarqueeText : FrameworkElement
         ClipToBounds = true;
         Loaded += (_, _) =>
         {
+            SubscribeSystemParameters();
             EvaluateOverflowState(resetPhase: false);
             UpdateRenderHook();
         };
-        Unloaded += (_, _) => UnhookRender();
+        Unloaded += (_, _) =>
+        {
+            UnsubscribeSystemParameters();
+            UnhookRender();
+        };
         IsVisibleChanged += (_, _) => UpdateRenderHook();
         SizeChanged += (_, _) =>
         {
@@ -141,12 +149,13 @@ internal sealed class MarqueeText : FrameworkElement
         set => SetValue(FontWeightProperty, value);
     }
 
-    public bool IsScrolling => _overflows && !_paused && _formatted is not null;
+    public bool IsScrolling => _overflows && !_paused && _formatted is not null && !MotionPreferences.IsReducedMotion;
 
     public double ScrollOffset
     {
         get
         {
+            if (MotionPreferences.IsReducedMotion) return 0.0;
             var period = LoopPeriod;
             if (!_overflows || period <= 0.0) return 0.0;
             if (_cycleTime <= InitialDwellSeconds) return 0.0;
@@ -156,7 +165,7 @@ internal sealed class MarqueeText : FrameworkElement
     }
 
     private double TotalScrollDistance
-        => !_overflows || _cycleTime <= InitialDwellSeconds
+        => MotionPreferences.IsReducedMotion || !_overflows || _cycleTime <= InitialDwellSeconds
             ? 0.0
             : (_cycleTime - InitialDwellSeconds) * ScrollSpeedDipPerSec;
 
@@ -384,9 +393,40 @@ internal sealed class MarqueeText : FrameworkElement
         }
     }
 
+    private void SubscribeSystemParameters()
+    {
+        if (_subscribedSystemParams) return;
+        SystemParameters.StaticPropertyChanged += OnSystemParametersChanged;
+        _subscribedSystemParams = true;
+    }
+
+    private void UnsubscribeSystemParameters()
+    {
+        if (!_subscribedSystemParams) return;
+        SystemParameters.StaticPropertyChanged -= OnSystemParametersChanged;
+        _subscribedSystemParams = false;
+    }
+
+    private void OnSystemParametersChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(SystemParameters.ClientAreaAnimation) or nameof(SystemParameters.UIEffects) or null or "")
+        {
+            if (Dispatcher.CheckAccess()) OnMotionPreferenceChanged();
+            else if (!Dispatcher.HasShutdownStarted) Dispatcher.BeginInvoke(OnMotionPreferenceChanged);
+        }
+    }
+
+    private void OnMotionPreferenceChanged()
+    {
+        if (MotionPreferences.IsReducedMotion)
+            _cycleTime = 0.0;
+        UpdateRenderHook();
+        InvalidateVisual();
+    }
+
     private void HookRender()
     {
-        if (_renderHooked || _drivenExternally) return;
+        if (_renderHooked || _drivenExternally || MotionPreferences.IsReducedMotion) return;
         _renderHooked = true;
         _clock.Restart();
         _lastRenderSec = 0.0;
@@ -521,7 +561,7 @@ internal sealed class MarqueeText : FrameworkElement
             if (firstX + _lineExtent > 0.0 && firstX < slotWidth)
                 dc.DrawText(ft, new Point(firstX, y));
 
-            if (period > 0.0)
+            if (!MotionPreferences.IsReducedMotion && period > 0.0)
             {
                 var secondX = firstX + period;
                 if (secondX + _lineExtent > 0.0 && secondX < slotWidth)

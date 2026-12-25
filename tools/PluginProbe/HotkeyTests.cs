@@ -17,6 +17,7 @@ internal static class HotkeyTests
         {
             var kinds = Enum.GetValues<HotkeyKind>();
             var cfg = new AppConfig { PersistencePathOverride = Path.Combine(temp.FullName, "config.json") };
+            island.SetFullscreenBehavior(FullscreenBehavior.AlwaysShow);
             island.PrepareHotkeys(cfg);
             island.Show();
             peer.Show();

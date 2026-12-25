@@ -53,8 +53,9 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
     private DateTime? _removedAtUtc;
     private EarMediaTarget? _target;
     private bool _pausing;
+    private bool _resuming;
     private bool _reworn;
-    private CancellationTokenSource? _command;
+    private CommandHandle? _command;
     private Task _pendingAction = Task.CompletedTask;
 
     public string Id => "airpods-ear";
@@ -92,7 +93,7 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
     {
     }
 
-    private AirPodsEarDetectionProvider(AirPodsService airPods, Func<EarMediaTarget?> captureTarget,
+    internal AirPodsEarDetectionProvider(AirPodsService airPods, Func<EarMediaTarget?> captureTarget,
         AudioDeviceService? audioDevice, Func<DateTime>? clock, TimeSpan? commandTimeout)
     {
         _airPods = airPods;
@@ -197,6 +198,11 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
             {
                 _target = captured;
                 _pausing = true;
+                _resuming = false;
+            }
+            else if (action == EarDetectionAction.Resume)
+            {
+                _resuming = true;
             }
             if (action != EarDetectionAction.None && _target is { } target)
             {
@@ -250,8 +256,21 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
         if (wornCount < prev)
         {
             _reworn = false;
-            if (!mediaIsPlaying || _pausing) return EarDetectionAction.None;
-            CancelAttemptLocked();
+            // 若在途 PlayAsync 尚未完成就被摘耳，先取消在途播放尝试，防止把音频续播进空耳机。
+            if (_resuming)
+            {
+                CancelAttemptLocked();
+                if (!mediaIsPlaying) return EarDetectionAction.None;
+            }
+            else if (!mediaIsPlaying || _pausing)
+            {
+                return EarDetectionAction.None;
+            }
+            else
+            {
+                CancelAttemptLocked();
+            }
+
             _removedAtUtc = nowUtc;
             return EarDetectionAction.Pause;
         }
@@ -276,11 +295,11 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
     {
         while (true)
         {
-            CancellationTokenSource command;
+            CommandHandle command;
             lock (_gate)
             {
                 if (!IsActiveLocked(target)) return;
-                _command = command = new CancellationTokenSource(_commandTimeout);
+                _command = command = new CommandHandle(_commandTimeout);
             }
 
             bool succeeded = false;
@@ -311,8 +330,8 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
                 {
                     if (ReferenceEquals(_command, command)) _command = null;
                     if (command.IsCancellationRequested) succeeded = false;
-                    command.Dispose();
                 }
+                command.Release();
             }
 
             lock (_gate)
@@ -329,12 +348,14 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
                     if (_reworn)
                     {
                         _removedAtUtc = null;
+                        _resuming = true;
                         action = EarDetectionAction.Resume;
                         continue;
                     }
                 }
                 else
                 {
+                    _resuming = false;
                     _target = null;
                 }
             }
@@ -390,11 +411,12 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
 
     private void CancelAttemptLocked()
     {
-        if (_command is { } command) _ = command.CancelAsync();
+        if (_command is { } command) command.RequestCancel();
         _command = null;
         _removedAtUtc = null;
         _target = null;
         _pausing = false;
+        _resuming = false;
         _reworn = false;
         _pendingAction = Task.CompletedTask;
     }
@@ -403,5 +425,61 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
     {
         _lastWornCount = null;
         CancelAttemptLocked();
+    }
+
+    /// <summary>
+    /// 协调 <see cref="CancellationTokenSource.CancelAsync"/> 与 <see cref="CancellationTokenSource.Dispose"/> 的引用计数句柄，
+    /// 彻底消除异步取消与 <c>finally</c> 释放之间的竞态异常。
+    /// </summary>
+    private sealed class CommandHandle(TimeSpan timeout)
+    {
+        private readonly CancellationTokenSource _cts = new(timeout);
+        private int _pendingOwners = 1;
+        private int _cancelStarted;
+
+        public CancellationToken Token => _cts.Token;
+
+        public bool IsCancellationRequested => Volatile.Read(ref _cancelStarted) != 0 || _cts.IsCancellationRequested;
+
+        public void RequestCancel()
+        {
+            if (Interlocked.Exchange(ref _cancelStarted, 1) != 0)
+                return;
+
+            while (true)
+            {
+                var current = Volatile.Read(ref _pendingOwners);
+                if (current <= 0) return;
+                if (Interlocked.CompareExchange(ref _pendingOwners, current + 1, current) == current)
+                    break;
+            }
+
+            _ = CancelAndReleaseAsync();
+        }
+
+        private async Task CancelAndReleaseAsync()
+        {
+            try
+            {
+                await _cts.CancelAsync().ConfigureAwait(false);
+            }
+            catch (ObjectDisposedException) { }
+            catch (Exception ex)
+            {
+                Diag.Log($"[AirPodsEar] 取消媒体控制命令异常: {ex.GetType().Name}");
+            }
+            finally
+            {
+                Release();
+            }
+        }
+
+        public void Release()
+        {
+            if (Interlocked.Decrement(ref _pendingOwners) == 0)
+            {
+                _cts.Dispose();
+            }
+        }
     }
 }

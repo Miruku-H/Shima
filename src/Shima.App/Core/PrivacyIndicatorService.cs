@@ -94,8 +94,17 @@ public sealed class PrivacyIndicatorService : IDisposable
 
     private MonitorSession? _session;
     private bool _running;
+    private bool _suspended;
     private bool _disposed;
     private long _generation;
+
+    internal bool IsSuspendedForTest
+    {
+        get
+        {
+            lock (_lifecycleLock) return _suspended;
+        }
+    }
 
     public PrivacyIndicatorService(AudioDeviceService? audioDevice = null)
     {
@@ -145,6 +154,7 @@ public sealed class PrivacyIndicatorService : IDisposable
     {
         MonitorSession session;
         long generation;
+        bool startSuspended;
 
         lock (_lifecycleLock)
         {
@@ -154,6 +164,7 @@ public sealed class PrivacyIndicatorService : IDisposable
             generation = ++_generation;
             session = new MonitorSession();
             _session = session;
+            startSuspended = _suspended;
 
             if (_audioDevice is not null)
             {
@@ -161,8 +172,9 @@ public sealed class PrivacyIndicatorService : IDisposable
             }
         }
 
-        // 启动时先同步完成首轮快照，确保调用方读取 CurrentStatus 立即可用
-        _ = EvaluateOnce(generation, slots: null);
+        // 启动时先同步完成首轮快照（未挂起时），确保调用方读取 CurrentStatus 立即可用
+        if (!startSuspended)
+            _ = EvaluateOnce(generation, slots: null);
 
         bool shouldStartThread;
         lock (_lifecycleLock)
@@ -239,6 +251,27 @@ public sealed class PrivacyIndicatorService : IDisposable
         }
 
         Stop();
+    }
+
+    /// <summary>
+    /// 挂起或恢复隐私监控循环：岛体隐藏、全屏让位或锁屏时监听线程阻塞在 Timeout.Infinite（0% 空闲 CPU、零注册表扫描），
+    /// 恢复时立刻唤醒监听线程重新挂载通知并执行一次轻量刷新。
+    /// </summary>
+    public void SetSuspended(bool suspended)
+    {
+        MonitorSession? session = null;
+
+        lock (_lifecycleLock)
+        {
+            if (_disposed || _suspended == suspended)
+                return;
+
+            _suspended = suspended;
+            if (_running)
+                session = _session;
+        }
+
+        session?.SignalWake();
     }
 
     /// <summary>
@@ -448,7 +481,7 @@ public sealed class PrivacyIndicatorService : IDisposable
 
         lock (_lifecycleLock)
         {
-            if (_disposed || !_running) return;
+            if (_disposed || !_running || _suspended) return;
             session = _session;
         }
 
@@ -507,8 +540,28 @@ public sealed class PrivacyIndicatorService : IDisposable
                 ];
             }
 
+            WaitHandle[] suspendedWaitHandles = [session.StopEvent, session.WakeEvent];
+
             while (IsActiveGeneration(generation))
             {
+                if (IsSuspended())
+                {
+                    // 挂起期间不扫描注册表、不按周期唤醒：纯内核态阻塞在 StopEvent / WakeEvent（0% 空闲 CPU）
+                    int suspendedSignaled = WaitHandle.WaitAny(suspendedWaitHandles, Timeout.Infinite);
+                    if (suspendedSignaled == 0) // StopEvent
+                        break;
+
+                    if (slots is not null && !IsSuspended())
+                    {
+                        for (int i = 0; i < slots.Length; i++)
+                        {
+                            if (slots[i].Event.WaitOne(0))
+                                slots[i].OnSignaled();
+                        }
+                    }
+                    continue;
+                }
+
                 // 必须在读取前先挂载 RegNotifyChangeKeyValue，避免读取期间漏掉并发写入事件
                 if (slots is not null)
                 {
@@ -518,6 +571,9 @@ public sealed class PrivacyIndicatorService : IDisposable
                 var holdRemaining = EvaluateOnce(generation, slots);
                 if (!IsActiveGeneration(generation))
                     break;
+
+                if (IsSuspended())
+                    continue;
 
                 int pollIntervalMs = slots is null ? _fallbackPollIntervalMs : GetPollIntervalMs(slots);
                 int waitTimeoutMs = ComputeWaitTimeoutMs(holdRemaining, pollIntervalMs);
@@ -946,6 +1002,14 @@ public sealed class PrivacyIndicatorService : IDisposable
         lock (_lifecycleLock)
         {
             return !_disposed && _running && _generation == generation;
+        }
+    }
+
+    private bool IsSuspended()
+    {
+        lock (_lifecycleLock)
+        {
+            return _suspended;
         }
     }
 

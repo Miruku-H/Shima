@@ -31,7 +31,21 @@ internal sealed class RoseSelection
         }
 
         var key = new Segment(activity.Id, activity.Title, activity.Subtitle, cue.Start, end);
-        if (_current == key) return false;
+        if (_current is { } prev)
+        {
+            if (prev == key) return false;
+            // 同曲同间奏仅发生延迟补全艺人名（空 -> 非空）时视为同一间奏，绝不中途重抽彩窗样式
+            if (prev.Id == key.Id
+                && prev.Title == key.Title
+                && prev.Start == key.Start
+                && prev.End == key.End
+                && string.IsNullOrWhiteSpace(prev.Artist)
+                && !string.IsNullOrWhiteSpace(key.Artist))
+            {
+                _current = key;
+                return false;
+            }
+        }
         _current = key;
         Selected = Choices[_random.Next(Choices.Length)];
         return true;
@@ -42,15 +56,36 @@ internal sealed class RoseSelection
 internal sealed class RoseWindow : FrameworkElement
 {
     internal const double Diameter = 103;
+    private const double BodyProgressEpsilon = 0.0015;
+    private const double AttackTauSeconds = 0.020;
+    private const double DecayTauSeconds = 0.115;
+    private const float SettleEpsilon = 0.002f;
+    private const float RedrawEpsilon = 0.001f;
+
+    private readonly TranslateTransform _centerTransform = new();
+    private readonly float[] _bands = new float[RoseSpectrum.Count];
+    private DrawingGroup? _cachedBody;
+    private RoseVariant _cachedVariant;
+    private double _cachedBodyProgress = double.NaN;
+    private double _cachedBodyExitBoost = double.NaN;
+    private bool _bodyDirty = true;
+    private int _lastLitTickCount = -1;
+    private bool _hasSpectrum;
+    private bool _isSpectrumSmoothing;
     private double _exitSparkBoost = 1.0;
+
     internal double Progress { get; private set; }
     internal RoseVariant Variant { get; private set; }
+    internal bool IsSpectrumSmoothing => _isSpectrumSmoothing;
     internal double ExitSparkBoostForTest => _exitSparkBoost;
+    internal ReadOnlySpan<float> BandsForTest => _bands;
+    internal int BodyBuildCountForTest { get; private set; }
 
     internal void Select(RoseVariant variant)
     {
         if (Variant == variant) return;
         Variant = variant;
+        _bodyDirty = true;
         InvalidateVisual();
     }
 
@@ -59,14 +94,22 @@ internal sealed class RoseWindow : FrameworkElement
         var p = double.IsFinite(value) ? Math.Clamp(value, 0, 1) : 0;
         if (p == Progress || (p is > 0 and < 1 && Math.Abs(p - Progress) < .00004)) return;
         Progress = p;
-        InvalidateVisual();
+
+        var needsBody = NeedsBodyRebuild(p);
+        var litCount = RoseDialTicks.LitTickCount(p);
+        var ticksChanged = litCount != _lastLitTickCount;
+        if (needsBody) _bodyDirty = true;
+        if (needsBody || ticksChanged)
+        {
+            _lastLitTickCount = litCount;
+            InvalidateVisual();
+        }
     }
 
-    private readonly float[] _bands = new float[RoseSpectrum.Count];
-    private bool _hasSpectrum;
-
+    /// <summary>立即设定频谱快照（用于减少动画、切歌清零及确定性回归测试）。</summary>
     internal void SetSpectrum(ReadOnlySpan<float> values)
     {
+        _isSpectrumSmoothing = false;
         if (values.Length != _bands.Length)
         {
             if (!_hasSpectrum) return;
@@ -75,11 +118,86 @@ internal sealed class RoseWindow : FrameworkElement
         }
         else
         {
-            if (values.SequenceEqual(_bands)) return;
-            values.CopyTo(_bands);
-            _hasSpectrum = true;
+            var anyNonZero = false;
+            var changed = !_hasSpectrum;
+            for (var i = 0; i < _bands.Length; i++)
+            {
+                var clamped = float.IsFinite(values[i]) ? Math.Clamp(values[i], 0f, 1f) : 0f;
+                if (clamped > 0f) anyNonZero = true;
+                if (_bands[i] != clamped)
+                {
+                    _bands[i] = clamped;
+                    changed = true;
+                }
+            }
+            _hasSpectrum = anyNonZero;
+            if (!changed) return;
         }
         InvalidateVisual();
+    }
+
+    /// <summary>
+    /// 120fps 逐帧指数平滑追随 FFT 频谱目标（快起 tau=20ms、柔落 tau=115ms）。
+    /// 当目标为空（静音/暂停/短暂断档）时平滑衰减归零，杜绝单帧断崖归零与 33Hz 阶梯卡顿；零堆分配。
+    /// </summary>
+    internal void StepSpectrum(ReadOnlySpan<float> target, double dtSeconds)
+    {
+        if (MotionPreferences.IsReducedMotion)
+        {
+            SetSpectrum(default);
+            return;
+        }
+
+        if (dtSeconds <= 0.0 || !double.IsFinite(dtSeconds)) return;
+
+        var hasTarget = target.Length == _bands.Length;
+        if (!hasTarget && !_hasSpectrum && !_isSpectrumSmoothing) return;
+
+        var dt = Math.Clamp(dtSeconds, 0.0, 0.05);
+        var riseAlpha = (float)(1.0 - Math.Exp(-dt / AttackTauSeconds));
+        var fallAlpha = (float)(1.0 - Math.Exp(-dt / DecayTauSeconds));
+
+        var anyMoved = false;
+        var anyNonZero = false;
+        var anyPending = false;
+
+        for (var i = 0; i < _bands.Length; i++)
+        {
+            var goal = hasTarget && float.IsFinite(target[i]) ? Math.Clamp(target[i], 0f, 1f) : 0f;
+            var cur = _bands[i];
+            var diff = goal - cur;
+            if (MathF.Abs(diff) <= SettleEpsilon)
+            {
+                if (cur != goal)
+                {
+                    if (MathF.Abs(goal - cur) > RedrawEpsilon) anyMoved = true;
+                    _bands[i] = goal;
+                }
+                if (_bands[i] > 0f) anyNonZero = true;
+                continue;
+            }
+
+            var alpha = diff > 0f ? riseAlpha : fallAlpha;
+            var updated = cur + (diff * alpha);
+            if (MathF.Abs(goal - updated) <= SettleEpsilon)
+            {
+                updated = goal;
+            }
+            else
+            {
+                anyPending = true;
+            }
+
+            if (MathF.Abs(updated - cur) > RedrawEpsilon) anyMoved = true;
+            if (updated > 0f) anyNonZero = true;
+            _bands[i] = updated;
+        }
+
+        var hadSpectrum = _hasSpectrum;
+        _hasSpectrum = anyNonZero;
+        _isSpectrumSmoothing = anyPending;
+        if (anyMoved || (hadSpectrum && !anyNonZero))
+            InvalidateVisual();
     }
 
     internal void SetExitSparkBoost(double boost)
@@ -87,13 +205,48 @@ internal sealed class RoseWindow : FrameworkElement
         var clamped = Math.Clamp(boost, 1.0, 2.2);
         if (clamped == _exitSparkBoost || (clamped > 1 && Math.Abs(clamped - _exitSparkBoost) < .005)) return;
         _exitSparkBoost = clamped;
+        _bodyDirty = true;
         InvalidateVisual();
+    }
+
+    private bool NeedsBodyRebuild(double progress)
+    {
+        if (_cachedBody is null || _bodyDirty || _cachedVariant != Variant || _cachedBodyExitBoost != _exitSparkBoost)
+            return true;
+        if (progress == _cachedBodyProgress)
+            return false;
+        if (progress is 0 or 1 || _cachedBodyProgress is 0 or 1)
+            return true;
+        if (new RoseTiming(progress).Completed != new RoseTiming(_cachedBodyProgress).Completed)
+            return true;
+        return Math.Abs(progress - _cachedBodyProgress) >= BodyProgressEpsilon;
+    }
+
+    private void EnsureBodyCache()
+    {
+        if (!NeedsBodyRebuild(Progress)) return;
+        var group = new DrawingGroup();
+        using (var dc = group.Open())
+            RoseGlass.For(Variant).DrawBody(dc, Progress, _exitSparkBoost);
+        group.Freeze();
+        _cachedBody = group;
+        _cachedVariant = Variant;
+        _cachedBodyProgress = Progress;
+        _cachedBodyExitBoost = _exitSparkBoost;
+        _bodyDirty = false;
+        BodyBuildCountForTest++;
     }
 
     protected override void OnRender(DrawingContext dc)
     {
-        dc.PushTransform(new TranslateTransform(ActualWidth / 2, ActualHeight / 2));
-        RoseGlass.For(Variant).Draw(dc, Progress, _exitSparkBoost, _hasSpectrum ? _bands : default);
+        EnsureBodyCache();
+        var cx = ActualWidth * 0.5;
+        var cy = ActualHeight * 0.5;
+        if (_centerTransform.X != cx) _centerTransform.X = cx;
+        if (_centerTransform.Y != cy) _centerTransform.Y = cy;
+        dc.PushTransform(_centerTransform);
+        dc.DrawDrawing(_cachedBody);
+        RoseDialTicks.DrawLitTicks(dc, Progress, _hasSpectrum ? _bands : default);
         dc.Pop();
     }
 }

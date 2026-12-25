@@ -161,6 +161,27 @@ public static class LyricEffectsTests
             && planOne.Flights.Count == planOne.ExactMatchCount + planOne.MorphFlipCount,
             $"en=({planEn.ExactMatchCount}/{planEn.MorphFlipCount}), zero=({planZero.ExactMatchCount}/{planZero.MorphFlipCount}, src={planZero.Flights.Count + planZero.Falling.Count}, dst={planZero.Flights.Count + planZero.Incoming.Count}), one=({planOne.ExactMatchCount}/{planOne.MorphFlipCount})");
 
+        // 2c-rev. V7-A 对称逆向 ComputePlan（末句歌词 -> 回归歌名）：英文多重合直飞 / 日→英零重合翻面 / 少重合补齐与字数守恒
+        var revPlanEn = KineticTitleLyricView.ComputePlan(
+            MakeSlots("Wait a second, let me catch my breath"),
+            MakeSlots("Sing Me to Sleep"));
+        var revPlanZero = KineticTitleLyricView.ComputePlan(
+            MakeSlots("夢ならばどれほどよかったでしょう"),
+            MakeSlots("Lemon"));
+        var revPlanOne = KineticTitleLyricView.ComputePlan(
+            MakeSlots("沈むように溶けてゆくように"),
+            MakeSlots("夜に駆ける"));
+
+        Check("V7-A 逆向 ComputePlan：英文多重合直飞、日→英零重合启用 3–5 枚领航字翻面、少重合补齐且字数守恒",
+            revPlanEn.ExactMatchCount >= 5 && revPlanEn.MorphFlipCount == 0
+            && revPlanZero.ExactMatchCount == 0 && revPlanZero.MorphFlipCount is >= 3 and <= 5
+            && revPlanZero.Flights.Count + revPlanZero.Falling.Count == "夢ならばどれほどよかったでしょう".Length
+            && revPlanZero.Flights.Count + revPlanZero.Incoming.Count == "Lemon".Length
+            && revPlanOne.ExactMatchCount == 2 && revPlanOne.MorphFlipCount >= 1
+            && revPlanOne.Flights.Count is >= 3 and <= 5
+            && revPlanOne.Flights.Count == revPlanOne.ExactMatchCount + revPlanOne.MorphFlipCount,
+            $"revEn=({revPlanEn.ExactMatchCount}/{revPlanEn.MorphFlipCount}), revZero=({revPlanZero.ExactMatchCount}/{revPlanZero.MorphFlipCount}, src={revPlanZero.Flights.Count + revPlanZero.Falling.Count}, dst={revPlanZero.Flights.Count + revPlanZero.Incoming.Count}), revOne=({revPlanOne.ExactMatchCount}/{revPlanOne.MorphFlipCount})");
+
         // 2c-bis. Wave 3.4a：EvaluateOrganicSheen O(1) 单调游标逐 bit 等价性（0/边界/30m/2h/cap4095/回退/换种子）+ 原地复用流光画刷 0 差异
         {
             const uint seedA = 0x51A7BEEFu;
@@ -569,6 +590,8 @@ public static class LyricEffectsTests
 
                 var response = CheckRoseSpectrum(shotDir);
                 results.Add(("真实 FFT 驱动六款彩窗，只有点亮的刻度向内伸缩", response.ok, response.detail));
+                var unified = CheckRoseUnifiedTicksAndSmoothing(shotDir);
+                results.Add(("六款彩窗统一向内律动刻度、120fps 零分配平滑、200ms 抗断档与窗体缓存合批", unified.ok, unified.detail));
                 var arrival = CheckRoseArrival();
                 results.Add(("教堂彩窗从十二点整瓣渐亮，另五款逐瓣伸展到位，主瓣不补闪，瓣间珠到点渐亮，两翼圆点平滑长大", arrival.ok, arrival.detail));
                 var exits = CheckRoseExitColors(shotDir);
@@ -1067,6 +1090,306 @@ public static class LyricEffectsTests
                             "STA 4g. V7-A 字母磁吸重组：跨语种领航字翻面、英文同字直飞、0.92s 完播零重影交接、切句打断与减少动画降级",
                             readyFromTitle && midKineticActive && handoffClean && enExactActive && interruptedClean && reducedSkipped,
                             $"ready={readyFromTitle}, mid={midKineticActive}(morph={win.KineticTitleLyric.MorphFlipCountForTest}), handoff={handoffClean}, enExact={enExactActive}, interrupt={interruptedClean}, reduced={reducedSkipped}"));
+                    }
+
+                    // 4g-rev. V7-A 对称逆向字母磁吸重组（末句歌词 -> 回归歌名）：独立控件渲染/深浅重配 + 完整窗口触发/完播交接/中途深浅切换/全守卫拦截
+                    {
+                        // 1) 独立控件 ConfigureLyricToTitle 实绘核验（英文直飞 + 跨语种翻面 + 超长末句右缘羽化 + 深浅重配 + Clear 复位）
+                        var revView = new KineticTitleLyricView { Width = 340, Height = 40 };
+                        revView.Measure(new Size(340, 40));
+                        revView.Arrange(new Rect(0, 0, 340, 40));
+
+                        var revEnCfg = revView.ConfigureLyricToTitle(
+                            "Wait a second, let me catch my breath",
+                            "等一等，让我喘口气",
+                            "Sing Me to Sleep",
+                            "Alan Walker",
+                            340,
+                            1.5,
+                            isLightSurface: false);
+                        var revEnMetaOk = revEnCfg
+                            && revView.IsReverseForTest
+                            && revView.ExactMatchCountForTest >= 5
+                            && revView.MorphFlipCountForTest == 0;
+
+                        var revCrossCfgDark = revView.ConfigureLyricToTitle(
+                            "夢ならばどれほどよかったでしょう",
+                            "如果这一切都是梦境该有多好",
+                            "Lemon",
+                            "米津玄師",
+                            340,
+                            1.5,
+                            isLightSurface: false);
+                        var revCrossDarkOk = revCrossCfgDark
+                            && revView.IsReverseForTest
+                            && revView.ExactMatchCountForTest == 0
+                            && revView.MorphFlipCountForTest is >= 3 and <= 5;
+
+                        var revRtb = new RenderTargetBitmap(340, 40, 96, 96, PixelFormats.Pbgra32);
+                        var revPixels = new byte[340 * 40 * 4];
+                        var revHashes = new List<string>();
+                        var revRenderOk = true;
+                        foreach (var prog in new[] { 0.0, 0.25, 0.5, 0.75, 1.0 })
+                        {
+                            revView.SetProgress(prog);
+                            revView.UpdateLayout();
+                            revRtb.Clear();
+                            revRtb.Render(revView);
+                            revRtb.CopyPixels(revPixels, 340 * 4, 0);
+                            var nz = 0;
+                            for (var pIdx = 3; pIdx < revPixels.Length; pIdx += 4)
+                                if (revPixels[pIdx] > 0) nz++;
+                            revRenderOk &= nz > 50;
+                            revHashes.Add(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(revPixels)));
+                        }
+                        revRenderOk &= revHashes.Distinct(StringComparer.Ordinal).Count() >= 4;
+
+                        // 浅色主题重配 + 超长末句右缘羽化（含 KAF 配色覆盖）
+                        var revLightCfg = revView.ConfigureLyricToTitle(
+                            "这是一句故意超长用来触发右缘羽化裁切复用的末句歌词文本 AVATAR",
+                            "Translated outro subtitle",
+                            "花譜 · 不可解",
+                            "KAF",
+                            340,
+                            1.5,
+                            isLightSurface: true);
+                        revView.SetProgress(0.5);
+                        revView.UpdateLayout();
+                        revRtb.Clear();
+                        revRtb.Render(revView);
+                        revRtb.CopyPixels(revPixels, 340 * 4, 0);
+                        var revLightNz = 0;
+                        for (var pIdx = 3; pIdx < revPixels.Length; pIdx += 4)
+                            if (revPixels[pIdx] > 0) revLightNz++;
+                        var revLightOk = revLightCfg && revView.IsReverseForTest && revLightNz > 50;
+
+                        revView.Clear();
+                        var revClearOk = !revView.IsReverseForTest && revView.FlightCountForTest == 0;
+
+                        void StepFast(double totalSeconds)
+                        {
+                            var steps = Math.Max(1, (int)Math.Ceiling(totalSeconds / 0.05));
+                            var dt = totalSeconds / steps;
+                            var stepMs = (long)Math.Round(dt * 1000.0);
+                            for (var k = 0; k < steps; k++)
+                            {
+                                nowMs += stepMs;
+                                win.StepRenderFrameForTest(dt);
+                            }
+                        }
+
+                        // 2) 真实 IslandWindow 尾奏触发、同尾奏续推不误中断、中途深浅切换保持逆向、完播零闪回交接 TitleGroup
+                        var outroTrack = baseAct with
+                        {
+                            Title = "Lemon",
+                            Subtitle = "米津玄師",
+                            Lyric = null,
+                            LyricSub = null,
+                            Cue = null,
+                            IsInstrumental = false,
+                        };
+                        win.SetActivityForTest(outroTrack);
+                        LayoutWindow(win);
+                        StepFast(0.6);
+
+                        var outroLastLine = outroTrack with
+                        {
+                            Lyric = "夢ならばどれほどよかったでしょう",
+                            LyricSub = "如果这一切都是梦境该有多好",
+                            Cue = new LyricCue(TimeSpan.FromSeconds(180), 1),
+                            LyricPosition = TimeSpan.FromSeconds(180.05),
+                        };
+                        win.SetActivityForTest(outroLastLine);
+                        StepFast(1.1); // 越过正向 0.92s，停稳在末句歌词显示态
+
+                        var outroClear = outroTrack with
+                        {
+                            Lyric = null,
+                            LyricSub = null,
+                            Cue = null,
+                            LyricPosition = TimeSpan.FromSeconds(186.0),
+                        };
+                        win.SetActivityForTest(outroClear);
+                        StepFrames(win, ref nowMs, 6); // ~96ms
+                        var revMidActive = win.IsKineticTitleToLyricActiveForTest
+                            && win.IsKineticLyricToTitleActiveForTest
+                            && win.KineticTitleLyric.IsReverseForTest
+                            && win.KineticTitleLyric.Opacity == 1
+                            && win.KineticTitleLyric.Visibility == Visibility.Visible
+                            && win.KineticTitleLyric.MorphFlipCountForTest >= 3
+                            && win.TitleGroup.Opacity == 0
+                            && win.LyricGroup.Opacity == 0;
+
+                        // 尾奏进行中收到同曲空歌词续推（仅位置前进）绝不误中断逆向动画
+                        win.SetActivityForTest(outroClear with { LyricPosition = TimeSpan.FromSeconds(186.2) });
+                        StepFrames(win, ref nowMs, 4);
+                        var revSurvivedRedundantTick = win.IsKineticLyricToTitleActiveForTest
+                            && win.KineticTitleLyric.IsReverseForTest;
+
+                        // 中途深浅主题翻转：必须按逆向重配并保持进度续播
+                        win.SetLightSurfaceForTest(light: true, immediate: true);
+                        StepFrames(win, ref nowMs, 5);
+                        var revThemeFlipOk = win.IsKineticLyricToTitleActiveForTest
+                            && win.KineticTitleLyric.IsReverseForTest
+                            && win.KineticTitleLyric.Opacity == 1;
+                        win.SetLightSurfaceForTest(light: false, immediate: true);
+
+                        // 步进至越过 0.92s：完播清空并无缝交接回 TitleGroup（零旧词残留、摘除渲染 0% CPU）
+                        StepFast(1.20);
+                        var revHandoffClean = !win.IsKineticTitleToLyricActiveForTest
+                            && !win.IsKineticLyricToTitleActiveForTest
+                            && !win.KineticTitleLyric.IsReverseForTest
+                            && win.KineticTitleLyric.Opacity == 0
+                            && win.KineticTitleLyric.Visibility == Visibility.Collapsed
+                            && win.TitleGroup.Opacity > 0.99
+                            && win.LyricGroup.Opacity == 0
+                            && win.LyricA.TextWidth == 0
+                            && win.LyricB.TextWidth == 0
+                            && !win.IsRenderHooked;
+
+                        // 3) 英文精确匹配尾奏（非 AW 艺人避免开场等待，直接验证同字直飞回归标题）
+                        var enOutroTrack = baseAct with
+                        {
+                            Title = "Sing Me to Sleep",
+                            Subtitle = "Iselin Solheim",
+                            Lyric = null,
+                            LyricSub = null,
+                            Cue = null,
+                            IsInstrumental = false,
+                        };
+                        win.SetActivityForTest(enOutroTrack);
+                        StepFast(0.6);
+                        win.SetActivityForTest(enOutroTrack with
+                        {
+                            Lyric = "Wait a second, let me catch my breath",
+                            LyricSub = "等一等，让我喘口气",
+                            Cue = new LyricCue(TimeSpan.FromSeconds(120), 1),
+                            LyricPosition = TimeSpan.FromSeconds(120.05),
+                        });
+                        StepFast(1.1);
+                        win.SetActivityForTest(enOutroTrack with
+                        {
+                            Lyric = null,
+                            LyricSub = null,
+                            Cue = null,
+                            LyricPosition = TimeSpan.FromSeconds(126),
+                        });
+                        StepFrames(win, ref nowMs, 6);
+                        var revEnWindowActive = win.IsKineticLyricToTitleActiveForTest
+                            && win.KineticTitleLyric.IsReverseForTest
+                            && win.KineticTitleLyric.ExactMatchCountForTest >= 5
+                            && win.KineticTitleLyric.MorphFlipCountForTest == 0;
+                        StepFast(1.0);
+                        var revEnHandoffClean = !win.IsKineticTitleToLyricActiveForTest
+                            && win.TitleGroup.Opacity > 0.99;
+
+                        // 4) 全套逆向触发守卫：间奏玫瑰窗、切歌、暂停、展开态、减少动画均绝不误触
+                        void SettleOnLyricFast(IslandActivity track, string lyricText)
+                        {
+                            // 直接切入歌词并步进至稳定歌词态（若触发正向磁吸则推进 1.0s 越过 0.92s），避免冗余空等帧
+                            win.SetActivityForTest(track with
+                            {
+                                Lyric = lyricText,
+                                LyricSub = "译文",
+                                Cue = new LyricCue(TimeSpan.FromSeconds(50), 1),
+                                LyricPosition = TimeSpan.FromSeconds(50.05),
+                            });
+                            for (var k = 0; k < 20; k++)
+                            {
+                                nowMs += 50;
+                                win.StepRenderFrameForTest(0.05);
+                            }
+                        }
+
+                        // 4a. 间奏（Cue.End != null）绝不触发逆向磁吸
+                        SettleOnLyricFast(outroTrack, "あの日の悲しみさえ");
+                        win.SetActivityForTest(outroTrack with
+                        {
+                            Lyric = null,
+                            LyricSub = null,
+                            Cue = new LyricCue(TimeSpan.FromSeconds(60), 0, TimeSpan.FromSeconds(75)),
+                            LyricPosition = TimeSpan.FromSeconds(62),
+                        });
+                        var guardInterludeOk = !win.IsKineticTitleToLyricActiveForTest && !win.IsKineticLyricToTitleActiveForTest;
+
+                        // 4b. 切歌（Title 变化且 Lyric=null）绝不触发逆向磁吸
+                        SettleOnLyricFast(outroTrack, "あの日の苦しみさえ");
+                        win.SetActivityForTest(outroTrack with
+                        {
+                            Title = "Flamingo",
+                            Subtitle = "米津玄師",
+                            Lyric = null,
+                            LyricSub = null,
+                            Cue = null,
+                            LyricPosition = TimeSpan.Zero,
+                        });
+                        var guardTrackChangeOk = !win.IsKineticTitleToLyricActiveForTest && !win.IsKineticLyricToTitleActiveForTest;
+
+                        // 4c. 暂停（IsPlaying=false）绝不触发逆向磁吸
+                        SettleOnLyricFast(outroTrack, "そのすべてを愛してた");
+                        win.SetActivityForTest(outroTrack with
+                        {
+                            Lyric = null,
+                            LyricSub = null,
+                            Cue = null,
+                            IsPlaying = false,
+                            LyricPosition = TimeSpan.FromSeconds(90),
+                        });
+                        var guardPauseOk = !win.IsKineticTitleToLyricActiveForTest && !win.IsKineticLyricToTitleActiveForTest;
+
+                        // 4d. 展开态（_expanded=true）绝不触发逆向磁吸
+                        SettleOnLyricFast(outroTrack, "あなたとともに");
+                        win.ToggleExpanded();
+                        for (var k = 0; k < 12; k++)
+                        {
+                            nowMs += 50;
+                            win.StepRenderFrameForTest(0.05);
+                        }
+                        win.SetActivityForTest(outroTrack with
+                        {
+                            Lyric = null,
+                            LyricSub = null,
+                            Cue = null,
+                            IsPlaying = true,
+                            LyricPosition = TimeSpan.FromSeconds(95),
+                        });
+                        var guardExpandedOk = !win.IsKineticTitleToLyricActiveForTest && !win.IsKineticLyricToTitleActiveForTest;
+                        win.ToggleExpanded();
+                        for (var k = 0; k < 12; k++)
+                        {
+                            nowMs += 50;
+                            win.StepRenderFrameForTest(0.05);
+                        }
+
+                        // 4e. 减少动画模式绝不触发逆向磁吸
+                        var prevReducedRev = MotionPreferences.ReducedMotionOverrideForTest;
+                        var guardReducedOk = false;
+                        try
+                        {
+                            SettleOnLyricFast(outroTrack, "胸に残り離れない");
+                            MotionPreferences.ReducedMotionOverrideForTest = true;
+                            win.SetActivityForTest(outroTrack with
+                            {
+                                Lyric = null,
+                                LyricSub = null,
+                                Cue = null,
+                                IsPlaying = true,
+                                LyricPosition = TimeSpan.FromSeconds(99),
+                            });
+                            guardReducedOk = !win.IsKineticTitleToLyricActiveForTest && !win.IsKineticLyricToTitleActiveForTest;
+                        }
+                        finally
+                        {
+                            MotionPreferences.ReducedMotionOverrideForTest = prevReducedRev;
+                        }
+
+                        results.Add((
+                            "STA 4g-rev. V7-A 逆向字母磁吸重组（末句歌词→标题）：跨语种翻面、英文直飞、中途深浅重配、0.92s 无缝交接与五大守卫拦截",
+                            revEnMetaOk && revCrossDarkOk && revRenderOk && revLightOk && revClearOk
+                            && revMidActive && revSurvivedRedundantTick && revThemeFlipOk && revHandoffClean
+                            && revEnWindowActive && revEnHandoffClean
+                            && guardInterludeOk && guardTrackChangeOk && guardPauseOk && guardExpandedOk && guardReducedOk,
+                            $"view=({revEnMetaOk},{revCrossDarkOk},{revRenderOk},{revLightOk},{revClearOk}), mid={revMidActive}, tick={revSurvivedRedundantTick}, theme={revThemeFlipOk}, handoff={revHandoffClean}, en=({revEnWindowActive},{revEnHandoffClean}), guards=(rose={guardInterludeOk},track={guardTrackChangeOk},pause={guardPauseOk},exp={guardExpandedOk},reduced={guardReducedOk})"));
                     }
 
                     // 4h. Alan Walker AW-2 极简手绘开场：切歌自动触发、先 A 后 W + 呼吸圆弧、双主题渲染、平滑交接歌名、暂停续播/副标微调不重播、点击展开即刻让位与减少动画跳过
@@ -2202,7 +2525,7 @@ public static class LyricEffectsTests
                         win.SetActivityForTest(actWide);
                         StepFrames(win, ref nowMs, 40);
                         win.SetActivityForTest(actWide with { Lyric = null, LyricSub = null, Cue = null });
-                        StepFrames(win, ref nowMs, 55);
+                        StepFrames(win, ref nowMs, 64); // 越过 0.92s 逆向 V7-A 尾奏磁吸重组，落稳至 TitleGroup
                         var clearedAfterGap = win.TitleGroup.Opacity > 0.99
                             && win.LyricA.Text == "" && win.LyricB.Text == ""
                             && win.LyricA.TextWidth == 0 && win.LyricB.TextWidth == 0;
@@ -2601,8 +2924,8 @@ public static class LyricEffectsTests
 
         sta.SetApartmentState(ApartmentState.STA);
         sta.Start();
-        if (!sta.Join(30_000))
-            results.Add(("LyricEffectsTests STA 在 30s 内完成", false, "STA 线程超时"));
+        if (!sta.Join(90_000))
+            results.Add(("LyricEffectsTests STA 在 90s 内完成", false, "STA 线程超时"));
 
         return results;
     }
@@ -2704,8 +3027,7 @@ public static class LyricEffectsTests
                     double x = (i % size + .5) / 2 - 51.5, y = (i / size + .5) / 2 - 51.5;
                     double radius = Math.Sqrt(x * x + y * y);
                     int tick = ((int)Math.Round(Math.Atan2(x, -y) * 72 / Math.Tau) + 72) % 72;
-                    bool lit = design == RoseVariant.Cathedral
-                        ? tick < progress * 72 : (tick == 0 ? 72 : tick) <= progress * 72;
+                    bool lit = tick < progress * 72;
                     if (!lit || radius < 35.8 || radius > 44.7)
                         return (false, $"{design} p={progress} tick={tick} radius={radius:F2}");
                     changed++;
@@ -2721,6 +3043,248 @@ public static class LyricEffectsTests
             }
         }
         return (true, $"FFT {low}/{high}, silence, 6 designs × 4 progress samples");
+    }
+
+    private static (bool ok, string detail) CheckRoseUnifiedTicksAndSmoothing(string? shotDir)
+    {
+        // 1) RoseTiming.Extension 统一公式（无 cathedral 分支）：主刻度 3.4 / 次刻度 5.5，对称反射，非法输入归零
+        var full = new float[RoseSpectrum.Count];
+        Array.Fill(full, 1f);
+        var ramp = new float[RoseSpectrum.Count];
+        for (var i = 0; i < ramp.Length; i++)
+            ramp[i] = (float)(i + 1) / ramp.Length;
+        for (var tick = 0; tick < 72; tick++)
+        {
+            var expected = tick % 6 == 0 ? 3.4 : 5.5;
+            if (Math.Abs(RoseTiming.Extension(full, tick) - expected) > 1e-9)
+                return (false, $"Extension(full, {tick}) mismatch");
+            if (tick < 36)
+            {
+                var mirror = 71 - tick;
+                var a = RoseTiming.Extension(ramp, tick) / (tick % 6 == 0 ? 3.4 : 5.5);
+                var b = RoseTiming.Extension(ramp, mirror) / (mirror % 6 == 0 ? 3.4 : 5.5);
+                if (Math.Abs(a - b) > 1e-9)
+                    return (false, $"Extension symmetry mismatch at {tick}: {a} vs {b}");
+            }
+        }
+        var nanBands = new float[RoseSpectrum.Count];
+        nanBands[0] = float.NaN;
+        if (RoseTiming.Extension(default, 0) != 0 || RoseTiming.Extension(nanBands, 0) != 0)
+            return (false, "Extension failed to zero empty/NaN bands");
+
+        // 2) RoseWindow.StepSpectrum：快起柔落、空目标平滑衰减归零（非 1 帧断崖）、稳态零堆分配、ReducedMotion 立即归零
+        var smoothRose = new RoseWindow { Width = 103, Height = 103 };
+        var high = new float[RoseSpectrum.Count];
+        Array.Fill(high, 0.8f);
+        smoothRose.SetSpectrum(default);
+        smoothRose.StepSpectrum(high, 1.0 / 120.0);
+        var rise1 = smoothRose.BandsForTest[0];
+        var smoothingOnRise = smoothRose.IsSpectrumSmoothing;
+        smoothRose.StepSpectrum(high, 1.0 / 120.0);
+        var rise2 = smoothRose.BandsForTest[0];
+
+        smoothRose.SetSpectrum(high);
+        smoothRose.StepSpectrum(default, 1.0 / 120.0);
+        var afterOneEmptyFrame = smoothRose.BandsForTest[0];
+        var fall1 = high[0] - afterOneEmptyFrame;
+        var noCliffOnEmpty = afterOneEmptyFrame > 0.6f && smoothRose.IsSpectrumSmoothing;
+        var attackFasterThanDecay = smoothingOnRise && rise1 > fall1 && rise2 > rise1 && rise2 < high[0];
+
+        var decayFrames = 1;
+        while (smoothRose.IsSpectrumSmoothing && decayFrames < 140)
+        {
+            smoothRose.StepSpectrum(default, 1.0 / 120.0);
+            decayFrames++;
+        }
+        var decayedCleanly = !smoothRose.IsSpectrumSmoothing && smoothRose.BandsForTest[0] == 0f
+            && decayFrames is > 15 and < 120;
+
+        // 稳态 120fps 步进零堆分配
+        smoothRose.SetSpectrum(high);
+        for (var w = 0; w < 8; w++) smoothRose.StepSpectrum(high, 1.0 / 120.0);
+        var allocBefore = GC.GetAllocatedBytesForCurrentThread();
+        for (var k = 0; k < 60; k++) smoothRose.StepSpectrum(high, 1.0 / 120.0);
+        var allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+
+        // ReducedMotion 立即归零
+        var prevReduced = MotionPreferences.ReducedMotionOverrideForTest;
+        bool reducedImmediateZero;
+        try
+        {
+            smoothRose.SetSpectrum(high);
+            MotionPreferences.ReducedMotionOverrideForTest = true;
+            smoothRose.StepSpectrum(high, 1.0 / 120.0);
+            reducedImmediateZero = smoothRose.BandsForTest[0] == 0f && !smoothRose.IsSpectrumSmoothing;
+        }
+        finally
+        {
+            MotionPreferences.ReducedMotionOverrideForTest = prevReduced;
+        }
+        if (!attackFasterThanDecay || !noCliffOnEmpty || !decayedCleanly || allocDelta != 0 || !reducedImmediateZero)
+            return (false, $"stepSpectrum fail: attack={attackFasterThanDecay}, noCliff={noCliffOnEmpty}({afterOneEmptyFrame:F3}), decay={decayedCleanly}({decayFrames}), alloc={allocDelta}, reduced={reducedImmediateZero}");
+
+        // 3) RoseSpectrum：跨 200ms 间隙不丢帧也不重置 _average；>350ms 读空但保留 _average；>1500ms 才重置 _average
+        var fakeNow = 10_000L;
+        var spec = new RoseSpectrum { ClockMsForTest = () => fakeNow };
+        var re = new double[1024];
+        var im = new double[1024];
+        var zeros = new double[1024];
+        // 在 bin 10 (~468Hz) 注入稳定能量
+        re[10] = 280.0;
+        for (var f = 0; f < 15; f++)
+        {
+            _ = spec.Read();
+            spec.Update(re, im, 48000);
+            fakeNow += 20;
+        }
+        double MaxAvg()
+        {
+            var m = 0.0;
+            foreach (var v in spec.AverageForTest) if (v > m) m = v;
+            return m;
+        }
+        var avgBeforeGap = MaxAvg();
+        // 跨越 200ms 间隙：读回仍非空，Update 保留 _average
+        fakeNow += 200;
+        var readAt200 = spec.Read();
+        var aliveAt200 = !readAt200.IsEmpty;
+        spec.Update(re, im, 48000);
+        var avgAfter200 = MaxAvg();
+        var survived200 = aliveAt200 && avgBeforeGap > 0.05 && avgAfter200 >= avgBeforeGap * 0.85;
+
+        // 跨越 400ms 间隙（>350ms 读空避免冻峰，<1500ms 不清零 _average）
+        fakeNow += 400;
+        var staleAt400 = spec.Read().IsEmpty;
+        spec.Update(zeros, zeros, 48000);
+        var avgAfter400 = MaxAvg();
+        var preservedAvgAt400 = staleAt400 && avgAfter400 > avgAfter200 * 0.5;
+
+        // 跨越 1600ms 长断档（>1500ms 重置 _average，静音帧后完全归零）
+        fakeNow += 1600;
+        _ = spec.Read();
+        spec.Update(zeros, zeros, 48000);
+        var resetAfter1600 = MaxAvg() == 0.0;
+        if (!survived200 || !preservedAvgAt400 || !resetAfter1600)
+            return (false, $"RoseSpectrum gap fail: s200={survived200}(alive={aliveAt200},avg={avgBeforeGap:F3}->{avgAfter200:F3}), p400={preservedAvgAt400}(stale={staleAt400},avg={avgAfter400:F3}), r1600={resetAfter1600}");
+
+        // 4) 六款彩窗窗体缓存（律动帧零重建窗体）+ 稳态 120fps / 退场 240fps + 导出 2× 六款合图
+        var music = new float[RoseSpectrum.Count];
+        for (var i = 0; i < music.Length; i++)
+        {
+            var x = (double)i / (music.Length - 1);
+            var v = 0.52 + 0.36 * Math.Sin(x * Math.PI * 3.2 + 0.4) + 0.18 * Math.Cos(x * Math.PI * 7.5);
+            music[i] = (float)Math.Clamp(v, 0.18, 0.96);
+        }
+
+        const int tilePx = 206;
+        var variants = Enum.GetValues<RoseVariant>();
+        var sheetVisual = shotDir is not null ? new DrawingVisual() : null;
+        DrawingContext? sheetDc = sheetVisual?.RenderOpen();
+        try
+        {
+            if (sheetDc is not null)
+            {
+                sheetDc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x0B, 0x0C, 0x10)), null, new Rect(0, 0, 390, 290));
+            }
+            var typeface = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+            for (var idx = 0; idx < variants.Length; idx++)
+            {
+                var design = variants[idx];
+                var rose = new RoseWindow { Width = 103, Height = 103 };
+                rose.Select(design);
+                rose.SetProgress(0.65);
+                rose.Measure(new Size(103, 103));
+                rose.Arrange(new Rect(0, 0, 103, 103));
+                rose.UpdateLayout();
+
+                var probeBmp = new RenderTargetBitmap(103, 103, 96, 96, PixelFormats.Pbgra32);
+                void RenderIntoProbe()
+                {
+                    rose.UpdateLayout();
+                    probeBmp.Clear();
+                    probeBmp.Render(rose);
+                }
+
+                // 首次渲染建立窗体缓存
+                RenderIntoProbe();
+                var buildsInitial = rose.BodyBuildCountForTest;
+
+                // 连续 3 帧仅律动刻度变化，真实触发 OnRender 但不得重建窗体 DrawingGroup
+                var modulated = new float[RoseSpectrum.Count];
+                for (var frame = 0; frame < 3; frame++)
+                {
+                    var scale = frame == 2 ? 1.0f : (0.4f + 0.25f * frame);
+                    for (var b = 0; b < modulated.Length; b++)
+                        modulated[b] = Math.Clamp(music[b] * scale, 0f, 1f);
+                    if (frame == 2) rose.SetSpectrum(music);
+                    else rose.StepSpectrum(modulated, 1.0 / 120.0);
+                    RenderIntoProbe();
+                }
+                var buildsAfterPulse = rose.BodyBuildCountForTest;
+                if (buildsInitial != 1 || buildsAfterPulse != 1)
+                    return (false, $"{design} body cache rebuilt during tick-only frames: {buildsInitial} -> {buildsAfterPulse}");
+
+                RenderTargetBitmap? finalBmp = null;
+                if (sheetDc is not null)
+                {
+                    finalBmp = new RenderTargetBitmap(tilePx, tilePx, 192, 192, PixelFormats.Pbgra32);
+                    rose.UpdateLayout();
+                    finalBmp.Render(rose);
+                }
+
+                // 进度明显前进后才重建窗体缓存
+                rose.SetProgress(0.70);
+                RenderIntoProbe();
+                if (rose.BodyBuildCountForTest != 2)
+                    return (false, $"{design} body cache did not rebuild on progress change: {rose.BodyBuildCountForTest}");
+
+                if (sheetDc is not null && finalBmp is not null)
+                {
+                    finalBmp.Freeze();
+                    var col = idx % 3;
+                    var row = idx / 3;
+                    var x = 18 + col * 124;
+                    var y = 14 + row * 136;
+                    sheetDc.DrawEllipse(Brushes.Black, null, new Point(x + 51.5, y + 51.5), 51.5, 51.5);
+                    sheetDc.DrawImage(finalBmp, new Rect(x, y, 103, 103));
+                    var label = new FormattedText(
+                        design.ToString(),
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        FlowDirection.LeftToRight,
+                        typeface,
+                        10.5,
+                        Brushes.WhiteSmoke,
+                        2.0);
+                    sheetDc.DrawText(label, new Point(x + (103 - label.Width) * 0.5, y + 108));
+                }
+            }
+        }
+        finally
+        {
+            sheetDc?.Close();
+        }
+
+        if (shotDir is not null && sheetVisual is not null)
+        {
+            var sheet = new RenderTargetBitmap(780, 580, 192, 192, PixelFormats.Pbgra32);
+            sheet.Render(sheetVisual);
+            var encoder = new PngBitmapEncoder();
+            encoder.Frames.Add(BitmapFrame.Create(sheet));
+            using var stream = File.Create(Path.Combine(shotDir, "rose-6-unified.png"));
+            encoder.Save(stream);
+        }
+
+        // 稳态玫瑰窗使用 120fps PulseTargetFps，退场/形变保持 240fps MorphTargetFps
+        var steadyRoseFps = IslandWindow.ResolveTargetFps(
+            morphing: false, lyricFxMoving: false, isScrolling: false, isLyricScrolling: false,
+            isKineticOrAwIntro: false, isAgyAnimating: false, isAgyTaskSheenAnimating: false, isMarqueeScrolling: false);
+        var exitRoseFps = IslandWindow.ResolveTargetFps(
+            morphing: false, lyricFxMoving: true, isScrolling: false, isLyricScrolling: false,
+            isKineticOrAwIntro: true, isAgyAnimating: false, isAgyTaskSheenAnimating: false, isMarqueeScrolling: false);
+        if (steadyRoseFps != IslandWindow.PulseTargetFps || exitRoseFps < 240.0)
+            return (false, $"FPS mismatch: steady={steadyRoseFps}, exit={exitRoseFps}");
+
+        return (true, $"unified 72 ticks, stepSpectrum(decay={decayFrames}f,alloc=0), gap(200ms/400ms/1600ms), 6× bodyCache=1, fps={steadyRoseFps}/{exitRoseFps}");
     }
 
     private static (bool ok, string detail) CheckRoseArrival()

@@ -662,7 +662,9 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
             + "&hourly=temperature_2m&forecast_hours=12"
             + $"&forecast_minutely_15={ForecastSlots}&timezone=GMT";
 
-        var json = await http.GetStringAsync(url, ct);
+        using var request = new HttpRequestMessage(HttpMethod.Get, url);
+        var json = await FastHttp.SendAndReadStringCappedAsync(http, request, FastHttp.DefaultMaxResponseBytes, ct)
+            ?? throw new InvalidDataException("Open-Meteo forecast response exceeds size cap");
         if (ct.IsCancellationRequested) return;
 
         var current = Weather.ParseCurrent(json);
@@ -1118,9 +1120,8 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
         request.Headers.TryAddWithoutValidation("Accept", "application/json,text/plain,*/*");
         request.Headers.TryAddWithoutValidation("Accept-Language", "zh-CN,zh;q=0.9");
 
-        using var response = await http.SendAsync(request, ct);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsStringAsync(ct);
+        return await FastHttp.SendAndReadStringCappedAsync(http, request, FastHttp.LargeMaxResponseBytes, ct)
+            ?? throw new InvalidDataException("NMC alert response exceeds size cap");
     }
 
     /// <summary>

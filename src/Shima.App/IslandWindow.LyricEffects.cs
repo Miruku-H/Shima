@@ -19,6 +19,7 @@ public partial class IslandWindow
     private bool _echoScrolling;
     private double _echoAge;
     private bool _kineticActive;
+    private bool _kineticReverse;
     private double _kineticAge;
     private string _kineticTitle = "";
     private string? _kineticArtist;
@@ -78,11 +79,117 @@ public partial class IslandWindow
     private string? _lastArtistIntroTrackKey;
     private double _instrumentalAge;
     private readonly RoseSelection _roseSelection = new(Random.Shared);
-    private Contracts.LyricCue? _roseClockCue;
-    private TimeSpan _roseClockBasePos;
-    private TimeSpan _roseClockLastSamplePos;
-    private TimeSpan _roseDisplayedPos;
-    private long _roseClockBaseMs;
+    private readonly RoseClockTracker _roseClock = new();
+
+    internal TimeSpan RoseDisplayedPosForTest => _roseClock.DisplayedPos;
+
+    /// <summary>
+    /// 彩窗 120fps 展示时钟追踪器：
+    /// - 常规播放与 SMTC 抖动（|drift| &lt; 1.5s）下严格单调不倒走，正向尖峰按阻尼限速吸收，
+    ///   若样本持续滞后于展示位置则平滑降速追合（PLL），彻底消除 110ms 轮询与抖动引发的前后锯齿跳变；
+    /// - 真实跳转（|drift| &gt;= 1.5s）、切换间奏或暂停态拖拽立即精准对齐。
+    /// </summary>
+    internal sealed class RoseClockTracker
+    {
+        internal const double SeekSnapThresholdMs = 1500.0;
+        internal const double JitterBlendFactor = 0.25;
+        internal const double MaxForwardNudgeMs = 120.0;
+        internal const long MaxExtrapolateMs = 400L;
+
+        private Contracts.LyricCue? _cue;
+        private TimeSpan _basePos;
+        private TimeSpan _lastSamplePos;
+        private TimeSpan _displayedPos;
+        private long _baseMs;
+        private double _rateScale = 1.0;
+
+        internal TimeSpan DisplayedPos => _displayedPos;
+
+        internal void Reset()
+        {
+            _cue = null;
+            _rateScale = 1.0;
+        }
+
+        internal TimeSpan Evaluate(
+            Contracts.LyricCue cue,
+            TimeSpan samplePos,
+            bool isPlaying,
+            double playbackRate,
+            long nowMs)
+        {
+            var end = cue.End ?? cue.Start;
+            var rate = double.IsFinite(playbackRate) ? Math.Clamp(playbackRate, 0.25, 4.0) : 1.0;
+
+            if (_cue != cue || !isPlaying)
+            {
+                // The first timestamp on resume may repeat the last paused position.
+                _cue = isPlaying ? cue : null;
+                var clamped = ClampToCue(samplePos, cue.Start, end);
+                _basePos = clamped;
+                _lastSamplePos = samplePos;
+                _displayedPos = clamped;
+                _baseMs = nowMs;
+                _rateScale = 1.0;
+                return clamped;
+            }
+
+            if (_lastSamplePos != samplePos)
+            {
+                var elapsedMs = nowMs >= _baseMs ? Math.Min(nowMs - _baseMs, MaxExtrapolateMs) : 0L;
+                var predicted = ClampToCue(_basePos + TimeSpan.FromMilliseconds(elapsedMs * rate * _rateScale), cue.Start, end);
+                var driftMs = (samplePos - predicted).TotalMilliseconds;
+
+                // Provider（经 RoseInterludeStabilizer 滤波）显式下调位置（如手动调整偏移或真实回拖）
+                // 或发生 >= 1.5s 真实前跳时立即对齐；常规向前推进样本即使略落后于本地 120fps 外推，
+                // 也绝不向后回弹，而是平滑降速追合（PLL），彻底消除 110ms 轮询锯齿跳变。
+                if (samplePos < _lastSamplePos || Math.Abs(driftMs) >= SeekSnapThresholdMs)
+                {
+                    var snapped = ClampToCue(samplePos, cue.Start, end);
+                    _basePos = snapped;
+                    _displayedPos = snapped;
+                    _rateScale = 1.0;
+                }
+                else
+                {
+                    var stepMs = driftMs * JitterBlendFactor;
+                    if (stepMs > MaxForwardNudgeMs) stepMs = MaxForwardNudgeMs;
+                    var blended = ClampToCue(predicted + TimeSpan.FromMilliseconds(stepMs), cue.Start, end);
+                    if (blended < _displayedPos)
+                        blended = _displayedPos;
+
+                    var lagBehindDisplayMs = (blended - samplePos).TotalMilliseconds;
+                    if (lagBehindDisplayMs > 80.0)
+                    {
+                        var t = Math.Clamp((lagBehindDisplayMs - 80.0) / 720.0, 0.0, 1.0);
+                        _rateScale = 1.0 - (0.65 * t);
+                    }
+                    else
+                    {
+                        _rateScale = 1.0;
+                    }
+
+                    _basePos = blended;
+                }
+
+                _lastSamplePos = samplePos;
+                _baseMs = nowMs;
+            }
+
+            var extraMs = nowMs >= _baseMs ? Math.Min(nowMs - _baseMs, MaxExtrapolateMs) * rate * _rateScale : 0.0;
+            var smoothPos = ClampToCue(_basePos + TimeSpan.FromMilliseconds(extraMs), cue.Start, end);
+            if (smoothPos < _displayedPos) smoothPos = _displayedPos;
+            _displayedPos = smoothPos;
+            return smoothPos;
+        }
+
+        private static TimeSpan ClampToCue(TimeSpan pos, TimeSpan start, TimeSpan end)
+        {
+            if (pos < start) return start;
+            if (pos > end) return end;
+            return pos;
+        }
+    }
     private bool IsArtistIntroActive => _artistIntroKind != ArtistIntroKind.None;
     private bool IsExpandedInstrumentalCardActive => _expanded
         && IsOnMediaView
@@ -92,16 +199,23 @@ public partial class IslandWindow
         && _activity?.IsPlaying == true
         && !MotionPreferences.IsReducedMotion;
 
-    private bool LyricFxMoving => _echoActive
+    private bool HighFpsLyricFxMoving => _echoActive
         || _kineticActive
         || IsArtistIntroActive
         || IsRrharilShowAnimating
         || _roseExitActive
         || IsExpandedInstrumentalSheenAnimating
-        || (_roseMix.Target > .5 && _activity?.IsPlaying == true)
         || (_instrumentalMix.Target > .5 && _activity?.IsPlaying == true && !MotionPreferences.IsReducedMotion && IsCompactLyricViewActive);
 
+    // 稳态间奏玫瑰窗只需 120fps PulseTargetFps（进出场形变由 _roseMix 弹簧触发 240fps，退场由 _roseExitActive 触发 240fps）；
+    // 暂停/静音时保持挂帧直到律动刻度平滑回落至 0，随后自动摘帧回归 0% CPU。
+    private bool IsRoseAnimating => _roseMix.Target > .5
+        && (_activity?.IsPlaying == true || (InterludeRose.Opacity > 0.01 && InterludeRose.IsSpectrumSmoothing));
+
+    private bool LyricFxMoving => HighFpsLyricFxMoving || IsRoseAnimating;
+
     internal bool IsKineticTitleToLyricActiveForTest => _kineticActive;
+    internal bool IsKineticLyricToTitleActiveForTest => _kineticActive && _kineticReverse;
     internal bool IsAlanWalkerIntroActiveForTest => _artistIntroKind == ArtistIntroKind.AlanWalker;
     internal bool IsKafIntroActiveForTest => _artistIntroKind == ArtistIntroKind.Kaf;
     internal bool IsMikuIntroActiveForTest => _artistIntroKind == ArtistIntroKind.Miku;
@@ -1073,6 +1187,16 @@ public partial class IslandWindow
             el.Opacity = 0;
     }
 
+    private (Brush? Primary, Brush? Sub) ResolveKineticPaletteBrushes(bool isLight)
+    {
+        var lyricArtistKind = ResolveActiveLyricArtistKind();
+        if (lyricArtistKind == ArtistIntroKind.None)
+            return (null, null);
+
+        var (mc, sc) = ResolveLyricPaletteColors(lyricArtistKind, isLight ? 1.0 : 0.0);
+        return (CreateFrozenBrush(mc.A, mc.R, mc.G, mc.B), CreateFrozenBrush(sc.A, sc.R, sc.G, sc.B));
+    }
+
     private bool TryStartKineticTitleToLyric(
         string title,
         string? artist,
@@ -1083,6 +1207,7 @@ public partial class IslandWindow
         if (MotionPreferences.IsReducedMotion
             || _expanded
             || _roseExitActive
+            || IsArtistIntroActive
             || !IsCompactLyricViewActive
             || string.IsNullOrWhiteSpace(title)
             || string.IsNullOrWhiteSpace(lyric))
@@ -1092,19 +1217,53 @@ public partial class IslandWindow
 
         var isLight = _lightSurface.Current > 0.5;
         var uiFont = TryFindResource("UiFont") as FontFamily;
-        var lyricArtistKind = ResolveActiveLyricArtistKind();
-        Brush? kineticLyricFg = null;
-        Brush? kineticSubFg = null;
-        if (lyricArtistKind != ArtistIntroKind.None)
-        {
-            var (mc, sc) = ResolveLyricPaletteColors(lyricArtistKind, isLight ? 1.0 : 0.0);
-            kineticLyricFg = CreateFrozenBrush(mc.A, mc.R, mc.G, mc.B);
-            kineticSubFg = CreateFrozenBrush(sc.A, sc.R, sc.G, sc.B);
-        }
+        var (kineticLyricFg, kineticSubFg) = ResolveKineticPaletteBrushes(isLight);
         if (!KineticTitleLyric.Configure(title, artist, lyric, sub, _compactTextSlotWidth, ppd, isLight, uiFont, kineticLyricFg, kineticSubFg))
             return false;
 
         _kineticActive = true;
+        _kineticReverse = false;
+        _kineticAge = 0;
+        _kineticTitle = title;
+        _kineticArtist = artist;
+        _kineticLyric = lyric;
+        _kineticSub = sub;
+        _kineticIsLight = isLight;
+
+        KineticTitleLyric.Visibility = Visibility.Visible;
+        KineticTitleLyric.Opacity = 1;
+        KineticTitleLyric.SetProgress(0);
+        TitleGroup.Opacity = 0;
+        LyricGroup.Opacity = 0;
+        return true;
+    }
+
+    private bool TryStartKineticLyricToTitle(
+        string lyric,
+        string? sub,
+        string title,
+        string? artist,
+        double ppd)
+    {
+        if (MotionPreferences.IsReducedMotion
+            || _expanded
+            || _roseExitActive
+            || IsArtistIntroActive
+            || !IsCompactLyricViewActive
+            || string.IsNullOrWhiteSpace(lyric)
+            || string.IsNullOrWhiteSpace(title))
+        {
+            return false;
+        }
+
+        var isLight = _lightSurface.Current > 0.5;
+        var uiFont = TryFindResource("UiFont") as FontFamily;
+        var (kineticLyricFg, kineticSubFg) = ResolveKineticPaletteBrushes(isLight);
+        if (!KineticTitleLyric.ConfigureLyricToTitle(lyric, sub, title, artist, _compactTextSlotWidth, ppd, isLight, uiFont, kineticLyricFg, kineticSubFg))
+            return false;
+
+        _kineticActive = true;
+        _kineticReverse = true;
         _kineticAge = 0;
         _kineticTitle = title;
         _kineticArtist = artist;
@@ -1124,6 +1283,7 @@ public partial class IslandWindow
     {
         if (!_kineticActive) return;
         _kineticActive = false;
+        _kineticReverse = false;
         _kineticAge = 0;
         KineticTitleLyric.Opacity = 0;
         KineticTitleLyric.Visibility = Visibility.Collapsed;
@@ -1151,16 +1311,11 @@ public partial class IslandWindow
         {
             var curP = Math.Clamp(_kineticAge / KineticTitleLyricView.DurationSeconds, 0.0, 1.0);
             var uiFont = TryFindResource("UiFont") as FontFamily;
-            var lyricArtistKind = ResolveActiveLyricArtistKind();
-            Brush? kineticLyricFg = null;
-            Brush? kineticSubFg = null;
-            if (lyricArtistKind != ArtistIntroKind.None)
-            {
-                var (mc, sc) = ResolveLyricPaletteColors(lyricArtistKind, nowLight ? 1.0 : 0.0);
-                kineticLyricFg = CreateFrozenBrush(mc.A, mc.R, mc.G, mc.B);
-                kineticSubFg = CreateFrozenBrush(sc.A, sc.R, sc.G, sc.B);
-            }
-            if (KineticTitleLyric.Configure(_kineticTitle, _kineticArtist, _kineticLyric, _kineticSub, _compactTextSlotWidth, GetPixelsPerDip(), nowLight, uiFont, kineticLyricFg, kineticSubFg))
+            var (kineticLyricFg, kineticSubFg) = ResolveKineticPaletteBrushes(nowLight);
+            var reconfigured = _kineticReverse
+                ? KineticTitleLyric.ConfigureLyricToTitle(_kineticLyric, _kineticSub, _kineticTitle, _kineticArtist, _compactTextSlotWidth, GetPixelsPerDip(), nowLight, uiFont, kineticLyricFg, kineticSubFg)
+                : KineticTitleLyric.Configure(_kineticTitle, _kineticArtist, _kineticLyric, _kineticSub, _compactTextSlotWidth, GetPixelsPerDip(), nowLight, uiFont, kineticLyricFg, kineticSubFg);
+            if (reconfigured)
             {
                 _kineticIsLight = nowLight;
                 KineticTitleLyric.SetProgress(curP);
@@ -1284,7 +1439,7 @@ public partial class IslandWindow
         _roseExitActive = true;
         _roseExitAge = 0.0;
         _roseMix.SnapTo(0);
-        _roseClockCue = null;
+        _roseClock.Reset();
 
         RoseExitPrism.Begin(RoseGlass.For(InterludeRose.Variant).ExitPalette);
         RoseExitPrism.Visibility = Visibility.Visible;
@@ -1374,11 +1529,12 @@ public partial class IslandWindow
     private void ObserveRoseCue(Contracts.IslandActivity? activity)
     {
         if (!_roseSelection.Observe(activity)) return;
-        _roseClockCue = null;
+        _roseClock.Reset();
+        InterludeRose.SetSpectrum(default);
         InterludeRose.Select(_roseSelection.Selected);
     }
 
-    private void ApplyRose(double width, double compact)
+    private void ApplyRose(double width, double compact, double frameDt)
     {
         if (_roseExitActive)
         {
@@ -1478,38 +1634,22 @@ public partial class IslandWindow
         // warranted a scheduler notification. Smoothly extrapolate between 110 ms provider ticks
         // so the rose dial rotates at native display refresh rate, snapping cleanly on pause/seek.
         var sample = _scheduler?.Peek() ?? _activity;
-        InterludeRose.SetSpectrum(compact > .001 && mix > .44 && !MotionPreferences.IsReducedMotion
+        var roseSpectrumTarget = compact > .001 && mix > .44 && !MotionPreferences.IsReducedMotion
             && sample?.IsPlaying == true && sample.Cue == _activity?.Cue
             && _audio is { IsAvailable: true, IsActive: true } audio
-            ? audio.ReadRoseSpectrum() : default);
+            ? audio.ReadRoseSpectrum() : default;
+        if (MotionPreferences.IsReducedMotion || compact <= .001 || mix <= .44)
+            InterludeRose.SetSpectrum(default);
+        else
+            InterludeRose.StepSpectrum(roseSpectrumTarget, frameDt);
         if (sample?.Cue is { End: { } end } cue && cue == _activity?.Cue)
         {
-            var nowMs = NowMs();
-            var rate = double.IsFinite(sample.PlaybackRate)
-                ? Math.Clamp(sample.PlaybackRate, 0.25, 4.0)
-                : 1.0;
-            if (_roseClockCue != cue || sample.IsPlaying != true)
-            {
-                // The first timestamp on resume may repeat the last paused position.
-                _roseClockCue = sample.IsPlaying ? cue : null;
-                _roseClockBasePos = sample.LyricPosition;
-                _roseClockLastSamplePos = sample.LyricPosition;
-                _roseDisplayedPos = sample.LyricPosition;
-                _roseClockBaseMs = nowMs;
-            }
-            else if (_roseClockLastSamplePos != sample.LyricPosition)
-            {
-                // 直接对齐 Provider 已滤波的最新位置样本，避免二次阻尼/防倒走锁死手动偏移或回拖
-                _roseClockBasePos = sample.LyricPosition;
-                _roseDisplayedPos = sample.LyricPosition;
-                _roseClockLastSamplePos = sample.LyricPosition;
-                _roseClockBaseMs = nowMs;
-            }
-            var extraMs = sample.IsPlaying ? Math.Clamp(nowMs - _roseClockBaseMs, 0L, 400L) * rate : 0.0;
-            var smoothPos = _roseClockBasePos + TimeSpan.FromMilliseconds(extraMs);
-            if (smoothPos > end) smoothPos = end;
-            if (smoothPos < cue.Start) smoothPos = cue.Start;
-            _roseDisplayedPos = smoothPos;
+            var smoothPos = _roseClock.Evaluate(
+                cue,
+                sample.LyricPosition,
+                sample.IsPlaying,
+                sample.PlaybackRate,
+                NowMs());
 
             var span = (end - cue.Start).TotalSeconds;
             var elapsed = (smoothPos - cue.Start).TotalSeconds;
@@ -1547,7 +1687,7 @@ public partial class IslandWindow
         }
         else
         {
-            _roseClockCue = null;
+            _roseClock.Reset();
         }
 
         // 玫瑰窗盖过文本槽后立即清掉间奏前残留的旧歌词，杜绝淡出/展开/收回时闪回上一句

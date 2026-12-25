@@ -50,6 +50,7 @@ public sealed class FeedbackService : IDisposable
     public const int MinMessageLength = 5;
     public const int MaxMessageLength = 3000;
     public const int MaxContactLength = 160;
+    public const int MaxResponseBytes = 64 * 1024;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(15);
 
     private readonly Uri _endpoint;
@@ -66,10 +67,26 @@ public sealed class FeedbackService : IDisposable
         _endpoint = resolved;
         _http = handler is not null
             ? new HttpClient(handler, disposeHandler: false)
-            : new HttpClient();
+            : CreateDefaultClient();
         _ownsHttp = true;
         _http.Timeout = RequestTimeout;
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"Shima/{ResolveAppVersion()}");
+    }
+
+    private static HttpClient CreateDefaultClient()
+    {
+        var socketsHandler = new SocketsHttpHandler
+        {
+            UseProxy = true,
+            UseCookies = false,
+            AllowAutoRedirect = false,
+            AutomaticDecompression = DecompressionMethods.All,
+            ConnectTimeout = TimeSpan.FromSeconds(5),
+            PooledConnectionLifetime = TimeSpan.FromMinutes(2),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
+            ConnectCallback = FastHttp.ConnectHappyEyeballsAsync,
+        };
+        return new HttpClient(socketsHandler, disposeHandler: true);
     }
 
     public static string ResolveAppVersion()
@@ -138,11 +155,23 @@ public sealed class FeedbackService : IDisposable
             Content = new StringContent(json, Encoding.UTF8, "application/json"),
         };
 
+        CancellationTokenSource? timeoutCts = null;
+        var effectiveCt = cancellationToken;
+        if (_http.Timeout != Timeout.InfiniteTimeSpan)
+        {
+            timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(_http.Timeout);
+            effectiveCt = timeoutCts.Token;
+        }
+
         try
         {
-            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseContentRead, cancellationToken)
+            using var resp = await _http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, effectiveCt)
                 .ConfigureAwait(false);
-            var body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var body = await FastHttp.ReadStringCappedAsync(resp, MaxResponseBytes, effectiveCt)
+                .ConfigureAwait(false);
+            if (body is null)
+                return new FeedbackSubmitResult(false, FeedbackErrorKind.ServerError, "response_too_large");
 
             if (resp.StatusCode == HttpStatusCode.TooManyRequests)
             {
@@ -175,9 +204,13 @@ public sealed class FeedbackService : IDisposable
         {
             throw;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
         {
             return new FeedbackSubmitResult(false, FeedbackErrorKind.NetworkError, ex.GetType().Name);
+        }
+        finally
+        {
+            timeoutCts?.Dispose();
         }
     }
 

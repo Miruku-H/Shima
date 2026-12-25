@@ -67,7 +67,9 @@ public partial class IslandWindow
         string.Equals(_activity?.ProviderId, "media", StringComparison.Ordinal)
         && _shelfMode is null
         && !_airpodsActive
-        && !_agyQuotaDemoActive;
+        && !_agyQuotaDemoActive
+        && !_pluginPeekActive
+        && !PluginCardOpen;
 
     /// <summary>右侧切歌歌名横幅逻辑上是否处于 2.8s 激活期。</summary>
     internal bool IsMediaBannerActive => _mediaBannerActive;

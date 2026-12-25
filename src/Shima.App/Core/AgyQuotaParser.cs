@@ -17,6 +17,16 @@ public static class AgyQuotaParser
 
     /// <summary>本地配额/时间线 JSON 读取上限（4 MB），防止异常超大文件导致内存飙升。</summary>
     internal const int MaxJsonFileBytes = 4 * 1024 * 1024;
+
+    internal readonly record struct CachedBucketSample(
+        string BucketId,
+        string WindowKind,
+        double RawFraction,
+        long? ResetTimeMs,
+        long LastSampleAtMs,
+        long ObservedTokens,
+        int ObservedRequests);
+
     private sealed record RawSampleEntry(
         string AccountHash,
         string BucketId,
@@ -336,18 +346,60 @@ public static class AgyQuotaParser
             }
         }
 
-        var poolBuilders = new Dictionary<string, (int Order, string DisplayName, string ShortName, AgyPoolWindow? W5h, AgyPoolWindow? WWeekly)>(
-            StringComparer.Ordinal);
-
+        var bucketSamples = new List<CachedBucketSample>(latestByBucket.Count);
         foreach (var entry in latestByBucket.Values)
         {
-            var (poolKey, displayName, shortName, sortOrder, windowKind) = ClassifyBucket(entry.BucketId);
             var sampleAtMs = entry.LastAtMs > 0
                 ? Math.Max(entry.LastAtMs, entry.CheckpointAtMs)
                 : entry.CheckpointAtMs;
-
-            var rawFraction = Math.Clamp(entry.RawFraction, 0.0, 1.0);
             var resetTimeMs = entry.ResetTimeMs > 0 ? entry.ResetTimeMs : (long?)null;
+            bucketSamples.Add(new CachedBucketSample(
+                BucketId: entry.BucketId,
+                WindowKind: string.Empty,
+                RawFraction: entry.RawFraction,
+                ResetTimeMs: resetTimeMs,
+                LastSampleAtMs: sampleAtMs,
+                ObservedTokens: entry.ObservedTokens,
+                ObservedRequests: entry.ObservedRequests));
+        }
+
+        var (pools, lowestWindow, lowestPoolShortName, overallTone) = BuildPoolsFromBuckets(bucketSamples, nowMs);
+
+        return new BuiltAccountData(
+            AccountHash: accountHash,
+            Pools: pools,
+            LowestWindow: lowestWindow,
+            LowestPoolShortName: lowestPoolShortName,
+            OverallTone: overallTone,
+            LastSampleAtMs: lastSampleAtMs,
+            MaxLastAtMs: maxLastAtMs,
+            MaxResetTimeMs: maxResetTimeMs,
+            MinLastAtMs: minLastAtMs);
+    }
+
+    internal static (AgyPoolGroup[] Pools, AgyPoolWindow? LowestWindow, string? LowestPoolShortName, AgyQuotaTone OverallTone)
+        BuildPoolsFromBuckets(IEnumerable<CachedBucketSample> buckets, long nowMs)
+    {
+        var poolBuilders = new Dictionary<string, (int Order, string DisplayName, string ShortName, AgyPoolWindow? W5h, AgyPoolWindow? WWeekly)>(
+            StringComparer.Ordinal);
+
+        foreach (var bucket in buckets)
+        {
+            if (string.IsNullOrWhiteSpace(bucket.BucketId))
+                continue;
+
+            var (poolKey, displayName, shortName, sortOrder, classifiedKind) = ClassifyBucket(bucket.BucketId);
+            var windowKind = string.Equals(bucket.WindowKind, "weekly", StringComparison.OrdinalIgnoreCase)
+                ? "weekly"
+                : string.Equals(bucket.WindowKind, "5h", StringComparison.OrdinalIgnoreCase)
+                    ? "5h"
+                    : classifiedKind;
+
+            var sampleAtMs = Math.Max(0L, bucket.LastSampleAtMs);
+            var rawFraction = double.IsFinite(bucket.RawFraction) ? Math.Clamp(bucket.RawFraction, 0.0, 1.0) : 0.0;
+            var resetTimeMs = bucket.ResetTimeMs is { } rtRaw && rtRaw > 0 && rtRaw <= MaxSafeUnixMs
+                ? rtRaw
+                : (long?)null;
 
             // Offline/past-reset projection (matches agy-powertools refreshLocalQuotas):
             // if nowMs >= resetTimeMs and the sample predates the reset, project 100% · Ready.
@@ -363,7 +415,7 @@ public static class AgyQuotaParser
             var tone = AgyQuotaFormat.ClassifyTone(effectiveFraction);
 
             var window = new AgyPoolWindow(
-                BucketId: entry.BucketId,
+                BucketId: bucket.BucketId,
                 WindowKind: windowKind,
                 RawFraction: rawFraction,
                 EffectiveFraction: effectiveFraction,
@@ -371,8 +423,8 @@ public static class AgyQuotaParser
                 LastSampleAtMs: sampleAtMs,
                 IsReset: isReset,
                 Tone: tone,
-                ObservedTokens: Math.Max(0L, entry.ObservedTokens),
-                ObservedRequests: Math.Max(0, entry.ObservedRequests));
+                ObservedTokens: Math.Max(0L, bucket.ObservedTokens),
+                ObservedRequests: Math.Max(0, bucket.ObservedRequests));
 
             if (!poolBuilders.TryGetValue(poolKey, out var builder))
                 builder = (sortOrder, displayName, shortName, null, null);
@@ -421,16 +473,7 @@ public static class AgyQuotaParser
                     ? AgyQuotaTone.Ok
                     : AgyQuotaTone.Unknown;
 
-        return new BuiltAccountData(
-            AccountHash: accountHash,
-            Pools: pools,
-            LowestWindow: lowestWindow,
-            LowestPoolShortName: lowestPoolShortName,
-            OverallTone: overallTone,
-            LastSampleAtMs: lastSampleAtMs,
-            MaxLastAtMs: maxLastAtMs,
-            MaxResetTimeMs: maxResetTimeMs,
-            MinLastAtMs: minLastAtMs);
+        return (pools, lowestWindow, lowestPoolShortName, overallTone);
     }
 
     private static bool IsNewerSample(RawSampleEntry candidate, RawSampleEntry existing)

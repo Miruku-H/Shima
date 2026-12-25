@@ -21,6 +21,8 @@ internal static class Program
         AppConfig.BlockDefaultPathWritesForTests = true;
         if (args is ["--worker", var mode]) return ManagedProbe.Worker(mode);
         if (args is ["--victim"]) return ManagedProbe.Victim();
+        if (args is ["--codex-switch-worker", var scenario, var stateFile]) return CodexAccountSwitchTests.Worker(scenario, stateFile);
+        if (args is ["app-server"]) return CodexAccountSwitchTests.FakeAppServer();
         var root = Path.Combine(Path.GetTempPath(), "Shima-PluginProbe-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
@@ -44,11 +46,21 @@ internal static class Program
             SepTests.Run();
             Integration(root);
             IslandTests.Run();
+            RamCleanerTests.Run(root);
             HotkeyTests.Run();
             SettingsTests.Run(root);
-            Console.WriteLine("PASS Wave 1 · SEP / host / island / settings");
+            JapaneseStudyTests.Run(root);
+            Console.WriteLine("PASS Wave 1 · SEP / host / island / settings / jp-study");
             ManagedProbe.Tests(root);
             CommunityTests.Run(root);
+            LifePluginsTests.Run(root);
+            ShelfAuditTests.Run(root);
+            CodexParityUiTests.Run(root);
+            CodexCardClipTests.Run(root);
+            PluginPeekMarqueeTests.Run(root);
+            CodexAccountSwitchTests.Run(root);
+            PluginSchematicsTests.Run();
+            DedicatedPluginModulesTests.Run(root);
             return 0;
         }
         catch (Exception error)

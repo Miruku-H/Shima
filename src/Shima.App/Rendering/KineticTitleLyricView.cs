@@ -113,6 +113,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
     private double _slotWidth = 340.0;
     private double _progress;
     private bool _isLight;
+    private bool _isReverse;
     private bool _hasContent;
 
     internal int ExactMatchCountForTest { get; private set; }
@@ -121,6 +122,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
     internal int FallingCountForTest => _falling.Count;
     internal int IncomingCountForTest => _incoming.Count;
     internal double ProgressForTest => _progress;
+    internal bool IsReverseForTest => _isReverse;
 
     public KineticTitleLyricView()
     {
@@ -281,7 +283,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
         return new KineticPlan(exactCount, morphCount, flights, falling, incoming);
     }
 
-    /// <summary>按当前歌名/艺人与首句歌词/译文一次性预排版全部字形槽位。</summary>
+    /// <summary>按当前歌名/艺人与首句歌词/译文一次性预排版全部字形槽位（正向：歌名 → 首句歌词）。</summary>
     internal bool Configure(
         string title,
         string? artist,
@@ -292,7 +294,57 @@ internal sealed class KineticTitleLyricView : FrameworkElement
         bool isLightSurface,
         FontFamily? uiFont = null,
         Brush? lyricPrimaryOverride = null,
-        Brush? lyricSubOverride = null)
+        Brush? lyricSubOverride = null) =>
+        ConfigureInternal(
+            title,
+            artist,
+            lyric,
+            lyricSub,
+            slotWidth,
+            pixelsPerDip,
+            isLightSurface,
+            reverse: false,
+            uiFont,
+            lyricPrimaryOverride,
+            lyricSubOverride);
+
+    /// <summary>按末句歌词/译文与歌名/艺人一次性预排版全部字形槽位（对称逆向：末句歌词 → 回归歌名）。</summary>
+    internal bool ConfigureLyricToTitle(
+        string lyric,
+        string? lyricSub,
+        string title,
+        string? artist,
+        double slotWidth,
+        double pixelsPerDip,
+        bool isLightSurface,
+        FontFamily? uiFont = null,
+        Brush? lyricPrimaryOverride = null,
+        Brush? lyricSubOverride = null) =>
+        ConfigureInternal(
+            title,
+            artist,
+            lyric,
+            lyricSub,
+            slotWidth,
+            pixelsPerDip,
+            isLightSurface,
+            reverse: true,
+            uiFont,
+            lyricPrimaryOverride,
+            lyricSubOverride);
+
+    private bool ConfigureInternal(
+        string title,
+        string? artist,
+        string lyric,
+        string? lyricSub,
+        double slotWidth,
+        double pixelsPerDip,
+        bool isLightSurface,
+        bool reverse,
+        FontFamily? uiFont,
+        Brush? lyricPrimaryOverride,
+        Brush? lyricSubOverride)
     {
         Clear();
 
@@ -303,6 +355,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
         var ppd = double.IsFinite(pixelsPerDip) && pixelsPerDip > 0 ? pixelsPerDip : 1.0;
         _slotWidth = double.IsFinite(slotWidth) && slotWidth > 40 ? slotWidth : 340.0;
         _isLight = isLightSurface;
+        _isReverse = reverse;
 
         var primaryBrush = isLightSurface ? LightPrimaryBrush : DarkPrimaryBrush;
         var artistBrush = isLightSurface ? LightArtistBrush : DarkArtistBrush;
@@ -370,15 +423,24 @@ internal sealed class KineticTitleLyricView : FrameworkElement
         }
 
         // 按字素簇测量每个可见字符在容器内的精确水平中心（含字偶距，复用完整 FormattedText 高亮盒）
-        var srcSlots = MeasureGlyphSlots(
+        var titleSlots = MeasureGlyphSlots(
             titleText, titleFullFt, TitleFontSize, titleTypeface, titleBrush, ppd,
             originLeft: titleLeft, maxVisibleRight: titleLeft + titleAvailW + 2.0);
-        var dstSlots = MeasureGlyphSlots(
+        var lyricSlots = MeasureGlyphSlots(
             lyricText, lyricFullFt, LyricFontSize, regularTypeface, lyricBrush, ppd,
-            originLeft: lyricLeft, maxVisibleRight: _slotWidth + 24.0);
+            originLeft: lyricLeft, maxVisibleRight: reverse ? _slotWidth : _slotWidth + 24.0);
 
-        if (srcSlots.Count == 0 || dstSlots.Count == 0)
+        if (titleSlots.Count == 0 || lyricSlots.Count == 0)
             return false;
+
+        var srcSlots = reverse ? lyricSlots : titleSlots;
+        var dstSlots = reverse ? titleSlots : lyricSlots;
+        var srcFontSize = reverse ? LyricFontSize : TitleFontSize;
+        var srcTypeface = reverse ? regularTypeface : titleTypeface;
+        var srcBrush = reverse ? lyricBrush : titleBrush;
+        var dstFontSize = reverse ? TitleFontSize : LyricFontSize;
+        var dstTypeface = reverse ? titleTypeface : regularTypeface;
+        var dstBrush = reverse ? titleBrush : lyricBrush;
 
         var plan = ComputePlan(srcSlots, dstSlots);
         ExactMatchCountForTest = plan.ExactMatchCount;
@@ -390,10 +452,10 @@ internal sealed class KineticTitleLyricView : FrameworkElement
             _flights.Add(new FlightVisual
             {
                 Spec = f,
-                SrcInk = BuildText(f.SrcGlyph, TitleFontSize, titleTypeface, titleBrush, ppd),
-                SrcAccent = BuildText(f.SrcGlyph, TitleFontSize, titleTypeface, accentBrush, ppd),
-                DstInk = BuildText(f.DstGlyph, LyricFontSize, regularTypeface, lyricBrush, ppd),
-                DstAccent = BuildText(f.DstGlyph, LyricFontSize, regularTypeface, accentBrush, ppd),
+                SrcInk = BuildText(f.SrcGlyph, srcFontSize, srcTypeface, srcBrush, ppd),
+                SrcAccent = BuildText(f.SrcGlyph, srcFontSize, srcTypeface, accentBrush, ppd),
+                DstInk = BuildText(f.DstGlyph, dstFontSize, dstTypeface, dstBrush, ppd),
+                DstAccent = BuildText(f.DstGlyph, dstFontSize, dstTypeface, accentBrush, ppd),
             });
         }
 
@@ -403,7 +465,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
             _falling.Add(new FallingVisual
             {
                 Spec = f,
-                Ink = BuildText(f.Glyph, TitleFontSize, titleTypeface, titleBrush, ppd),
+                Ink = BuildText(f.Glyph, srcFontSize, srcTypeface, srcBrush, ppd),
             });
         }
 
@@ -413,7 +475,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
             _incoming.Add(new IncomingVisual
             {
                 Spec = inc,
-                Ink = BuildText(inc.Glyph, LyricFontSize, regularTypeface, lyricBrush, ppd),
+                Ink = BuildText(inc.Glyph, dstFontSize, dstTypeface, dstBrush, ppd),
             });
         }
 
@@ -438,6 +500,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
         _incoming.Clear();
         _artistText = null;
         _lyricSubText = null;
+        _isReverse = false;
         _hasContent = false;
         _progress = 0.0;
         ExactMatchCountForTest = 0;
@@ -454,8 +517,13 @@ internal sealed class KineticTitleLyricView : FrameworkElement
         var height = ActualHeight > 1.0 ? ActualHeight : 40.0;
         var titleCy = _titleCenterY > 0.5 ? _titleCenterY : height / 2.0;
         var lyricCy = _lyricMainCenterY > 0.5 ? _lyricMainCenterY : height / 2.0;
+        var srcCy = _isReverse ? lyricCy : titleCy;
+        var dstCy = _isReverse ? titleCy : lyricCy;
 
-        // 若首句本身超宽待滚动，给整层右缘加与 LyricLayer 同款 14px 柔和羽化裁切
+        // 正向模式若首句超宽待滚动，整层右缘加与 LyricLayer 同款 14px 柔和羽化裁切；
+        // 逆向模式仅对退场的超宽歌词子行与飘散字施加右缘羽化，避免压暗落位后的歌名/艺人右缘。
+        var wrapWholeLayerFeather = _lyricOverflows && !_isReverse;
+        var wrapReverseOutgoingFeather = _lyricOverflows && _isReverse;
         if (_lyricOverflows)
         {
             var clipRect = new Rect(0, -14, slotW, height + 28);
@@ -464,50 +532,83 @@ internal sealed class KineticTitleLyricView : FrameworkElement
                 _overflowClip.Rect = clipRect;
                 _overflowClipRect = clipRect;
             }
+        }
+        if (wrapWholeLayerFeather)
+        {
             dc.PushClip(_overflowClip);
             dc.PushOpacityMask(RightFeatherMask);
         }
 
         try
         {
-            // 0) 歌手副标题在前 22% 柔和淡出
-            if (_artistText is { } artist)
+            if (wrapReverseOutgoingFeather)
             {
-                var artistAlpha = 1.0 - SmoothStep(0.0, 0.22, p);
-                if (artistAlpha > 0.008)
+                dc.PushClip(_overflowClip);
+                dc.PushOpacityMask(RightFeatherMask);
+            }
+            try
+            {
+                // 0) 前 22% 退场副行：正向为歌手副标题淡出，逆向为外语译文淡出并微沉
+                if (_isReverse)
                 {
-                    var dy = (1.0 - artistAlpha) * 4.5;
-                    var ay = titleCy - (artist.Height / 2.0) + 1.0 + dy;
-                    dc.PushOpacity(artistAlpha);
-                    dc.DrawText(artist, new Point(_artistLeft, ay));
+                    if (_lyricSubText is { } subOut)
+                    {
+                        var subAlpha = 1.0 - SmoothStep(0.0, 0.22, p);
+                        if (subAlpha > 0.008)
+                        {
+                            var dy = (1.0 - subAlpha) * 4.5;
+                            dc.PushOpacity(subAlpha);
+                            dc.DrawText(subOut, new Point(_lyricSubLeft, _lyricSubTop + dy));
+                            dc.Pop();
+                        }
+                    }
+                }
+                else if (_artistText is { } artist)
+                {
+                    var artistAlpha = 1.0 - SmoothStep(0.0, 0.22, p);
+                    if (artistAlpha > 0.008)
+                    {
+                        var dy = (1.0 - artistAlpha) * 4.5;
+                        var ay = titleCy - (artist.Height / 2.0) + 1.0 + dy;
+                        dc.PushOpacity(artistAlpha);
+                        dc.DrawText(artist, new Point(_artistLeft, ay));
+                        dc.Pop();
+                    }
+                }
+
+                // 1) 未起飞的源字符：轻旋飘散退场
+                for (var i = 0; i < _falling.Count; i++)
+                {
+                    var fv = _falling[i];
+                    var u = EaseInCubic(InvLerp(fv.Spec.Delay, fv.Spec.Delay + 0.30, p));
+                    if (u >= 0.995) continue;
+
+                    var alpha = 1.0 - u;
+                    var x = fv.Spec.SrcX + (fv.Spec.Direction * u * 5.0);
+                    var y = srcCy + (fv.Spec.Direction * u * 13.5);
+                    var scale = Lerp(1.0, 0.86, u);
+                    var angleDeg = fv.Spec.Direction * u * 19.0;
+
+                    var m = Matrix.Identity;
+                    m.Scale(scale, scale);
+                    m.Rotate(angleDeg);
+                    m.Translate(x, y);
+                    fv.Transform.Matrix = m;
+
+                    dc.PushTransform(fv.Transform);
+                    dc.PushOpacity(alpha);
+                    dc.DrawText(fv.Ink, new Point(-fv.Ink.Width / 2.0, -fv.Ink.Height / 2.0));
+                    dc.Pop();
                     dc.Pop();
                 }
             }
-
-            // 1) 未起飞的标题字符：轻旋飘散退场
-            for (var i = 0; i < _falling.Count; i++)
+            finally
             {
-                var fv = _falling[i];
-                var u = EaseInCubic(InvLerp(fv.Spec.Delay, fv.Spec.Delay + 0.30, p));
-                if (u >= 0.995) continue;
-
-                var alpha = 1.0 - u;
-                var x = fv.Spec.SrcX + (fv.Spec.Direction * u * 5.0);
-                var y = titleCy + (fv.Spec.Direction * u * 13.5);
-                var scale = Lerp(1.0, 0.86, u);
-                var angleDeg = fv.Spec.Direction * u * 19.0;
-
-                var m = Matrix.Identity;
-                m.Scale(scale, scale);
-                m.Rotate(angleDeg);
-                m.Translate(x, y);
-                fv.Transform.Matrix = m;
-
-                dc.PushTransform(fv.Transform);
-                dc.PushOpacity(alpha);
-                dc.DrawText(fv.Ink, new Point(-fv.Ink.Width / 2.0, -fv.Ink.Height / 2.0));
-                dc.Pop();
-                dc.Pop();
+                if (wrapReverseOutgoingFeather)
+                {
+                    dc.Pop();
+                    dc.Pop();
+                }
             }
 
             // 2) 飞行字符（同字直飞 + 跨语种领航字弧顶 3D 水平翻面 + 四芒星芒微闪）
@@ -520,7 +621,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
                 var e = SpringOut(u, omega: 11.4, zeta: 0.76);
                 var x = Lerp(spec.SrcX, spec.DstX, e);
                 var arc = Math.Sin(u * Math.PI) * spec.ArcHeight;
-                var y = Lerp(titleCy, lyricCy, e) + arc;
+                var y = Lerp(srcCy, dstCy, e) + arc;
                 var flying = Math.Sin(u * Math.PI);
 
                 var flipScaleX = 1.0;
@@ -576,7 +677,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
                 }
             }
 
-            // 3) 首句剩余空位字符：左到右弹性补齐
+            // 3) 目标剩余空位字符：左到右弹性补齐
             for (var i = 0; i < _incoming.Count; i++)
             {
                 var iv = _incoming[i];
@@ -586,7 +687,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
                 var s = SpringOut(u, omega: 14.2, zeta: 0.66);
                 var alpha = EaseOutCubic(u);
                 var sc = Lerp(0.74, 1.0, Math.Clamp(s, 0.0, 1.04));
-                var y = lyricCy + ((1.0 - s) * 9.5);
+                var y = dstCy + ((1.0 - s) * 9.5);
 
                 iv.Transform.Matrix = new Matrix(sc, 0, 0, sc, iv.Spec.DstX, y);
 
@@ -597,8 +698,23 @@ internal sealed class KineticTitleLyricView : FrameworkElement
                 dc.Pop();
             }
 
-            // 4) 外语译文在尾段柔和上浮落位
-            if (_lyricSubText is { } sub)
+            // 4) 尾段（0.64–0.96）入场副行：正向为外语译文上浮，逆向为歌手副标题上浮至 TitleGroup 精确坐标
+            if (_isReverse)
+            {
+                if (_artistText is { } artistIn)
+                {
+                    var artistAlpha = SmoothStep(0.64, 0.96, p);
+                    if (artistAlpha > 0.008)
+                    {
+                        var dy = (1.0 - artistAlpha) * 4.5;
+                        var ay = titleCy - (artistIn.Height / 2.0) + 1.0 + dy;
+                        dc.PushOpacity(artistAlpha);
+                        dc.DrawText(artistIn, new Point(_artistLeft, ay));
+                        dc.Pop();
+                    }
+                }
+            }
+            else if (_lyricSubText is { } sub)
             {
                 var subAlpha = SmoothStep(0.64, 0.96, p);
                 if (subAlpha > 0.008)
@@ -612,7 +728,7 @@ internal sealed class KineticTitleLyricView : FrameworkElement
         }
         finally
         {
-            if (_lyricOverflows)
+            if (wrapWholeLayerFeather)
             {
                 dc.Pop();
                 dc.Pop();

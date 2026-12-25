@@ -1,0 +1,986 @@
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Shima.Core;
+using Shima.Providers;
+
+namespace Shima.Plugins;
+
+/// <summary>
+/// Privacy-safe local multi-account quota store for Codex.
+/// Stores up to 16 tracked accounts in <c>accounts.json</c> keyed exclusively by a per-install
+/// salted HMAC-SHA256 16-hex identifier (<c>account-salt.bin</c>). Never persists raw emails,
+/// userIds, workspace names, prompts, or file paths.
+/// </summary>
+internal sealed class CodexAccountStore
+{
+    internal const int MaxAccounts = 16;
+    private const int SaltBytesLength = 32;
+    private const double ReadyThresholdPercent = 99.5;
+    private const long StandbyResetHorizonMs = 6L * 60 * 60 * 1000;
+    private const long StandbyResetGraceMs = 1_000L;
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    private sealed class PersistedState
+    {
+        public int SchemaVersion { get; set; } = 1;
+        public string? ActiveAccountKey { get; set; }
+        public int NextIndex { get; set; } = 1;
+        public List<PersistedAccount> Accounts { get; set; } = [];
+    }
+
+    private sealed class PersistedAccount
+    {
+        public string AccountKey { get; set; } = string.Empty;
+        public int Index { get; set; }
+        public string? Alias { get; set; }
+        public string? PlanType { get; set; }
+        public bool IsHidden { get; set; }
+        public DateTimeOffset FirstObservedAtUtc { get; set; }
+        public DateTimeOffset LastObservedAtUtc { get; set; }
+        public List<PersistedWindow> Windows { get; set; } = [];
+    }
+
+    private sealed class PersistedWindow
+    {
+        public string Key { get; set; } = "primary";
+        public int? DurationMinutes { get; set; }
+        public double? RemainingPercent { get; set; }
+        public DateTimeOffset? ResetsAtUtc { get; set; }
+    }
+
+    private sealed class StoredAccount
+    {
+        public required string AccountKey { get; init; }
+        public int Index { get; init; }
+        public string? Alias { get; set; }
+        public string? PlanType { get; set; }
+        public bool IsHidden { get; set; }
+        public DateTimeOffset FirstObservedAtUtc { get; init; }
+        public DateTimeOffset LastObservedAtUtc { get; set; }
+        public List<CodexAccountWindowSnapshot> Windows { get; set; } = [];
+    }
+
+    private sealed record ActiveDropState(double LastPct, int LowestBucket, DateTimeOffset? ResetsAt);
+
+    private readonly Lock _gate = new();
+    private readonly string _dataDir;
+    private readonly string _accountsPath;
+    private readonly string _saltPath;
+    private readonly Dictionary<string, StoredAccount> _accounts = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, bool> _altFiveHourReadyState = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<(string AccountKey, long ResetUnixSeconds)> _alertedAltResetCycles = [];
+    private readonly Dictionary<(string AccountKey, string WindowKey), ActiveDropState> _activeDropState = [];
+    private byte[]? _salt;
+    private string? _activeAccountKey;
+    private bool _hasLiveActive;
+    private int _nextIndex = 1;
+
+    internal string AccountsFilePath => _accountsPath;
+    internal string SaltFilePath => _saltPath;
+
+    internal CodexAccountStore(string dataDir)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(dataDir);
+        _dataDir = Path.GetFullPath(dataDir);
+        _accountsPath = Path.Combine(_dataDir, "accounts.json");
+        _saltPath = Path.Combine(_dataDir, "account-salt.bin");
+        LoadExistingReadOnly();
+    }
+
+    internal int HiddenCount
+    {
+        get
+        {
+            lock (_gate)
+            {
+                var count = 0;
+                foreach (var acct in _accounts.Values)
+                {
+                    if (acct.IsHidden) count++;
+                }
+                return count;
+            }
+        }
+    }
+
+    internal int TotalCount
+    {
+        get
+        {
+            lock (_gate) return _accounts.Count;
+        }
+    }
+
+    internal string RecordLiveSnapshot(
+        string rawAccountKey,
+        string? planType,
+        IReadOnlyList<CodexAccountWindowSnapshot> windows,
+        DateTimeOffset observedAt,
+        out List<AgyMilestoneEvent> milestones) =>
+        RecordLiveSnapshot(rawAccountKey, planType, windows, observedAt, out milestones, activeModelShortName: null);
+
+    internal string RecordLiveSnapshot(
+        string rawAccountKey,
+        string? planType,
+        IReadOnlyList<CodexAccountWindowSnapshot> windows,
+        DateTimeOffset observedAt,
+        out List<AgyMilestoneEvent> milestones,
+        string? activeModelShortName)
+    {
+        milestones = [];
+        if (string.IsNullOrWhiteSpace(rawAccountKey))
+            return string.Empty;
+
+        var utcObserved = observedAt.ToUniversalTime();
+        var cleanPlan = SanitizePlanType(planType);
+        var cleanWindows = SanitizeWindows(windows);
+
+        lock (_gate)
+        {
+            var storedKey = ComputeStoredKeyLocked(rawAccountKey);
+            var switched = _hasLiveActive
+                && !string.IsNullOrEmpty(_activeAccountKey)
+                && !string.Equals(_activeAccountKey, storedKey, StringComparison.OrdinalIgnoreCase);
+
+            if (!_accounts.TryGetValue(storedKey, out var acct))
+            {
+                EvictIfNeededLocked(protectedKey: storedKey);
+                acct = new StoredAccount
+                {
+                    AccountKey = storedKey,
+                    Index = _nextIndex++,
+                    PlanType = cleanPlan,
+                    FirstObservedAtUtc = utcObserved,
+                    LastObservedAtUtc = utcObserved,
+                    Windows = cleanWindows,
+                };
+                _accounts[storedKey] = acct;
+            }
+            else
+            {
+                if (cleanPlan is not null) acct.PlanType = cleanPlan;
+                if (utcObserved >= acct.LastObservedAtUtc)
+                {
+                    acct.LastObservedAtUtc = utcObserved;
+                    acct.Windows = cleanWindows;
+                }
+            }
+
+            _activeAccountKey = storedKey;
+            _hasLiveActive = true;
+            _altFiveHourReadyState.Remove(storedKey);
+
+            EvaluateMilestonesLocked(utcObserved, switched, activeModelShortName, milestones);
+            SaveLocked();
+            return storedKey;
+        }
+    }
+
+    internal bool RecordPassiveSnapshot(
+        string rawAccountKey,
+        string? planType,
+        IReadOnlyList<CodexAccountWindowSnapshot> windows,
+        DateTimeOffset observedAt,
+        out List<AgyMilestoneEvent> milestones)
+    {
+        milestones = [];
+        if (string.IsNullOrWhiteSpace(rawAccountKey) || windows is null || windows.Count == 0)
+            return false;
+
+        var utcObserved = observedAt.ToUniversalTime();
+        var cleanPlan = SanitizePlanType(planType);
+        var cleanWindows = SanitizeWindows(windows);
+        if (cleanWindows.Count == 0)
+            return false;
+
+        lock (_gate)
+        {
+            var storedKey = ComputeStoredKeyLocked(rawAccountKey);
+            if (_accounts.TryGetValue(storedKey, out var existing))
+            {
+                if (utcObserved <= existing.LastObservedAtUtc)
+                    return false;
+
+                if (cleanPlan is not null) existing.PlanType = cleanPlan;
+                existing.LastObservedAtUtc = utcObserved;
+                existing.Windows = cleanWindows;
+            }
+            else
+            {
+                EvictIfNeededLocked(protectedKey: storedKey);
+                var acct = new StoredAccount
+                {
+                    AccountKey = storedKey,
+                    Index = _nextIndex++,
+                    PlanType = cleanPlan,
+                    FirstObservedAtUtc = utcObserved,
+                    LastObservedAtUtc = utcObserved,
+                    Windows = cleanWindows,
+                };
+                _accounts[storedKey] = acct;
+                if (string.IsNullOrEmpty(_activeAccountKey))
+                    _activeAccountKey = storedKey;
+            }
+
+            EvaluateStandbyReadyMilestonesLocked(utcObserved, milestones);
+            SaveLocked();
+            return true;
+        }
+    }
+
+    internal List<AgyMilestoneEvent> EvaluateClockMilestones(DateTimeOffset nowUtc)
+    {
+        var milestones = new List<AgyMilestoneEvent>();
+        lock (_gate)
+        {
+            EvaluateStandbyReadyMilestonesLocked(nowUtc.ToUniversalTime(), milestones);
+        }
+        return milestones;
+    }
+
+    internal TimeSpan? ComputeNextStandbyResetDelay(DateTimeOffset nowUtc)
+    {
+        var utcNow = nowUtc.ToUniversalTime();
+        lock (_gate)
+        {
+            var effectiveActiveKey = ResolveEffectiveActiveKeyLocked(out var promotedStandby);
+            DateTimeOffset? nearest = null;
+            foreach (var acct in _accounts.Values)
+            {
+                if (acct.IsHidden) continue;
+                var isPrimaryActive = !promotedStandby
+                    && string.Equals(acct.AccountKey, effectiveActiveKey, StringComparison.OrdinalIgnoreCase);
+                if (isPrimaryActive) continue;
+
+                var w5 = FindFiveHourWindow(acct.Windows);
+                if (w5 is null || w5.ResetsAt is not { } rt) continue;
+                if (IsFiveHourWindowReady(w5, acct.LastObservedAtUtc, utcNow)) continue;
+
+                var remainingMs = (rt - utcNow).TotalMilliseconds;
+                if (remainingMs <= 0 || remainingMs > StandbyResetHorizonMs) continue;
+
+                var target = rt.AddMilliseconds(StandbyResetGraceMs);
+                if (nearest is null || target < nearest.Value)
+                    nearest = target;
+            }
+
+            if (nearest is not { } wakeAt) return null;
+            var delayMs = Math.Max(250.0, (wakeAt - utcNow).TotalMilliseconds);
+            return TimeSpan.FromMilliseconds(delayMs);
+        }
+    }
+
+    internal bool SetAlias(string key, string? alias)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+        var clean = AgyQuotaProvider.SanitizeAlias(alias);
+        var normalizedAlias = string.IsNullOrEmpty(clean) ? null : clean;
+
+        lock (_gate)
+        {
+            if (!_accounts.TryGetValue(key.Trim(), out var acct))
+                return false;
+
+            if (string.Equals(acct.Alias, normalizedAlias, StringComparison.Ordinal))
+                return false;
+
+            acct.Alias = normalizedAlias;
+            SaveLocked();
+            return true;
+        }
+    }
+
+    internal bool HideAccount(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+
+        lock (_gate)
+        {
+            if (!_accounts.TryGetValue(key.Trim(), out var acct) || acct.IsHidden)
+                return false;
+
+            acct.IsHidden = true;
+            _altFiveHourReadyState.Remove(acct.AccountKey);
+            SaveLocked();
+            return true;
+        }
+    }
+
+    internal bool UnhideAccount(string key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return false;
+
+        lock (_gate)
+        {
+            if (!_accounts.TryGetValue(key.Trim(), out var acct) || !acct.IsHidden)
+                return false;
+
+            acct.IsHidden = false;
+            SaveLocked();
+            return true;
+        }
+    }
+
+    internal bool RestoreAllHidden()
+    {
+        lock (_gate)
+        {
+            var changed = false;
+            foreach (var acct in _accounts.Values)
+            {
+                if (acct.IsHidden)
+                {
+                    acct.IsHidden = false;
+                    changed = true;
+                }
+            }
+
+            if (changed)
+                SaveLocked();
+            return changed;
+        }
+    }
+
+    internal CodexMultiAccountSnapshot GetSnapshot(CodexTelemetrySnapshot telemetry, DateTimeOffset nowUtc)
+    {
+        var utcNow = nowUtc.ToUniversalTime();
+        var safeTelemetry = telemetry ?? CodexTelemetrySnapshot.Empty;
+
+        lock (_gate)
+        {
+            var effectiveActiveKey = ResolveEffectiveActiveKeyLocked(out var promotedStandby);
+            var ordered = _accounts.Values
+                .OrderBy(a => a.Index)
+                .ThenBy(a => a.AccountKey, StringComparer.Ordinal)
+                .ToArray();
+
+            var allList = new List<CodexAccountEntry>(ordered.Length);
+            var visibleList = new List<CodexAccountEntry>(ordered.Length);
+
+            foreach (var acct in ordered)
+            {
+                var isEffectiveActive = !acct.IsHidden
+                    && !string.IsNullOrEmpty(effectiveActiveKey)
+                    && string.Equals(acct.AccountKey, effectiveActiveKey, StringComparison.OrdinalIgnoreCase);
+                var isCachedStandby = !isEffectiveActive || promotedStandby;
+
+                var projectedWindows = ProjectWindows(acct.Windows, acct.LastObservedAtUtc, utcNow, isCachedStandby);
+                var entry = new CodexAccountEntry(
+                    AccountKey: acct.AccountKey,
+                    Index: acct.Index,
+                    Alias: string.IsNullOrEmpty(acct.Alias) ? null : acct.Alias,
+                    PlanType: acct.PlanType,
+                    IsActive: isEffectiveActive,
+                    IsHidden: acct.IsHidden,
+                    IsCachedStandby: isCachedStandby,
+                    LastObservedAt: acct.LastObservedAtUtc,
+                    Windows: projectedWindows);
+
+                allList.Add(entry);
+                if (!acct.IsHidden)
+                    visibleList.Add(entry);
+            }
+
+            return new CodexMultiAccountSnapshot(
+                ActiveAccountKey: visibleList.Count > 0 ? effectiveActiveKey : null,
+                VisibleAccounts: visibleList,
+                AllAccounts: allList,
+                Telemetry: safeTelemetry);
+        }
+    }
+
+    internal IReadOnlyList<CodexSettingsAccountItem> GetSettingsAccountItems(DateTimeOffset nowUtc)
+    {
+        var utcNow = nowUtc.ToUniversalTime();
+
+        lock (_gate)
+        {
+            if (_accounts.Count == 0)
+                return [];
+
+            var effectiveActiveKey = ResolveEffectiveActiveKeyLocked(out var promotedStandby);
+            var ordered = _accounts.Values
+                .OrderBy(a => a.Index)
+                .ThenBy(a => a.AccountKey, StringComparer.Ordinal)
+                .ToArray();
+
+            var items = new List<CodexSettingsAccountItem>(ordered.Length);
+            foreach (var acct in ordered)
+            {
+                var isActive = !acct.IsHidden
+                    && !string.IsNullOrEmpty(effectiveActiveKey)
+                    && string.Equals(acct.AccountKey, effectiveActiveKey, StringComparison.OrdinalIgnoreCase);
+                var isCachedStandby = !isActive || promotedStandby;
+                var windows = ProjectWindows(acct.Windows, acct.LastObservedAtUtc, utcNow, isCachedStandby);
+                var alias = AgyQuotaProvider.SanitizeAlias(acct.Alias);
+
+                items.Add(new CodexSettingsAccountItem(
+                    Key: acct.AccountKey,
+                    Index: acct.Index,
+                    Alias: alias,
+                    IsActive: isActive,
+                    IsHidden: acct.IsHidden,
+                    QuotaSummary: FormatQuotaSummary(windows),
+                    LastObservedAt: acct.LastObservedAtUtc));
+            }
+            return items;
+        }
+    }
+
+    /// <summary>
+    /// Removes only <c>accounts.json</c> and <c>account-salt.bin</c> managed by this store so
+    /// <see cref="CodexPackage.Uninstall"/> can cleanly remove the data directory without touching
+    /// any unrelated foreign files.
+    /// </summary>
+    internal void DeletePersistedFiles()
+    {
+        lock (_gate)
+        {
+            _accounts.Clear();
+            _altFiveHourReadyState.Clear();
+            _alertedAltResetCycles.Clear();
+            _activeDropState.Clear();
+            _activeAccountKey = null;
+            _hasLiveActive = false;
+            _nextIndex = 1;
+            _salt = null;
+
+            foreach (var path in new[] { _accountsPath, _saltPath })
+            {
+                if (!File.Exists(path)) continue;
+                PluginLocalPath.Check(path);
+                File.Delete(path);
+            }
+        }
+    }
+
+    private string? ResolveEffectiveActiveKeyLocked(out bool promotedStandby)
+    {
+        promotedStandby = false;
+        if (!string.IsNullOrEmpty(_activeAccountKey)
+            && _accounts.TryGetValue(_activeAccountKey, out var live)
+            && !live.IsHidden)
+        {
+            return live.AccountKey;
+        }
+
+        StoredAccount? best = null;
+        foreach (var acct in _accounts.Values)
+        {
+            if (acct.IsHidden) continue;
+            if (best is null
+                || acct.LastObservedAtUtc > best.LastObservedAtUtc
+                || (acct.LastObservedAtUtc == best.LastObservedAtUtc && acct.Index < best.Index))
+            {
+                best = acct;
+            }
+        }
+
+        if (best is not null)
+        {
+            promotedStandby = true;
+            return best.AccountKey;
+        }
+
+        return null;
+    }
+
+    private void EvaluateMilestonesLocked(
+        DateTimeOffset nowUtc,
+        bool switchedAccount,
+        string? activeModelShortName,
+        List<AgyMilestoneEvent> milestones)
+    {
+        if (switchedAccount)
+            _activeDropState.Clear();
+
+        EvaluateStandbyReadyMilestonesLocked(nowUtc, milestones);
+
+        if (string.IsNullOrEmpty(_activeAccountKey)
+            || !_accounts.TryGetValue(_activeAccountKey, out var active)
+            || active.IsHidden)
+        {
+            return;
+        }
+
+        var w = FindFiveHourWindow(active.Windows)
+            ?? active.Windows.FirstOrDefault(x => x.RemainingPercent.HasValue);
+        if (w is null || w.RemainingPercent is not { } rawPct || !double.IsFinite(rawPct))
+            return;
+
+        var currPct = Math.Clamp(rawPct, 0.0, 100.0);
+        var currBucket = BucketForPercent(currPct);
+        var dropKey = (active.AccountKey, w.Key);
+
+        if (switchedAccount || !_activeDropState.TryGetValue(dropKey, out var prev))
+        {
+            _activeDropState[dropKey] = new ActiveDropState(currPct, currBucket, w.ResetsAt);
+            return;
+        }
+
+        var resetOccurred = (w.ResetsAt is { } crt && prev.ResetsAt is { } prt && (crt - prt).TotalSeconds > 60.0)
+            || (currPct >= ReadyThresholdPercent && prev.LastPct < 95.0)
+            || (currPct - prev.LastPct >= 15.0);
+
+        if (resetOccurred)
+        {
+            _activeDropState[dropKey] = new ActiveDropState(currPct, currBucket, w.ResetsAt);
+            return;
+        }
+
+        var prevFloor = BucketForPercent(prev.LastPct);
+        var crossedDown = prevFloor > currBucket && currBucket < prev.LowestBucket;
+        var nextLowest = Math.Min(prev.LowestBucket, currBucket);
+        _activeDropState[dropKey] = new ActiveDropState(currPct, nextLowest, w.ResetsAt ?? prev.ResetsAt);
+
+        if (crossedDown)
+        {
+            var displayPct = Math.Clamp((int)Math.Round(currPct, MidpointRounding.AwayFromZero), 0, 100);
+            var poolLabel = w.DurationMinutes == 10080 ? "Codex 7d" : "Codex 5h";
+            milestones.Add(new AgyMilestoneEvent(
+                Kind: AgyMilestoneKind.QuotaDrop10,
+                AccountLabel: ResolveAccountLabel(active),
+                PoolLabel: poolLabel,
+                Percent: displayPct,
+                ActiveModel: string.IsNullOrWhiteSpace(activeModelShortName) ? null : activeModelShortName.Trim()));
+        }
+    }
+
+    private void EvaluateStandbyReadyMilestonesLocked(DateTimeOffset nowUtc, List<AgyMilestoneEvent> milestones)
+    {
+        var effectiveActiveKey = ResolveEffectiveActiveKeyLocked(out var promotedStandby);
+        var expiredBefore = nowUtc.AddDays(-7).ToUnixTimeSeconds();
+        _alertedAltResetCycles.RemoveWhere(x => x.ResetUnixSeconds > 0 && x.ResetUnixSeconds < expiredBefore);
+
+        foreach (var acct in _accounts.Values)
+        {
+            if (acct.IsHidden) continue;
+
+            var isPrimaryActive = !promotedStandby
+                && string.Equals(acct.AccountKey, effectiveActiveKey, StringComparison.OrdinalIgnoreCase);
+            if (isPrimaryActive)
+            {
+                _altFiveHourReadyState.Remove(acct.AccountKey);
+                continue;
+            }
+
+            var w5 = FindFiveHourWindow(acct.Windows);
+            if (w5 is null) continue;
+
+            var currReady = IsFiveHourWindowReady(w5, acct.LastObservedAtUtc, nowUtc);
+            if (!_altFiveHourReadyState.TryGetValue(acct.AccountKey, out var prevReady))
+            {
+                _altFiveHourReadyState[acct.AccountKey] = currReady;
+                continue;
+            }
+
+            _altFiveHourReadyState[acct.AccountKey] = currReady;
+            if (!prevReady && currReady)
+            {
+                var resetCycle = w5.ResetsAt?.ToUnixTimeSeconds() ?? 0L;
+                if (_alertedAltResetCycles.Add((acct.AccountKey, resetCycle)))
+                {
+                    milestones.Add(new AgyMilestoneEvent(
+                        Kind: AgyMilestoneKind.AltFiveHourReady,
+                        AccountLabel: ResolveAccountLabel(acct),
+                        PoolLabel: "Codex",
+                        Percent: 100,
+                        ActiveModel: null));
+                }
+            }
+        }
+    }
+
+    private static IReadOnlyList<CodexAccountWindowSnapshot> ProjectWindows(
+        List<CodexAccountWindowSnapshot> rawWindows,
+        DateTimeOffset lastObservedAtUtc,
+        DateTimeOffset nowUtc,
+        bool isCachedStandby)
+    {
+        if (rawWindows.Count == 0) return [];
+
+        var result = new CodexAccountWindowSnapshot[rawWindows.Count];
+        for (var i = 0; i < rawWindows.Count; i++)
+        {
+            var w = rawWindows[i];
+            if (isCachedStandby && IsWindowPastReset(w, lastObservedAtUtc, nowUtc))
+            {
+                result[i] = w with
+                {
+                    RemainingPercent = 100.0,
+                    BurnRatePercentPerHour = null,
+                    EstimatedDepletion = null,
+                    IsReset = true,
+                };
+            }
+            else if (isCachedStandby)
+            {
+                result[i] = w with
+                {
+                    BurnRatePercentPerHour = null,
+                    EstimatedDepletion = null,
+                    IsReset = false,
+                };
+            }
+            else
+            {
+                result[i] = w with { IsReset = false };
+            }
+        }
+        return result;
+    }
+
+    private static bool IsWindowPastReset(CodexAccountWindowSnapshot w, DateTimeOffset lastObservedAtUtc, DateTimeOffset nowUtc) =>
+        w.ResetsAt is { } resetsAt
+        && nowUtc >= resetsAt
+        && lastObservedAtUtc < resetsAt;
+
+    private static bool IsFiveHourWindowReady(CodexAccountWindowSnapshot w5, DateTimeOffset lastObservedAtUtc, DateTimeOffset nowUtc) =>
+        IsWindowPastReset(w5, lastObservedAtUtc, nowUtc)
+        || (w5.RemainingPercent is { } pct && pct >= ReadyThresholdPercent);
+
+    private static CodexAccountWindowSnapshot? FindFiveHourWindow(IReadOnlyList<CodexAccountWindowSnapshot> windows)
+    {
+        for (var i = 0; i < windows.Count; i++)
+        {
+            if (windows[i].DurationMinutes == 300)
+                return windows[i];
+        }
+
+        for (var i = 0; i < windows.Count; i++)
+        {
+            var w = windows[i];
+            if (string.Equals(w.Key, "primary", StringComparison.OrdinalIgnoreCase)
+                && (w.DurationMinutes is null or <= 360))
+            {
+                return w;
+            }
+        }
+
+        return null;
+    }
+
+    private static int BucketForPercent(double pct) =>
+        Math.Clamp((int)Math.Ceiling(pct / 10.0), 0, 10);
+
+    private static string ResolveAccountLabel(StoredAccount acct)
+    {
+        var alias = AgyQuotaProvider.SanitizeAlias(acct.Alias);
+        return !string.IsNullOrEmpty(alias) ? alias : Loc.Island.AgyAccountShort(acct.Index);
+    }
+
+    private static string FormatQuotaSummary(IReadOnlyList<CodexAccountWindowSnapshot> windows)
+    {
+        if (windows.Count == 0) return string.Empty;
+
+        var parts = new List<string>(2);
+        for (var i = 0; i < windows.Count; i++)
+        {
+            var w = windows[i];
+            if (w.RemainingPercent is not { } pct || !double.IsFinite(pct)) continue;
+
+            var tag = w.DurationMinutes switch
+            {
+                300 => "5h",
+                10080 => "7d",
+                > 0 and var m when m % 1440 == 0 => $"{m / 1440}d",
+                > 0 and var m when m % 60 == 0 => $"{m / 60}h",
+                > 0 and var m => $"{m}m",
+                _ => string.Equals(w.Key, "secondary", StringComparison.OrdinalIgnoreCase) ? "7d" : "5h",
+            };
+
+            var rounded = Math.Clamp((int)Math.Round(pct, MidpointRounding.AwayFromZero), 0, 100);
+            parts.Add($"{tag} {rounded}%");
+            if (parts.Count >= 2) break;
+        }
+
+        return string.Join(" · ", parts);
+    }
+
+    private void EvictIfNeededLocked(string protectedKey)
+    {
+        while (_accounts.Count >= MaxAccounts)
+        {
+            StoredAccount? victim = null;
+            foreach (var candidate in _accounts.Values)
+            {
+                if (string.Equals(candidate.AccountKey, protectedKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (string.Equals(candidate.AccountKey, _activeAccountKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                if (victim is null
+                    || (candidate.IsHidden && !victim.IsHidden)
+                    || (candidate.IsHidden == victim.IsHidden && candidate.LastObservedAtUtc < victim.LastObservedAtUtc)
+                    || (candidate.IsHidden == victim.IsHidden
+                        && candidate.LastObservedAtUtc == victim.LastObservedAtUtc
+                        && candidate.Index < victim.Index))
+                {
+                    victim = candidate;
+                }
+            }
+
+            if (victim is null) break;
+            _accounts.Remove(victim.AccountKey);
+            _altFiveHourReadyState.Remove(victim.AccountKey);
+        }
+    }
+
+    private string ComputeStoredKeyLocked(string rawAccountKey)
+    {
+        var salt = EnsureSaltLocked();
+        var normalized = rawAccountKey.Trim().ToLowerInvariant();
+        var mac = HMACSHA256.HashData(salt, Encoding.UTF8.GetBytes(normalized));
+        return Convert.ToHexString(mac, 0, 8).ToLowerInvariant();
+    }
+
+    private byte[] EnsureSaltLocked()
+    {
+        if (_salt is { Length: SaltBytesLength })
+            return _salt;
+
+        if (File.Exists(_saltPath))
+        {
+            try
+            {
+                PluginLocalPath.Check(_saltPath);
+                var existing = File.ReadAllBytes(_saltPath);
+                if (existing.Length == SaltBytesLength)
+                {
+                    _salt = existing;
+                    return _salt;
+                }
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[codex-accounts] salt read failed: {ex.GetType().Name}");
+            }
+        }
+
+        var fresh = RandomNumberGenerator.GetBytes(SaltBytesLength);
+        try
+        {
+            PluginLocalPath.Check(_dataDir);
+            PluginLocalPath.Check(_saltPath);
+            Directory.CreateDirectory(_dataDir);
+            var tmp = $"{_saltPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 256, FileOptions.WriteThrough))
+                {
+                    fs.Write(fresh, 0, fresh.Length);
+                    fs.Flush(flushToDisk: true);
+                }
+                File.Move(tmp, _saltPath, overwrite: true);
+            }
+            finally
+            {
+                if (File.Exists(tmp)) File.Delete(tmp);
+            }
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[codex-accounts] salt persist failed: {ex.GetType().Name}");
+        }
+
+        _salt = fresh;
+        return _salt;
+    }
+
+    private void LoadExistingReadOnly()
+    {
+        try
+        {
+            if (File.Exists(_saltPath))
+            {
+                PluginLocalPath.Check(_saltPath);
+                var saltBytes = File.ReadAllBytes(_saltPath);
+                if (saltBytes.Length == SaltBytesLength)
+                    _salt = saltBytes;
+            }
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[codex-accounts] salt load skipped: {ex.GetType().Name}");
+        }
+
+        if (!File.Exists(_accountsPath))
+            return;
+
+        try
+        {
+            PluginLocalPath.Check(_accountsPath);
+            var info = new FileInfo(_accountsPath);
+            if (!info.Exists || info.Length == 0 || info.Length > 256 * 1024)
+                return;
+
+            var json = File.ReadAllText(_accountsPath, Encoding.UTF8);
+            var state = JsonSerializer.Deserialize<PersistedState>(json, JsonOptions);
+            if (state?.Accounts is null)
+                return;
+
+            var maxIndex = 0;
+            foreach (var raw in state.Accounts.Take(MaxAccounts))
+            {
+                if (!IsValidStoredKey(raw.AccountKey)) continue;
+                var key = raw.AccountKey.ToLowerInvariant();
+                if (_accounts.ContainsKey(key)) continue;
+
+                var index = raw.Index > 0 ? raw.Index : maxIndex + 1;
+                if (index > maxIndex) maxIndex = index;
+
+                var alias = AgyQuotaProvider.SanitizeAlias(raw.Alias);
+                var windows = new List<CodexAccountWindowSnapshot>();
+                if (raw.Windows is not null)
+                {
+                    foreach (var w in raw.Windows.Take(6))
+                    {
+                        if (string.IsNullOrWhiteSpace(w.Key)) continue;
+                        var remaining = w.RemainingPercent is { } p && double.IsFinite(p)
+                            ? Math.Clamp(p, 0.0, 100.0)
+                            : (double?)null;
+                        var duration = w.DurationMinutes is >= 1 and <= 525600 ? w.DurationMinutes : null;
+                        windows.Add(new CodexAccountWindowSnapshot(
+                            Key: w.Key.Trim(),
+                            DurationMinutes: duration,
+                            RemainingPercent: remaining,
+                            ResetsAt: w.ResetsAtUtc?.ToUniversalTime()));
+                    }
+                }
+
+                _accounts[key] = new StoredAccount
+                {
+                    AccountKey = key,
+                    Index = index,
+                    Alias = string.IsNullOrEmpty(alias) ? null : alias,
+                    PlanType = SanitizePlanType(raw.PlanType),
+                    IsHidden = raw.IsHidden,
+                    FirstObservedAtUtc = raw.FirstObservedAtUtc == default ? raw.LastObservedAtUtc.ToUniversalTime() : raw.FirstObservedAtUtc.ToUniversalTime(),
+                    LastObservedAtUtc = raw.LastObservedAtUtc.ToUniversalTime(),
+                    Windows = windows,
+                };
+            }
+
+            _nextIndex = Math.Max(state.NextIndex, maxIndex + 1);
+            if (!string.IsNullOrWhiteSpace(state.ActiveAccountKey)
+                && _accounts.ContainsKey(state.ActiveAccountKey.Trim()))
+            {
+                _activeAccountKey = state.ActiveAccountKey.Trim().ToLowerInvariant();
+            }
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[codex-accounts] accounts.json load failed: {ex.GetType().Name}");
+            _accounts.Clear();
+            _activeAccountKey = null;
+            _nextIndex = 1;
+        }
+    }
+
+    private void SaveLocked()
+    {
+        try
+        {
+            PluginLocalPath.Check(_dataDir);
+            PluginLocalPath.Check(_accountsPath);
+            Directory.CreateDirectory(_dataDir);
+
+            var persisted = new PersistedState
+            {
+                SchemaVersion = 1,
+                ActiveAccountKey = _activeAccountKey,
+                NextIndex = _nextIndex,
+                Accounts = _accounts.Values
+                    .OrderBy(a => a.Index)
+                    .ThenBy(a => a.AccountKey, StringComparer.Ordinal)
+                    .Select(a => new PersistedAccount
+                    {
+                        AccountKey = a.AccountKey,
+                        Index = a.Index,
+                        Alias = string.IsNullOrEmpty(a.Alias) ? null : a.Alias,
+                        PlanType = a.PlanType,
+                        IsHidden = a.IsHidden,
+                        FirstObservedAtUtc = a.FirstObservedAtUtc,
+                        LastObservedAtUtc = a.LastObservedAtUtc,
+                        Windows = a.Windows.Select(w => new PersistedWindow
+                        {
+                            Key = w.Key,
+                            DurationMinutes = w.DurationMinutes,
+                            RemainingPercent = w.RemainingPercent,
+                            ResetsAtUtc = w.ResetsAt?.ToUniversalTime(),
+                        }).ToList(),
+                    })
+                    .ToList(),
+            };
+
+            AtomicFile.WriteJson(_accountsPath, persisted, JsonOptions);
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[codex-accounts] accounts.json write failed: {ex.GetType().Name}");
+        }
+    }
+
+    private static List<CodexAccountWindowSnapshot> SanitizeWindows(IReadOnlyList<CodexAccountWindowSnapshot>? windows)
+    {
+        if (windows is null || windows.Count == 0) return [];
+        var list = new List<CodexAccountWindowSnapshot>(Math.Min(windows.Count, 6));
+        for (var i = 0; i < windows.Count && list.Count < 6; i++)
+        {
+            var w = windows[i];
+            if (string.IsNullOrWhiteSpace(w.Key)) continue;
+            var remaining = w.RemainingPercent is { } p && double.IsFinite(p)
+                ? Math.Clamp(p, 0.0, 100.0)
+                : (double?)null;
+            var duration = w.DurationMinutes is >= 1 and <= 525600 ? w.DurationMinutes : null;
+            var burn = w.BurnRatePercentPerHour is { } br && double.IsFinite(br) && br > 0 ? br : (double?)null;
+            var eta = w.EstimatedDepletion is { } d && d > TimeSpan.Zero ? d : (TimeSpan?)null;
+            list.Add(new CodexAccountWindowSnapshot(
+                Key: w.Key.Trim(),
+                DurationMinutes: duration,
+                RemainingPercent: remaining,
+                ResetsAt: w.ResetsAt?.ToUniversalTime(),
+                BurnRatePercentPerHour: burn,
+                EstimatedDepletion: eta,
+                IsReset: false));
+        }
+        return list;
+    }
+
+    private static string? SanitizePlanType(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var trimmed = raw.Trim();
+        if (trimmed.Length == 0 || trimmed.Length > 24) return null;
+        for (var i = 0; i < trimmed.Length; i++)
+        {
+            var c = trimmed[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+                  || c == '-' || c == '_' || c == ' '))
+                return null;
+        }
+        return trimmed;
+    }
+
+    private static bool IsValidStoredKey(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.Length < 8 || value.Length > 64) return false;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')))
+                return false;
+        }
+        return true;
+    }
+}

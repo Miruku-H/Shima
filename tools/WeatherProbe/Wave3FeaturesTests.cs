@@ -210,8 +210,14 @@ public static class Wave3FeaturesTests
                 }
 
                 cfg.ResetSection(SettingsSection.Modules);
+                if (!cfg.ToolbarOrder.SequenceEqual(["clock", "media", "weather"])
+                    || !cfg.IsToolbarItemHidden("power")
+                    || !cfg.IsToolbarItemHidden("weather"))
+                    return (false, "ResetSection(Modules) 应保留工具栏自定义布局与显隐");
+
+                cfg.ResetToolbarPreferences();
                 if (cfg.ToolbarOrder.Count != 0 || !cfg.ToolbarHiddenItems.SequenceEqual(["plugins"]))
-                    return (false, "ResetSection(Modules) 未恢复工具栏默认布局");
+                    return (false, "ResetToolbarPreferences 未恢复工具栏默认布局");
 
                 cfg.ResetSection(SettingsSection.Music);
                 if (cfg.IgnoreBrowserMedia || !cfg.BackgroundMusicOrbEnabled)
@@ -1082,10 +1088,14 @@ public static class Wave3FeaturesTests
                     return (false, $"F08 解锁导入或 General 实时应用破坏了 SkippedVersion: ok={unlockedRes.Success} memSkip={cfg.SkippedVersion} diskSkip={reloadedAfterImport.SkippedVersion}");
                 }
 
-                // 显式 ResetSection(General) 仍应重置 SkippedVersion
+                // ResetSection(General) 不应动属于关于页的 SkippedVersion；ResetAll() 才清空
                 cfg.ResetSection(SettingsSection.General);
+                if (cfg.SkippedVersion != "99.1.0")
+                    return (false, $"ResetSection(General) 应保留 SkippedVersion，实得 {cfg.SkippedVersion}");
+
+                cfg.ResetAll();
                 if (cfg.SkippedVersion is not null)
-                    return (false, $"ResetSection(General) 应清空 SkippedVersion，实得 {cfg.SkippedVersion}");
+                    return (false, $"ResetAll() 应清空 SkippedVersion，实得 {cfg.SkippedVersion}");
 
                 return (true, "ok");
             }

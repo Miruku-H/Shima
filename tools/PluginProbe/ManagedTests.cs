@@ -19,11 +19,19 @@ internal static partial class ManagedProbe
         Loc.SetLanguage(UiLanguage.Zh);
         Reconnection();
         Mapping();
+        BurnRateAndRecovery();
         Sampling();
+        AdaptiveCadenceAndCoalescing();
+        SepAccountKeyAndPlanTypeValidation();
+        BridgeAccountKeyAndPlanTypePrivacy();
+        CodexAccountStoreTests(Path.Combine(root, "codex-accounts"));
+        CodexUsageReaderTests(Path.Combine(root, "codex-usage"));
+        HostCodexParityWiringTests(Path.Combine(root, "codex-wiring"));
+        HostSuspendAndCodexForeground(Path.Combine(root, "seam1-codex"));
         Storage(Path.Combine(root, "quota 子目录"));
         Transport();
         KillTest();
-        Console.WriteLine("PASS Wave 2 · adapter / transport / grants / Job Object");
+        Console.WriteLine("PASS Wave 2 · adapter / transport / grants / Job Object / codex-parity");
     }
 
     private static void Reconnection()
@@ -83,11 +91,17 @@ internal static partial class ManagedProbe
     {
         var now = DateTimeOffset.FromUnixTimeSeconds(1800000000);
         var reset = now.ToUnixTimeSeconds() + 500;
-        int alerts = 0;
+        int lowAlerts = 0, recoveryAlerts = 0;
         PluginSnapshot? snapshot = null;
         var quota = new Quota(false, (method, data) =>
         {
-            if (method == "notice.show") alerts++;
+            if (method == "notice.show")
+            {
+                var el = JsonSerializer.SerializeToElement(data);
+                var kind = el.TryGetProperty("kind", out var k) ? k.GetString() : "low";
+                if (kind == "recovered") recoveryAlerts++;
+                else lowAlerts++;
+            }
             if (method == "state.upsert")
                 snapshot = SepPayloadValidator.ParseSnapshot(JsonSerializer.SerializeToUtf8Bytes(data), Allowed);
         });
@@ -98,33 +112,192 @@ internal static partial class ManagedProbe
         Check(quota.Publish(Read(multi), now) && snapshot?.RightSplit?.RingValue == .74 &&
             snapshot.Blocks.OfType<PluginProgress>().Last().Value == .61 &&
             snapshot.Summary == "5 小时剩余 74% · 7 天剩余 61%" && quota.NextReset == reset &&
+            snapshot.Quota is { Status: QuotaStatus.Ok, IsSample: false, Windows.Length: 2 } &&
+            snapshot.Quota.Windows[0].RemainingPercent == 74 &&
+            snapshot.Quota.Windows[0].WindowMinutes == 300 &&
+            snapshot.Quota.Windows[0].ResetsAtUtc == DateTimeOffset.FromUnixTimeSeconds(reset) &&
+            snapshot.Quota.Windows[1].RemainingPercent == 61 &&
+            snapshot.Quota.Windows[1].WindowMinutes == 10080 &&
             snapshot.Blocks.OfType<PluginProgress>().First().ValueText?.Contains(
                 DateTimeOffset.FromUnixTimeSeconds(reset).ToLocalTime().ToString("MM-dd HH:mm")) == true,
-            "multi-bucket selection, remaining fraction, durations and local reset");
+            "multi-bucket selection, structured quota, remaining fraction, durations and local reset");
         var fallback = new { rateLimitsByLimitId = (object?)null, rateLimits = new { limitId = "codex",
             primary = new { usedPercent = 26.5, windowDurationMins = 300.0 } } };
         Check(quota.Publish(Read(fallback), now) && snapshot?.RightSplit?.Text == "73.5%" &&
-            snapshot.Summary.Contains("5 小时"), "null bucket fallback, fractional percentage");
+            snapshot.Summary.Contains("5 小时") && snapshot.Quota?.Windows.Single().RemainingPercent == 73.5,
+            "null bucket fallback, fractional percentage");
         Check(!quota.Publish(Read(new { rateLimitsByLimitId = new { other = Bucket(90) }, rateLimits = Bucket(50) }), now)
             && !Send(Bucket(50, id: "other")), "no fallback across buckets");
         Check(Send(Bucket(100, 45)) && snapshot?.Summary.Contains("45 分钟剩余 0% · 已用完") == true &&
-            snapshot.Blocks.OfType<PluginProgress>().Count() == 1, "single actual window, depleted");
-        Check(Send(Bucket(null)) && snapshot?.Summary.Contains("暂无数据") == true && snapshot.RightSplit == null,
-            "missing is not zero");
+            snapshot.Blocks.OfType<PluginProgress>().Count() == 1 &&
+            snapshot.Quota is { Status: QuotaStatus.Exhausted } &&
+            snapshot.Quota.Windows.Single().RemainingPercent == 0d, "single actual window, depleted 0% exhausted");
+        Check(Send(Bucket(null)) && snapshot?.Summary.Contains("暂无数据") == true && snapshot.RightSplit == null &&
+            snapshot.Quota is { Status: QuotaStatus.Missing } &&
+            snapshot.Quota.Windows.Single().RemainingPercent is null,
+            "missing is null, not zero");
         quota.Baseline();
-        alerts = 0;
+        lowAlerts = 0;
+        recoveryAlerts = 0;
         foreach (int left in new[] { 16, 14, 13, 12, 19, 14 }) Send(Bucket(100 - left, reset: reset));
-        Check(alerts == 1, "16 to 14 alerts once, no alert through 13, 12 and a rebound below 20");
+        Check(lowAlerts == 1 && recoveryAlerts == 0, "16 to 14 alerts once, no alert or recovery through 13, 12 and a rebound below 20");
         Send(Bucket(79, reset: reset));
+        Check(recoveryAlerts == 1 && snapshot?.Quota?.Status == QuotaStatus.Recovered, "rebound to 21% triggers one-shot recovery");
+        Send(Bucket(75, reset: reset));
+        Check(recoveryAlerts == 1 && snapshot?.Quota?.Status == QuotaStatus.Ok, "staying >= 20% does not repeat recovery");
         Send(Bucket(86, reset: reset));
-        Check(alerts == 2, "21 to 14 re-arms");
+        Check(lowAlerts == 2, "21 to 14 re-arms");
         Send(Bucket(88, reset: reset + 1));
-        Check(alerts == 2, "reset jitter does not re-arm");
+        Check(lowAlerts == 2 && recoveryAlerts == 1, "reset jitter does not re-arm or recover");
         Send(Bucket(88, reset: reset + 300));
-        Check(alerts == 3, "new cycle re-arms");
+        Check(lowAlerts == 3 && recoveryAlerts == 1, "new cycle still <= 15% re-arms low without false recovery");
+        Send(Bucket(0, reset: reset + 600));
+        Check(recoveryAlerts == 2 && snapshot?.Quota?.Status == QuotaStatus.Recovered, "new cycle recovery to 100% emits recovery");
         quota.Baseline();
         Send(Bucket(88));
-        Check(alerts == 3, "first low observation is silent");
+        Send(Bucket(70));
+        Check(lowAlerts == 3 && recoveryAlerts == 2, "first low observation is silent and does not emit false recovery later");
+    }
+
+    private static void BurnRateAndRecovery()
+    {
+        var clock = new Clock();
+        var notices = new List<(string Kind, string? Message)>();
+        PluginSnapshot? snapshot = null;
+        var quota = new Quota(false, (method, data) =>
+        {
+            if (method == "notice.show")
+            {
+                var el = JsonSerializer.SerializeToElement(data);
+                notices.Add((el.GetProperty("kind").GetString()!,
+                    el.TryGetProperty("message", out var msg) && msg.ValueKind == JsonValueKind.String ? msg.GetString() : null));
+            }
+            if (method == "state.upsert")
+                snapshot = SepPayloadValidator.ParseSnapshot(JsonSerializer.SerializeToUtf8Bytes(data), Allowed);
+        });
+        void Push(double used, long? reset = null) =>
+            Check(quota.Publish(Read(new { rateLimits = new { limitId = "codex",
+                primary = new { usedPercent = used, windowDurationMins = 300, resetsAt = reset } } }), clock.Now),
+                $"burn-rate sample used={used}");
+
+        var reset = clock.GetTimestamp() + 3 * 3600;
+        quota.SetAccount("acct-a");
+        Push(20, reset); // 80% remaining
+        Check(snapshot?.Quota?.Windows[0].BurnRatePctPerHour is null &&
+            snapshot?.Quota?.Windows[0].EstimatedDepletionUtc is null, "single sample suppresses burn-rate & ETA");
+
+        clock.Advance(299); // < 5 min
+        Push(30, reset); // 70% remaining
+        Check(snapshot?.Quota?.Windows[0].BurnRatePctPerHour is null &&
+            snapshot?.Quota?.Windows[0].EstimatedDepletionUtc is null, "span < 5 min suppresses burn-rate & ETA");
+
+        // Flat / tiny drop < 1.0% suppressed
+        quota.Baseline();
+        quota.SetAccount("acct-a");
+        Push(20, reset);
+        clock.Advance(600);
+        Push(20.5, reset); // 0.5% drop
+        Check(snapshot?.Quota?.Windows[0].BurnRatePctPerHour is null &&
+            snapshot?.Quota?.Windows[0].EstimatedDepletionUtc is null, "drop < 1% suppresses burn-rate & ETA");
+
+        // Valid burn-rate & ETA before reset: 80% -> 70% in 10 min = 60%/h, 70% left => +70 min (< 3h reset)
+        quota.Baseline();
+        quota.SetAccount("acct-a");
+        reset = clock.GetTimestamp() + 3 * 3600;
+        Push(20, reset);
+        clock.Advance(600);
+        Push(30, reset);
+        var w = snapshot!.Quota!.Windows[0];
+        Check(w.BurnRatePctPerHour == 60.0 && w.EstimatedDepletionUtc == clock.Now.AddMinutes(70),
+            "valid same-account same-cycle burn-rate (60%/h) & ETA (+70m)");
+
+        // ETA after resetsAt is hidden while burn-rate stays real
+        quota.Baseline();
+        quota.SetAccount("acct-a");
+        var soonReset = clock.GetTimestamp() + 30 * 60;
+        Push(20, soonReset);
+        clock.Advance(600);
+        Push(30, soonReset); // ETA +70m > +20m remaining until reset
+        w = snapshot!.Quota!.Windows[0];
+        Check(w.BurnRatePctPerHour == 60.0 && w.EstimatedDepletionUtc is null,
+            "ETA after resetsAt is suppressed");
+
+        // Extreme outlier burn rate clamped to 300%/h (90% -> 10% in 5 min = 960%/h raw)
+        quota.Baseline();
+        quota.SetAccount("acct-a");
+        reset = clock.GetTimestamp() + 3 * 3600;
+        Push(10, reset);
+        clock.Advance(300);
+        Push(90, reset);
+        w = snapshot!.Quota!.Windows[0];
+        Check(w.BurnRatePctPerHour == 300.0 && w.EstimatedDepletionUtc == clock.Now.AddMinutes(2),
+            "extreme outlier burn-rate clamped to 300%/h");
+
+        // Rising usage clears samples & suppresses burn-rate/ETA
+        clock.Advance(300);
+        Push(80, reset); // 10% -> 20% rebound
+        w = snapshot!.Quota!.Windows[0];
+        Check(w.BurnRatePctPerHour is null && w.EstimatedDepletionUtc is null,
+            "rising usage clears stale burn-rate samples");
+
+        // Account switch immediately wipes samples
+        quota.Baseline();
+        quota.SetAccount("acct-a");
+        Push(20, reset);
+        clock.Advance(600);
+        Push(30, reset);
+        Check(snapshot!.Quota!.Windows[0].BurnRatePctPerHour == 60.0, "acct-a has burn rate");
+        quota.SetAccount("acct-b");
+        clock.Advance(60);
+        Push(40, reset);
+        Check(snapshot!.Quota!.Windows[0].BurnRatePctPerHour is null &&
+            snapshot.Quota.Windows[0].EstimatedDepletionUtc is null, "account switch clears burn-rate samples");
+
+        // New reset cycle immediately wipes samples
+        clock.Advance(600);
+        Push(50, reset);
+        Check(snapshot!.Quota!.Windows[0].BurnRatePctPerHour is > 0, "same cycle builds burn rate");
+        clock.Advance(600);
+        Push(60, reset + 18000); // new cycle
+        Check(snapshot!.Quota!.Windows[0].BurnRatePctPerHour is null &&
+            snapshot.Quota.Windows[0].EstimatedDepletionUtc is null, "new reset cycle clears burn-rate samples");
+
+        // Exhausted 0% suppresses burn-rate & ETA
+        clock.Advance(600);
+        Push(100, reset + 18000);
+        Check(snapshot!.Quota!.Status == QuotaStatus.Exhausted &&
+            snapshot.Quota.Windows[0].BurnRatePctPerHour is null &&
+            snapshot.Quota.Windows[0].EstimatedDepletionUtc is null, "exhausted 0% suppresses burn-rate & ETA");
+
+        // Recovery notice localization ZH & EN
+        notices.Clear();
+        quota.Baseline();
+        quota.SetLanguage(false);
+        Push(80, reset);
+        clock.Advance(60);
+        Push(88, reset); // 12% low
+        clock.Advance(60);
+        Push(15, reset + 18000); // 85% recovered
+        Check(notices.Last() == ("recovered", "Codex 5 小时额度已恢复至 85%"), "ZH recovery notice message");
+
+        notices.Clear();
+        quota.Baseline();
+        quota.SetLanguage(true);
+        Push(80, reset);
+        clock.Advance(60);
+        Push(88, reset); // 12% low
+        clock.Advance(60);
+        Push(15, reset + 18000); // 85% recovered
+        Check(notices.Last() == ("recovered", "Codex 5h quota recovered to 85%"), "EN recovery notice message");
+
+        // Host recovery formatter ZH/EN
+        Loc.SetLanguage(UiLanguage.Zh);
+        Check(CodexMonitor.FormatRecoveryNotice(300, 85) == "Codex 5 小时额度已恢复至 85%" &&
+            CodexMonitor.FormatRecoveryNotice(10080, 100) == "Codex 7 天额度已恢复至 100%", "host ZH recovery formatter");
+        Loc.SetLanguage(UiLanguage.En);
+        Check(CodexMonitor.FormatRecoveryNotice(300, 85) == "Codex 5h quota recovered to 85%" &&
+            CodexMonitor.FormatRecoveryNotice(10080, 100) == "Codex 7d quota recovered to 100%", "host EN recovery formatter");
+        Loc.SetLanguage(UiLanguage.Zh);
     }
 
     private sealed class Clock : TimeProvider
@@ -145,7 +318,9 @@ internal static partial class ManagedProbe
         var events = new List<string>();
         var statuses = new List<string>();
         var visuals = 0;
+        var synced = 0;
         store.Changed += _ => visuals++;
+        store.Synced += _ => synced++;
         PluginSnapshot? sample = null;
         void Notify(string method, object data)
         {
@@ -155,7 +330,7 @@ internal static partial class ManagedProbe
             if (method != "state.upsert") return;
             sample = SepPayloadValidator.ParseSnapshot(JsonSerializer.SerializeToUtf8Bytes(data), Allowed);
             if (!tracker.TryAccept(sample)) throw new InvalidOperationException("lease rejected");
-            store.Upsert(new("quota", "quota", "fixture", sample, tracker.Freshness));
+            store.Upsert(new("quota", "quota", "fixture", sample, tracker.Freshness, LastObservedAt: sample.ObservedAt));
         }
         var bridge = new Bridge(false, Notify, data => sent.Add(JsonSerializer.SerializeToElement(data)));
         int Id() => sent.Last(s => s.TryGetProperty("id", out _)).GetProperty("id").GetInt32();
@@ -179,8 +354,11 @@ internal static partial class ManagedProbe
         Check(count + 1 == sent.Count, "300s poll");
         Account("fixture-a");
         Limits(26);
-        Check(visuals == 1 && sample?.Seq == 2 && tracker.TimeToNextTransition == TimeSpan.FromSeconds(900),
-            "unchanged real action blocks silently renew");
+        Check(visuals == 1 && synced == 1 && sample?.Seq == 2 &&
+            store.Find("quota")?.EffectiveObservedAt == clock.Now &&
+            store.Find("quota")?.Snapshot?.Quota?.SyncedAtUtc == clock.Now &&
+            tracker.TimeToNextTransition == TimeSpan.FromSeconds(900),
+            "unchanged real action blocks silently renew sync timestamp without visual animation replay");
         clock.Advance(300);
         bridge.Tick(clock.Now);
         Account("fixture-a");
@@ -199,9 +377,12 @@ internal static partial class ManagedProbe
         bridge.Tick(clock.Now);
         bridge.Tick(clock.Now);
         Check(sent.Count == before + 1 && sample?.RightSplit?.Text == "10%", "one reset request without invented recovery");
+        var prevKey = sample?.Quota?.AccountKey;
         Account("fixture-b");
-        Check(store.Enabled.Count == 0 && events.Last() == "state.clear", "account comparison clears before new balance");
+        Check(events.Last() != "state.clear", "account switch does not emit destructive state.clear");
         Limits(90);
+        Check(sample?.Quota?.AccountKey != null && sample.Quota.AccountKey != prevKey,
+            "account switch emits new opaque accountKey on state.upsert");
         int notices = events.Count(e => e == "notice.show");
         Receive(new { method = "account/rateLimits/updated", @params = new { rateLimits = Bucket(70) } });
         Check(sample?.RightSplit?.Text == "30%", "updated notification");
@@ -216,9 +397,11 @@ internal static partial class ManagedProbe
         int staleId = Id();
         Receive(new { method = "account/updated", @params = new { } });
         Receive(new { id = staleId, result = new { rateLimits = Bucket(12) } });
-        Check(store.Enabled.Count == 0, "account event invalidates in-flight read");
+        Check(sample?.RightSplit?.Text == "3%" && events.Last() != "state.clear",
+            "account/updated invalidates in-flight read without destructive state.clear");
         Reply(new { account = (object?)null });
-        Check(statuses.Last() == "login", "not signed in");
+        Check(store.Enabled.Count == 0 && statuses.Last() == "login" && events.Contains("state.clear"),
+            "logout emits state.clear and login status");
         bridge.Refresh(clock.Now);
         Reply(new { account = new { type = "apiKey" } });
         Check(statuses.Last() == "unsupported", "unsupported account is not quota");
@@ -230,6 +413,803 @@ internal static partial class ManagedProbe
         clock.Advance(61);
         Check(!first && !circuit.Record(RpcFault.Exit) && !circuit.Record(RpcFault.Timeout)
             && circuit.Record(RpcFault.Overflow), "sliding 60s circuit opens after three failures");
+    }
+
+    private static void AdaptiveCadenceAndCoalescing()
+    {
+        var clock = new Clock();
+        var sent = new List<JsonElement>();
+        PluginSnapshot? sample = null;
+        void Notify(string method, object data)
+        {
+            if (method == "state.upsert")
+                sample = SepPayloadValidator.ParseSnapshot(JsonSerializer.SerializeToUtf8Bytes(data), Allowed);
+        }
+        var bridge = new Bridge(false, Notify, data => sent.Add(JsonSerializer.SerializeToElement(data)));
+        int Id() => sent.Last(s => s.TryGetProperty("id", out _)).GetProperty("id").GetInt32();
+        void Receive(object data) => bridge.Receive(Read(data), clock.Now);
+        void Reply(object data) => Receive(new { id = Id(), result = data });
+        void Account(string name) => Reply(new { account = new { type = "chatgpt", id = name } });
+        void Limits(int used, long? reset = null) => Reply(new { rateLimits = Bucket(used, reset: reset) });
+
+        bridge.Initialize(clock.Now);
+        Reply(new { });
+        Account("acct-1");
+        Limits(25);
+
+        // Background mode -> switching foreground while fresh (< 60s) tightens deadline without immediate request
+        int before = sent.Count;
+        clock.Advance(20);
+        bridge.SetForeground(true, clock.Now);
+        Check(sent.Count == before && bridge.IsForeground, "opening < 60s after sample does not stampede");
+        clock.Advance(39);
+        bridge.Tick(clock.Now);
+        Check(sent.Count == before, "active cadence waits full 60s");
+        clock.Advance(1);
+        bridge.Tick(clock.Now);
+        Check(sent.Count == before + 1, "active 60s poll fires");
+
+        // Coalescing while in-flight: manual Refresh + SetForeground + Tick do not stack duplicate RPCs
+        int inFlightCount = sent.Count;
+        bridge.Refresh(clock.Now);
+        bridge.SetForeground(true, clock.Now);
+        bridge.Tick(clock.Now);
+        Check(sent.Count == inFlightCount, "in-flight request coalesces manual/visibility/tick triggers");
+        Account("acct-1");
+        Limits(25);
+
+        // Push notification coalesces next 60s active poll
+        before = sent.Count;
+        clock.Advance(45);
+        Receive(new { method = "account/rateLimits/updated", @params = new { rateLimits = Bucket(30) } });
+        clock.Advance(59);
+        bridge.Tick(clock.Now);
+        Check(sent.Count == before && sample?.Quota?.Windows[0].RemainingPercent == 70,
+            "server push resets 60s active poll window without duplicate poll");
+        clock.Advance(1);
+        bridge.Tick(clock.Now);
+        Check(sent.Count == before + 1, "active poll resumes 60s after server push");
+        Account("acct-1");
+        Limits(30);
+
+        // Background transition relaxes cadence to 300s
+        before = sent.Count;
+        bridge.SetForeground(false, clock.Now);
+        clock.Advance(75);
+        bridge.Tick(clock.Now);
+        Check(sent.Count == before && !bridge.IsForeground, "background mode does not poll at 60s");
+
+        // Opening foreground when sample is >= 60s old triggers immediate coalesced refresh
+        bridge.SetForeground(true, clock.Now);
+        Check(sent.Count == before + 1, "opening foreground when sample >= 60s old refreshes immediately");
+        Account("acct-1");
+        Limits(35);
+
+        // Suspend pauses active polling; wake issues one coalesced refresh
+        before = sent.Count;
+        bridge.Suspend(true, clock.Now);
+        clock.Advance(600);
+        bridge.Tick(clock.Now);
+        Check(sent.Count == before && bridge.Deadline == DateTimeOffset.MaxValue, "suspend pauses active polling");
+        bridge.Suspend(false, clock.Now);
+        bridge.Suspend(false, clock.Now);
+        Check(sent.Count == before + 1, "wake triggers single coalesced refresh");
+        Account("acct-1");
+        Limits(35);
+
+        // Reset time triggers re-query without fabricating 100%
+        before = sent.Count;
+        var resetAt = clock.GetTimestamp() + 30;
+        Receive(new { method = "account/rateLimits/updated", @params = new { rateLimits = Bucket(90, reset: resetAt) } });
+        clock.Advance(30);
+        bridge.Tick(clock.Now);
+        Check(sent.Count == before + 1 && sample?.Quota?.Windows[0].RemainingPercent == 10,
+            "reset time re-queries without fabricating 100%");
+    }
+
+    private static void SepAccountKeyAndPlanTypeValidation()
+    {
+        static PluginSnapshot ParseQuotaPayload(string quotaFields)
+        {
+            var json = $$$"""
+                {"activityId":"codex-main","seq":1,"observedAt":"2026-12-24T07:00:00Z","leaseSeconds":900,"summary":"ok",
+                 "quota":{"status":"ok","isSample":false,"syncedAt":"2026-12-24T07:00:00Z",{{{quotaFields}}},"windows":[
+                    {"key":"primary","label":"5 小时","windowMinutes":300,"remainingPercent":75,"resetsAt":"2026-12-24T12:00:00Z"}
+                 ]}}
+                """;
+            return SepPayloadValidator.ParseSnapshot(System.Text.Encoding.UTF8.GetBytes(json), Allowed);
+        }
+
+        static void ExpectReject(string quotaFields, string label)
+        {
+            try { _ = ParseQuotaPayload(quotaFields); }
+            catch (JsonException) { Check(true, label); return; }
+            throw new InvalidOperationException("Expected SEP rejection: " + label);
+        }
+
+        var valid = ParseQuotaPayload(""" "accountKey":"0123456789abcdef","planType":"plus" """);
+        Check(valid.Quota is { AccountKey: "0123456789abcdef", PlanType: "plus" },
+            "SEP validates 16-hex accountKey and safe planType");
+
+        var nullFields = ParseQuotaPayload(""" "accountKey":null,"planType":null """);
+        Check(nullFields.Quota is { AccountKey: null, PlanType: null },
+            "SEP accepts null optional accountKey/planType");
+
+        var acctB = ParseQuotaPayload(""" "accountKey":"fedcba9876543210","planType":"pro" """);
+        Check(!valid.Quota!.SameContent(acctB.Quota) && valid.Quota != acctB.Quota,
+            "QuotaCardData.SameContent distinguishes different AccountKey/PlanType");
+
+        ExpectReject(""" "accountKey":"short77" """, "SEP rejects accountKey < 8 hex chars");
+        ExpectReject(""" "accountKey":"user@example.com" """, "SEP rejects email in accountKey");
+        ExpectReject(""" "accountKey":"zzzzzzzzzzzzzzzz" """, "SEP rejects non-hex accountKey");
+        ExpectReject(""" "accountKey":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0" """,
+            "SEP rejects accountKey > 64 hex chars");
+        ExpectReject(""" "planType":"team/secret" """, "SEP rejects slash in planType");
+        ExpectReject(""" "planType":"user@domain.com" """, "SEP rejects email in planType");
+        ExpectReject(""" "planType":"1234567890123456789012345" """, "SEP rejects planType > 24 chars");
+    }
+
+    private static void BridgeAccountKeyAndPlanTypePrivacy()
+    {
+        var clock = new Clock();
+        var sent = new List<JsonElement>();
+        var rawPayloads = new List<string>();
+        var methods = new List<string>();
+        PluginSnapshot? lastSnapshot = null;
+
+        void Notify(string method, object data)
+        {
+            methods.Add(method);
+            var json = JsonSerializer.Serialize(data);
+            rawPayloads.Add(json);
+            if (method == "state.upsert")
+                lastSnapshot = SepPayloadValidator.ParseSnapshot(System.Text.Encoding.UTF8.GetBytes(json), Allowed);
+        }
+
+        var bridge = new Bridge(false, Notify, data => sent.Add(JsonSerializer.SerializeToElement(data)));
+        int Id() => sent.Last(s => s.TryGetProperty("id", out _)).GetProperty("id").GetInt32();
+        void Reply(object data) => bridge.Receive(Read(new { id = Id(), result = data }), clock.Now);
+
+        bridge.Initialize(clock.Now);
+        Reply(new { });
+
+        // Account A: v2 account/read with email + userId + planType + workspaceName; rateLimits/read with accountId
+        Reply(new
+        {
+            account = new
+            {
+                type = "chatgpt",
+                email = "alice.private@example.com",
+                planType = "plus",
+                workspaceName = "TopSecretCorp"
+            },
+            userId = "user-alice-999"
+        });
+        var resetA = clock.GetTimestamp() + 3 * 3600;
+        Reply(new
+        {
+            accountId = "11111111-2222-3333-4444-555555555555",
+            rateLimits = Bucket(20, 300, resetA)
+        });
+
+        var expectedKeyA = Bridge.ComputeOpaqueAccountKey("11111111-2222-3333-4444-555555555555");
+        Check(lastSnapshot?.Quota?.AccountKey == expectedKeyA
+            && lastSnapshot?.Quota?.PlanType == "plus"
+            && rawPayloads.All(p =>
+                !p.Contains("alice.private", StringComparison.OrdinalIgnoreCase)
+                && !p.Contains("TopSecretCorp", StringComparison.OrdinalIgnoreCase)
+                && !p.Contains("user-alice-999", StringComparison.OrdinalIgnoreCase)
+                && !p.Contains("11111111-2222", StringComparison.OrdinalIgnoreCase)),
+            "Bridge hashes accountId to 16-hex key and never forwards email/userId/workspaceName");
+
+        // Second poll for same account preserves burn-rate samples (no false switch between userId and accountId)
+        clock.Advance(600);
+        bridge.Tick(clock.Now);
+        Reply(new
+        {
+            account = new { type = "chatgpt", email = "alice.private@example.com", planType = "plus" },
+            userId = "user-alice-999"
+        });
+        Reply(new
+        {
+            accountId = "11111111-2222-3333-4444-555555555555",
+            rateLimits = Bucket(30, 300, resetA)
+        });
+        Check(lastSnapshot?.Quota?.AccountKey == expectedKeyA
+            && lastSnapshot?.Quota?.Windows[0].BurnRatePctPerHour == 60.0,
+            "Same account across polls preserves burn-rate samples without false switch");
+
+        // Switch to Account B: resets burn-rate cleanly WITHOUT emitting state.clear
+        clock.Advance(300);
+        bridge.Tick(clock.Now);
+        Reply(new
+        {
+            account = new { type = "chatgpt", email = "bob.work@example.com", planType = "pro" },
+            userId = "user-bob-777"
+        });
+        Reply(new
+        {
+            accountId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            rateLimits = Bucket(40, 300, resetA)
+        });
+        var expectedKeyB = Bridge.ComputeOpaqueAccountKey("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        Check(lastSnapshot?.Quota?.AccountKey == expectedKeyB
+            && lastSnapshot?.Quota?.PlanType == "pro"
+            && lastSnapshot?.Quota?.Windows[0].BurnRatePctPerHour is null
+            && !methods.Contains("state.clear"),
+            "Account switch resets burn rate, emits new accountKey/planType, and avoids destructive state.clear");
+    }
+
+    private static void CodexAccountStoreTests(string dataDir)
+    {
+        Loc.SetLanguage(UiLanguage.Zh);
+        var store = new CodexAccountStore(dataDir);
+        Check(!Directory.Exists(dataDir) && !File.Exists(store.AccountsFilePath),
+            "CodexAccountStore is lazy on disk before first observation");
+
+        var t0 = DateTimeOffset.Parse("2026-12-24T06:00:00Z");
+        var resetA = t0.AddHours(2);
+        var resetB = t0.AddHours(4);
+        var rawKeyA = "1111222233334444";
+        var rawKeyB = "5555666677778888";
+
+        // Record Account A (91% remaining, resets at t0+2h)
+        var keyA = store.RecordLiveSnapshot(rawKeyA, "plus",
+            [
+                new("primary", 300, 91.0, resetA),
+                new("secondary", 10080, 62.0, t0.AddDays(5)),
+            ], t0, out var m0, "GPT-5.4 · High");
+        Check(!string.IsNullOrEmpty(keyA) && keyA.Length == 16 && keyA != rawKeyA && m0.Count == 0,
+            "Store re-hashes upstream key with per-install HMAC salt and suppresses baseline milestone");
+
+        var onDiskJson = File.ReadAllText(store.AccountsFilePath);
+        Check(!onDiskJson.Contains(rawKeyA, StringComparison.OrdinalIgnoreCase) && onDiskJson.Contains(keyA),
+            "accounts.json stores only salted HMAC key, never raw upstream key");
+
+        // Active account drops across 90% boundary (91% -> 88%) -> QuotaDrop10 milestone
+        store.RecordLiveSnapshot(rawKeyA, "plus",
+            [new("primary", 300, 88.0, resetA)], t0.AddMinutes(5), out var mDrop1, "GPT-5.4 · High");
+        Check(mDrop1.Count == 1
+            && mDrop1[0] is { Kind: AgyMilestoneKind.QuotaDrop10, AccountLabel: "账号 1", PoolLabel: "Codex 5h", Percent: 88, ActiveModel: "GPT-5.4 · High" },
+            "QuotaDrop10 fires on active account 10% bucket crossing with localized label");
+
+        // Rebound and minor jitter inside same bucket do not repeat QuotaDrop10
+        store.RecordLiveSnapshot(rawKeyA, "plus",
+            [new("primary", 300, 89.0, resetA)], t0.AddMinutes(6), out var mRebound);
+        store.RecordLiveSnapshot(rawKeyA, "plus",
+            [new("primary", 300, 85.0, resetA)], t0.AddMinutes(7), out var mSameBucket);
+        Check(mRebound.Count == 0 && mSameBucket.Count == 0,
+            "QuotaDrop10 suppresses rebound and same-bucket jitter");
+
+        // Set custom alias with sanitization (rejects @ and /, caps at 6 chars)
+        Check(!store.SetAlias(keyA, "user@evil.com") && !store.SetAlias(keyA, "path/bad"),
+            "SetAlias rejects email and path separators");
+        Check(store.SetAlias(keyA, "  主号工作台超长名称  "), "SetAlias accepts valid alias");
+        var snapAlias = store.GetSnapshot(CodexTelemetrySnapshot.Empty, t0.AddMinutes(7));
+        Check(snapAlias.AllAccounts.Single().Alias == "主号工作台超", "SetAlias trims and caps at 6 graphemes");
+        Check(store.SetAlias(keyA, "主号"), "SetAlias updates alias cleanly");
+
+        // Switch to Account B -> Account A becomes cached standby (40% -> resets at t0+2h)
+        store.RecordLiveSnapshot(rawKeyA, "plus",
+            [new("primary", 300, 40.0, resetA)], t0.AddMinutes(10), out _);
+        var keyB = store.RecordLiveSnapshot(rawKeyB, "pro",
+            [new("primary", 300, 75.0, resetB)], t0.AddMinutes(11), out var mSwitch);
+        Check(keyB != keyA && mSwitch.Count == 0,
+            "Switching to Account B keeps Account A as standby without spurious switch milestone");
+
+        // Reload from disk verifies persistence of accounts, indexes, and aliases
+        var reloaded = new CodexAccountStore(dataDir);
+        var snapReloaded = reloaded.GetSnapshot(CodexTelemetrySnapshot.Empty, t0.AddMinutes(12));
+        Check(snapReloaded.VisibleAccounts.Count == 2
+            && snapReloaded.ActiveAccountKey == keyB
+            && snapReloaded.VisibleAccounts[0].AccountKey == keyA
+            && snapReloaded.VisibleAccounts[0].Alias == "主号"
+            && snapReloaded.VisibleAccounts[0].IsCachedStandby
+            && snapReloaded.VisibleAccounts[0].Windows[0].RemainingPercent == 40.0
+            && !snapReloaded.VisibleAccounts[0].Windows[0].IsReset,
+            "Multi-account persistence restores aliases, order, and standby status");
+
+        // Offline past-reset projection + one-shot AltFiveHourReady milestone when clock crosses resetA
+        var afterResetA = resetA.AddSeconds(5);
+        var snapAfterReset = store.GetSnapshot(CodexTelemetrySnapshot.Empty, afterResetA);
+        var acctAAfter = snapAfterReset.VisibleAccounts.Single(a => a.AccountKey == keyA);
+        var acctBAfter = snapAfterReset.VisibleAccounts.Single(a => a.AccountKey == keyB);
+        Check(acctAAfter.Windows[0].RemainingPercent == 100.0
+            && acctAAfter.Windows[0].IsReset
+            && acctBAfter.Windows[0].RemainingPercent == 75.0
+            && !acctBAfter.Windows[0].IsReset,
+            "Past-reset projection lifts standby account to 100% IsReset=true while active stays exact");
+
+        var clockMilestones1 = store.EvaluateClockMilestones(afterResetA);
+        var clockMilestones2 = store.EvaluateClockMilestones(afterResetA.AddMinutes(1));
+        Check(clockMilestones1.Count == 1
+            && clockMilestones1[0] is { Kind: AgyMilestoneKind.AltFiveHourReady, AccountLabel: "主号", PoolLabel: "Codex", Percent: 100 }
+            && clockMilestones2.Count == 0,
+            "AltFiveHourReady fires one-shot with custom alias when standby 5h crosses ResetsAt");
+
+        // Passive seeding: older observation ignored, newer observation accepted for standby Account C
+        var rawKeyC = "9999aaaabbbbcccc";
+        Check(!store.RecordPassiveSnapshot(rawKeyB, "pro", [new("primary", 300, 10.0, resetB)], t0.AddMinutes(5), out _),
+            "Passive seeding ignores observation older than live snapshot");
+        Check(store.RecordPassiveSnapshot(rawKeyC, "team", [new("primary", 300, 55.0, t0.AddHours(3))], t0.AddMinutes(15), out _),
+            "Passive seeding adds unseen standby account");
+        Check(store.TotalCount == 3 && store.GetSnapshot(CodexTelemetrySnapshot.Empty, t0.AddMinutes(15)).ActiveAccountKey == keyB,
+            "Passive seeding does not hijack live active account");
+
+        // Hide / promote standby / unhide / restore all + settings items
+        Check(store.HideAccount(keyB) && store.HiddenCount == 1, "HideAccount hides active account");
+        var snapHiddenActive = store.GetSnapshot(CodexTelemetrySnapshot.Empty, afterResetA);
+        Check(snapHiddenActive.VisibleAccounts.Count == 2
+            && snapHiddenActive.ActiveAccount?.IsCachedStandby == true,
+            "Hiding active account promotes cached standby cleanly");
+        var settingsItems = store.GetSettingsAccountItems(afterResetA);
+        Check(settingsItems.Count == 3
+            && settingsItems.Single(i => i.Key == keyB).IsHidden
+            && settingsItems.Single(i => i.Key == keyA).QuotaSummary == "5h 100%",
+            "GetSettingsAccountItems reports hidden state and projected summary");
+        Check(store.UnhideAccount(keyB) && store.HiddenCount == 0, "UnhideAccount restores single account");
+        Check(store.HideAccount(keyA) && store.HideAccount(keyB) && store.HiddenCount == 2, "Multiple hidden accounts tracked");
+        Check(store.RestoreAllHidden() && store.HiddenCount == 0, "RestoreAllHidden restores all hidden accounts");
+
+        // Max 16 accounts cap
+        for (int i = 0; i < 20; i++)
+        {
+            store.RecordLiveSnapshot($"aaaa00000000{i:x4}", "plus",
+                [new("primary", 300, 50.0, afterResetA.AddHours(2))], afterResetA.AddSeconds(i + 1), out _);
+        }
+        Check(store.TotalCount == CodexAccountStore.MaxAccounts, "CodexAccountStore caps accounts at 16");
+
+        // DeletePersistedFiles removes only accounts.json & account-salt.bin, preserves foreign files
+        var foreign = Path.Combine(dataDir, "foreign.txt");
+        File.WriteAllText(foreign, "keep");
+        store.DeletePersistedFiles();
+        Check(!File.Exists(store.AccountsFilePath) && !File.Exists(store.SaltFilePath) && File.Exists(foreign),
+            "DeletePersistedFiles removes only store-owned files and preserves foreign files");
+    }
+
+    private static void CodexUsageReaderTests(string sessionsDir)
+    {
+        var dayDir = Path.Combine(sessionsDir, "2026", "12", "24");
+        Directory.CreateDirectory(dayDir);
+        var clock = new Clock { Now = DateTimeOffset.Parse("2026-12-24T07:00:00Z") };
+        var externalAlive = true;
+
+        var milestones = new List<AgyMilestoneEvent>();
+        var passiveLimits = new List<CodexPassiveRateLimitObservation>();
+
+        using var reader = new CodexUsageReader(
+            sessionsDir: sessionsDir,
+            clock: clock,
+            isExternalCodexAlive: () => externalAlive);
+        reader.MilestoneTriggered += ev => milestones.Add(ev);
+        reader.PassiveRateLimitsObserved += obs => passiveLimits.Add(obs);
+
+        var sessionFile = Path.Combine(dayDir, "rollout-2026-12-24-001.jsonl");
+        var t0 = clock.Now;
+        var resetAt = t0.AddHours(3).ToUnixTimeSeconds();
+
+        // Pass 1: session_meta + turn_context + response_item (PII trap!) + task_started + token_count (50% + rate_limits) + token_usage_record
+        var lines1 = string.Join("\n",
+        [
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.ToString("O"),
+                type = "session_meta",
+                payload = new
+                {
+                    id = "sess-uuid-1234",
+                    creator_account_id = "acct-uuid-passive-1",
+                    source = "cli",
+                    cwd = @"C:\Users\SecretName\PrivateRepo",
+                    title = "Super Secret Prompt Title"
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.AddSeconds(1).ToString("O"),
+                type = "response_item",
+                payload = new
+                {
+                    role = "user",
+                    content = "My secret password is hunter2 and email secret@example.com"
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.AddSeconds(2).ToString("O"),
+                type = "turn_context",
+                payload = new { model = "gpt-5.4", effort = "high" }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.AddSeconds(3).ToString("O"),
+                type = "event_msg",
+                payload = new { type = "task_started", turn_id = "turn-1", started_at = t0.AddSeconds(3).ToString("O"), model_context_window = 200_000L }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.AddSeconds(10).ToString("O"),
+                type = "event_msg",
+                payload = new
+                {
+                    type = "token_count",
+                    info = new
+                    {
+                        model_context_window = 200_000L,
+                        last_token_usage = new
+                        {
+                            input_tokens = 96_000L,
+                            cached_input_tokens = 80_000L,
+                            cache_write_input_tokens = 0L,
+                            output_tokens = 4_000L,
+                            reasoning_output_tokens = 1_500L,
+                            total_tokens = 100_000L
+                        }
+                    },
+                    rate_limits = new
+                    {
+                        limit_id = "codex",
+                        plan_type = "plus",
+                        primary = new { used_percent = 28.0, window_minutes = 300, resets_at = resetAt },
+                        secondary = new { used_percent = 45.0, window_minutes = 10080, resets_at = resetAt + 500000 }
+                    }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.AddSeconds(12).ToString("O"),
+                type = "token_usage_record",
+                payload = new { model = "gpt-5.4", effort = "high", turn_token_usage = new { total_tokens = 100_000L } }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.AddDays(-8).ToString("O"),
+                type = "token_usage_record",
+                payload = new { model = "o3", turn_token_usage = new { total_tokens = 999_999L } }
+            }),
+        ]) + "\n";
+        File.WriteAllText(sessionFile, lines1, new System.Text.UTF8Encoding(false));
+        File.SetLastWriteTimeUtc(sessionFile, t0.AddSeconds(12).UtcDateTime);
+        clock.Now = t0.AddSeconds(15);
+
+        var snap1 = reader.RefreshNowForTest();
+        var offset1 = reader.GetFileByteOffsetForTest(sessionFile);
+        var serializedSnap1 = JsonSerializer.Serialize(snap1);
+
+        Check(snap1.ActiveModelName == "GPT-5.4 (High)"
+            && snap1.ActiveModelShortName == "GPT-5.4 · High"
+            && reader.IsRunning
+            && snap1.Running.Count == 1
+            && snap1.Running[0].PoolKey == "codex"
+            && snap1.RunningTasks.Count == 1
+            && snap1.RunningTasks[0].Elapsed == TimeSpan.FromSeconds(12)
+            && snap1.RunningTasks[0].Context is { UsedTokens: 100_000, MaxContextTokens: 200_000 } ctx1
+            && ctx1.Categories.Any(c => c.Kind == AgyContextCategoryKind.ChatMessages && c.Tokens == 16_000)
+            && ctx1.Categories.Any(c => c.Kind == AgyContextCategoryKind.SystemPrompt && c.Tokens == 80_000)
+            && ctx1.Categories.Any(c => c.Kind == AgyContextCategoryKind.Other && c.Tokens == 4_000),
+            "CodexUsageReader parses session_meta, turn_context, task_started, and token_count slices");
+
+        Check(snap1.TopModels.Count == 1
+            && snap1.TopModels[0] is { ModelName: "GPT-5.4 (High)", PoolKey: "codex", Requests: 1, TotalTokens: 100_000, IsActive: true },
+            "CodexUsageReader aggregates 7d TopModels and skips records older than 7 days");
+
+        Check(passiveLimits.Count == 1
+            && passiveLimits[0].RawAccountKey == Bridge.ComputeOpaqueAccountKey("acct-uuid-passive-1")
+            && passiveLimits[0].PlanType == "plus"
+            && passiveLimits[0].Windows.Count == 2
+            && passiveLimits[0].Windows[0].RemainingPercent == 72.0,
+            "CodexUsageReader extracts passive rate_limits with hashed account key");
+
+        Check(!serializedSnap1.Contains("SecretName", StringComparison.OrdinalIgnoreCase)
+            && !serializedSnap1.Contains("hunter2", StringComparison.OrdinalIgnoreCase)
+            && !serializedSnap1.Contains("secret@example.com", StringComparison.OrdinalIgnoreCase)
+            && !serializedSnap1.Contains("Super Secret Prompt Title", StringComparison.OrdinalIgnoreCase)
+            && !serializedSnap1.Contains("acct-uuid-passive-1", StringComparison.OrdinalIgnoreCase),
+            "CodexUsageReader retains ZERO PII, prompts, titles, or cwd paths");
+
+        // Pass 2: incremental append — incomplete trailing line does NOT advance past partial bytes;
+        // once completed, advances offset and triggers 80% warning + growth rate/ETA!
+        clock.Now = t0.AddSeconds(130); // +120s since 100K sample -> 64K growth = 32K tok/min
+        var warnLine = JsonSerializer.Serialize(new
+        {
+            timestamp = clock.Now.ToString("O"),
+            type = "event_msg",
+            payload = new
+            {
+                type = "token_count",
+                info = new
+                {
+                    model_context_window = 200_000L,
+                    last_token_usage = new { input_tokens = 160_000L, cached_input_tokens = 120_000L, output_tokens = 4_000L, total_tokens = 164_000L }
+                }
+            }
+        });
+        // Write only first half (simulating mid-write)
+        File.AppendAllText(sessionFile, warnLine[..40], new System.Text.UTF8Encoding(false));
+        File.SetLastWriteTimeUtc(sessionFile, clock.Now.UtcDateTime);
+        _ = reader.RefreshNowForTest();
+        Check(reader.GetFileByteOffsetForTest(sessionFile) == offset1,
+            "Incremental tailer holds byte offset on partial mid-write JSONL line");
+
+        // Complete the line
+        File.AppendAllText(sessionFile, warnLine[40..] + "\n", new System.Text.UTF8Encoding(false));
+        File.SetLastWriteTimeUtc(sessionFile, clock.Now.UtcDateTime);
+        var snap2 = reader.RefreshNowForTest();
+        var offset2 = reader.GetFileByteOffsetForTest(sessionFile);
+        Check(offset2 > offset1
+            && snap2.RunningTasks[0].Context is { UsedTokens: 164_000, Tone: AgyContextTone.Warning, TokensPerMinute: > 30_000, EstimatedTimeToFull: not null }
+            && milestones.Any(m => m.Kind == AgyMilestoneKind.ContextWarning80 && m.Percent == 82),
+            "Incremental append computes growth ETA and fires ContextWarning80");
+
+        // Pass 3: 92% critical -> >100% overflow -> compaction drop (>=10K & >=25%)
+        clock.Now = t0.AddSeconds(190);
+        var critAndCompaction = string.Join("\n",
+        [
+            JsonSerializer.Serialize(new
+            {
+                timestamp = clock.Now.ToString("O"),
+                type = "event_msg",
+                payload = new
+                {
+                    type = "token_count",
+                    info = new { model_context_window = 200_000L, last_token_usage = new { input_tokens = 186_000L, output_tokens = 2_000L, total_tokens = 188_000L } }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = clock.Now.AddSeconds(5).ToString("O"),
+                type = "event_msg",
+                payload = new
+                {
+                    type = "token_count",
+                    info = new { model_context_window = 200_000L, last_token_usage = new { input_tokens = 204_000L, output_tokens = 1_000L, total_tokens = 205_000L } }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = clock.Now.AddSeconds(10).ToString("O"),
+                type = "event_msg",
+                payload = new
+                {
+                    type = "token_count",
+                    info = new { model_context_window = 200_000L, last_token_usage = new { input_tokens = 85_000L, cached_input_tokens = 70_000L, output_tokens = 5_000L, total_tokens = 90_000L } }
+                }
+            }),
+        ]) + "\n";
+        File.AppendAllText(sessionFile, critAndCompaction, new System.Text.UTF8Encoding(false));
+        clock.Now = clock.Now.AddSeconds(12);
+        File.SetLastWriteTimeUtc(sessionFile, clock.Now.UtcDateTime);
+        var snap3 = reader.RefreshNowForTest();
+        Check(milestones.Any(m => m.Kind == AgyMilestoneKind.ContextCritical92)
+            && milestones.Any(m => m.Kind == AgyMilestoneKind.ContextOverflow)
+            && milestones.Any(m => m.Kind == AgyMilestoneKind.ContextCompacted && m.SavedTokens == 115_000L)
+            && snap3.RunningTasks[0].Context?.LastCompactedSavedTokens == 115_000L,
+            "CodexUsageReader detects 92% critical, overflow, and compaction (>=10K & >=25% drop)");
+
+        // Pass 4: task_complete -> 4-second stop debounce prevents flicker
+        clock.Now = clock.Now.AddSeconds(5);
+        File.AppendAllText(sessionFile, JsonSerializer.Serialize(new
+        {
+            timestamp = clock.Now.ToString("O"),
+            type = "event_msg",
+            payload = new { type = "task_complete", duration_ms = 180_000 }
+        }) + "\n", new System.Text.UTF8Encoding(false));
+        File.SetLastWriteTimeUtc(sessionFile, clock.Now.UtcDateTime);
+        _ = reader.RefreshNowForTest();
+        Check(reader.IsRunning, "Stop debounce holds IsRunning=true immediately on task_complete");
+        clock.Advance(2);
+        Check(reader.EvaluateStopDebounceNowForTest(), "Stop debounce still holds IsRunning=true at +2s");
+        clock.Advance(3);
+        Check(!reader.EvaluateStopDebounceNowForTest(), "Stop debounce clears IsRunning=false after 4s");
+
+        // Model formatting checks (o3, gpt-5.3-codex, gpt-5.4)
+        Check(CodexUsageReader.FormatCodexModelDisplay("o3", null) == ("o3", "o3")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-5.4", "xhigh") == ("GPT-5.4 (XHigh)", "GPT-5.4 · XHigh")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-5.3-codex", "medium") == ("GPT-5.3 Codex (Medium)", "GPT-5.3 Codex · Med"),
+            "Codex model short-name formatter handles GPT/o3/Codex + effort tags");
+
+        // Companion PID tree exclusion in external Codex host-alive check
+        var onlyCompanionTree = new (int Pid, int ParentPid, string ExeName)[]
+        {
+            (100, 1, "Shima.exe"),
+            (200, 100, "Shima.CodexQuota.exe"),
+            (300, 200, "codex.exe"),
+        };
+        var withExternalCodex = new (int Pid, int ParentPid, string ExeName)[]
+        {
+            (100, 1, "Shima.exe"),
+            (200, 100, "Shima.CodexQuota.exe"),
+            (300, 200, "codex.exe"),
+            (400, 50, "codex.exe"),
+        };
+        Check(!CodexUsageReader.HasExternalCodexProcess(onlyCompanionTree, ownPid: 100, excludedCompanionPid: 200)
+            && CodexUsageReader.HasExternalCodexProcess(withExternalCodex, ownPid: 100, excludedCompanionPid: 200),
+            "Host-alive check excludes Shima companion and its child codex.exe while detecting external codex.exe");
+
+        // Suspend/Resume 0% idle CPU invariant
+        reader.Start();
+        Check(reader.IsWatcherActiveForTest, "Started CodexUsageReader attaches FileSystemWatcher");
+        reader.SetSuspended(true);
+        Check(!reader.IsWatcherActiveForTest && !reader.IsAnyTimerRunningForTest,
+            "SetSuspended(true) detaches watcher and disarms all timers (0% idle CPU)");
+        reader.SetSuspended(false);
+        Check(reader.IsWatcherActiveForTest, "SetSuspended(false) re-attaches watcher on resume");
+        reader.Stop();
+        Check(!reader.IsWatcherActiveForTest && !reader.IsAnyTimerRunningForTest,
+            "Stop() cleanly detaches watcher and disarms all timers");
+    }
+
+    private static void HostCodexParityWiringTests(string root)
+    {
+        Directory.CreateDirectory(root);
+        using var host = new PluginHost(Dispatcher.CurrentDispatcher, root);
+        var telemetryTicks = 0;
+        host.CodexTelemetryChanged += () => telemetryTicks++;
+
+        var t0 = DateTimeOffset.Parse("2026-12-24T08:00:00Z");
+        var key1 = host.Monitor.AccountStoreForTest.RecordLiveSnapshot(
+            "abcd1234abcd1234",
+            "plus",
+            [new("primary", 300, 82.0, t0.AddHours(3))],
+            t0,
+            out _);
+
+        host.SetCodexAccountAlias(key1, "主号");
+        Check(telemetryTicks == 1
+            && host.GetCodexParitySnapshot().VisibleAccounts.Single().Alias == "主号"
+            && host.GetCodexSettingsAccounts().Single().Alias == "主号",
+            "PluginHost forwards Codex alias & parity snapshot APIs");
+
+        host.HideCodexAccount(key1);
+        Check(host.HiddenCodexAccountCount == 1
+            && host.GetCodexParitySnapshot().VisibleAccounts.Count == 0,
+            "PluginHost forwards HideCodexAccount & HiddenCodexAccountCount");
+
+        host.RestoreAllHiddenCodexAccounts();
+        Check(host.HiddenCodexAccountCount == 0
+            && host.GetCodexParitySnapshot().VisibleAccounts.Count == 1,
+            "PluginHost forwards RestoreAllHiddenCodexAccounts");
+
+        // Disable(uninstall: false) preserves accounts.json & aliases; Disable(uninstall: true) cleans them up
+        var accountsFile = host.Monitor.AccountStoreForTest.AccountsFilePath;
+        Check(File.Exists(accountsFile), "accounts.json created in plugin-data");
+        host.Monitor.Disable(uninstall: false);
+        Check(File.Exists(accountsFile), "Disable(uninstall: false) preserves accounts.json and aliases");
+        host.Monitor.Disable(uninstall: true);
+        Check(!File.Exists(accountsFile) && !host.Monitor.Installed,
+            "Disable(uninstall: true) cleanly removes accounts.json, salt, and package data");
+    }
+
+    private static void HostSuspendAndCodexForeground(string root)
+    {
+        Directory.CreateDirectory(root);
+        using var host = new PluginHost(Dispatcher.CurrentDispatcher, root);
+        host.Start();
+        host.SetEnabled(true);
+        host.RamCleaner.SetEnabled(true);
+        host.RamCleaner.SetShowStandaloneCard(true);
+        host.ChooseRight(RamCleanerPlugin.Id);
+        host.Sedentary.SetEnabled(true);
+
+        Until(() => host.Store.Find(QuotaSample.Id)?.Snapshot != null && host.IsExpiryTimerRunningForTest,
+            "Seam-1: sample snapshot and expiry timer active");
+        Check(host.RamCleaner.IsPollTimerRunningForTest && host.Sedentary.IsTimerRunningForTest && !host.IsSuspendedForTest,
+            "Seam-1: host active baseline before power transitions");
+
+        using var power = new SystemPowerStateService(Dispatcher.CurrentDispatcher);
+        host.BindPower(power);
+
+        // Fullscreen suspends Community, Monitor, RamCleaner, and _expiry while keeping Sedentary timer running
+        power.Set(VisualPauseReason.Fullscreen, true);
+        Check(host.IsSuspendedForTest
+            && host.Community.IsSuspendedForTest
+            && host.Monitor.IsSuspendedForTest
+            && host.RamCleaner.IsSuspendedForTest
+            && !host.RamCleaner.IsPollTimerRunningForTest
+            && !host.IsExpiryTimerRunningForTest
+            && host.Sedentary.IsTimerRunningForTest,
+            "Seam-1: Fullscreen suspends host/Community/Monitor/RamCleaner/_expiry while Sedentary keeps counting");
+
+        // ManualHide combined with Fullscreen stays suspended when Fullscreen clears
+        power.Set(VisualPauseReason.ManualHide, true);
+        power.Set(VisualPauseReason.Fullscreen, false);
+        Check(host.IsSuspendedForTest
+            && host.Community.IsSuspendedForTest
+            && host.Monitor.IsSuspendedForTest
+            && host.RamCleaner.IsSuspendedForTest
+            && !host.RamCleaner.IsPollTimerRunningForTest
+            && !host.IsExpiryTimerRunningForTest
+            && host.Sedentary.IsTimerRunningForTest,
+            "Seam-1: ManualHide keeps host/Community/Monitor/RamCleaner/_expiry suspended while Sedentary keeps counting");
+
+        // Clearing ManualHide resumes host, RamCleaner polling, and _expiry
+        power.Set(VisualPauseReason.ManualHide, false);
+        Check(!host.IsSuspendedForTest
+            && !host.Community.IsSuspendedForTest
+            && !host.Monitor.IsSuspendedForTest
+            && !host.RamCleaner.IsSuspendedForTest
+            && host.RamCleaner.IsPollTimerRunningForTest
+            && host.IsExpiryTimerRunningForTest
+            && host.Sedentary.IsTimerRunningForTest,
+            "Seam-1: clearing ManualHide resumes host, RamCleaner polling, and expiry timer");
+
+        // Desktop pause (Locked) suspends host AND stops Sedentary timer
+        power.Set(VisualPauseReason.Locked, true);
+        Check(host.IsSuspendedForTest && !host.Sedentary.IsTimerRunningForTest && !host.RamCleaner.IsPollTimerRunningForTest,
+            "Seam-1: Desktop pause suspends host and stops Sedentary timer");
+        power.Set(VisualPauseReason.Locked, false);
+        Check(!host.IsSuspendedForTest && host.Sedentary.IsTimerRunningForTest && host.RamCleaner.IsPollTimerRunningForTest,
+            "Seam-1: Desktop unlock resumes host and Sedentary timer");
+
+        // CodexMonitor IsForeground accuracy & Disable() clearing _right
+        var codexRoot = Path.Combine(root, "codex-fg");
+        Directory.CreateDirectory(codexRoot);
+        using var codexHost = new PluginHost(Dispatcher.CurrentDispatcher, codexRoot);
+        using var codexPower = new SystemPowerStateService(Dispatcher.CurrentDispatcher);
+        codexHost.BindPower(codexPower);
+
+        Check(!codexHost.Monitor.IsForeground, "P2-5: CodexMonitor IsForeground starts false");
+        codexHost.NotifyCodexVisibility(true);
+        Check(codexHost.Monitor.IsForeground, "P2-5: CodexMonitor IsForeground tracks _activeVisible=true");
+
+        codexPower.Set(VisualPauseReason.Fullscreen, true);
+        Check(!codexHost.Monitor.IsForeground, "P2-5: CodexMonitor IsForeground becomes false while suspended (Fullscreen)");
+        codexPower.Set(VisualPauseReason.Fullscreen, false);
+        Check(codexHost.Monitor.IsForeground, "P2-5: CodexMonitor IsForeground restores when resumed while visible");
+
+        codexPower.Set(VisualPauseReason.ManualHide, true);
+        Check(!codexHost.Monitor.IsForeground, "P2-5: CodexMonitor IsForeground becomes false while suspended (ManualHide)");
+        codexPower.Set(VisualPauseReason.ManualHide, false);
+
+        codexHost.NotifyCodexVisibility(false);
+        Check(!codexHost.Monitor.IsForeground, "P2-5: CodexMonitor IsForeground becomes false when visibility clears");
+
+        // Verify _right does NOT force IsForeground=true and Disable() clears _right so re-enabling does not resurrect pin
+        if (!PluginProcessManager.Elevated)
+        {
+            var pkg = new CodexPackage(codexRoot);
+            pkg.Install();
+            pkg.SetRight(true);
+            codexHost.Monitor.Start();
+            Check(codexHost.Monitor.Enabled && codexHost.Monitor.IsRightForTest && !codexHost.Monitor.IsForeground,
+                "P2-5: pinned _right=true does NOT keep IsForeground=true when not actively visible");
+
+            codexHost.NotifyCodexVisibility(true);
+            Check(codexHost.Monitor.IsForeground, "P2-5: pinned Codex becomes foreground only when actively visible");
+            codexHost.SetDesktopSuspended(true);
+            Check(!codexHost.Monitor.IsForeground, "P2-5: pinned Codex is NOT foreground while suspended");
+            codexHost.SetDesktopSuspended(false);
+            codexHost.NotifyCodexVisibility(false);
+            Check(!codexHost.Monitor.IsForeground, "P2-5: pinned Codex drops foreground when island hides right split");
+
+            // PL-04: Suspend(true) stops _restart timer and guards Launch() so sidecar cannot launch while suspended
+            codexHost.Monitor.SimulateFailureForTest(RpcFault.Exit);
+            Check(codexHost.Monitor.IsRestartTimerRunningForTest,
+                "PL-04: failure arms _restart timer while active");
+            codexHost.SetDesktopSuspended(true);
+            var genWhileSuspended = codexHost.Monitor.LaunchGenerationForTest;
+            Check(!codexHost.Monitor.IsRestartTimerRunningForTest,
+                "PL-04: Suspend(true) stops _restart timer immediately");
+            codexHost.Monitor.InvokeLaunchForTest();
+            Check(codexHost.Monitor.LaunchGenerationForTest == genWhileSuspended
+                && !codexHost.Monitor.IsRestartTimerRunningForTest,
+                "PL-04: Launch() is blocked while suspended");
+            codexHost.Monitor.SimulateFailureForTest(RpcFault.Exit);
+            Check(!codexHost.Monitor.IsRestartTimerRunningForTest,
+                "PL-04: Failed() while suspended does not re-arm _restart timer");
+            codexHost.SetDesktopSuspended(false);
+            Check(codexHost.Monitor.LaunchGenerationForTest > genWhileSuspended,
+                "PL-04: Suspend(false) resumes pending retry cleanly");
+
+            codexHost.Monitor.Disable(uninstall: false);
+            Check(!codexHost.Monitor.Enabled && !codexHost.Monitor.IsRightForTest && !pkg.Right,
+                "P2-5: Disable() clears in-memory _right and on-disk right pin");
+
+            codexHost.Monitor.Start(confirmed: true);
+            Check(codexHost.Monitor.Enabled && !codexHost.Monitor.IsRightForTest && !pkg.Right,
+                "P2-5: re-enabling after Disable() does not resurrect old right-split pin");
+            codexHost.Monitor.Disable(uninstall: true);
+        }
     }
 
     private static void Storage(string root)
@@ -308,6 +1288,15 @@ internal static partial class ManagedProbe
             session.Suspend(false);
             Until(() => session.Received == 4 && updates.Last().Snapshot?.Seq == 4, "single resume edge");
             Check(updates.All(u => u.Notice == null), "paused notices discarded");
+            session.SetActiveVisibility(true);
+            session.SetActiveVisibility(true);
+            Until(() => session.Received == 5 && updates.Any(u => u.NoticeDetail?.Kind == "recovered"),
+                "lifecycle.cadence active + structured recovery notice");
+            var rec = updates.Last(u => u.NoticeDetail?.Kind == "recovered").NoticeDetail!;
+            Check(rec.WindowMinutes == 300 && rec.RemainingPercent == 85 && rec.Id == "rec-1",
+                "structured recovery notice metadata validated");
+            session.SetActiveVisibility(false);
+            Until(() => session.Received == 6, "lifecycle.cadence background");
         }
         updates.Clear();
         using (var session = new StdioJsonRpcTransport(Child("noAck"), dispatcher, Allowed, Deliver))

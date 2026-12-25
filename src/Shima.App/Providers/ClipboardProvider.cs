@@ -25,10 +25,16 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
     public ClipboardProvider(ShelfStore store) => _store = store;
     private static readonly TimeSpan Dwell = TimeSpan.FromSeconds(2.5);
 
+    private const uint CF_DIB = 8;
+    private const uint CF_UNICODETEXT = 13;
+    private const uint CF_DIBV5 = 17;
+
     /// <summary>标题里最多显示这么多字符的文本预览。</summary>
     private const int PreviewLength = 28;
 
     private HwndSource? _source;
+    private CancellationTokenSource? _cts;
+    private readonly SemaphoreSlim _imageGate = new(1, 1);
     private uint _lastSequenceNumber;
 
     [LibraryImport("user32.dll")]
@@ -112,6 +118,9 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
 
         _source.AddHook(OnMessage);
         _lastSequenceNumber = 0;
+        _cts?.Cancel();
+        _cts?.Dispose();
+        _cts = new CancellationTokenSource();
         var ok = NativeMethods.AddClipboardFormatListener(_source.Handle);
         DebugLastError = ok
             ? $"listening:{_source.Handle.ToInt64():X}"
@@ -121,6 +130,13 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
 
     public void Stop()
     {
+        var cts = Interlocked.Exchange(ref _cts, null);
+        if (cts is not null)
+        {
+            try { cts.Cancel(); } catch { }
+            cts.Dispose();
+        }
+
         if (_source is null) return;
 
         try
@@ -164,10 +180,17 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
         return IntPtr.Zero;
     }
 
-    private static ClipboardSnapshot ReadContent()
+    private ClipboardSnapshot ReadContent()
     {
         if (Clipboard.ContainsImage())
-            return new(Image: Clipboard.GetImage());
+        {
+            if (IsClipboardImageOversized()) return default;
+            var image = Clipboard.GetImage();
+            if (image is null || !ShelfStore.IsImageWithinLimits(image.PixelWidth, image.PixelHeight))
+                return default;
+            if (image.CanFreeze && !image.IsFrozen) image.Freeze();
+            return new(Image: image);
+        }
 
         if (Clipboard.ContainsFileDropList())
         {
@@ -175,7 +198,120 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
             if (files.Count > 0) return new(Files: files.Cast<string>().ToArray());
         }
 
-        return Clipboard.ContainsText() ? new(Text: Clipboard.GetText()) : default;
+        if (Clipboard.ContainsText())
+        {
+            if (TryReadBoundedUnicodeText(out var text))
+                return text is null ? default : new(Text: text);
+            var fallback = Clipboard.GetText();
+            return fallback.Length <= ShelfStore.MaxClipboardTextChars ? new(Text: fallback) : default;
+        }
+
+        return default;
+    }
+
+    /// <summary>
+    /// 通过 <c>CF_UNICODETEXT</c> + <c>GlobalSize</c> 预检并有界扫描剪贴板文本：
+    /// 超出 <see cref="ShelfStore.MaxClipboardTextChars"/> 时零托管字符串分配直接跳过。
+    /// </summary>
+    private bool TryReadBoundedUnicodeText(out string? text)
+    {
+        text = null;
+        if (!IsClipboardFormatAvailable(CF_UNICODETEXT)) return false;
+        if (!OpenClipboard(_source?.Handle ?? IntPtr.Zero))
+            throw new ExternalException("OpenClipboard failed while checking text size.", Marshal.GetLastWin32Error());
+
+        try
+        {
+            var handle = GetClipboardData(CF_UNICODETEXT);
+            if (handle == IntPtr.Zero) return false;
+            var byteSize = GlobalSize(handle);
+            if (byteSize < sizeof(char)) return true;
+
+            var ptr = GlobalLock(handle);
+            if (ptr == IntPtr.Zero) return false;
+            try
+            {
+                var totalCharsInBuf = byteSize / sizeof(char);
+                var scanLen = (int)Math.Min(totalCharsInBuf, (nuint)(ShelfStore.MaxClipboardTextChars + 1));
+                unsafe
+                {
+                    var span = new ReadOnlySpan<char>((void*)ptr, scanLen);
+                    var nulIndex = span.IndexOf('\0');
+                    if (nulIndex < 0)
+                    {
+                        if (totalCharsInBuf > (nuint)ShelfStore.MaxClipboardTextChars)
+                            return true; // 超过文本上限，零分配跳过
+                        text = new string(span);
+                        return true;
+                    }
+
+                    if (nulIndex > ShelfStore.MaxClipboardTextChars)
+                        return true; // 超限跳过
+
+                    text = nulIndex == 0 ? null : new string(span[..nulIndex]);
+                    return true;
+                }
+            }
+            finally
+            {
+                GlobalUnlock(handle);
+            }
+        }
+        finally
+        {
+            CloseClipboard();
+        }
+    }
+
+    /// <summary>在调用 <see cref="Clipboard.GetImage"/> 前预检 DIB 头尺寸，拒绝超大位图分配。</summary>
+    private bool IsClipboardImageOversized()
+    {
+        var format = IsClipboardFormatAvailable(CF_DIBV5) ? CF_DIBV5
+            : IsClipboardFormatAvailable(CF_DIB) ? CF_DIB
+            : 0u;
+        if (format == 0) return false;
+        if (!OpenClipboard(_source?.Handle ?? IntPtr.Zero)) return false;
+
+        try
+        {
+            var handle = GetClipboardData(format);
+            if (handle == IntPtr.Zero) return false;
+            var size = GlobalSize(handle);
+            if (size < 12) return false;
+
+            var ptr = GlobalLock(handle);
+            if (ptr == IntPtr.Zero) return false;
+            try
+            {
+                var headerSize = Marshal.ReadInt32(ptr, 0);
+                int width, height;
+                if (headerSize == 12)
+                {
+                    width = unchecked((ushort)Marshal.ReadInt16(ptr, 4));
+                    height = unchecked((ushort)Marshal.ReadInt16(ptr, 6));
+                }
+                else if (headerSize >= 40 && size >= 40)
+                {
+                    width = Marshal.ReadInt32(ptr, 4);
+                    var rawHeight = Marshal.ReadInt32(ptr, 8);
+                    height = rawHeight == int.MinValue ? int.MaxValue : Math.Abs(rawHeight);
+                }
+                else
+                {
+                    return false;
+                }
+
+                return width > 0 && height > 0 && !ShelfStore.IsImageWithinLimits(width, height);
+            }
+            finally
+            {
+                GlobalUnlock(handle);
+            }
+        }
+        finally
+        {
+            CloseClipboard();
+        }
     }
 
     private void Publish(uint seq, ClipboardSnapshot snapshot)
@@ -262,35 +398,61 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
 
     private void PublishImage(BitmapSource image)
     {
-        // 自己写回剪贴板的图片（含双次 WM_CLIPBOARDUPDATE 回声）：不重复入库也不重复弹横幅
-        if (!_store.TryAddImage(image, out var thumb)) return;
+        if (!ShelfStore.IsImageWithinLimits(image.PixelWidth, image.PixelHeight)) return;
+        if (image.CanFreeze && !image.IsFrozen) image.Freeze();
+        _ = PublishImageAsync(image, _cts?.Token ?? CancellationToken.None);
+    }
 
-        var size = $"{image.PixelWidth} × {image.PixelHeight}";
+    private async Task PublishImageAsync(BitmapSource image, CancellationToken ct)
+    {
+        var acquired = false;
         try
         {
-            // 使用独立光栅化后的 96px 冻结缩略图，绝不通过 TransformedBitmap 链住原图
-            thumb ??= ShelfStore.CreateRasterizedThumbnail(image, 96);
-        }
-        catch { /* 缩略图生成失败就只显示文字 */ }
-        DebugPublishCount++;
+            await _imageGate.WaitAsync(ct);
+            acquired = true;
+            if (ct.IsCancellationRequested || _source is null) return;
 
-        ActivityChanged?.Invoke(new IslandActivity
+            // 自己写回剪贴板的图片（含双次 WM_CLIPBOARDUPDATE 回声）：不重复入库也不重复弹横幅；
+            // 像素指纹、PNG 编码与 96px 缩略图光栅化均在后台线程完成，避免卡死 UI 线程。
+            var (added, thumb) = await _store.TryAddImageAsync(image, ct);
+            if (!added || ct.IsCancellationRequested || _source is null) return;
+
+            var size = $"{image.PixelWidth} × {image.PixelHeight}";
+            DebugPublishCount++;
+
+            var activity = new IslandActivity
+            {
+                Id = "clip:image",
+                ProviderId = Id,
+                Priority = ActivityPriority.High,
+                Glyph = "\uEB9F",   // Photo
+                Title = Loc.Island.ClipboardScreenshotTaken,
+                Subtitle = size,
+                Artwork = thumb,
+                AutoDismissAfter = Dwell,
+            };
+
+            var dispatcher = _source?.Dispatcher;
+            if (dispatcher is not null && !dispatcher.CheckAccess())
+                await dispatcher.InvokeAsync(() => { if (!ct.IsCancellationRequested && _source is not null) ActivityChanged?.Invoke(activity); });
+            else
+                ActivityChanged?.Invoke(activity);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex)
         {
-            Id = "clip:image",
-            ProviderId = Id,
-            Priority = ActivityPriority.High,
-            Glyph = "\uEB9F",   // Photo
-            Title = Loc.Island.ClipboardScreenshotTaken,
-            Subtitle = size,
-            Artwork = thumb,
-            AutoDismissAfter = Dwell,
-        });
+            DebugReadFailCount++;
+            DebugLastError = ex.GetType().Name;
+        }
+        finally
+        {
+            if (acquired) _imageGate.Release();
+        }
     }
 
     private void PublishText(string text)
     {
-        var flat = text.ReplaceLineEndings(" ").Trim();
-        var preview = flat.Length <= PreviewLength ? flat : flat[..PreviewLength] + "…";
+        var preview = FormatTextPreview(text);
         DebugPublishCount++;
 
         ActivityChanged?.Invoke(new IslandActivity
@@ -304,6 +466,9 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
             AutoDismissAfter = Dwell,
         });
     }
+
+    internal static string FormatTextPreview(string text) =>
+        ShelfStore.FormatSingleLinePreview(text, PreviewLength, appendEllipsis: true);
 }
 
 /// <summary>每次读取都从隐私标记开始，只有同一非零序号下取得的内容才可写入历史和预览。</summary>

@@ -121,6 +121,9 @@ public sealed partial class LyricsService : IDisposable
     /// <summary>远程封面下载上限，防止异常/恶意响应撑爆内存或喂给 WIC 超大图。</summary>
     private const long MaxArtworkBytes = 4 * 1024 * 1024;
 
+    /// <summary>歌词与搜索 JSON 文本响应上限（2 MB），防止压缩炸弹或无界响应撑爆内存。</summary>
+    private const int MaxTextResponseBytes = FastHttp.DefaultMaxResponseBytes;
+
     /// <summary>封面图只允许来自网易云图床（p1/p2/p3/p4.music.126.net 等）。</summary>
     private const string ArtworkHostSuffix = ".music.126.net";
 
@@ -475,7 +478,7 @@ public sealed partial class LyricsService : IDisposable
                     {
                         throw;
                     }
-                    catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+                    catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
                     {
                         netEaseTransient = true;
                         Volatile.Write(ref _lastError, ex.GetType().Name);
@@ -537,11 +540,14 @@ public sealed partial class LyricsService : IDisposable
                         parsed = lrclibLines;
                         source = LyricSourceKind.Lrclib;
 
-                        // 外语歌需要译文且 LRCLIB 无译文时，用 MAD 门禁安全补全网易云译文（绝不改动主时间轴）
-                        if (wantTranslation
+                        // 外语歌需要译文、或日语歌缺少音标/罗马音时，用 MAD 门禁安全补全网易云译文/音标（绝不改动主时间轴）
+                        var needTranslation = wantTranslation
                             && !HasAnyTranslation(lrclibLines)
-                            && !LooksLikelyChinese(lrclibLines)
-                            && !IsNetEaseCoolingDown)
+                            && !LooksLikelyChinese(lrclibLines);
+                        var needPhonetic = !HasAnyPhonetic(lrclibLines)
+                            && LooksLikelyJapanese(lrclibLines);
+
+                        if ((needTranslation || needPhonetic) && !IsNetEaseCoolingDown)
                         {
                             try
                             {
@@ -550,13 +556,21 @@ public sealed partial class LyricsService : IDisposable
                                 if (ncmId is not null)
                                 {
                                     var (ncmLines, _, _, _) = await FetchNetEaseLyricsAsync(ncmId, cancellationToken).ConfigureAwait(false);
-                                    if (ncmLines is { Length: > 0 } && HasAnyTranslation(ncmLines))
+                                    if (ncmLines is { Length: > 0 }
+                                        && ((needTranslation && HasAnyTranslation(ncmLines))
+                                            || (needPhonetic && HasAnyPhonetic(ncmLines))))
                                     {
-                                        var aligned = Lyrics.AttachAlignedTranslations(lrclibLines, ncmLines, out var attached);
-                                        if (attached)
+                                        var aligned = Lyrics.AttachAlignedTranslationsDetailed(
+                                            lrclibLines,
+                                            ncmLines,
+                                            out var alignOutcome,
+                                            attachTranslations: needTranslation,
+                                            attachPhonetics: needPhonetic || wantTranslation);
+                                        if (alignOutcome == Lyrics.TranslationAlignmentOutcome.Attached)
                                         {
                                             parsed = aligned;
-                                            source = LyricSourceKind.LrclibWithNetEaseTranslation;
+                                            if (HasAnyTranslation(aligned))
+                                                source = LyricSourceKind.LrclibWithNetEaseTranslation;
                                         }
                                     }
                                 }
@@ -567,7 +581,7 @@ public sealed partial class LyricsService : IDisposable
                             }
                             catch
                             {
-                                // 译文补全失败不影响已拿到的 LRCLIB 主时间轴
+                                // 译文/音标补全失败不影响已拿到的 LRCLIB 主时间轴
                             }
                         }
                     }
@@ -589,7 +603,7 @@ public sealed partial class LyricsService : IDisposable
                     {
                         throw;
                     }
-                    catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+                    catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
                     {
                         transientError = true;
                         Volatile.Write(ref _lastError, ex.GetType().Name);
@@ -623,7 +637,7 @@ public sealed partial class LyricsService : IDisposable
         {
             canceledByTrackSwitch = true;
         }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
         {
             transientError = true;
             Volatile.Write(ref _lastError, ex.GetType().Name);
@@ -670,15 +684,15 @@ public sealed partial class LyricsService : IDisposable
     private async Task<(LyricLine[]? Lines, LyricSourceKind Source, bool ConfirmedInstrumental, bool CreditsOnlyCandidate)> FetchNetEaseLyricsAsync(
         string ncmId, CancellationToken cancellationToken = default)
     {
-        var (yrc, ytlrc, lrc, tlyric, pureMusic, noLyric, uncollected) =
+        var (yrc, ytlrc, lrc, tlyric, romalrc, yromalrc, pureMusic, noLyric, uncollected) =
             await FetchLyricAsync(ncmId, cancellationToken).ConfigureAwait(false);
-        var parsedYrc = Lyrics.ParseYrcAligned(yrc, ytlrc, lrc, tlyric);
+        var parsedYrc = Lyrics.ParseYrcAligned(yrc, ytlrc, lrc, tlyric, yromalrc, romalrc);
         if (Array.Exists(parsedYrc, static l => l.Text.Length > 0))
         {
             return (parsedYrc, LyricSourceKind.NetEaseYrc, false, false);
         }
 
-        var parsedLrc = Lyrics.Parse(lrc, tlyric);
+        var parsedLrc = Lyrics.Parse(lrc, tlyric, romalrc);
         if (parsedLrc.Length > 0)
         {
             return (parsedLrc, LyricSourceKind.NetEaseLrc, false, false);
@@ -695,15 +709,18 @@ public sealed partial class LyricsService : IDisposable
 
     private async Task<LyricLine[]?> FetchAmllTtmlAsync(string ncmId, CancellationToken cancellationToken = default)
     {
+        var validId = ValidateNetEaseTrackId(ncmId);
+        if (validId is null) return null;
+
         lock (_gate)
         {
-            if (_amllNotFound.Contains(ncmId)) return null;
+            if (_amllNotFound.Contains(validId)) return null;
         }
 
         foreach (var mirrorTemplate in AmllTtmlMirrors)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var url = string.Format(CultureInfo.InvariantCulture, mirrorTemplate, ncmId);
+            var url = string.Format(CultureInfo.InvariantCulture, mirrorTemplate, validId);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(AmllMirrorTimeout);
 
@@ -712,14 +729,15 @@ public sealed partial class LyricsService : IDisposable
                 using var response = await SendExternalGetAsync(url, cts.Token).ConfigureAwait(false);
                 if (response.StatusCode == HttpStatusCode.NotFound)
                 {
-                    RecordAmllNotFound(ncmId);
+                    RecordAmllNotFound(validId);
                     return null;
                 }
 
                 if (!response.IsSuccessStatusCode) continue;
-                if (response.Content.Headers.ContentLength is long declaredLen && declaredLen > MaxArtworkBytes) continue;
 
-                var xml = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+                var xml = await FastHttp.ReadStringCappedAsync(response, MaxTextResponseBytes, cts.Token).ConfigureAwait(false);
+                if (xml is null) continue;
+
                 var lines = Lyrics.ParseTtml(xml);
                 if (lines.Length > 0) return lines;
             }
@@ -804,12 +822,11 @@ public sealed partial class LyricsService : IDisposable
                 return (null, true, false);
             }
 
-            if (response.Content.Headers.ContentLength is long declaredLen && declaredLen > MaxArtworkBytes)
+            var body = await FastHttp.ReadStringCappedAsync(response, MaxTextResponseBytes, cts.Token).ConfigureAwait(false);
+            if (body is null)
             {
-                return (null, false, false);
+                return (null, true, false);
             }
-
-            var body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return (null, true, false);
@@ -915,6 +932,34 @@ public sealed partial class LyricsService : IDisposable
 
     private static bool HasAnyTranslation(LyricLine[] lines)
         => Array.Exists(lines, static l => !string.IsNullOrWhiteSpace(l.Translation));
+
+    private static bool HasAnyPhonetic(LyricLine[] lines)
+        => Array.Exists(lines, static l => !string.IsNullOrWhiteSpace(l.Phonetic));
+
+    internal static bool LooksLikelyJapanese(LyricLine[] lines)
+    {
+        int kana = 0, hangul = 0;
+
+        foreach (var line in lines)
+        {
+            if (string.IsNullOrWhiteSpace(line.Text)) continue;
+            foreach (var c in line.Text)
+            {
+                if ((c is >= '\u3041' and <= '\u3096') || (c is >= '\u30A1' and <= '\u30FA'))
+                {
+                    kana++;
+                }
+                else if ((c is >= '\uAC00' and <= '\uD7AF')
+                    || (c is >= '\u1100' and <= '\u11FF')
+                    || (c is >= '\u3130' and <= '\u318F'))
+                {
+                    hangul++;
+                }
+            }
+        }
+
+        return kana >= 3 && kana > hangul;
+    }
 
     internal static bool LooksLikelyChinese(LyricLine[] lines)
     {
@@ -1061,7 +1106,7 @@ public sealed partial class LyricsService : IDisposable
             canceledByCaller = true;
             throw;
         }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
         {
             transientError = true;
             Volatile.Write(ref _lastError, ex.GetType().Name);
@@ -1244,18 +1289,34 @@ public sealed partial class LyricsService : IDisposable
         }
 
         return SelectBestCandidate(candidates, wantedTitle, wantedArtist, wantedAlbum, wantedDuration);
+    }
 
-        static string? ReadId(JsonElement song)
+    /// <summary>
+    /// 校验网易云曲目 ID 必须严格由正 ASCII 数字组成（拒绝 &amp;、#、/、空白或任何非数字注入字符），
+    /// 并去除前导零，拒绝全零或空串。
+    /// </summary>
+    internal static string? ValidateNetEaseTrackId(string? raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return null;
+
+        for (var i = 0; i < raw.Length; i++)
         {
-            if (!song.TryGetProperty("id", out var idEl)) return null;
-            var id = idEl.ValueKind switch
-            {
-                JsonValueKind.Number when idEl.TryGetInt64(out var num) => num > 0 ? num.ToString() : null,
-                JsonValueKind.String => idEl.GetString(),
-                _ => null,
-            };
-            return string.IsNullOrWhiteSpace(id) || id == "0" ? null : id;
+            if (!char.IsAsciiDigit(raw[i])) return null;
         }
+
+        var trimmed = raw.AsSpan().TrimStart('0');
+        return trimmed.Length == 0 ? null : trimmed.ToString();
+    }
+
+    internal static string? ReadId(JsonElement song)
+    {
+        if (!song.TryGetProperty("id", out var idEl)) return null;
+        return idEl.ValueKind switch
+        {
+            JsonValueKind.Number when idEl.TryGetInt64(out var num) && num > 0 => num.ToString(CultureInfo.InvariantCulture),
+            JsonValueKind.String => ValidateNetEaseTrackId(idEl.GetString()),
+            _ => null,
+        };
     }
 
     /// <summary>
@@ -1513,10 +1574,12 @@ public sealed partial class LyricsService : IDisposable
     /// （旧参数 <c>lv=1</c> 在部分曲目上会返回空），网易云桌面端 3.x 实际展示的是
     /// <c>yrc</c> + <c>ytlrc</c> 时间轴，由 <see cref="Lyrics.ParseBest"/> 优先采用并在缺失时回退到 <c>lrc</c> + <c>tlyric</c>。
     /// </summary>
-    private async Task<(string? Yrc, string? Ytlrc, string? Lrc, string? Tlyric, bool PureMusic, bool NoLyric, bool Uncollected)> FetchLyricAsync(
+    private async Task<(string? Yrc, string? Ytlrc, string? Lrc, string? Tlyric, string? Romalrc, string? Yromalrc, bool PureMusic, bool NoLyric, bool Uncollected)> FetchLyricAsync(
         string id, CancellationToken cancellationToken = default)
     {
-        var json = await GetStringResilientAsync($"{LyricApi}?id={id}&lv=-1&tv=-1&yv=-1&ytv=-1", cancellationToken).ConfigureAwait(false);
+        var validId = ValidateNetEaseTrackId(id)
+            ?? throw new InvalidDataException("invalid NetEase track id");
+        var json = await GetStringResilientAsync($"{LyricApi}?id={validId}&lv=-1&tv=-1&yv=-1&ytv=-1&rv=-1&yrv=-1", cancellationToken).ConfigureAwait(false);
 
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
@@ -1527,6 +1590,8 @@ public sealed partial class LyricsService : IDisposable
             Read(root, "ytlrc"),
             Read(root, "lrc"),
             Read(root, "tlyric"),
+            Read(root, "romalrc"),
+            Read(root, "yromalrc"),
             ReadBool(root, "pureMusic"),
             ReadBool(root, "nolyric"),
             ReadBool(root, "uncollected"));
@@ -1595,9 +1660,9 @@ public sealed partial class LyricsService : IDisposable
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             req.Headers.TryAddWithoutValidation("User-Agent", NetEaseUserAgent);
             req.Headers.TryAddWithoutValidation("Referer", NetEaseReferer);
-            using var resp = await _customHttp.SendAsync(req, cancellationToken).ConfigureAwait(false);
-            resp.EnsureSuccessStatusCode();
-            var body = await resp.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            var body = await FastHttp.SendAndReadStringCappedAsync(_customHttp, req, MaxTextResponseBytes, cancellationToken)
+                .ConfigureAwait(false)
+                ?? throw new InvalidDataException("NetEase API response exceeds size cap");
             return EnsureJsonBody(body);
         }
 
@@ -1606,25 +1671,33 @@ public sealed partial class LyricsService : IDisposable
 
         try
         {
-            return EnsureJsonBody(await primary.GetStringAsync(url, cancellationToken).ConfigureAwait(false));
+            return EnsureJsonBody(await GetStringCappedAsync(primary, url, cancellationToken).ConfigureAwait(false));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException)
         {
-            // 若直连失败且没有可用系统代理，不必做重复回落；反之（如 proxy 挂了或直连被校园网挡）立刻切通道
+            // 若直连失败且没有可用系统代理，不必做重复回落；反之（如 proxy 挂了、返回异常超大页或直连被校园网挡）立刻切通道
             if (!useProxyFirst && !FastHttp.HasSystemProxyFor(new Uri(url)))
             {
                 throw;
             }
 
             var fallback = useProxyFirst ? GetDirectHttp() : GetProxyHttp();
-            var result = EnsureJsonBody(await fallback.GetStringAsync(url, cancellationToken).ConfigureAwait(false));
+            var result = EnsureJsonBody(await GetStringCappedAsync(fallback, url, cancellationToken).ConfigureAwait(false));
             _preferProxy = !useProxyFirst;
             return result;
         }
+    }
+
+    private static async Task<string> GetStringCappedAsync(HttpClient client, string url, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(HttpMethod.Get, url);
+        var body = await FastHttp.SendAndReadStringCappedAsync(client, req, MaxTextResponseBytes, ct)
+            .ConfigureAwait(false);
+        return body ?? throw new InvalidDataException("NetEase API response exceeds size cap");
     }
 
     private async Task<byte[]> GetBytesResilientAsync(string url)
@@ -1644,7 +1717,7 @@ public sealed partial class LyricsService : IDisposable
         {
             return await GetBytesCappedAsync(primary, url).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException)
         {
             if (!useProxyFirst && !FastHttp.HasSystemProxyFor(new Uri(url)))
             {
@@ -1778,8 +1851,9 @@ public sealed partial class LyricsService : IDisposable
 
         try
         {
-            var id = ExtractNcmId(genreTag)
-                ?? await ResolveSearchIdAsync(title, artist, album, duration).ConfigureAwait(false);
+            var id = ValidateNetEaseTrackId(
+                ExtractNcmId(genreTag)
+                ?? await ResolveSearchIdAsync(title, artist, album, duration).ConfigureAwait(false));
             if (id is not null)
             {
                 var json = await GetStringResilientAsync($"{SongDetailApi}/?id={id}&ids=[{id}]").ConfigureAwait(false);
@@ -1811,7 +1885,7 @@ public sealed partial class LyricsService : IDisposable
                 }
             }
         }
-        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
         {
             transientError = true;
             System.Diagnostics.Debug.WriteLine($"[lyrics] 获取封面 URL 网络失败: {ex.Message}");

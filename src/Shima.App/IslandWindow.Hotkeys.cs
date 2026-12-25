@@ -298,14 +298,32 @@ public partial class IslandWindow
 
     private void RunHotkey(HotkeyKind kind)
     {
+        if (kind == HotkeyKind.Hide)
+        {
+            if (_powerState.DesktopPaused) return;
+            SetManuallyHidden(!IsManuallyHidden);
+            return;
+        }
+
+        // IA-03：全屏让位、桌面暂停（锁屏/息屏/休眠）、非手动隐藏态的视觉挂起或特殊横幅期间，
+        // 拦截全部非 Hide 交互热键（含设置页与插件），避免穿透全屏游戏弹出窗口、拉起音量服务或武装中转站定时器。
+        var specialBanner = _welcomeActive || _updateBannerActive || _bootGreetingActive;
+        if (_hiddenForFullscreen
+            || _powerState.DesktopPaused
+            || (_renderingSuspended && !_manuallyHidden)
+            || specialBanner)
+        {
+            return;
+        }
+
         switch (kind)
         {
             case HotkeyKind.Expand:
-                if (IsManuallyHidden) SetManuallyHidden(false);
-                else ToggleExpanded();
+                if (_manuallyHidden) return;
+                ToggleExpanded();
                 break;
             case HotkeyKind.Dot:
-                SetManuallyHidden(false);
+                if (_manuallyHidden) return;
                 SetDotMode(!_dotMode);
                 DotModeChanged?.Invoke(_dotMode);
                 break;
@@ -313,19 +331,23 @@ public partial class IslandWindow
             case HotkeyKind.Files:
                 var mode = kind == HotkeyKind.Files ? ShelfMode.Files : ShelfMode.Clipboard;
                 if (CanOpenShelfFromHotkey?.Invoke(mode) != true) return;
-                SetManuallyHidden(false);
+                if (_manuallyHidden) SetManuallyHidden(false);
+                if (_hiddenForFullscreen || _renderingSuspended) return;
                 OpenShelf(mode);
                 break;
             case HotkeyKind.Plugins:
                 if (_plugins is null) return;
-                if (_plugins.Enabled.Count > 0) SetManuallyHidden(false);
+                if (_manuallyHidden)
+                {
+                    if (_plugins.Enabled.Count == 0) return;
+                    SetManuallyHidden(false);
+                    if (_hiddenForFullscreen || _renderingSuspended) return;
+                }
                 OpenPluginCard();
                 break;
             case HotkeyKind.Settings:
+                if (_manuallyHidden && _hwnd != IntPtr.Zero && ShouldYieldAtTarget()) return;
                 OpenSettingsFromHotkey?.Invoke();
-                break;
-            case HotkeyKind.Hide:
-                SetManuallyHidden(!IsManuallyHidden);
                 break;
         }
     }

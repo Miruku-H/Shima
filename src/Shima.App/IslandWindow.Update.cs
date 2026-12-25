@@ -54,7 +54,8 @@ namespace Shima
             if (_isClosed) return;
 
             // 尊重首次欢迎动画与 Critical 级高危告警：排队等待其结束后再播放
-            if (_welcomeActive || _activity?.Priority == ActivityPriority.Critical)
+            if (_welcomeActive || (_updateBannerActive && UpdateView.Mode == UpdateBannerMode.Christmas)
+                || _activity?.Priority == ActivityPriority.Critical)
             {
                 _pendingUpdateAnimation = info;
                 _pendingUpdateOnDone = onDone;
@@ -196,8 +197,9 @@ namespace Shima
         {
             if (!_updateBannerActive) return false;
 
+            var christmas = UpdateView.Mode == UpdateBannerMode.Christmas;
             StopUpdateAvailableAnimation(applyState: true, invokeOnDone: true);
-            OnOpenAboutSettings?.Invoke();
+            if (!christmas) OnOpenAboutSettings?.Invoke();
             return true;
         }
 
@@ -248,6 +250,12 @@ namespace Shima
         {
             if (_isClosed || _welcomeActive || _updateBannerActive) return;
             if (_activity?.Priority == ActivityPriority.Critical) return;
+
+            if (_christmasGreetingPending)
+            {
+                PlayChristmasGreeting();
+                return;
+            }
 
             if (_pendingVersionWelcome is { } pendingVer)
             {
@@ -353,6 +361,7 @@ namespace Shima.Rendering
     {
         UpdateAvailable,
         VersionWelcome,
+        Christmas,
     }
     /// <summary>
     /// 启动「Update Available / 发现更新」流体手写动画视图（目标胶囊 340 × 72 DIP）：
@@ -363,7 +372,7 @@ namespace Shima.Rendering
     /// - 支持深/浅双岛面主题，播放完毕、调用 <see cref="Stop"/> 或卸载时严格摘除
     ///   <see cref="CompositionTarget.Rendering"/>（0% 空闲 CPU）。
     /// </summary>
-    public sealed class ShimaUpdateView : FrameworkElement
+    public sealed partial class ShimaUpdateView : FrameworkElement
     {
         public const double TotalDurationSeconds = 3.60;
         public const double TargetPillWidth = 340.0;
@@ -1064,7 +1073,8 @@ namespace Shima.Rendering
         private static CalligraphySet CompileCalligraphySet(
             List<(PathFigure Figure, double PauseAfter)> rawStrokes,
             double scale,
-            Pen measureRenderPen)
+            Pen measureRenderPen,
+            double centerY = CalligraphyCenterY)
         {
             var rawFigures = new PathFigureCollection(rawStrokes.Count);
             foreach (var (fig, _) in rawStrokes) rawFigures.Add(fig);
@@ -1076,7 +1086,7 @@ namespace Shima.Rendering
             var matrix = Matrix.Identity;
             matrix.Translate(-rawBounds.Left - (rawBounds.Width * 0.5), -rawBounds.Top - (rawBounds.Height * 0.5));
             matrix.Scale(scale, scale);
-            matrix.Translate(TargetPillWidth * 0.5, CalligraphyCenterY);
+            matrix.Translate(TargetPillWidth * 0.5, centerY);
 
             var fullFigures = new PathFigureCollection(rawStrokes.Count);
             var sampled = new SampledStroke[rawStrokes.Count];
@@ -1575,7 +1585,9 @@ namespace Shima.Rendering
                 }
 
                 // 3) 版本徽章 + 点击查看更新副标
-                if (t >= BadgeStart)
+                if (_mode == UpdateBannerMode.Christmas)
+                    RenderChristmasStars(dc, t);
+                else if (t >= BadgeStart)
                 {
                     EnsureSubtitleCache(TargetPillWidth);
                     RenderSubtitleRow(dc, t);
@@ -1606,7 +1618,12 @@ namespace Shima.Rendering
             var theme = GetThemePack(_isLightSurface);
             CalligraphySet set;
             Pen pen;
-            if (_mode == UpdateBannerMode.VersionWelcome)
+            if (_mode == UpdateBannerMode.Christmas)
+            {
+                set = ChristmasScript.Value;
+                pen = _isLightSurface ? HollyInk.Value : CandleInk.Value;
+            }
+            else if (_mode == UpdateBannerMode.VersionWelcome)
             {
                 set = GetWelcomeVersionCalligraphy();
                 pen = theme.EnPen;

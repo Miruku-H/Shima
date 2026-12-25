@@ -58,8 +58,70 @@ internal static class SepTests
             {"type":"progress_bar","value":0.74,"label":"left"},
             {"type":"text","content":"ok","muted":true}
             """));
-        Assert(valid.Blocks is [PluginHeader { Icon: null }, PluginProgress { Value: 0.74 }, PluginText { Muted: true }],
-            "native blocks, SVG filtered");
+        Assert(valid.Blocks is [PluginHeader { Icon: null }, PluginProgress { Value: 0.74 }, PluginText { Muted: true }]
+            && valid.Quota is null, "native blocks, SVG filtered, generic SEP quota stays null");
+
+        // Structured quota validation & backward compatibility
+        var structured = Parse(Add("""
+            "quota":{"status":"low","isSample":false,"syncedAt":"2026-12-22T06:32:00Z","windows":[
+                {"key":"primary","label":"5 小时","windowMinutes":300,"remainingPercent":12.5,"resetsAt":"2026-12-22T08:32:00Z","burnRatePctPerHour":25.0,"estimatedDepletionAt":"2026-12-22T07:02:00Z"},
+                {"key":"secondary","label":"7 天","windowMinutes":10080,"remainingPercent":null,"resetsAt":null}
+            ]}
+            """));
+        Assert(structured.Quota is
+        {
+            Status: QuotaStatus.Low,
+            IsSample: false,
+            Windows:
+            [
+                { Key: "primary", WindowMinutes: 300, RemainingPercent: 12.5, BurnRatePctPerHour: 25.0, EstimatedDepletionUtc: not null },
+                { Key: "secondary", WindowMinutes: 10080, RemainingPercent: null, ResetsAtUtc: null }
+            ]
+        }, "structured quota parsed with nullable remainingPercent distinct from zero");
+        Reject(() => Parse(Add(""" "quota":{"status":"unknown","windows":[]} """)), "invalid quota status");
+        Reject(() => Parse(Add(""" "quota":{"status":"ok","windows":[{"key":"p","label":"5h","remainingPercent":101}]} """)), "quota percent > 100");
+        Reject(() => Parse(Add(""" "quota":{"status":"ok","windows":[{"key":"p","label":"5h","remainingPercent":-1}]} """)), "quota percent < 0");
+        Reject(() => Parse(Add(""" "quota":{"status":"ok","windows":[{"key":"p","label":"5h","windowMinutes":0}]} """)), "quota windowMinutes <= 0");
+        Reject(() => Parse(Add(""" "quota":{"status":"ok","windows":[{"key":"p","label":"5h","burnRatePctPerHour":0}]} """)), "quota burnRate <= 0");
+        Reject(() => Parse(Add(""" "quota":{"status":"ok","windows":[{"key":"p","label":"5h","resetsAt":"not-a-date"}]} """)), "quota invalid resetsAt");
+        Reject(() => Parse(Add(""" "quota":{"status":"ok","isSample":"yes","windows":[]} """)), "quota non-bool isSample");
+        foreach (var st in Enum.GetValues<QuotaStatus>())
+        {
+            foreach (var zh in new[] { true, false })
+            {
+                var fixtureJson = QuotaSample.CreateStateFixture(st, 1, DateTimeOffset.Parse("2026-12-22T06:32:00Z"), zh);
+                var parsed = Parse(fixtureJson);
+                Assert(parsed.Quota is { IsSample: true } q && q.Status == st, $"state fixture {st} ({(zh ? "zh" : "en")})");
+                if (st == QuotaStatus.Missing)
+                    Assert(parsed.Quota!.Windows.Single().RemainingPercent is null, "missing fixture remainingPercent is null");
+                if (st == QuotaStatus.Exhausted)
+                    Assert(parsed.Quota!.Windows[0].RemainingPercent == 0d, "exhausted fixture remainingPercent is 0");
+            }
+        }
+
+        // PluginStateStore: same-value renewal updates SyncedAtUtc via Synced event without visual Changed replay;
+        // changing structured burn-rate/ETA DOES fire Changed.
+        var store = new PluginStateStore();
+        int changedCount = 0, syncedCount = 0;
+        store.Changed += _ => changedCount++;
+        store.Synced += _ => syncedCount++;
+        var t0 = DateTimeOffset.Parse("2026-12-22T06:32:00Z");
+        var q0 = structured.Quota! with { SyncedAtUtc = t0 };
+        var s0 = structured with { ObservedAt = t0, Quota = q0 };
+        store.Upsert(new PluginView("codex-quota", "Codex", "Local", s0, PluginFreshness.Fresh, LastObservedAt: t0));
+        Assert(changedCount == 1 && syncedCount == 0, "initial upsert fires Changed");
+        var t1 = t0.AddSeconds(60);
+        var s1 = s0 with { Seq = 2, ObservedAt = t1, Quota = q0 with { SyncedAtUtc = t1 } };
+        store.Upsert(new PluginView("codex-quota", "Codex", "Local", s1, PluginFreshness.Fresh, LastObservedAt: t1));
+        Assert(changedCount == 1 && syncedCount == 1 && store.Find("codex-quota")!.EffectiveObservedAt == t1,
+            "same-value renewal fires Synced without visual Changed replay");
+        var s2 = s1 with { Seq = 3 };
+        store.Upsert(new PluginView("codex-quota", "Codex", "Local", s2, PluginFreshness.Fresh, LastObservedAt: t1));
+        Assert(changedCount == 1 && syncedCount == 1, "identical timestamp renewal fires neither Changed nor Synced");
+        var updatedWindow = q0.Windows[0] with { BurnRatePctPerHour = 30.0 };
+        var s3 = s1 with { Seq = 4, Quota = q0 with { SyncedAtUtc = t1, Windows = [updatedWindow, q0.Windows[1]] } };
+        store.Upsert(new PluginView("codex-quota", "Codex", "Local", s3, PluginFreshness.Fresh, LastObservedAt: t1));
+        Assert(changedCount == 2, "structured burn-rate change fires Changed");
         Assert(!PluginIconLoader.IsPngPath("../bad.png") && !PluginIconLoader.IsPngPath("xx:yy.png") &&
             !PluginIconLoader.IsPngPath("icons/con.png") && PluginIconLoader.IsPngPath("icons/test.png"), "icon path");
         var clock = new TestClock(valid.ObservedAt.AddSeconds(300));

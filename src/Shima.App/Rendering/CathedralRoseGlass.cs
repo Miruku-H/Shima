@@ -18,8 +18,6 @@ internal sealed class CathedralRoseGlass : IRoseDesign
     private static readonly Drawing Dial = BuildDial();
     private static readonly Drawing Heart = BuildHeart();
     private static readonly RotateTransform Turn = Freeze(new RotateTransform(30));
-    private static readonly Pen Lit = Stroke(0xFFF2CB, .78);
-    private static readonly Pen Dim = Stroke(0x967450, .52);
     private static readonly Brush Amber = Solid(0x9C6742);
     public Brush WingBrush(bool light) => light ? Amber : Gold;
     public RoseExitPalette ExitPalette { get; } = new(Color.FromRgb(0x79, 0xCA, 0xFA),
@@ -72,6 +70,7 @@ internal sealed class CathedralRoseGlass : IRoseDesign
                 dc.DrawGeometry(Solid(0x181C31), Lead, rim);
                 dc.Pop();
             }
+            RoseDialTicks.DrawDimTicks(dc);
         }
         return Freeze(g);
     }
@@ -94,18 +93,9 @@ internal sealed class CathedralRoseGlass : IRoseDesign
         return Freeze(g);
     }
 
-    public void Draw(DrawingContext dc, double progress, double exitBoost, ReadOnlySpan<float> bands = default)
+    public void DrawBody(DrawingContext dc, double progress, double exitBoost)
     {
         dc.DrawDrawing(Dial);
-        for (var i = 0; i < 72; i++)
-        {
-            var a = i * Math.PI / 36;
-            var dir = new Vector(Math.Sin(a), -Math.Cos(a));
-            bool lit = i < 72 * progress;
-            double inner = i % 6 == 0 ? 40 : 43;
-            if (lit) inner -= RoseTiming.Extension(bands, i, cathedral: true);
-            dc.DrawLine(lit ? Lit : Dim, (Point)(dir * 44), (Point)(dir * inner));
-        }
         for (var i = 0; i < 12; i++)
         {
             var f = Math.Clamp(progress * 12 - i, 0, 1);
@@ -131,5 +121,11 @@ internal sealed class CathedralRoseGlass : IRoseDesign
             dc.DrawEllipse(Halo, null, default, 21, 21);
             dc.DrawGeometry(Ivory, null, Spark);
         }
+    }
+
+    public void Draw(DrawingContext dc, double progress, double exitBoost, ReadOnlySpan<float> bands = default)
+    {
+        DrawBody(dc, progress, exitBoost);
+        RoseDialTicks.DrawLitTicks(dc, progress, bands);
     }
 }

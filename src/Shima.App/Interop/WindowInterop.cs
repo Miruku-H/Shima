@@ -16,12 +16,46 @@ internal static class WindowInterop
     /// </summary>
     internal static void MakeOverlay(Window window)
     {
+        SetNoActivate(window, noActivate: true);
+    }
+
+    /// <summary>
+    /// 切换岛体窗口的 <c>WS_EX_NOACTIVATE</c> 状态（始终保留 <c>WS_EX_TOOLWINDOW</c>）。
+    /// 默认开启不抢焦点；仅当用户主动点击插件内联输入框时短暂关闭以接收键盘输入，失焦/收起后立刻恢复。
+    /// </summary>
+    internal static void SetNoActivate(Window window, bool noActivate)
+    {
         var hwnd = new WindowInteropHelper(window).Handle;
         if (hwnd == IntPtr.Zero) return;
 
         var exStyle = (long)NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE);
-        exStyle |= NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW;
-        NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle));
+        var updated = noActivate
+            ? (exStyle | NativeMethods.WS_EX_NOACTIVATE | NativeMethods.WS_EX_TOOLWINDOW)
+            : ((exStyle & ~NativeMethods.WS_EX_NOACTIVATE) | NativeMethods.WS_EX_TOOLWINDOW);
+        if (updated != exStyle)
+            NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(updated));
+    }
+
+    /// <summary>
+    /// 查询距离上次用户键鼠输入的空闲时长（纯 <c>GetLastInputInfo</c>，零钩子、不记录任何按键内容）。
+    /// 使用无符号 32 位差值自动免疫 49.7 天 tick 回绕。
+    /// </summary>
+    internal static bool TryGetUserInputIdleTime(out TimeSpan idle)
+    {
+        var info = new NativeMethods.LASTINPUTINFO
+        {
+            cbSize = (uint)Marshal.SizeOf<NativeMethods.LASTINPUTINFO>(),
+        };
+        if (!NativeMethods.GetLastInputInfo(ref info))
+        {
+            idle = TimeSpan.Zero;
+            return false;
+        }
+
+        var nowTick32 = unchecked((uint)Environment.TickCount64);
+        var elapsedMs = unchecked(nowTick32 - info.dwTime);
+        idle = TimeSpan.FromMilliseconds(elapsedMs);
+        return true;
     }
 
     /// <summary>
@@ -47,17 +81,116 @@ internal static class WindowInterop
         => ShouldYieldToFullscreen(islandHwnd, FullscreenBehavior.AutoHide);
 
     /// <summary>
+    /// 跨 _guardTimer 周期缓存当前前台窗口的 (fgHwnd, fgPid, isScreenshotOverlay, processName, accessDenied)，
+    /// 静态全屏游戏（尤其是反作弊 / 提权进程）在 5Hz 守卫下不重复 OpenProcess 或遍历进程表，
+    /// 前台 HWND 或所属 PID 变化时立即失效重查。
+    /// </summary>
+    internal struct ForegroundGuardCache
+    {
+        private bool _hasValue;
+        private IntPtr _fgHwnd;
+        private uint _fgPid;
+        private bool _isScreenshotOverlay;
+        private string? _processName;
+        private bool _accessDenied;
+
+        internal bool HasValue => _hasValue;
+        internal IntPtr CachedHwnd => _fgHwnd;
+        internal uint CachedPid => _fgPid;
+
+        internal void Invalidate()
+        {
+            _hasValue = false;
+            _fgHwnd = IntPtr.Zero;
+            _fgPid = 0;
+            _isScreenshotOverlay = false;
+            _processName = null;
+            _accessDenied = false;
+        }
+
+        internal bool IsScreenshotOverlay(
+            IntPtr fgHwnd,
+            uint fgPid,
+            Func<IntPtr, uint, (bool Succeeded, string? ProcessName, bool AccessDenied)> tryGetProcessName,
+            Func<uint, string?> fallbackProcessNameProvider,
+            out string? processName,
+            out bool accessDenied)
+        {
+            if (fgHwnd == IntPtr.Zero)
+            {
+                Invalidate();
+                processName = null;
+                accessDenied = false;
+                return false;
+            }
+
+            if (_hasValue && _fgHwnd == fgHwnd && _fgPid == fgPid)
+            {
+                processName = _processName;
+                accessDenied = _accessDenied;
+                return _isScreenshotOverlay;
+            }
+
+            if (fgPid == 0 || fgPid == (uint)Environment.ProcessId)
+            {
+                _hasValue = true;
+                _fgHwnd = fgHwnd;
+                _fgPid = fgPid;
+                _isScreenshotOverlay = false;
+                _processName = null;
+                _accessDenied = false;
+                processName = null;
+                accessDenied = false;
+                return false;
+            }
+
+            var (ok, resolvedName, denied) = tryGetProcessName(fgHwnd, fgPid);
+            var effectiveName = resolvedName;
+            var isOverlay = ResolveScreenshotOverlayWithFallback(
+                ok,
+                resolvedName,
+                denied,
+                () =>
+                {
+                    var fallback = fallbackProcessNameProvider(fgPid);
+                    if (!string.IsNullOrWhiteSpace(fallback))
+                        effectiveName = fallback;
+                    return fallback;
+                });
+
+            _hasValue = true;
+            _fgHwnd = fgHwnd;
+            _fgPid = fgPid;
+            _isScreenshotOverlay = isOverlay;
+            _processName = effectiveName;
+            _accessDenied = denied;
+
+            processName = effectiveName;
+            accessDenied = denied;
+            return isOverlay;
+        }
+    }
+
+    /// <summary>
     /// 按用户指定的全屏避让策略（<see cref="FullscreenBehavior.AutoHide"/> / <see cref="FullscreenBehavior.GamesOnly"/> / <see cref="FullscreenBehavior.AlwaysShow"/>）
     /// 判断岛体此刻是否应当隐藏让位。始终保留截屏覆层免隐藏豁免。
     /// </summary>
     internal static bool ShouldYieldToFullscreen(IntPtr islandHwnd, FullscreenBehavior behavior, IntPtr targetMonitor = default)
     {
-        if (behavior == FullscreenBehavior.AlwaysShow)
-            return false;
+        ForegroundGuardCache ephemeral = default;
+        return ShouldYieldToFullscreen(islandHwnd, behavior, targetMonitor, ref ephemeral);
+    }
 
-        // 截屏工具的冻结覆层（Win+Shift+S ScreenClippingHost / Snipaste / PixPin 等）本身就位于顶层；
-        // 若期间将岛体设为 Hidden，截屏结束覆层撤走后岛体会空窗消失片刻再回来，故截屏期间不触发隐藏。
-        if (IsForegroundScreenshotOverlay())
+    /// <summary>
+    /// 带前台窗口进程缓存的全屏避让判定，供 5Hz 守卫周期复用 (fgHwnd, fgPid, isScreenshotOverlay) 结果。
+    /// </summary>
+    internal static bool ShouldYieldToFullscreen(
+        IntPtr islandHwnd,
+        FullscreenBehavior behavior,
+        IntPtr targetMonitor,
+        ref ForegroundGuardCache cache)
+    {
+        if (behavior == FullscreenBehavior.AlwaysShow)
             return false;
 
         // 跟随光标时按即将迁入的显示器判断，窗口还可能隐藏在上一屏。
@@ -67,28 +200,62 @@ internal static class WindowInterop
 
         if (behavior == FullscreenBehavior.AutoHide)
         {
-            if (qunsOk)
-            {
-                if (state == NativeMethods.UserNotificationState.PresentationMode)
-                    return true;
-
-                if ((state is NativeMethods.UserNotificationState.Busy
+            var qunsFullscreen = qunsOk && (
+                state == NativeMethods.UserNotificationState.PresentationMode
+                || ((state is NativeMethods.UserNotificationState.Busy
                         or NativeMethods.UserNotificationState.RunningD3dFullScreen)
-                    && IsForegroundOnSameMonitor(islandMonitor))
-                {
-                    return true;
-                }
+                    && IsForegroundOnSameMonitor(islandMonitor)));
+
+            var candidateHwnd = IntPtr.Zero;
+            if (!qunsFullscreen)
+            {
+                // QUNS 对无边框全屏（多数现代游戏、浏览器 F11 / 网页视频全屏）并不总能报出 BUSY，补一道几何判定。
+                if (!IsForegroundCoveringMonitor(islandMonitor, out candidateHwnd, out _))
+                    return false;
             }
 
-            // QUNS 对无边框全屏（多数现代游戏、浏览器 F11 / 网页视频全屏）并不总能报出 BUSY，补一道几何判定。
-            return IsForegroundCoveringMonitor(islandMonitor, out _, out _);
+            // 仅在确认需要全屏避让后才检查截屏覆层豁免（Win+Shift+S ScreenClippingHost / Snipaste / PixPin 等），
+            // 避免普通桌面切窗期间每次都触发无意义的 OpenProcess 调用。
+            var fg = candidateHwnd != IntPtr.Zero ? candidateHwnd : NativeMethods.GetForegroundWindow();
+            uint fgPid = 0;
+            if (fg != IntPtr.Zero)
+                _ = NativeMethods.GetWindowThreadProcessId(fg, out fgPid);
+
+            if (cache.IsScreenshotOverlay(
+                    fg,
+                    fgPid,
+                    QueryProcessNameForCache,
+                    FallbackProcessNameByPid,
+                    out _,
+                    out _))
+            {
+                return false;
+            }
+
+            return true;
         }
 
-        // GamesOnly：独占 D3D 全屏快路径（零进程查询开销，仅当前台位于岛体同一显示器时才触发）
+        // GamesOnly：独占 D3D 全屏快路径（仅当前台位于岛体同一显示器时才触发）
         if (qunsOk
             && state == NativeMethods.UserNotificationState.RunningD3dFullScreen
             && IsForegroundOnSameMonitor(islandMonitor))
         {
+            var fg = NativeMethods.GetForegroundWindow();
+            uint fgPid = 0;
+            if (fg != IntPtr.Zero)
+                _ = NativeMethods.GetWindowThreadProcessId(fg, out fgPid);
+
+            if (cache.IsScreenshotOverlay(
+                    fg,
+                    fgPid,
+                    QueryProcessNameForCache,
+                    FallbackProcessNameByPid,
+                    out _,
+                    out _))
+            {
+                return false;
+            }
+
             return true;
         }
 
@@ -96,7 +263,20 @@ internal static class WindowInterop
         if (!IsForegroundCoveringMonitor(islandMonitor, out var fgHwnd, out var fgClassName))
             return false;
 
-        TryGetProcessName(fgHwnd, out var fgProcessName, out var accessDenied);
+        uint coverPid = 0;
+        if (fgHwnd != IntPtr.Zero)
+            _ = NativeMethods.GetWindowThreadProcessId(fgHwnd, out coverPid);
+
+        if (cache.IsScreenshotOverlay(
+                fgHwnd,
+                coverPid,
+                QueryProcessNameForCache,
+                FallbackProcessNameByPid,
+                out var fgProcessName,
+                out var accessDenied))
+        {
+            return false;
+        }
 
         return EvaluateFullscreenYield(
             behavior,
@@ -364,21 +544,59 @@ internal static class WindowInterop
         return false;
     }
 
-    private static bool IsForegroundScreenshotOverlay()
+    internal static bool ResolveScreenshotOverlayWithFallback(
+        bool tryGetSucceeded,
+        string? processName,
+        bool accessDenied,
+        Func<string?> fallbackProcessNameProvider)
+    {
+        if (tryGetSucceeded)
+            return IsScreenshotOverlayProcessName(processName);
+
+        // 反作弊 / 提权进程返回 ERROR_ACCESS_DENIED 时立刻短路，严禁退回 Process.GetProcessById 枚举风暴
+        if (accessDenied)
+            return false;
+
+        return IsScreenshotOverlayProcessName(fallbackProcessNameProvider());
+    }
+
+    private static (bool Succeeded, string? ProcessName, bool AccessDenied) QueryProcessNameForCache(IntPtr hwnd, uint _)
+    {
+        var ok = TryGetProcessName(hwnd, out var procName, out var accessDenied);
+        return (ok, procName, accessDenied);
+    }
+
+    private static string? FallbackProcessNameByPid(uint pid)
+    {
+        try
+        {
+            if (pid == 0 || pid == (uint)Environment.ProcessId) return null;
+            using var proc = Process.GetProcessById((int)pid);
+            return proc.ProcessName;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsForegroundScreenshotOverlay()
     {
         try
         {
             var fg = NativeMethods.GetForegroundWindow();
             if (fg == IntPtr.Zero) return false;
 
-            if (TryGetProcessName(fg, out var procName, out _))
-                return IsScreenshotOverlayProcessName(procName);
-
-            _ = NativeMethods.GetWindowThreadProcessId(fg, out var pid);
-            if (pid == 0 || pid == (uint)Environment.ProcessId) return false;
-
-            using var proc = Process.GetProcessById((int)pid);
-            return IsScreenshotOverlayProcessName(proc.ProcessName);
+            var ok = TryGetProcessName(fg, out var procName, out var accessDenied);
+            return ResolveScreenshotOverlayWithFallback(
+                ok,
+                procName,
+                accessDenied,
+                () =>
+                {
+                    _ = NativeMethods.GetWindowThreadProcessId(fg, out var pid);
+                    return FallbackProcessNameByPid(pid);
+                });
         }
         catch
         {

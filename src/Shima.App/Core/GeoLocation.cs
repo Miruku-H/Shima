@@ -126,10 +126,12 @@ public static class GeoLocation
             // Nominatim 明确要求可识别的 UA（含应用名与联系方式），用默认值会被封
             request.Headers.TryAddWithoutValidation("User-Agent", FastHttp.UserAgent);
 
-            using var response = await http.SendAsync(request, ct);
-            response.EnsureSuccessStatusCode();
-
-            var json = await response.Content.ReadAsStringAsync(ct);
+            var json = await FastHttp.SendAndReadStringCappedAsync(http, request, FastHttp.DefaultMaxResponseBytes, ct);
+            if (json is null)
+            {
+                LastError = "geo/ResponseTooLarge";
+                return null;
+            }
             return ParseRegion(json);
         }
         catch (Exception ex)

@@ -71,9 +71,22 @@ if (args.Contains("--media"))
     return WeatherProbe.MediaLyricsTests.Run() ? 0 : 2;
 }
 
+if (args.Contains("--rose-sync"))
+{
+    return WeatherProbe.RoseSyncTests.Run() ? 0 : 2;
+}
+
 if (args.Contains("--agyquota"))
 {
-    return WeatherProbe.AgyQuotaTests.Run() ? 0 : 2;
+    var ok = WeatherProbe.AgyQuotaTests.Run();
+    Console.WriteLine();
+    var footerOk = WeatherProbe.AgyAccountFooterTests.Run();
+    return (ok && footerOk) ? 0 : 2;
+}
+
+if (args.Contains("--agy-footer"))
+{
+    return WeatherProbe.AgyAccountFooterTests.Run() ? 0 : 2;
 }
 
 if (args.Contains("--right-dbl-hotkey"))
@@ -207,6 +220,9 @@ if (args.Contains("--update"))
 {
     return WeatherProbe.UpdateServiceTests.Run() ? 0 : 2;
 }
+
+if (args.Contains("--christmas"))
+    return WeatherProbe.UpdateUiTests.ChristmasShots(args[Array.IndexOf(args, "--christmas") + 1]) ? 0 : 2;
 
 if (args.Contains("--update-ui"))
 {
@@ -439,6 +455,26 @@ if (args.Contains("--hover-guide-shots"))
     return WeatherProbe.HoverAndGuideTests.Run(shotDir) ? 0 : 2;
 }
 
+if (args.Contains("--render-health"))
+{
+    return WeatherProbe.RenderHealthTests.Run() ? 0 : 2;
+}
+
+if (args.Contains("--tier1"))
+{
+    var idleOk = WeatherProbe.Tier1IslandIdleTests.Run();
+    Console.WriteLine();
+    var dataOk = WeatherProbe.Tier1CoreDataTests.Run();
+    Console.WriteLine();
+    var mediaOk = WeatherProbe.Tier1MediaDevicesTests.Run();
+    return (idleOk && dataOk && mediaOk) ? 0 : 2;
+}
+
+if (args.Contains("--r2-audit"))
+{
+    return WeatherProbe.Round2AuditRegressionTests.Run() ? 0 : 2;
+}
+
 if (args.Contains("--selftest") || args.Length == 0)
 {
     // 跑完全部套件再汇总：以前遇到第一个失败就 return，后面的套件根本没跑，
@@ -461,6 +497,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("AuditRegressionTests", () => WeatherProbe.AuditRegressionTests.Run()),
         ("MediaLyricsTests", () => WeatherProbe.MediaLyricsTests.Run()),
         ("AgyQuotaTests", () => WeatherProbe.AgyQuotaTests.Run()),
+        ("AgyAccountFooterTests", () => WeatherProbe.AgyAccountFooterTests.Run()),
         ("AudioDeviceTests", () => WeatherProbe.AudioDeviceTests.Run()),
         ("AudioLatencyTests", () => WeatherProbe.AudioLatencyTests.Run()),
         ("UsbNetworkTests", () => WeatherProbe.UsbNetworkTests.Run()),
@@ -489,6 +526,12 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("UpdateUiTests", () => WeatherProbe.UpdateUiTests.Run().Item2 == 0),
         ("V12FeaturesTests", () => WeatherProbe.V12FeaturesTests.Run().Item2 == 0),
         ("Wave3FeaturesTests", () => WeatherProbe.Wave3FeaturesTests.Run().Item2 == 0),
+        ("RenderHealthTests", () => WeatherProbe.RenderHealthTests.Run()),
+        ("Tier1IslandIdleTests", () => WeatherProbe.Tier1IslandIdleTests.Run()),
+        ("Tier1CoreDataTests", () => WeatherProbe.Tier1CoreDataTests.Run()),
+        ("Tier1MediaDevicesTests", () => WeatherProbe.Tier1MediaDevicesTests.Run()),
+        ("Round2AuditRegressionTests", () => WeatherProbe.Round2AuditRegressionTests.Run()),
+        ("RoseSyncTests", () => WeatherProbe.RoseSyncTests.Run()),
         ("MouseRightDoubleClickHotkeyTests", () => WeatherProbe.MouseRightDoubleClickHotkeyTests.Run()),
     };
 

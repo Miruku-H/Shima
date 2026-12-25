@@ -111,13 +111,21 @@ internal static class V12FeaturesTests
                     return (false, "MigrateHiddenAgyAccountKey 迁移失败");
                 }
 
-                // ResetSection(Modules) 恢复 5h 默认并清空隐藏账号
+                // ResetSection(Modules) 仅重置功能开关，保留留存时长与隐藏 AGY 账号；ResetAll() 才恢复全部默认
                 loaded.ResetSection(SettingsSection.Modules);
+                if (loaded.ClipboardRetention != ClipboardRetentionMode.SevenDays
+                    || loaded.FilesRetention != FilesRetentionMode.ClearOnExit
+                    || loaded.HiddenAgyAccountCount != 2)
+                {
+                    return (false, $"ResetSection(Modules) 应保留留存与隐藏账号: clip={loaded.ClipboardRetention} files={loaded.FilesRetention} hidden={loaded.HiddenAgyAccountCount}");
+                }
+
+                loaded.ResetAll();
                 if (loaded.ClipboardRetention != ClipboardRetentionMode.FiveHours
                     || loaded.FilesRetention != FilesRetentionMode.FiveHours
                     || loaded.HiddenAgyAccountCount != 0)
                 {
-                    return (false, $"ResetSection(Modules) 未重置: clip={loaded.ClipboardRetention} files={loaded.FilesRetention} hidden={loaded.HiddenAgyAccountCount}");
+                    return (false, $"ResetAll() 未重置留存或隐藏账号: clip={loaded.ClipboardRetention} files={loaded.FilesRetention} hidden={loaded.HiddenAgyAccountCount}");
                 }
 
                 // TTL 折算校验
@@ -793,10 +801,17 @@ internal static class V12FeaturesTests
                 }
 
                 loaded.ResetSection(SettingsSection.Modules);
+                if (loaded.ClipboardRetention != ClipboardRetentionMode.Custom
+                    || loaded.ClipboardCustomRetentionMinutes != 45)
+                {
+                    return (false, "ResetSection(Modules) 应保留自定义留存时长");
+                }
+
+                loaded.ResetAll();
                 if (loaded.ClipboardRetention != ClipboardRetentionMode.FiveHours
                     || loaded.ClipboardCustomRetentionMinutes != AppConfig.DefaultCustomRetentionMinutes)
                 {
-                    return (false, "ResetSection(Modules) 未重置自定义留存时长");
+                    return (false, "ResetAll() 未重置自定义留存时长");
                 }
 
                 // (b) 截屏工具进程名豁免判定

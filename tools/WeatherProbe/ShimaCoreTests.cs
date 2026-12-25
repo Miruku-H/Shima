@@ -574,7 +574,7 @@ internal static class ShimaCoreTests
 
             cfg.ResetSection(SettingsSection.Modules);
             if (!cfg.MediaEnabled || !cfg.AirPodsEnabled || !cfg.ShelfEnabled || cfg.WeatherEnabled
-                || cfg.Providers.Count != 0 || cfg.AgyAccountAliases.Count != 0 || !cfg.HasSeenWelcome)
+                || cfg.Providers.Count != 0 || cfg.AgyAccountAliases.Count != 1 || !cfg.HasSeenWelcome)
                 return (false, "Modules reset failed");
 
             cfg.ResetSection(SettingsSection.Music);

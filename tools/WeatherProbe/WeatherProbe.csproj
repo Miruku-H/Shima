@@ -14,7 +14,14 @@
     <Platforms>x64</Platforms>
     <!-- 引用的是 WPF 项目（要跑它里面的 Weather 判据），需要 WPF 目标框架对得上 -->
     <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <NoWarn>$(NoWarn);WFO0003</NoWarn>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
+  </ItemGroup>
 
   <ItemGroup>
     <!-- 直接调产品代码里的 Weather，而不是把判据复制一份过来 ——

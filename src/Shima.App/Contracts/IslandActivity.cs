@@ -83,6 +83,12 @@ public sealed record IslandActivity
     /// </summary>
     public string? LyricSub { get; init; }
 
+    /// <summary>当前句可选的音标/罗马音（网易云 romalrc/yromalrc 或 TTML x-roman）。</summary>
+    public string? LyricPhonetic { get; init; }
+
+    /// <summary>当前句原始主歌词文本（用于区分「仅显示译文」模式下主行是否为译文）。</summary>
+    internal string? LyricOriginal { get; init; }
+
     internal const int RosePreOpenLeadMs = 280;
 
     internal LyricCue? Cue { get; init; }

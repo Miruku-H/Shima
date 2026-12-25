@@ -47,9 +47,9 @@ public static class MultiSourceLyricsTests
         // [4] 35000ms: "" (间奏清屏)
         // [5] 3723456ms: Final Hour Line (end=3726000ms -> 尾奏 +1500ms = 3727500ms)
         // [6] 3727500ms: "" (尾奏清屏)
-        Check("ParseTtml 解析逐字 span、x-translation、跳过 x-roman/x-bg/制作行、支持多时间格式及间奏/尾奏清屏",
+        Check("ParseTtml 解析逐字 span、x-translation、提取 x-roman 到 Phonetic 且排除正文、跳过 x-bg/制作行、支持多时间格式及间奏/尾奏清屏",
             parsedTtml.Length == 7
-            && parsedTtml[0] == new LyricLine(TimeSpan.FromMilliseconds(17_292), "故事开始", "Story begins")
+            && parsedTtml[0] == new LyricLine(TimeSpan.FromMilliseconds(17_292), "故事开始", "Story begins", "gu shi kai shi")
             && parsedTtml[1] == new LyricLine(TimeSpan.FromMilliseconds(21_042), "", null)
             && parsedTtml[2] == new LyricLine(TimeSpan.FromMilliseconds(26_042), "Hello world", "你好世界")
             && parsedTtml[3] == new LyricLine(TimeSpan.FromMilliseconds(32_999), "No Interlude Before This", null)

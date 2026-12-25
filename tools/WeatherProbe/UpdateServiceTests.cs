@@ -738,9 +738,14 @@ internal static class UpdateServiceTests
                 if (loaded.AutoCheckUpdates || loaded.SkippedVersion != "1.1.0" || loaded.LastUpdateCheckUtc is null)
                     return (false, $"roundtrip failed: auto={loaded.AutoCheckUpdates} skip={loaded.SkippedVersion}");
 
+                // ResetSection(General) 不应重置属于关于页的 AutoCheckUpdates 与 SkippedVersion；ResetAll() 才恢复默认
                 loaded.ResetSection(SettingsSection.General);
+                if (loaded.AutoCheckUpdates || loaded.SkippedVersion != "1.1.0")
+                    return (false, $"ResetSection(General) should preserve About update settings: auto={loaded.AutoCheckUpdates} skip={loaded.SkippedVersion}");
+
+                loaded.ResetAll();
                 if (!loaded.AutoCheckUpdates || loaded.SkippedVersion is not null)
-                    return (false, $"ResetSection(General) failed: auto={loaded.AutoCheckUpdates} skip={loaded.SkippedVersion}");
+                    return (false, $"ResetAll() failed: auto={loaded.AutoCheckUpdates} skip={loaded.SkippedVersion}");
 
                 return (true, "ok");
             }

@@ -219,6 +219,7 @@ public sealed partial class UpdateService : IDisposable
 
     private readonly Lock _stateGate = new();
     private readonly SemaphoreSlim _operationGate = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
 
     private HttpClient? _directManifestHttp;
     private HttpClient? _proxyManifestHttp;
@@ -229,7 +230,11 @@ public sealed partial class UpdateService : IDisposable
     private volatile string? _lastManifestSourceHost;
     private CancellationTokenSource? _downloadCts;
     private UpdateSnapshot _snapshot;
-    private bool _disposed;
+    private int _disposed;
+    private bool _operationActive;
+    private bool _resourcesCleanedUp;
+
+    private bool IsDisposed => Volatile.Read(ref _disposed) != 0;
 
     public UpdateService(AppConfig config, Action requestShutdown, bool isAutoStartLaunch = false)
         : this(
@@ -289,15 +294,92 @@ public sealed partial class UpdateService : IDisposable
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
 
         CancelDownload();
-        _directManifestHttp?.Dispose();
-        _proxyManifestHttp?.Dispose();
-        _directDownloadHttp?.Dispose();
-        _proxyDownloadHttp?.Dispose();
-        _customHttp?.Dispose();
+        try { _disposeCts.Cancel(); }
+        catch (ObjectDisposedException) { }
+
+        bool shouldCleanupNow;
+        lock (_stateGate)
+        {
+            shouldCleanupNow = !_operationActive && !_resourcesCleanedUp;
+            if (shouldCleanupNow)
+                _resourcesCleanedUp = true;
+        }
+
+        if (shouldCleanupNow)
+            DisposeOwnedResources();
+    }
+
+    private bool TryAcquireOperationGate()
+    {
+        lock (_stateGate)
+        {
+            if (_disposed != 0 || _operationActive)
+                return false;
+
+            if (!_operationGate.Wait(0))
+                return false;
+
+            _operationActive = true;
+            return true;
+        }
+    }
+
+    private void ReleaseOperationGate()
+    {
+        bool shouldCleanup;
+        lock (_stateGate)
+        {
+            if (_operationActive)
+            {
+                _operationActive = false;
+                try { _operationGate.Release(); }
+                catch (ObjectDisposedException) { }
+            }
+
+            shouldCleanup = _disposed != 0 && !_resourcesCleanedUp;
+            if (shouldCleanup)
+                _resourcesCleanedUp = true;
+        }
+
+        if (shouldCleanup)
+            DisposeOwnedResources();
+    }
+
+    private void DisposeOwnedResources()
+    {
+        HttpClient? directManifest;
+        HttpClient? proxyManifest;
+        HttpClient? directDownload;
+        HttpClient? proxyDownload;
+        HttpClient? custom;
+        CancellationTokenSource? downloadCts;
+
+        lock (_stateGate)
+        {
+            directManifest = _directManifestHttp;
+            _directManifestHttp = null;
+            proxyManifest = _proxyManifestHttp;
+            _proxyManifestHttp = null;
+            directDownload = _directDownloadHttp;
+            _directDownloadHttp = null;
+            proxyDownload = _proxyDownloadHttp;
+            _proxyDownloadHttp = null;
+            custom = _customHttp;
+            _customHttp = null;
+            downloadCts = _downloadCts;
+            _downloadCts = null;
+        }
+
+        downloadCts?.Dispose();
+        directManifest?.Dispose();
+        proxyManifest?.Dispose();
+        directDownload?.Dispose();
+        proxyDownload?.Dispose();
+        custom?.Dispose();
+        _disposeCts.Dispose();
         _operationGate.Dispose();
     }
 
@@ -310,7 +392,7 @@ public sealed partial class UpdateService : IDisposable
     /// </summary>
     public async Task<UpdateSnapshot> CheckForUpdatesAsync(bool force = false, CancellationToken ct = default)
     {
-        if (_disposed) return CurrentSnapshot;
+        if (IsDisposed) return CurrentSnapshot;
 
         // 预览模式（SHIMA_PREVIEW_UPDATE）：绕过网络与节流，立即生成只读预览更新
         if (TryCreatePreviewUpdateFromEnvironment(_currentVersion) is { } preview)
@@ -329,13 +411,18 @@ public sealed partial class UpdateService : IDisposable
                 IsSkipped: isSkipped));
         }
 
-        if (!await _operationGate.WaitAsync(0, ct).ConfigureAwait(false))
+        ct.ThrowIfCancellationRequested();
+        if (!TryAcquireOperationGate())
         {
             return CurrentSnapshot;
         }
 
+        CancellationTokenSource? linkedCts = null;
         try
         {
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, _disposeCts.Token);
+            var opToken = linkedCts.Token;
+
             var nowUtc = _clockUtc();
             if (!force && _config.LastUpdateCheckUtc is { } lastCheck)
             {
@@ -355,7 +442,8 @@ public sealed partial class UpdateService : IDisposable
                 ErrorDetail = null,
             });
 
-            var (info, fetchErrorCode, fetchError) = await FetchLatestUpdateInfoAsync(ct).ConfigureAwait(false);
+            var (info, fetchErrorCode, fetchError) = await FetchLatestUpdateInfoAsync(opToken).ConfigureAwait(false);
+            if (IsDisposed) return CurrentSnapshot;
             if (info is null)
             {
                 Diag.Log($"[update] 检查失败: {fetchErrorCode ?? "unknown"} ({fetchError})");
@@ -408,6 +496,7 @@ public sealed partial class UpdateService : IDisposable
         }
         catch (OperationCanceledException)
         {
+            if (IsDisposed) return CurrentSnapshot;
             var snap = CurrentSnapshot;
             return PublishSnapshot(snap with
             {
@@ -416,11 +505,8 @@ public sealed partial class UpdateService : IDisposable
         }
         finally
         {
-            if (!_disposed)
-            {
-                try { _operationGate.Release(); }
-                catch (ObjectDisposedException) { }
-            }
+            linkedCts?.Dispose();
+            ReleaseOperationGate();
         }
     }
 
@@ -428,7 +514,7 @@ public sealed partial class UpdateService : IDisposable
 
     public async Task<UpdateSnapshot> DownloadAndApplyUpdateAsync(CancellationToken ct = default)
     {
-        if (_disposed) return CurrentSnapshot;
+        if (IsDisposed) return CurrentSnapshot;
 
         var snap = CurrentSnapshot;
         if (snap.AvailableUpdate is null)
@@ -472,7 +558,8 @@ public sealed partial class UpdateService : IDisposable
             });
         }
 
-        if (!await _operationGate.WaitAsync(0, ct).ConfigureAwait(false))
+        ct.ThrowIfCancellationRequested();
+        if (!TryAcquireOperationGate())
         {
             return CurrentSnapshot;
         }
@@ -487,11 +574,32 @@ public sealed partial class UpdateService : IDisposable
                 _downloadCts?.Dispose();
                 _downloadCts = dlCts;
             }
-            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, dlCts.Token);
+            linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, dlCts.Token, _disposeCts.Token);
             var token = linkedCts.Token;
 
             var stagingRoot = GetStagingRoot();
+            if (HasReparsePointInStagingRootChain(stagingRoot))
+            {
+                Diag.Log($"[update] 暂存根目录或其祖先为重解析点，拒绝写入: {stagingRoot}");
+                return PublishSnapshot(snap with
+                {
+                    Status = UpdateStatus.Error,
+                    ErrorCode = "unsafe_staging_dir",
+                    ErrorDetail = "Update staging directory is not safe to write.",
+                });
+            }
+
             Directory.CreateDirectory(stagingRoot);
+            if (HasReparsePointInStagingRootChain(stagingRoot))
+            {
+                Diag.Log($"[update] 创建后检测到暂存根目录为重解析点，拒绝写入: {stagingRoot}");
+                return PublishSnapshot(snap with
+                {
+                    Status = UpdateStatus.Error,
+                    ErrorCode = "unsafe_staging_dir",
+                    ErrorDetail = "Update staging directory is not safe to write.",
+                });
+            }
 
             var candidates = SelectDownloadCandidates(
                 info,
@@ -648,6 +756,13 @@ public sealed partial class UpdateService : IDisposable
                 });
             }
 
+            if (IsDisposed)
+            {
+                TryDeleteFileQuietly(stagedExePath);
+                return CurrentSnapshot;
+            }
+            token.ThrowIfCancellationRequested();
+
             PublishSnapshot(CurrentSnapshot with
             {
                 Status = UpdateStatus.ReadyToRestart,
@@ -663,7 +778,22 @@ public sealed partial class UpdateService : IDisposable
                 _isAutoStartLaunch,
                 _currentVersion);
 
+            if (IsDisposed)
+            {
+                TryDeleteFileQuietly(stagedExePath);
+                return CurrentSnapshot;
+            }
+            token.ThrowIfCancellationRequested();
+
             PublishSnapshot(CurrentSnapshot with { Status = UpdateStatus.Applying });
+
+            // 紧贴拉起子进程前最后一次核对 _disposed 与取消状态，防止退出瞬间仍拉起更新助手把 Shima 弹起
+            if (IsDisposed)
+            {
+                TryDeleteFileQuietly(stagedExePath);
+                return CurrentSnapshot;
+            }
+            token.ThrowIfCancellationRequested();
 
             var launched = _launchHelperOverride is not null
                 ? _launchHelperOverride(stagedExePath, helperArgs)
@@ -681,12 +811,14 @@ public sealed partial class UpdateService : IDisposable
             }
 
             Diag.Log($"[update] 已启动自替换进程（v{info.Version}），正在退出当前实例");
-            _requestShutdown();
+            if (!IsDisposed)
+                _requestShutdown();
             return CurrentSnapshot;
         }
         catch (OperationCanceledException)
         {
             if (stagedExePath is not null) TryDeleteFileQuietly(stagedExePath);
+            if (IsDisposed) return CurrentSnapshot;
             return PublishSnapshot(snap with
             {
                 Status = UpdateStatus.Available,
@@ -704,11 +836,7 @@ public sealed partial class UpdateService : IDisposable
                 _downloadCts?.Dispose();
                 _downloadCts = null;
             }
-            if (!_disposed)
-            {
-                try { _operationGate.Release(); }
-                catch (ObjectDisposedException) { }
-            }
+            ReleaseOperationGate();
         }
     }
 
@@ -1169,22 +1297,82 @@ public sealed partial class UpdateService : IDisposable
         return removed;
     }
 
-    internal static bool IsPathInsideUpdateTempDir(string? candidatePath, string? allowedTempRoot = null)
+    internal static bool HasReparsePointInStagingRootChain(string? stagingRoot)
     {
-        if (string.IsNullOrWhiteSpace(candidatePath)) return false;
+        if (string.IsNullOrWhiteSpace(stagingRoot)) return true;
 
         try
         {
-            var root = Path.GetFullPath(allowedTempRoot ?? GetDefaultStagingRoot())
-                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                + Path.DirectorySeparatorChar;
+            var normalizedRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(stagingRoot));
+            if (string.IsNullOrEmpty(normalizedRoot))
+                return true;
 
-            var full = Path.GetFullPath(candidatePath);
-            if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+            // 若暂存根目录位置被普通文件占据，也绝不可视作安全暂存目录
+            if (File.Exists(normalizedRoot) && !Directory.Exists(normalizedRoot))
+                return true;
+
+            var tempRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.GetTempPath()));
+            var tempPrefix = tempRoot.EndsWith(Path.DirectorySeparatorChar)
+                ? tempRoot
+                : tempRoot + Path.DirectorySeparatorChar;
+            var insideTemp = string.Equals(normalizedRoot, tempRoot, StringComparison.OrdinalIgnoreCase)
+                || normalizedRoot.StartsWith(tempPrefix, StringComparison.OrdinalIgnoreCase);
+
+            var volumeRoot = Path.TrimEndingDirectorySeparator(Path.GetPathRoot(normalizedRoot) ?? string.Empty);
+            var current = normalizedRoot;
+            while (!string.IsNullOrEmpty(current))
+            {
+                // %TEMP% 本身在部分机器上是系统/用户级目录联接（例如重定向到 D:\Temp）：
+                // 到达 tempRoot 即停止上溯，仅拒绝位于 %TEMP% 之下的暂存路径重解析点。
+                if (insideTemp && string.Equals(current, tempRoot, StringComparison.OrdinalIgnoreCase))
+                    break;
+
+                if (File.Exists(current) || Directory.Exists(current))
+                {
+                    if (File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
+                        return true;
+                }
+
+                var parent = Path.GetDirectoryName(current);
+                if (string.IsNullOrEmpty(parent) || parent.Length >= current.Length)
+                    break;
+
+                var normalizedParent = Path.TrimEndingDirectorySeparator(parent);
+                if (!insideTemp && string.Equals(normalizedParent, volumeRoot, StringComparison.OrdinalIgnoreCase))
+                    break;
+
+                current = normalizedParent;
+            }
+
+            return false;
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    internal static bool IsPathInsideUpdateTempDir(string? candidatePath, string? allowedTempRoot = null)
+    {
+        if (string.IsNullOrWhiteSpace(candidatePath)) return false;
+        if (candidatePath.EndsWith(Path.DirectorySeparatorChar) || candidatePath.EndsWith(Path.AltDirectorySeparatorChar))
+            return false;
+
+        try
+        {
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(allowedTempRoot ?? GetDefaultStagingRoot()));
+            var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidatePath));
+
+            // 严格要求是 root 的直接子文件：拒绝根目录本身、兄弟前缀、上级穿越以及任何嵌套子目录
+            var parentDir = Path.GetDirectoryName(full);
+            if (string.IsNullOrEmpty(parentDir))
                 return false;
 
-            // 拒绝根目录本身或带子目录穿越
-            if (full.Length <= root.Length)
+            var normalizedParent = Path.TrimEndingDirectorySeparator(parentDir);
+            if (!string.Equals(normalizedParent, root, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            if (HasReparsePointInStagingRootChain(root))
                 return false;
 
             if (Directory.Exists(full))
@@ -1249,10 +1437,10 @@ public sealed partial class UpdateService : IDisposable
             if (!Directory.Exists(root))
                 return 0;
 
-            // 若暂存根目录自身是重解析点，直接跳过以防止路径被重定向到外部目录
-            if (File.GetAttributes(root).HasFlag(FileAttributes.ReparsePoint))
+            // 若暂存根目录或其祖先存在重解析点，直接跳过以防止路径被重定向到外部目录
+            if (HasReparsePointInStagingRootChain(root))
             {
-                Diag.Log($"[update-cleanup] 暂存根目录为重解析点，跳过清扫: {root}");
+                Diag.Log($"[update-cleanup] 暂存根目录或其祖先为重解析点，跳过清扫: {root}");
                 return 0;
             }
 
@@ -1450,7 +1638,7 @@ public sealed partial class UpdateService : IDisposable
 
     internal void ApplyStartupFailureNotice(UpdateFailureNotice notice)
     {
-        if (_disposed || notice is null) return;
+        if (IsDisposed || notice is null) return;
         var prev = CurrentSnapshot;
         PublishSnapshot(prev with
         {
@@ -2430,6 +2618,10 @@ public sealed partial class UpdateService : IDisposable
     private HttpClient CreateCustomClient(TimeSpan timeout)
         => new(_customHandler!, disposeHandler: false) { Timeout = timeout };
 
+    private static readonly TimeSpan SingleHostConnectTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan PerCandidateConnectTimeout = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan BinaryHandlerConnectTimeout = TimeSpan.FromSeconds(10);
+
     private HttpClient CreateBinaryDownloadClient(bool bypassProxy)
     {
         var handler = new SocketsHttpHandler
@@ -2437,7 +2629,7 @@ public sealed partial class UpdateService : IDisposable
             UseProxy = !bypassProxy,
             AllowAutoRedirect = false,
             AutomaticDecompression = DecompressionMethods.None,
-            ConnectTimeout = TimeSpan.FromSeconds(5),
+            ConnectTimeout = BinaryHandlerConnectTimeout,
             PooledConnectionLifetime = TimeSpan.FromMinutes(10),
         };
 
@@ -2457,19 +2649,21 @@ public sealed partial class UpdateService : IDisposable
         var port = context.DnsEndPoint.Port;
 
         if (IPAddress.TryParse(host, out var literal))
-            return await ConnectSocketAsync(literal, port, ct).ConfigureAwait(false);
+            return await ConnectSocketAsync(literal, port, SingleHostConnectTimeout, ct).ConfigureAwait(false);
 
         var raw = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
         if (raw.Length == 0)
             throw new SocketException((int)SocketError.HostNotFound);
 
-        var ordered = FastHttp.OrderAddressesIpv4First(raw);
+        var ordered = FastHttp.OrderAddressesInterleaved(raw);
+        var perAttemptTimeout = ordered.Count > 1 ? PerCandidateConnectTimeout : SingleHostConnectTimeout;
         Exception? lastErr = null;
         foreach (var addr in ordered)
         {
+            if (ct.IsCancellationRequested) break;
             try
             {
-                return await ConnectSocketAsync(addr, port, ct).ConfigureAwait(false);
+                return await ConnectSocketAsync(addr, port, perAttemptTimeout, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
@@ -2477,10 +2671,12 @@ public sealed partial class UpdateService : IDisposable
             }
         }
 
+        ct.ThrowIfCancellationRequested();
         throw lastErr ?? new SocketException((int)SocketError.TimedOut);
     }
 
-    private static async ValueTask<Stream> ConnectSocketAsync(IPAddress addr, int port, CancellationToken ct)
+    private static async ValueTask<Stream> ConnectSocketAsync(
+        IPAddress addr, int port, TimeSpan attemptTimeout, CancellationToken ct)
     {
         var socket = new Socket(addr.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
         {
@@ -2488,9 +2684,9 @@ public sealed partial class UpdateService : IDisposable
         };
         try
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(5));
-            await socket.ConnectAsync(new IPEndPoint(addr, port), timeoutCts.Token).ConfigureAwait(false);
+            using var perAttemptCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            perAttemptCts.CancelAfter(attemptTimeout);
+            await socket.ConnectAsync(new IPEndPoint(addr, port), perAttemptCts.Token).ConfigureAwait(false);
             return new NetworkStream(socket, ownsSocket: true);
         }
         catch
@@ -2507,7 +2703,7 @@ public sealed partial class UpdateService : IDisposable
             _snapshot = next;
         }
 
-        if (!_disposed)
+        if (!IsDisposed)
             SnapshotChanged?.Invoke(next);
 
         return next;

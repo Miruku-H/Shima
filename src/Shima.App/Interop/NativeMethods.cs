@@ -271,6 +271,10 @@ internal static partial class NativeMethods
     // ===== 屏幕旋转与显示器尺寸测量 =====
     internal const int WM_DISPLAYCHANGE = 0x007E;
     internal const int WM_DPICHANGED = 0x02E0;
+    internal const int WM_DWMCOMPOSITIONCHANGED = 0x031E;
+
+    [LibraryImport("user32.dll", EntryPoint = "RegisterWindowMessageW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    internal static partial uint RegisterWindowMessage(string lpString);
 
     internal const uint MONITOR_DEFAULTTOPRIMARY = 0x00000001;
     internal const uint MONITOR_DEFAULTTONEAREST = 0x00000002;
@@ -404,6 +408,20 @@ internal static partial class NativeMethods
         uint dwFlags,
         [Out] char[] lpExeName,
         ref uint lpdwSize);
+
+    // ===== 系统键鼠空闲时长（零钩子、不读按键内容，供久坐提醒插件判断活跃/离开） =====
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct LASTINPUTINFO
+    {
+        internal uint cbSize;
+        internal uint dwTime;
+    }
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static partial bool GetLastInputInfo(ref LASTINPUTINFO plii);
+
     [LibraryImport("user32.dll")]
     internal static partial uint GetDoubleClickTime();
 }

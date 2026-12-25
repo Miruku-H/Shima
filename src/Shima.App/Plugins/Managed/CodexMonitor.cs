@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.IO;
 using System.Windows.Threading;
 using Shima.Core;
@@ -20,28 +21,66 @@ internal sealed class PluginCircuit(TimeProvider clock)
 
 internal sealed class CodexMonitor : IDisposable
 {
+    private static readonly TimeSpan DefaultAuthDebounce = TimeSpan.FromMilliseconds(700);
+
     private readonly Dispatcher _dispatcher;
-    private readonly DispatcherTimer _expiry, _restart;
+    private readonly DispatcherTimer _expiry, _restart, _standbyResetTimer, _authDebounce;
     private readonly PluginStateStore _store;
     private readonly CodexPackage _package;
+    private readonly CodexAccountStore _accountStore;
+    private readonly CodexUsageReader _usageReader;
     private readonly Action _updated;
     private readonly TimeProvider _clock;
+    private readonly string _codexAuthDir;
     private PluginCircuit _circuit;
     private PluginFreshnessTracker _tracker;
     private PluginSnapshot? _last;
     private StdioJsonRpcTransport? _transport;
-    private FileSystemWatcher? _grantWatcher, _packageWatcher;
-    private bool _suspended, _disposed, _right;
-    private int _generation, _checking;
+    private FileSystemWatcher? _grantWatcher, _packageWatcher, _authWatcher;
+    private bool _suspended, _disposed, _right, _activeVisible, _resetTrackerOnNextSnapshot, _authWriteTracked;
+    private int _generation, _checking, _companionPid, _authEventQueued, _authWatcherGen;
+    private DateTime _lastObservedAuthWriteUtc;
     private string? _status;
     private int _failures;
 
     internal static string Name => Pick("Codex quota monitor", "Codex 额度监控");
     internal static string Attribution => Pick("Reviewed · Runs as you", "已审阅 · 当前用户权限伴生程序");
     internal bool Enabled { get; private set; }
+    internal bool IsForeground => _activeVisible && !_suspended;
+    internal bool IsCodexRunning => Enabled && _usageReader.IsRunning;
+    internal int HiddenCodexAccountCount => _accountStore.HiddenCount;
+    internal CodexMultiAccountSnapshot CodexParitySnapshot => GetCodexParitySnapshot();
+    internal event Action? CodexTelemetryChanged;
+    internal event Action<AgyMilestoneEvent>? CodexMilestoneTriggered;
+    internal CodexAccountStore AccountStoreForTest => _accountStore;
+    internal CodexUsageReader UsageReaderForTest => _usageReader;
+    internal bool IsStandbyResetTimerRunningForTest => _standbyResetTimer.IsEnabled;
+    internal bool IsAuthWatcherActiveForTest => _authWatcher is not null;
+    internal bool IsAuthDebounceRunningForTest => _authDebounce.IsEnabled;
+    internal bool IsSuspendedForTest => _suspended;
+    internal bool IsRightForTest => _right;
+    internal bool IsRestartTimerRunningForTest => _restart.IsEnabled;
+    internal int LaunchGenerationForTest => _generation;
+    internal Func<string?>? FindClientForTest { get; set; }
+    internal Func<string, JobBoundProcess>? SpawnCompanionForTest { get; set; }
+    internal void SimulateFailureForTest(RpcFault fault = RpcFault.Exit) => Failed(fault);
+    internal void InvokeLaunchForTest() => Launch();
     internal bool CircuitOpen => _status == "paused";
     internal bool Installed => Directory.Exists(_package.Package) || Directory.Exists(_package.Data);
     internal DateTimeOffset? LastSuccess { get; private set; }
+    internal QuotaStatus DerivedStatus => _status switch
+    {
+        "starting" => QuotaStatus.Connecting,
+        "retry" or "storage" => QuotaStatus.Failed,
+        "missing" or "login" or "unsupported" or "paused" or "cleanup" or "elevated" or "framework" => QuotaStatus.Disconnected,
+        _ when !Enabled => QuotaStatus.Disconnected,
+        _ => _tracker.Freshness switch
+        {
+            PluginFreshness.Stale => QuotaStatus.Stale,
+            PluginFreshness.Expired => QuotaStatus.Expired,
+            _ => _last?.Quota?.Status ?? QuotaStatus.Ok
+        }
+    };
     internal string Status => _status switch
     {
         "missing" => Pick("No compatible Codex client found", "未找到兼容的 Codex 客户端"),
@@ -64,19 +103,159 @@ internal sealed class CodexMonitor : IDisposable
     };
 
     internal CodexMonitor(Dispatcher dispatcher, PluginStateStore store, string root, Action updated,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null, string? codexSessionsDir = null, Func<bool>? isExternalCodexAlive = null,
+        string? codexAuthDir = null, TimeSpan? authDebounceInterval = null)
     {
         _dispatcher = dispatcher;
         _store = store;
         _updated = updated;
         _package = new(root);
         _clock = clock ?? TimeProvider.System;
+        _codexAuthDir = string.IsNullOrWhiteSpace(codexAuthDir)
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex")
+            : Path.GetFullPath(codexAuthDir);
+        _accountStore = new CodexAccountStore(_package.Data);
+        _usageReader = new CodexUsageReader(
+            sessionsDir: codexSessionsDir,
+            clock: _clock,
+            isExternalCodexAlive: isExternalCodexAlive,
+            excludedCompanionPidProvider: () =>
+            {
+                var pid = Volatile.Read(ref _companionPid);
+                return pid > 0 ? pid : null;
+            });
+        _usageReader.TelemetryChanged += OnUsageTelemetryChanged;
+        _usageReader.MilestoneTriggered += OnUsageMilestoneTriggered;
+        _usageReader.PassiveRateLimitsObserved += OnPassiveRateLimitsObserved;
         _tracker = new(_clock);
         _circuit = new(_clock);
         _expiry = new(DispatcherPriority.Normal, dispatcher);
         _expiry.Tick += (_, _) => Publish();
         _restart = new(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromSeconds(2) };
-        _restart.Tick += (_, _) => { _restart.Stop(); if (Enabled) Launch(); };
+        _restart.Tick += (_, _) => { _restart.Stop(); if (Enabled && !_suspended) Launch(); };
+        _standbyResetTimer = new(DispatcherPriority.Background, dispatcher);
+        _standbyResetTimer.Tick += (_, _) => OnStandbyResetTimerTick();
+        _authDebounce = new(DispatcherPriority.Background, dispatcher) { Interval = authDebounceInterval ?? DefaultAuthDebounce };
+        _authDebounce.Tick += (_, _) => OnAuthDebounceTick();
+    }
+
+    internal CodexMultiAccountSnapshot GetCodexParitySnapshot() =>
+        _accountStore.GetSnapshot(_usageReader.GetCurrentTelemetryWithLiveElapsed(), _clock.GetUtcNow());
+
+    internal IReadOnlyList<CodexSettingsAccountItem> GetCodexSettingsAccounts() =>
+        _accountStore.GetSettingsAccountItems(_clock.GetUtcNow());
+
+    internal void SetCodexAccountAlias(string key, string? alias)
+    {
+        if (_disposed) return;
+        if (_accountStore.SetAlias(key, alias))
+        {
+            CodexTelemetryChanged?.Invoke();
+            _updated();
+        }
+    }
+
+    internal void HideCodexAccount(string key)
+    {
+        if (_disposed) return;
+        if (_accountStore.HideAccount(key))
+        {
+            ScheduleStandbyResetTimer();
+            CodexTelemetryChanged?.Invoke();
+            _updated();
+        }
+    }
+
+    internal void UnhideCodexAccount(string key)
+    {
+        if (_disposed) return;
+        if (_accountStore.UnhideAccount(key))
+        {
+            ScheduleStandbyResetTimer();
+            CodexTelemetryChanged?.Invoke();
+            _updated();
+        }
+    }
+
+    internal void RestoreAllHiddenCodexAccounts()
+    {
+        if (_disposed) return;
+        if (_accountStore.RestoreAllHidden())
+        {
+            ScheduleStandbyResetTimer();
+            CodexTelemetryChanged?.Invoke();
+            _updated();
+        }
+    }
+
+    private void OnUsageTelemetryChanged(CodexTelemetrySnapshot snapshot)
+    {
+        _ = snapshot;
+        if (_disposed || _dispatcher.HasShutdownStarted) return;
+        _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (_disposed || !Enabled) return;
+            CodexTelemetryChanged?.Invoke();
+        });
+    }
+
+    private void OnUsageMilestoneTriggered(AgyMilestoneEvent ev)
+    {
+        if (_disposed || _dispatcher.HasShutdownStarted) return;
+        _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (_disposed || !Enabled || _suspended) return;
+            CodexMilestoneTriggered?.Invoke(ev);
+        });
+    }
+
+    private void OnPassiveRateLimitsObserved(CodexPassiveRateLimitObservation obs)
+    {
+        if (_disposed || _dispatcher.HasShutdownStarted) return;
+        _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (_disposed || !Enabled) return;
+            if (!_accountStore.RecordPassiveSnapshot(obs.RawAccountKey, obs.PlanType, obs.Windows, obs.ObservedAt, out var milestones))
+                return;
+            ScheduleStandbyResetTimer();
+            CodexTelemetryChanged?.Invoke();
+            if (!_suspended)
+            {
+                foreach (var ev in milestones)
+                    CodexMilestoneTriggered?.Invoke(ev);
+            }
+        });
+    }
+
+    private void OnStandbyResetTimerTick()
+    {
+        _standbyResetTimer.Stop();
+        if (_disposed || !Enabled || _suspended) return;
+        EvaluateStandbyResetMilestones();
+        ScheduleStandbyResetTimer();
+    }
+
+    private void EvaluateStandbyResetMilestones()
+    {
+        var milestones = _accountStore.EvaluateClockMilestones(_clock.GetUtcNow());
+        if (milestones.Count == 0) return;
+        CodexTelemetryChanged?.Invoke();
+        if (!_suspended)
+        {
+            foreach (var ev in milestones)
+                CodexMilestoneTriggered?.Invoke(ev);
+        }
+    }
+
+    private void ScheduleStandbyResetTimer()
+    {
+        _standbyResetTimer.Stop();
+        if (_disposed || !Enabled || _suspended) return;
+        if (_accountStore.ComputeNextStandbyResetDelay(_clock.GetUtcNow()) is { } delay)
+        {
+            _standbyResetTimer.Interval = delay;
+            _standbyResetTimer.Start();
+        }
     }
 
     internal void Start(bool confirmed = false)
@@ -84,20 +263,144 @@ internal sealed class CodexMonitor : IDisposable
         if (Enabled || _disposed) return;
         try
         {
-            if (!confirmed && !_package.Granted) return;
+            var upgrading = !confirmed && !_package.Granted && _package.HasPriorBuiltinGrant();
+            if (!confirmed && !_package.Granted && !upgrading) return;
             if (PluginProcessManager.Elevated) { _status = "elevated"; return; }
             if (Microsoft.Win32.Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full",
                 "Release", null) is not int release || release < 528040) { _status = "framework"; return; }
-            if (confirmed) _package.Install();
+            if (confirmed || upgrading) _package.Install();
             _right = _package.Right;
             _circuit = new(_clock);
             _grantWatcher = Watch(_package.Root, "plugin-grants.json");
             _packageWatcher = Watch(_package.Package, "*");
             Enabled = true;
+            _lastObservedAuthWriteUtc = TryGetAuthLastWriteUtc();
+            _authWriteTracked = true;
+            if (!_suspended) EnsureAuthWatcher();
+            _usageReader.SetSuspended(_suspended);
+            _usageReader.Start();
+            ScheduleStandbyResetTimer();
             Launch();
         }
         catch (Exception e) when (Expected(e)) { Stop(); _status = "storage"; }
         finally { _updated(); }
+    }
+
+    // Metadata-only stat for auth.json changes; NEVER opens or reads credential file bytes.
+    private DateTime TryGetAuthLastWriteUtc()
+    {
+        try
+        {
+            var authPath = Path.Combine(_codexAuthDir, "auth.json");
+            return File.Exists(authPath) ? File.GetLastWriteTimeUtc(authPath) : DateTime.MinValue;
+        }
+        catch (Exception e) when (Expected(e))
+        {
+            return DateTime.MinValue;
+        }
+    }
+
+    private static bool IsAuthFileEvent(string? name, string? oldName = null) =>
+        string.Equals(name, "auth.json", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(oldName, "auth.json", StringComparison.OrdinalIgnoreCase);
+
+    private void EnsureAuthWatcher()
+    {
+        if (_disposed || !Enabled || _suspended || _authWatcher is not null) return;
+        try
+        {
+            if (!Directory.Exists(_codexAuthDir)) return;
+            var watcherGen = Volatile.Read(ref _authWatcherGen);
+            var watcher = new FileSystemWatcher(_codexAuthDir, "*")
+            {
+                IncludeSubdirectories = false,
+                NotifyFilter = NotifyFilters.FileName | NotifyFilters.LastWrite | NotifyFilters.CreationTime | NotifyFilters.Size,
+            };
+            watcher.Created += (_, e) => { if (IsAuthFileEvent(e.Name)) QueueAuthChangeSignal(watcherGen); };
+            watcher.Changed += (_, e) => { if (IsAuthFileEvent(e.Name)) QueueAuthChangeSignal(watcherGen); };
+            watcher.Deleted += (_, e) => { if (IsAuthFileEvent(e.Name)) QueueAuthChangeSignal(watcherGen); };
+            watcher.Renamed += (_, e) => { if (IsAuthFileEvent(e.Name, e.OldName)) QueueAuthChangeSignal(watcherGen); };
+            watcher.Error += (_, _) => OnAuthWatcherError(watcherGen);
+            try
+            {
+                watcher.EnableRaisingEvents = true;
+                _authWatcher = watcher;
+            }
+            catch
+            {
+                watcher.Dispose();
+            }
+        }
+        catch (Exception e) when (Expected(e))
+        {
+            // Missing or inaccessible .codex directory must never break startup or monitoring.
+        }
+    }
+
+    private void DisarmAuthWatcher()
+    {
+        Interlocked.Increment(ref _authWatcherGen);
+        _authDebounce.Stop();
+        Interlocked.Exchange(ref _authEventQueued, 0);
+        var watcher = _authWatcher;
+        _authWatcher = null;
+        watcher?.Dispose();
+    }
+
+    private void QueueAuthChangeSignal(int watcherGen)
+    {
+        if (_disposed || _dispatcher.HasShutdownStarted) return;
+        if (Interlocked.Exchange(ref _authEventQueued, 1) == 1) return;
+        _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            Interlocked.Exchange(ref _authEventQueued, 0);
+            if (_disposed || !Enabled || _suspended || watcherGen != Volatile.Read(ref _authWatcherGen)) return;
+            _authDebounce.Stop();
+            _authDebounce.Start();
+        });
+    }
+
+    private void OnAuthWatcherError(int watcherGen)
+    {
+        if (_disposed || _dispatcher.HasShutdownStarted) return;
+        _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (_disposed || !Enabled || _suspended || watcherGen != Volatile.Read(ref _authWatcherGen)) return;
+            DisarmAuthWatcher();
+            EnsureAuthWatcher();
+            var currentWrite = TryGetAuthLastWriteUtc();
+            if (_authWriteTracked && currentWrite != _lastObservedAuthWriteUtc)
+            {
+                _lastObservedAuthWriteUtc = currentWrite;
+                _authDebounce.Stop();
+                _authDebounce.Start();
+            }
+        });
+    }
+
+    private void OnAuthDebounceTick()
+    {
+        _authDebounce.Stop();
+        if (_disposed || !Enabled || _suspended) return;
+        _lastObservedAuthWriteUtc = TryGetAuthLastWriteUtc();
+        _authWriteTracked = true;
+        ReconnectForAuthChange();
+    }
+
+    private void ReconnectForAuthChange()
+    {
+        if (_disposed || !Enabled || _suspended) return;
+        if (!CheckAuthorization()) return;
+        Diag.Log("[plugins] codex auth metadata changed; recycling companion");
+        ReconnectFresh(preserveView: _last is not null);
+    }
+
+    private void ReconnectFresh(bool preserveView)
+    {
+        Disconnect(preserveView);
+        _circuit = new(_clock);
+        EnsureAuthWatcher();
+        Launch();
     }
 
     private FileSystemWatcher Watch(string directory, string filter)
@@ -142,26 +445,40 @@ internal sealed class CodexMonitor : IDisposable
 
     private async void Launch()
     {
+        if (_suspended) return;
         if (!CheckAuthorization()) return;
         var generation = ++_generation;
         _status = "starting";
         _updated();
         try
         {
-            var client = await Task.Run(CodexClient.Find).ConfigureAwait(false);
+            var findClient = FindClientForTest ?? CodexClient.Find;
+            var client = await Task.Run(findClient).ConfigureAwait(false);
             await _dispatcher.InvokeAsync(() =>
             {
-                if (generation != _generation || !CheckAuthorization()) return;
+                if (generation != _generation || _suspended || !CheckAuthorization()) return;
                 if (client == null)
                 {
+                    Clear();
                     _status = "missing";
                     Publish();
                     return;
                 }
+                EnsureAuthWatcher();
+                _lastObservedAuthWriteUtc = TryGetAuthLastWriteUtc();
+                _authWriteTracked = true;
                 using var pinned = _package.Pin();
-                var process = new PluginProcessManager(_package.Executable, _package.Data, "\"" + client + "\"");
-                try { _transport = new(process, _dispatcher, _package.Manifest, Accept, _suspended, !IsZh); }
-                catch { process.Dispose(); throw; }
+                var process = SpawnCompanionForTest is { } spawn
+                    ? spawn(client)
+                    : new PluginProcessManager(_package.Executable, _package.Data, "\"" + client + "\"");
+                Volatile.Write(ref _companionPid, process.Process.Id);
+                try { _transport = new(process, _dispatcher, _package.Manifest, Accept, _suspended, !IsZh, IsForeground); }
+                catch
+                {
+                    Volatile.Write(ref _companionPid, 0);
+                    process.Dispose();
+                    throw;
+                }
                 Publish();
             });
         }
@@ -174,6 +491,20 @@ internal sealed class CodexMonitor : IDisposable
         }
     }
 
+    private bool TryAcceptSnapshot(PluginSnapshot sample)
+    {
+        if (!_resetTrackerOnNextSnapshot)
+            return _tracker.TryAccept(sample);
+
+        var fresh = new PluginFreshnessTracker(_clock);
+        if (!fresh.TryAccept(sample))
+            return false;
+
+        _tracker = fresh;
+        _resetTrackerOnNextSnapshot = false;
+        return true;
+    }
+
     private void Accept(Guid sessionId, RpcUpdate update)
     {
         if (_transport?.SessionId != sessionId || !Enabled) return;
@@ -183,17 +514,93 @@ internal sealed class CodexMonitor : IDisposable
             Clear();
             _status = "starting";
         }
-        if (update.Snapshot is { } sample && _tracker.TryAccept(sample))
+        List<AgyMilestoneEvent>? accountMilestones = null;
+        var recordedAccount = false;
+        if (update.Snapshot is { } sample && TryAcceptSnapshot(sample))
         {
             _last = sample;
             LastSuccess = sample.ObservedAt;
             _status = null;
+
+            if (sample.Quota is { IsSample: false, AccountKey: { Length: > 0 } rawAccountKey } quota)
+            {
+                var nowUtc = _clock.GetUtcNow();
+                var windows = new CodexAccountWindowSnapshot[quota.Windows.Length];
+                for (var i = 0; i < quota.Windows.Length; i++)
+                {
+                    var w = quota.Windows[i];
+                    TimeSpan? eta = w.EstimatedDepletionUtc is { } dep && dep > nowUtc
+                        ? dep - nowUtc
+                        : null;
+                    windows[i] = new CodexAccountWindowSnapshot(
+                        Key: w.Key,
+                        DurationMinutes: w.WindowMinutes,
+                        RemainingPercent: w.RemainingPercent,
+                        ResetsAt: w.ResetsAtUtc,
+                        BurnRatePercentPerHour: w.BurnRatePctPerHour,
+                        EstimatedDepletion: eta);
+                }
+
+                var activeModelShort = _usageReader.CurrentTelemetry.ActiveModelShortName;
+                _accountStore.RecordLiveSnapshot(
+                    rawAccountKey,
+                    quota.PlanType,
+                    windows,
+                    quota.SyncedAtUtc,
+                    out accountMilestones,
+                    activeModelShort);
+                recordedAccount = true;
+            }
         }
         if (update.Status != null) _status = update.Status;
         Publish();
+        if (recordedAccount)
+        {
+            ScheduleStandbyResetTimer();
+            CodexTelemetryChanged?.Invoke();
+            if (!_suspended && accountMilestones is { Count: > 0 })
+            {
+                foreach (var ev in accountMilestones)
+                    CodexMilestoneTriggered?.Invoke(ev);
+            }
+        }
         if (!_suspended && update.Notice != null && _tracker.Freshness == PluginFreshness.Fresh)
-            _store.Offer(CodexPackage.Id, sessionId.ToString("N") + update.Notice,
-                Pick("Codex quota at 15% or less", "Codex 剩余额度已降至 15% 或以下"));
+        {
+            var text = update.NoticeDetail?.Kind == "recovered"
+                ? FormatRecoveryNotice(update.NoticeDetail.WindowMinutes, update.NoticeDetail.RemainingPercent)
+                : Pick("Codex quota at 15% or less", "Codex 剩余额度已降至 15% 或以下");
+            _store.Offer(CodexPackage.Id, sessionId.ToString("N") + update.Notice, text);
+        }
+    }
+
+    internal static string FormatRecoveryNotice(int? windowMinutes, double? remainingPercent)
+    {
+        var pct = remainingPercent.HasValue
+            ? remainingPercent.Value.ToString("0.##", CultureInfo.InvariantCulture) + "%"
+            : "";
+        if (IsZh)
+        {
+            var label = windowMinutes switch
+            {
+                300 => " 5 小时",
+                10080 => " 7 天",
+                > 0 => $" {windowMinutes.Value} 分钟",
+                _ => " "
+            };
+            return pct.Length > 0
+                ? $"Codex{label}额度已恢复至 {pct}"
+                : $"Codex{label}额度已恢复";
+        }
+        var enLabel = windowMinutes switch
+        {
+            300 => " 5h",
+            10080 => " 7d",
+            > 0 => $" {windowMinutes.Value}m",
+            _ => ""
+        };
+        return pct.Length > 0
+            ? $"Codex{enLabel} quota recovered to {pct}"
+            : $"Codex{enLabel} quota recovered";
     }
 
     private void Failed(RpcFault fault)
@@ -210,7 +617,7 @@ internal sealed class CodexMonitor : IDisposable
         else
         {
             _status = "retry";
-            _restart.Start();
+            if (!_suspended) _restart.Start();
             _updated();
         }
     }
@@ -218,28 +625,76 @@ internal sealed class CodexMonitor : IDisposable
     internal void Retry()
     {
         if (!CheckAuthorization() || _suspended) return;
-        if (CircuitOpen || _status == "missing")
+        EnsureAuthWatcher();
+        var currentAuthWrite = TryGetAuthLastWriteUtc();
+        var authChanged = _authWriteTracked && currentAuthWrite != _lastObservedAuthWriteUtc;
+        if (authChanged)
         {
-            Disconnect();
-            _circuit = new(_clock);
-            Launch();
+            _lastObservedAuthWriteUtc = currentAuthWrite;
+            _authWriteTracked = true;
         }
-        else _transport?.Refresh();
+
+        var needsFreshTransport = authChanged
+            || _transport is null
+            || _transport.Failed
+            || CircuitOpen
+            || _status is "retry" or "paused" or "missing" or "login" or "unsupported" or "storage" or "cleanup";
+        if (needsFreshTransport)
+        {
+            var preserveView = _last is not null && _status is not ("missing" or "login" or "unsupported");
+            ReconnectFresh(preserveView);
+            return;
+        }
+
+        _transport?.Refresh();
     }
 
     internal void Suspend(bool value)
     {
         if (_suspended == value) return;
+        var wasForeground = IsForeground;
         _suspended = value;
         _expiry.Stop();
+        _standbyResetTimer.Stop();
+        _usageReader.SetSuspended(value);
+        if (value)
+        {
+            DisarmAuthWatcher();
+            _restart.Stop();
+            if (_transport is null && _status == "starting")
+            {
+                _generation++;
+                _status = "retry";
+            }
+        }
         if (!Enabled) return;
         if (!value)
         {
             if (!CheckAuthorization()) return;
             _tracker.Resume();
+            EvaluateStandbyResetMilestones();
+            ScheduleStandbyResetTimer();
+            EnsureAuthWatcher();
+            var currentAuthWrite = TryGetAuthLastWriteUtc();
+            var authChangedWhileSuspended = _authWriteTracked && currentAuthWrite != _lastObservedAuthWriteUtc;
+            _lastObservedAuthWriteUtc = currentAuthWrite;
+            _authWriteTracked = true;
+            if (authChangedWhileSuspended)
+            {
+                ReconnectForAuthChange();
+                return;
+            }
+            if (_transport is null && _status is null or "retry")
+            {
+                Launch();
+                return;
+            }
             if (_store.Find(CodexPackage.Id) != null) Publish();
         }
         _transport?.Suspend(value);
+        var nowForeground = IsForeground;
+        if (nowForeground != wasForeground)
+            _transport?.SetActiveVisibility(nowForeground);
     }
 
     internal void LanguageChanged()
@@ -247,6 +702,7 @@ internal sealed class CodexMonitor : IDisposable
         if (!Enabled) return;
         if (_transport != null) _transport.SetLanguage(!IsZh);
         Publish();
+        CodexTelemetryChanged?.Invoke();
     }
 
     private void Publish()
@@ -265,6 +721,14 @@ internal sealed class CodexMonitor : IDisposable
         _updated();
     }
 
+    internal void SetActiveVisibility(bool isForeground)
+    {
+        if (_disposed) return;
+        var wasForeground = IsForeground;
+        _activeVisible = isForeground;
+        UpdateCadence(wasForeground, openedNow: isForeground);
+    }
+
     internal void SetRight(bool selected)
     {
         if (Enabled && _right != selected)
@@ -274,14 +738,29 @@ internal sealed class CodexMonitor : IDisposable
         }
     }
 
+    private void UpdateCadence(bool wasForeground, bool openedNow)
+    {
+        var nowForeground = IsForeground;
+        if (nowForeground != wasForeground)
+            _transport?.SetActiveVisibility(nowForeground);
+        else if (openedNow && nowForeground && Enabled && !_suspended && _transport != null &&
+                 (LastSuccess == null || _clock.GetUtcNow() - LastSuccess.Value >= TimeSpan.FromSeconds(60)))
+            _transport.Refresh();
+    }
+
     internal void Disable(bool uninstall = false)
     {
+        _right = false;
         Stop();
         _status = null;
         try
         {
             _package.Revoke();
-            if (uninstall) _package.Uninstall();
+            if (uninstall)
+            {
+                _accountStore.DeletePersistedFiles();
+                _package.Uninstall();
+            }
             else _package.SetRight(false);
         }
         catch (Exception e) when (Expected(e)) { _status = uninstall ? "cleanup" : "storage"; }
@@ -291,30 +770,54 @@ internal sealed class CodexMonitor : IDisposable
     private void Clear()
     {
         _expiry.Stop();
+        _resetTrackerOnNextSnapshot = false;
         _tracker = new(_clock);
         _last = null;
         LastSuccess = null;
         _store.Remove(CodexPackage.Id);
     }
 
-    private void Disconnect()
+    private void Disconnect(bool preserveView = false)
     {
         _generation++;
+        Volatile.Write(ref _companionPid, 0);
         var transport = _transport;
         _transport = null;
         _restart.Stop();
-        Clear();
+        if (preserveView)
+        {
+            _resetTrackerOnNextSnapshot = true;
+        }
+        else
+        {
+            _resetTrackerOnNextSnapshot = false;
+            Clear();
+        }
         transport?.Dispose();
     }
 
     private void Stop()
     {
         Enabled = false;
+        _standbyResetTimer.Stop();
+        DisarmAuthWatcher();
+        _authWriteTracked = false;
+        _usageReader.Stop();
         Disconnect();
         _grantWatcher?.Dispose();
         _packageWatcher?.Dispose();
         _grantWatcher = _packageWatcher = null;
     }
 
-    public void Dispose() { _disposed = true; Stop(); }
+    public void Dispose()
+    {
+        _disposed = true;
+        Stop();
+        _usageReader.TelemetryChanged -= OnUsageTelemetryChanged;
+        _usageReader.MilestoneTriggered -= OnUsageMilestoneTriggered;
+        _usageReader.PassiveRateLimitsObserved -= OnPassiveRateLimitsObserved;
+        _usageReader.Dispose();
+        CodexTelemetryChanged = null;
+        CodexMilestoneTriggered = null;
+    }
 }

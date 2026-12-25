@@ -68,8 +68,12 @@ internal static class Program
         TestStrictOsBtAntiCrosstalkAndPrimaryHandoffAndRaceSafety();
         TestAllModelIconsCoverageAndGeometryIntegrity();
         TestAddressChangesAndBatteryExpiry();
+        TestPrimaryHandoffAndRpaRotationEarDetectionRegression();
         TestEarCommandLifecycleAsync().GetAwaiter().GetResult();
         TestBleLifecycle();
+        TestHw06PendingForcePairedRefreshAsync().GetAwaiter().GetResult();
+        TestHw07EarRemovalMidPlayAsyncAndCancelDisposeRaceAsync().GetAwaiter().GetResult();
+        TestHw01Hw02Hw04Regressions();
 
         Console.WriteLine();
         Console.WriteLine("-------------------------------------------------");
@@ -1090,7 +1094,7 @@ internal static class Program
                 "Post-PnP strictly rejects AirPods 4 (ANC) while accepting own AirPods (3rd Gen) as User AirPods");
         }
 
-        // 3. 主副耳切换后新地址继续更新显示，但不能跨地址比较佩戴数或复用待恢复的播放会话。
+        // 3. 已验证的主副耳切换与 RPA 轮换保持 _earSourceGeneration 连续，摘下主耳无缝暂停、60s 内戴回换新 RPA 自动恢复。
         {
             var t = now;
             bool playing = true;
@@ -1120,6 +1124,7 @@ internal static class Program
             var pBothLeftPrimary = MakeModelAirPodsPacket(0x2013, 0x2B, 0x9A, 0x0F);
             svc.ProcessAdvertisementAtForTest(addrLeftPrimary, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
             ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            var baselineGeneration = svc.CurrentStatus?.EarSourceGeneration;
             Assert(svc.CurrentStatus is { InEarCount: 2, HasNearbyBleConflict: false } && pauses == 0,
                 "Dual in-ear Left-primary baseline established cleanly");
 
@@ -1131,11 +1136,11 @@ internal static class Program
             bool promotedOut = svc.ProcessAdvertisementAtForTest(addrRightHandoff, AppleBleParser.AppleCompanyId, pRightOnlyRightPrimary, -60, t, overrideHasPaired: true);
             ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
 
-            Assert(promotedOut && !everSawConflict && svc.CurrentStatus is { InEarCount: 1, LeftInEar: false, RightInEar: true }
-                && pauses == 0 && plays == 0 && playing,
-                "Primary-bud handoff (Left->Right) updates the display and silently seeds the new address");
+            Assert(promotedOut && !everSawConflict && svc.CurrentStatus is { InEarCount: 1, LeftInEar: false, RightInEar: true } outStatus
+                && outStatus.EarSourceGeneration == baselineGeneration && pauses == 1 && plays == 0 && !playing,
+                "Primary-bud handoff (Left->Right) preserves EarSourceGeneration and triggers ear-removal auto-pause");
 
-            // 在同一地址摘下最后一只，确认本次暂停有效；10 秒后双耳戴回却切换地址，取消自动恢复。
+            // 再摘下最后一只右耳：保持已暂停状态与待自动恢复窗口，不重复暂停。
             var pNeitherRightPrimary = MakeModelAirPodsPacket(0x2013, 0x00, 0xA9, 0x0F);
             for (int i = 0; i < 2; i++)
             {
@@ -1144,27 +1149,27 @@ internal static class Program
             }
             ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
             Assert(svc.CurrentStatus is { InEarCount: 0 } && pauses == 1 && !playing,
-                "Removing the last bud on the same address still pauses playback");
+                "Removing the remaining bud on the handed-off address keeps paused state cleanly");
 
+            // 10 秒后双耳戴回触发主耳切回新 RPA -> 保持同一代际并自动恢复播放。
             t = t.AddSeconds(10);
             svc.ProcessAdvertisementAtForTest(addrRewearRpa, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
             t = t.AddMilliseconds(700);
             bool promotedIn = svc.ProcessAdvertisementAtForTest(addrRewearRpa, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
             ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
 
-            Assert(promotedIn && !everSawConflict && svc.CurrentStatus is { InEarCount: 2 }
-                && pauses == 1 && plays == 0 && !playing,
-                "Re-wearing on another RPA cannot consume an earlier address's pending resume");
+            Assert(promotedIn && !everSawConflict && svc.CurrentStatus is { InEarCount: 2 } rewearStatus
+                && rewearStatus.EarSourceGeneration == baselineGeneration && pauses == 1 && plays == 1 && playing,
+                "Re-wearing across verified primary-bud handoff RPA preserves pending resume and auto-resumes");
 
-            // 4. 手动重新播放，然后同状态 RPA 轮换也要更新基线，后续同址摘耳立即生效。
-            playing = true;
+            // 4. 佩戴期间定期 RPA 轮换（>=4s 静默）保持同一代际，不误撤防，后续同址摘耳立即生效。
             var previousGeneration = svc.CurrentStatus?.EarSourceGeneration;
             t = t.AddSeconds(4.5);
             bool rotated = svc.ProcessAdvertisementAtForTest(addrTimedRotation, AppleBleParser.AppleCompanyId, pBothLeftPrimary, -59, t, overrideHasPaired: true);
             ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
             Assert(rotated && !everSawConflict && svc.CurrentStatus is { InEarCount: 2, HasNearbyBleConflict: false } rotatedStatus
-                && rotatedStatus.EarSourceGeneration != previousGeneration && pauses == 1 && plays == 0 && playing,
-                "An identical snapshot on a rotated address silently establishes a new baseline");
+                && rotatedStatus.EarSourceGeneration == previousGeneration && pauses == 1 && plays == 1 && playing,
+                "Verified RPA rotation preserves EarSourceGeneration without disrupting ear-detection state");
 
             // 5. bothInCase (0x04) 在满电未充电时 1 帧即判定摘下暂停
             t = t.AddSeconds(2);
@@ -1410,6 +1415,125 @@ internal static class Program
             "Reopening after silence restores current readings and starts a fresh ear baseline");
     }
 
+    private static void TestPrimaryHandoffAndRpaRotationEarDetectionRegression()
+    {
+        Console.WriteLine("[20b] Testing V-01 Regression: Primary-Bud Handoff Auto-Pause & RPA Rotation Auto-Resume Preservation...");
+        const string btId = "Bluetooth#Bluetooth020000000000-020000000077";
+
+        // (a) 摘下正在广播的主耳（右耳主广播 -> 左耳接管 fastPrimaryHandoff）必须触发自动暂停，绝不被 _earSourceGeneration++ 吞掉
+        {
+            var now = new DateTime(2026, 12, 24, 8, 0, 0, DateTimeKind.Utc);
+            bool playing = true;
+            int pauses = 0, plays = 0;
+
+            using var svc = new AirPodsService();
+            using var ear = new AirPodsEarDetectionProvider(
+                svc,
+                isPlaying: () => playing,
+                pauseAsync: () => { if (!playing) return Task.FromResult(false); pauses++; playing = false; return Task.FromResult(true); },
+                playAsync: () => { if (playing) return Task.FromResult(false); plays++; playing = true; return Task.FromResult(true); },
+                clock: () => now);
+            ear.StartAsync().GetAwaiter().GetResult();
+
+            svc.SimulateSystemBluetoothEventForTest(btId, "Test AirPods Pro 2", isPaired: true, isConnected: true,
+                isEnumerationComplete: true, resolvedModelName: "AirPods Pro 2");
+
+            const ulong addrRightPrimary = 0x020000000071UL;
+            const ulong addrLeftSecondary = 0x020000000072UL;
+
+            // 双耳佩戴，右耳主广播 (flip=true, B5=0x0A, curr=R=85%, anot=L=95% -> byte6=0x98)
+            var pBothRightPrimary = MakeModelAirPodsPacket(0x2014, 0x0A, 0x98, 0x0F);
+            svc.ProcessAdvertisementAtForTest(addrRightPrimary, AppleBleParser.AppleCompanyId, pBothRightPrimary, -57, now, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            var genBefore = svc.CurrentStatus?.EarSourceGeneration;
+            Assert(svc.CurrentStatus is { InEarCount: 2, LeftPct: 95, RightPct: 85 } && pauses == 0,
+                "V-01(a): Dual in-ear Right-primary baseline established");
+
+            // 摘下右耳（主广播耳）：左耳以新 RPA 接管 (flip=false, B5=0x22, curr=L=95% inEar, anot=R=85% outOfEar -> byte6=0x89)
+            var pLeftOnlyLeftPrimary = MakeModelAirPodsPacket(0x2014, 0x22, 0x89, 0x0F);
+            now = now.AddMilliseconds(700);
+            bool frame1Blocked = !svc.ProcessAdvertisementAtForTest(addrLeftSecondary, AppleBleParser.AppleCompanyId, pLeftOnlyLeftPrimary, -58, now, overrideHasPaired: true);
+            now = now.AddMilliseconds(700); // activeSilence=1.4s >= 1.2s, candidateSpan=0.7s >= 0.4s
+            bool frame2Promoted = svc.ProcessAdvertisementAtForTest(addrLeftSecondary, AppleBleParser.AppleCompanyId, pLeftOnlyLeftPrimary, -58, now, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+
+            Assert(frame1Blocked && frame2Promoted
+                && svc.CurrentStatus is { InEarCount: 1, LeftInEar: true, RightInEar: false } handoffStatus
+                && handoffStatus.EarSourceGeneration == genBefore
+                && pauses == 1 && plays == 0 && !playing,
+                "V-01(a): Removing primary broadcasting bud triggers ear-removal auto-pause across fastPrimaryHandoff");
+        }
+
+        // (b) 摘耳暂停后的 60s 自动恢复窗口内发生 BLE RPA 定期轮换（rpaRotationHandoff），必须保留待恢复状态并在戴回时恢复播放
+        {
+            var now = new DateTime(2026, 12, 24, 8, 5, 0, DateTimeKind.Utc);
+            bool playing = true;
+            int pauses = 0, plays = 0;
+
+            using var svc = new AirPodsService();
+            using var ear = new AirPodsEarDetectionProvider(
+                svc,
+                isPlaying: () => playing,
+                pauseAsync: () => { if (!playing) return Task.FromResult(false); pauses++; playing = false; return Task.FromResult(true); },
+                playAsync: () => { if (playing) return Task.FromResult(false); plays++; playing = true; return Task.FromResult(true); },
+                clock: () => now);
+            ear.StartAsync().GetAwaiter().GetResult();
+
+            svc.SimulateSystemBluetoothEventForTest(btId, "Test AirPods Pro 2", isPaired: true, isConnected: true,
+                isEnumerationComplete: true, resolvedModelName: "AirPods Pro 2");
+
+            const ulong addrInitial = 0x020000000081UL;
+            const ulong addrRotatedRpa = 0x020000000082UL;
+            const ulong addrAfterLockExpiry = 0x020000000083UL;
+
+            var pDual = MakeModelAirPodsPacket(0x2014, 0x2A, 0x88, 0x0F);
+            var pSingle = MakeModelAirPodsPacket(0x2014, 0x22, 0x88, 0x0F);
+
+            svc.ProcessAdvertisementAtForTest(addrInitial, AppleBleParser.AppleCompanyId, pDual, -58, now, overrideHasPaired: true);
+            now = now.AddSeconds(1);
+            svc.ProcessAdvertisementAtForTest(addrInitial, AppleBleParser.AppleCompanyId, pSingle, -58, now, overrideHasPaired: true);
+            now = now.AddMilliseconds(250);
+            svc.ProcessAdvertisementAtForTest(addrInitial, AppleBleParser.AppleCompanyId, pSingle, -58, now, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            var genPaused = svc.CurrentStatus?.EarSourceGeneration;
+            Assert(pauses == 1 && !playing && svc.CurrentStatus is { InEarCount: 1 },
+                "V-01(b): Ear removal pauses playback and opens 60s auto-resume window");
+
+            // 窗口内 10 秒后发生 15 分钟定期 RPA 轮换（仍为单耳佩戴状态，旧地址静默 10s >= 4s 触发 rpaRotationHandoff）
+            now = now.AddSeconds(10);
+            bool rotated = svc.ProcessAdvertisementAtForTest(addrRotatedRpa, AppleBleParser.AppleCompanyId, pSingle, -59, now, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            Assert(rotated && svc.CurrentStatus is { InEarCount: 1 } rotStatus
+                && rotStatus.EarSourceGeneration == genPaused && pauses == 1 && plays == 0 && !playing,
+                "V-01(b): BLE RPA rotation during 60s pause window preserves EarSourceGeneration");
+
+            // 5 秒后在新 RPA 上重新戴回双耳（仍在 60s 窗口内）-> 必须成功自动恢复播放
+            now = now.AddSeconds(5);
+            svc.ProcessAdvertisementAtForTest(addrRotatedRpa, AppleBleParser.AppleCompanyId, pDual, -58, now, overrideHasPaired: true);
+            now = now.AddMilliseconds(250);
+            svc.ProcessAdvertisementAtForTest(addrRotatedRpa, AppleBleParser.AppleCompanyId, pDual, -58, now, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            Assert(svc.CurrentStatus is { InEarCount: 2 } && pauses == 1 && plays == 1 && playing,
+                "V-01(b): Re-wearing after BLE RPA rotation cleanly triggers pending auto-resume");
+
+            // (c) 对照验证：未通过接力验证的锁过期接管（静默 >= 45s，ConnectedAddressLockTimeout 过期）仍递增 EarSourceGeneration 并撤防待恢复
+            now = now.AddSeconds(1);
+            svc.ProcessAdvertisementAtForTest(addrRotatedRpa, AppleBleParser.AppleCompanyId, pSingle, -58, now, overrideHasPaired: true);
+            now = now.AddMilliseconds(250);
+            svc.ProcessAdvertisementAtForTest(addrRotatedRpa, AppleBleParser.AppleCompanyId, pSingle, -58, now, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            var genBeforeExpiry = svc.CurrentStatus?.EarSourceGeneration;
+            Assert(pauses == 2 && !playing, "V-01(c): Second ear removal pauses playback before lock expiry");
+
+            now = now.AddSeconds(50); // 超过 ConnectedAddressLockTimeout (45s)，仍在 60s 窗口内
+            bool tookOver = svc.ProcessAdvertisementAtForTest(addrAfterLockExpiry, AppleBleParser.AppleCompanyId, pDual, -58, now, overrideHasPaired: true);
+            ear.WaitPendingActionsAsync().GetAwaiter().GetResult();
+            Assert(tookOver && svc.CurrentStatus is { InEarCount: 2 } expiredStatus
+                && expiredStatus.EarSourceGeneration != genBeforeExpiry && plays == 1 && !playing,
+                "V-01(c): Lock-expiry takeover still increments EarSourceGeneration and cancels stale pending resume");
+        }
+    }
+
     private static async Task TestEarCommandLifecycleAsync()
     {
         Console.WriteLine("[21] Testing pause ownership, rapid re-wear and cancellation...");
@@ -1511,6 +1635,402 @@ internal static class Program
                     $"Automatic resume requires a successful pause on the same track, session and output ({scenario})");
             }
             finally { release.TrySetResult(false); }
+        }
+    }
+
+    private static async Task TestHw06PendingForcePairedRefreshAsync()
+    {
+        Console.WriteLine("[23] Testing HW-06: Coalesced Follow-Up Force Paired Refresh While Query In-Flight...");
+        var deadline = TimeSpan.FromSeconds(5);
+
+        using var svc = new AirPodsService();
+        int callCount = 0;
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        svc.ConfigurePairedRefreshForTest(async ct =>
+        {
+            int idx = Interlocked.Increment(ref callCount);
+            if (idx == 1)
+            {
+                firstStarted.TrySetResult();
+                await releaseFirst.Task.WaitAsync(ct);
+            }
+            else if (idx == 2)
+            {
+                secondStarted.TrySetResult();
+                secondDone.TrySetResult();
+            }
+        }, running: true);
+
+        var t0 = new DateTime(2026, 12, 24, 9, 0, 0, DateTimeKind.Utc);
+        svc.TriggerPairedDeviceRefreshForTest(t0, force: true);
+        await firstStarted.Task.WaitAsync(deadline);
+
+        // 在途期间：non-force 忽略；两次 force:true 合并为一次挂起补刷
+        svc.TriggerPairedDeviceRefreshForTest(t0.AddSeconds(1), force: false);
+        svc.TriggerPairedDeviceRefreshForTest(t0.AddSeconds(2), force: true);
+        svc.TriggerPairedDeviceRefreshForTest(t0.AddSeconds(3), force: true);
+        Assert(Volatile.Read(ref callCount) == 1, "HW-06: Concurrent force requests wait for active query");
+
+        releaseFirst.TrySetResult();
+        await secondDone.Task.WaitAsync(deadline);
+        await Task.Delay(50);
+        Assert(Volatile.Read(ref callCount) == 2 && secondStarted.Task.IsCompletedSuccessfully,
+            "HW-06: Follow-up force paired refresh runs once after active query completes",
+            $"callCount={Volatile.Read(ref callCount)}");
+
+        // 停止服务时不得补跑挂起刷新
+        var thirdStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thirdCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        svc.ConfigurePairedRefreshForTest(async ct =>
+        {
+            int idx = Interlocked.Increment(ref callCount);
+            if (idx == 3)
+            {
+                thirdStarted.TrySetResult();
+                try { await Task.Delay(Timeout.Infinite, ct); }
+                catch (OperationCanceledException) { thirdCancelled.TrySetResult(); throw; }
+            }
+        }, running: true);
+
+        svc.TriggerPairedDeviceRefreshForTest(t0.AddSeconds(10), force: true);
+        await thirdStarted.Task.WaitAsync(deadline);
+        svc.TriggerPairedDeviceRefreshForTest(t0.AddSeconds(11), force: true);
+        svc.Stop();
+        await thirdCancelled.Task.WaitAsync(deadline);
+        await Task.Delay(50);
+        Assert(Volatile.Read(ref callCount) == 3,
+            "HW-06: Stop cancels active query and suppresses queued follow-up refresh",
+            $"callCount={Volatile.Read(ref callCount)}");
+    }
+
+    private static async Task TestHw07EarRemovalMidPlayAsyncAndCancelDisposeRaceAsync()
+    {
+        Console.WriteLine("[24] Testing HW-07: Mid-PlayAsync Ear Removal Cancellation & CancelAsync/Dispose Race Safety...");
+        var deadline = TimeSpan.FromSeconds(5);
+        var both = MakeAirPodsPacket(0x2A, 0x88, 0x0F);
+        var single = MakeAirPodsPacket(0x28, 0x88, 0x0F);
+        var none = MakeAirPodsPacket(0x20, 0x88, 0x0F);
+
+        // (a) 戴回触发 PlayAsync 尚在途中（mediaIsPlaying 仍为 false）时立刻摘耳：
+        // 必须取消在途 PlayAsync 的 CancellationToken，绝不续播进空耳，也不发 Resumed 气泡。
+        {
+            var now = new DateTime(2026, 12, 24, 9, 10, 0, DateTimeKind.Utc);
+            bool playing = true;
+            int pauseCalls = 0;
+            int playStartedCount = 0;
+            int playCompletedCount = 0;
+            var playStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var playTokenCancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var activities = new List<IslandActivity?>();
+
+            using var svc = new AirPodsService();
+            using var ear = new AirPodsEarDetectionProvider(
+                svc,
+                () => new EarMediaTarget(
+                    IsPlaying: playing,
+                    IsCurrent: () => true,
+                    PauseAsync: _ =>
+                    {
+                        Interlocked.Increment(ref pauseCalls);
+                        playing = false;
+                        return Task.FromResult(true);
+                    },
+                    PlayAsync: async ct =>
+                    {
+                        Interlocked.Increment(ref playStartedCount);
+                        using var reg = ct.Register(() => playTokenCancelled.TrySetResult());
+                        playStarted.TrySetResult();
+                        await Task.Delay(Timeout.Infinite, ct);
+                        Interlocked.Increment(ref playCompletedCount);
+                        playing = true;
+                        return true;
+                    }),
+                audioDevice: null,
+                clock: () => now,
+                commandTimeout: TimeSpan.FromSeconds(10));
+
+            ear.ActivityChanged += a => activities.Add(a);
+            await ear.StartAsync();
+            svc.SimulateSystemBluetoothEventForTest("Bluetooth#Bluetooth020000000000-020000000091",
+                "Test AirPods Pro 2", isPaired: true, isConnected: true, isEnumerationComplete: true,
+                resolvedModelName: "AirPods Pro 2");
+
+            void Wear(byte[] pkt)
+            {
+                svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, pkt, -55);
+                svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, pkt, -55);
+            }
+
+            Wear(both);
+            Wear(single); // 2 -> 1 暂停
+            await ear.WaitPendingActionsAsync().WaitAsync(deadline);
+            Assert(pauseCalls == 1 && !playing, "HW-07(a): Initial ear removal paused playback");
+
+            now = now.AddSeconds(2);
+            Wear(both); // 1 -> 2 触发 PlayAsync（挂起在途）
+            var resumeTask = ear.WaitPendingActionsAsync();
+            await playStarted.Task.WaitAsync(deadline);
+
+            // 在 PlayAsync 未返回、mediaIsPlaying 仍为 false 时摘下耳机 (2 -> 1)
+            now = now.AddMilliseconds(200);
+            Wear(single);
+
+            await playTokenCancelled.Task.WaitAsync(deadline);
+            await resumeTask.WaitAsync(deadline);
+            Assert(Volatile.Read(ref playStartedCount) == 1
+                && Volatile.Read(ref playCompletedCount) == 0
+                && !playing
+                && activities.Count == 1
+                && activities[0]?.Id == "airpods-ear:paused",
+                "HW-07(a): Removing bud mid-PlayAsync cancels in-flight play token and never resumes into empty ear",
+                $"started={playStartedCount}, completed={playCompletedCount}, playing={playing}, acts={activities.Count}");
+        }
+
+        // (b) 顺序摘下两只耳（2 -> 1 暂停完成后再 1 -> 0）仍保留 60s 待恢复意图，0 -> 1 正常自动续播
+        {
+            var now = new DateTime(2026, 12, 24, 9, 12, 0, DateTimeKind.Utc);
+            bool playing = true;
+            int pauseCalls = 0, playCalls = 0;
+
+            using var svc = new AirPodsService();
+            using var ear = new AirPodsEarDetectionProvider(
+                svc,
+                isPlaying: () => playing,
+                pauseAsync: () => { pauseCalls++; playing = false; return Task.FromResult(true); },
+                playAsync: () => { playCalls++; playing = true; return Task.FromResult(true); },
+                clock: () => now);
+            await ear.StartAsync();
+            svc.SimulateSystemBluetoothEventForTest("Bluetooth#Bluetooth020000000000-020000000092",
+                "Test AirPods Pro 2", isPaired: true, isConnected: true, isEnumerationComplete: true,
+                resolvedModelName: "AirPods Pro 2");
+
+            void Wear(byte[] pkt)
+            {
+                svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, pkt, -55);
+                svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, pkt, -55);
+            }
+
+            Wear(both);
+            Wear(single); // 2 -> 1 pauses
+            await ear.WaitPendingActionsAsync().WaitAsync(deadline);
+            now = now.AddSeconds(2);
+            Wear(none);   // 1 -> 0 removes second bud while paused
+            await ear.WaitPendingActionsAsync().WaitAsync(deadline);
+            now = now.AddSeconds(5);
+            Wear(single); // 0 -> 1 re-wears within 60s
+            await ear.WaitPendingActionsAsync().WaitAsync(deadline);
+            Assert(pauseCalls == 1 && playCalls == 1 && playing,
+                "HW-07(b): Sequential dual removal (2->1->0) preserves auto-resume intent for 0->1");
+        }
+
+        // (c) CancelAsync 与 Dispose 竞态压测：高频并发取消与完成循环不得抛 ObjectDisposedException
+        {
+            var now = new DateTime(2026, 12, 24, 9, 15, 0, DateTimeKind.Utc);
+            bool raceClean = true;
+            for (int i = 0; i < 20; i++)
+            {
+                bool playing = true;
+                var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var svc = new AirPodsService();
+                using var ear = new AirPodsEarDetectionProvider(
+                    svc,
+                    () => new EarMediaTarget(
+                        IsPlaying: playing,
+                        IsCurrent: () => true,
+                        PauseAsync: async ct =>
+                        {
+                            using var reg = ct.Register(() => { });
+                            entered.TrySetResult();
+                            await Task.Yield();
+                            return !ct.IsCancellationRequested;
+                        },
+                        PlayAsync: _ => Task.FromResult(true)),
+                    audioDevice: null,
+                    clock: () => now,
+                    commandTimeout: TimeSpan.FromSeconds(5));
+
+                await ear.StartAsync();
+                svc.SimulateSystemBluetoothEventForTest("Bluetooth#Bluetooth020000000000-020000000093",
+                    "Test AirPods Pro 2", isPaired: true, isConnected: true, isEnumerationComplete: true,
+                    resolvedModelName: "AirPods Pro 2");
+
+                svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, both, -55);
+                svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, both, -55);
+                svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, single, -55);
+                svc.InjectAdvertisement(AppleBleParser.AppleCompanyId, single, -55);
+                var pending = ear.WaitPendingActionsAsync();
+                await entered.Task.WaitAsync(deadline);
+                ear.Stop(); // 触发 CancelAttemptLocked() 与 ExecuteAsync.finally 并发竞争
+                try { await pending.WaitAsync(deadline); }
+                catch (ObjectDisposedException) { raceClean = false; break; }
+            }
+            Assert(raceClean, "HW-07(c): Rapid cancel-vs-dispose stress loop completes with zero ObjectDisposedException");
+        }
+    }
+
+    private sealed class HwTestPowerSaverBackend : IPowerSaverBackend
+    {
+        public Guid SchemeId { get; set; } = new("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        public bool IsOnAc { get; set; }
+        public uint DcThreshold { get; set; } = 20;
+        public bool LegacyFlag { get; set; }
+        public int WriteCalls { get; private set; }
+        public int SnapshotThreadId { get; private set; }
+        public ManualResetEventSlim? SnapshotSignal { get; set; }
+
+        public PowerSaverHardwareSnapshot ReadSnapshot()
+        {
+            SnapshotThreadId = Environment.CurrentManagedThreadId;
+            SnapshotSignal?.Set();
+            return new PowerSaverHardwareSnapshot(
+                HasSystemPower: true,
+                HasBattery: true,
+                IsOnAcPower: IsOnAc,
+                BatteryPercent: 80,
+                LegacyBatterySaverFlag: LegacyFlag,
+                WinRtEnergySaverOn: false,
+                SupportsWnfEnergySaver: false,
+                WnfEnergySaverOn: false,
+                DcThresholdPercent: DcThreshold,
+                CanWriteDcThreshold: true,
+                SchemeId: SchemeId);
+        }
+
+        public bool TrySetWnfEnergySaver(bool enable, out int errorCode) { errorCode = 50; return false; }
+
+        public bool TryWriteDcThreshold(Guid schemeId, uint expected, uint threshold, out uint errorCode, out bool attempted)
+        {
+            attempted = false;
+            errorCode = 5;
+            if (schemeId != SchemeId || expected != DcThreshold) return false;
+            attempted = true;
+            WriteCalls++;
+            DcThreshold = threshold;
+            LegacyFlag = !IsOnAc && threshold >= 80;
+            errorCode = 0;
+            return true;
+        }
+
+        public void Subscribe(Action onChanged) { }
+        public void Unsubscribe() { }
+        public void Dispose() { }
+    }
+
+    private static void TestHw01Hw02Hw04Regressions()
+    {
+        Console.WriteLine("[25] Testing HW-01 (Clean Exit + AC Restore), HW-02 (Async PowerModeChanged) & HW-04 (VolumeProvider MTA/No-Lock Event)...");
+
+        // HW-01(a): RestoreForCleanExit 恢复 legacy DC 阈值并更新持久化状态
+        {
+            using var backend = new HwTestPowerSaverBackend { IsOnAc = false, DcThreshold = 25 };
+            PowerSaverPersistenceState lastPersisted = default;
+            int persistCount = 0;
+            using var svc = new PowerSaverService(backend, delayWait: _ => false)
+            {
+                PersistState = ps => { lastPersisted = ps; persistCount++; return true; },
+            };
+            svc.Start();
+            bool enabled = svc.ToggleEnergySaver(out _);
+            Assert(enabled && svc.EnabledByShima && backend.DcThreshold == 100,
+                "HW-01(a): Legacy DC toggle enables and sets threshold=100");
+
+            svc.RestoreForCleanExit();
+            Assert(!svc.EnabledByShima && backend.DcThreshold == 25 && persistCount == 2 && !lastPersisted.EnabledByShima,
+                "HW-01(a): RestoreForCleanExit restores original DC threshold and persists cleared ownership",
+                $"enabled={svc.EnabledByShima}, dc={backend.DcThreshold}, persistCount={persistCount}");
+        }
+
+        // HW-01(b): 接通 AC 电源后仍允许点击还原 DC 阈值，不再锁死 CanToggle=false
+        {
+            using var backend = new HwTestPowerSaverBackend { IsOnAc = false, DcThreshold = 30 };
+            using var svc = new PowerSaverService(backend, delayWait: _ => false) { PersistState = _ => true };
+            svc.Start();
+            bool enabled = svc.ToggleEnergySaver(out _);
+
+            backend.IsOnAc = true;
+            backend.LegacyFlag = false;
+            var acState = svc.Refresh();
+            Assert(enabled && !acState.IsActive && acState.IsOnAcPower && acState.CanToggle,
+                "HW-01(b): Plugged-in state with Shima-owned legacy DC threshold keeps CanToggle=true");
+
+            bool restoredOnAc = svc.ToggleEnergySaver(out var err);
+            Assert(restoredOnAc && err is null && !svc.EnabledByShima && backend.DcThreshold == 30 && !svc.CanToggle,
+                "HW-01(b): ToggleEnergySaver on AC restores original DC threshold and returns to normal AC state",
+                $"restored={restoredOnAc}, err={err}, dc={backend.DcThreshold}, canToggle={svc.CanToggle}");
+        }
+
+        // HW-02: PowerProvider.OnPowerModeChanged 绝不在调用线程同步执行 _powerSaver.Refresh()
+        {
+            using var backend = new HwTestPowerSaverBackend();
+            using var svc = new PowerSaverService(backend, delayWait: _ => false) { PersistState = _ => true };
+            var rawStatus = new Shima.Interop.NativeMethods.SYSTEM_POWER_STATUS
+            {
+                ACLineStatus = 1,
+                BatteryFlag = 8,
+                BatteryLifePercent = 80,
+                BatteryLifeTime = -1,
+            };
+            using var power = new PowerProvider(null, () => (true, rawStatus), TimeSpan.FromHours(1), svc);
+            power.StartAsync().GetAwaiter().GetResult();
+
+            using var signal = new ManualResetEventSlim(false);
+            backend.SnapshotSignal = signal;
+            int callerThread = Environment.CurrentManagedThreadId;
+            power.SimulatePowerModeChangedForTest(Microsoft.Win32.PowerModes.StatusChange);
+            bool ran = signal.Wait(TimeSpan.FromSeconds(5));
+            power.Stop();
+            Assert(ran && backend.SnapshotThreadId != callerThread,
+                "HW-02: OnPowerModeChanged dispatches _powerSaver.Refresh() asynchronously off caller thread",
+                $"ran={ran}, caller={callerThread}, snap={backend.SnapshotThreadId}");
+        }
+
+        // HW-04: VolumeProvider 从 STA 启停全程在 MTA 绑定/释放，且 ActivityChanged 在 _publishGate 外触发可重入 Stop
+        {
+            ApartmentState? bindApt = null;
+            ApartmentState? teardownApt = null;
+            bool reentrantStopOk = false;
+            Exception? staEx = null;
+
+            var sta = new Thread(() =>
+            {
+                try
+                {
+                    using var vol = new VolumeProvider();
+                    vol.StartAsync().Wait(TimeSpan.FromSeconds(5));
+                    bindApt = vol.LastBindApartmentForTest;
+
+                    vol.Stop();
+                    vol.WaitMtaForTestAsync().Wait(TimeSpan.FromSeconds(5));
+                    teardownApt = vol.LastTeardownApartmentForTest;
+
+                    // 验证 OnVolumeChanged 在 _publishGate 外派发 ActivityChanged（回调内调 Stop 不死锁）
+                    using var vol2 = new VolumeProvider();
+                    bool invoked = false;
+                    vol2.ActivityChanged += _ =>
+                    {
+                        invoked = true;
+                        vol2.Stop();
+                    };
+                    vol2.BindForTest(Environment.TickCount64 - 1000);
+                    vol2.SimulateVolumeChangedForTest(muted: false, level: 0.5f);
+                    reentrantStopOk = invoked && !vol2.IsActive;
+                }
+                catch (Exception ex)
+                {
+                    staEx = ex;
+                }
+            });
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+            bool joined = sta.Join(TimeSpan.FromSeconds(15));
+            Assert(joined && staEx is null && bindApt == ApartmentState.MTA
+                && teardownApt == ApartmentState.MTA && reentrantStopOk,
+                "HW-04: VolumeProvider runs COM bind/teardown on MTA from STA caller and invokes ActivityChanged outside _publishGate",
+                $"joined={joined}, err={staEx?.GetType().Name}:{staEx?.Message}, bind={bindApt}, teardown={teardownApt}, reentrant={reentrantStopOk}");
         }
     }
 

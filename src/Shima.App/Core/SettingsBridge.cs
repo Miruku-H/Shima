@@ -17,7 +17,10 @@ public sealed record ToolbarItemOption(
     string Label,
     string Glyph,
     bool IsModuleEnabled,
-    bool IsVisibleInToolbar);
+    bool IsVisibleInToolbar,
+    bool IsPluginModule = false,
+    string? IconPath = null,
+    string? PackageDirectory = null);
 
 /// <summary>本机隐私与缓存数据占用统计快照（仅本地统计，零联网）。</summary>
 public sealed record LocalDataUsageSnapshot(
@@ -73,6 +76,7 @@ public sealed class SettingsBridge
     // ===== 岛体动作 =====
 
     public required Action ToggleExpanded { get; init; }
+    public Action Restart { get; init; } = () => { };
     public required Action Exit { get; init; }
     public required Action<bool> SetDotMode { get; init; }
     private bool _islandHiddenFallback;
@@ -408,6 +412,43 @@ public sealed class SettingsBridge
         NotifyChanged();
     }
 
+    public Func<string, bool>? GetPluginDedicatedInToolbar { get; set; }
+    public Action<string, bool>? SetPluginDedicatedInToolbar { get; set; }
+
+    public bool IsPluginDedicatedInToolbar(string pluginId) =>
+        GetPluginDedicatedInToolbar?.Invoke(pluginId) ?? Config.IsPluginDedicatedInToolbar(pluginId);
+
+    public void ApplyPluginDedicatedInToolbar(string pluginId, bool dedicated)
+    {
+        if (string.IsNullOrWhiteSpace(pluginId)) return;
+        if (SetPluginDedicatedInToolbar is { } custom)
+        {
+            custom(pluginId, dedicated);
+            return;
+        }
+
+        var changed = Config.SetPluginGroupedInToolbar(pluginId, !dedicated);
+        if (!dedicated)
+            changed |= Config.SetToolbarItemHidden("plugins", false);
+        if (changed)
+        {
+            _ = TrySaveConfig(nameof(ApplyPluginDedicatedInToolbar));
+            NotifyChanged();
+        }
+    }
+
+    public bool HasGroupedStandalonePlugins()
+    {
+        var enabled = Plugins?.Store.Enabled;
+        if (enabled is null || enabled.Count == 0) return false;
+        for (var i = 0; i < enabled.Count; i++)
+        {
+            if (Config.IsPluginGroupedInToolbar(enabled[i].Id))
+                return true;
+        }
+        return false;
+    }
+
     // ===== 本地数据隐私管理与 JSON 配置导入导出 =====
 
     /// <summary>由设置窗口在后台线程读取。委托不可访问 Dispatcher 控件。</summary>
@@ -506,8 +547,17 @@ public sealed class SettingsBridge
         return ConfigTransferResult.Ok;
     }
 
-    private IReadOnlyList<ToolbarItemOption> BuildDefaultToolbarItems() =>
-        App.ToolbarCatalog.Options(Config, IsProviderEnabled);
+    private IReadOnlyList<ToolbarItemOption> BuildDefaultToolbarItems()
+    {
+        var dedicated = App.ToolbarCatalog.BuildDedicatedDescriptors(Config, Plugins?.Store);
+        var hasGrouped = HasGroupedStandalonePlugins();
+        return App.ToolbarCatalog.Options(
+            Config,
+            id => string.Equals(id, "plugins", StringComparison.Ordinal)
+                ? hasGrouped
+                : IsProviderEnabled(id),
+            dedicated);
+    }
 
     public Func<bool>? GetAgyQuotaConnected { get; set; }
     public Action? OpenAgySyncToolUrl { get; set; }

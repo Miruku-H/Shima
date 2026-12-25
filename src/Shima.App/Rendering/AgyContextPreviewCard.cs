@@ -16,6 +16,7 @@ namespace Shima.Rendering;
 internal sealed class AgyContextPreviewCard : Border
 {
     internal const double CardWidthDip = 252.0;
+    internal const string CodexTaskKeyPrefix = "codex:";
 
     private static readonly FontFamily DefaultUiFont = new("Microsoft YaHei UI, Segoe UI");
 
@@ -105,6 +106,35 @@ internal sealed class AgyContextPreviewCard : Border
         BorderBrush = ShellBorder(lightSurface);
     }
 
+    internal static bool IsCodexTask(AgyRunningTaskInfo task) =>
+        task.TaskKey.StartsWith(CodexTaskKeyPrefix, StringComparison.Ordinal);
+
+    internal static string ResolveCategoryLabel(AgyContextCategoryKind kind, bool isCodex)
+    {
+        if (isCodex)
+        {
+            return kind switch
+            {
+                AgyContextCategoryKind.ChatMessages => Loc.IsZh ? "新增输入" : "Fresh Input",
+                AgyContextCategoryKind.SystemPrompt => Loc.IsZh ? "缓存输入" : "Cached Input",
+                AgyContextCategoryKind.Other => Loc.IsZh ? "输出" : "Output",
+                _ => Loc.Island.AgyContextCategoryLabel(kind),
+            };
+        }
+
+        return Loc.Island.AgyContextCategoryLabel(kind);
+    }
+
+    private static bool HasPositiveBreakdown(AgyContextWindowSnapshot ctx)
+    {
+        for (var i = 0; i < ctx.Categories.Count; i++)
+        {
+            if (ctx.Categories[i].Tokens > 0)
+                return true;
+        }
+        return false;
+    }
+
     public void Update(AgyRunningTaskInfo task, bool lightSurface, FontFamily? uiFont = null)
     {
         ApplyShellTheme(lightSurface);
@@ -136,10 +166,12 @@ internal sealed class AgyContextPreviewCard : Border
         Grid.SetColumn(titleTb, 0);
         header.Children.Add(titleTb);
 
+        var isCodex = IsCodexTask(task);
+        var fallbackModel = isCodex ? "Codex" : "AGY";
         var shortModel = !string.IsNullOrWhiteSpace(task.ModelName)
             ? AgyQuotaFormat.ShortenModelName(task.ModelName)
-            : "AGY";
-        if (string.IsNullOrWhiteSpace(shortModel)) shortModel = "AGY";
+            : fallbackModel;
+        if (string.IsNullOrWhiteSpace(shortModel)) shortModel = fallbackModel;
         var modelTb = new TextBlock
         {
             Text = shortModel,
@@ -235,12 +267,13 @@ internal sealed class AgyContextPreviewCard : Border
 
         _root.Children.Add(headRow);
 
-        // 4. Multi-segment bar (or degraded single bar when field 3 breakdown is absent)
-        _root.Children.Add(BuildSegmentedBar(ctx, lightSurface, track));
+        // 4. Multi-segment bar (or degraded single bar when breakdown is absent / all-zero)
+        var hasPositiveBreakdown = HasPositiveBreakdown(ctx);
+        _root.Children.Add(BuildSegmentedBar(ctx, hasPositiveBreakdown, lightSurface, track));
 
         // 5. Category breakdown rows + separator + Free row
         var listPanel = new StackPanel();
-        if (ctx.HasBreakdown)
+        if (hasPositiveBreakdown)
         {
             for (var i = 0; i < ctx.Categories.Count; i++)
             {
@@ -250,7 +283,7 @@ internal sealed class AgyContextPreviewCard : Border
                 listPanel.Children.Add(BuildBreakdownRow(
                     font,
                     CategoryBrush(slice.Kind, lightSurface),
-                    Loc.Island.AgyContextCategoryLabel(slice.Kind),
+                    ResolveCategoryLabel(slice.Kind, isCodex),
                     AgyQuotaFormat.FormatTokens(slice.Tokens),
                     FormatOneDecimalPercent(sharePct),
                     ink,
@@ -298,14 +331,18 @@ internal sealed class AgyContextPreviewCard : Border
             _root.Children.Add(alert);
     }
 
-    private static Border BuildSegmentedBar(AgyContextWindowSnapshot ctx, bool lightSurface, Brush trackBrush)
+    private static Border BuildSegmentedBar(
+        AgyContextWindowSnapshot ctx,
+        bool hasPositiveBreakdown,
+        bool lightSurface,
+        Brush trackBrush)
     {
         var barGrid = new Grid { ClipToBounds = true };
         // WPF Border.ClipToBounds 仅按外接矩形裁剪子级，显式设置与外框一致的冻结圆角裁剪（r=3）
         barGrid.SizeChanged += (_, e) => ApplyRoundedRectClip(barGrid, e.NewSize, radius: 3.0);
         var col = 0;
 
-        if (ctx.HasBreakdown)
+        if (hasPositiveBreakdown)
         {
             var denom = ctx.IsOverflow ? Math.Max(1.0, (double)ctx.UsedTokens) : (double)ctx.MaxContextTokens;
             var emitted = 0;

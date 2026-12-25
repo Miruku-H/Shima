@@ -12,25 +12,34 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
 {
     private readonly Action<string> _choose;
     private readonly Action<string> _retry;
-    private readonly WrapPanel _tabs = new();
+    private readonly Action<string, string>? _invokeAction;
+    private readonly PluginSegmentedControl _tabs;
     private readonly StackPanel _rows = new();
     private readonly TextBlock _source = new() { FontSize = 11, TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock _age = new() { FontSize = 12, TextWrapping = TextWrapping.Wrap };
     private readonly StackPanel _footer = new() { Margin = new Thickness(0, 10, 0, 0) };
-    private (string Id, string Name)[] _entries = [];
     private string? _selected;
     private string? _package;
     private bool _reset;
     private UiLanguage? _language;
     public bool Light { get; private set; }
+    internal PluginSegmentedControl PluginTabsForTest => _tabs;
 
-    public DeclarativeCardRenderer(Action<string> choose, Action<string> retry)
+    public DeclarativeCardRenderer(Action<string> choose, Action<string> retry, Action<string, string>? invokeAction = null)
     {
         _choose = choose;
         _retry = retry;
+        _invokeAction = invokeAction;
+        // 禁用 ScrollViewer 自身焦点，避免 OnMouseLeftButtonDown 吞掉空白区点击导致无法点击收回卡片
+        Focusable = false;
         HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
-        VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+        VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
         PanningMode = PanningMode.VerticalOnly;
+        _tabs = new PluginSegmentedControl(id => _choose(id))
+        {
+            Margin = new Thickness(0, 0, 0, 8),
+            Visibility = Visibility.Collapsed,
+        };
         Content = new StackPanel { Children = { _tabs, _rows, _footer } };
     }
 
@@ -42,6 +51,7 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
     protected override void OnPreviewMouseWheel(MouseWheelEventArgs e)
     {
         if (ScrollableHeight <= 0) return;
+        if (IsInsideHorizontallyScrollableSegmentedControl(e.OriginalSource, this)) return;
         e.Handled = true;
         _goal = Math.Clamp((HasAnimatedProperties ? _goal : VerticalOffset) - e.Delta * 0.45, 0, ScrollableHeight);
         if (MotionPreferences.IsReducedMotion)
@@ -57,6 +67,20 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
         };
         SetValue(WheelOffsetProperty, _goal);
         BeginAnimation(WheelOffsetProperty, animation);
+    }
+
+    internal static bool IsInsideHorizontallyScrollableSegmentedControl(object? originalSource, DependencyObject boundary)
+    {
+        var current = originalSource as DependencyObject;
+        while (current is not null && !ReferenceEquals(current, boundary))
+        {
+            if (current is PluginSegmentedControl segmented)
+                return segmented.Child is ScrollViewer sv && sv.ScrollableWidth > 0.5;
+            current = current is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(current)
+                : LogicalTreeHelper.GetParent(current);
+        }
+        return false;
     }
 
     public void ScrollToHomeIfChanged()
@@ -81,15 +105,53 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
         new() { Text = text ?? "", TextWrapping = TextWrapping.Wrap, FontSize = size,
             Foreground = muted ? Muted : Foreground, VerticalAlignment = VerticalAlignment.Center };
 
+    private static SolidColorBrush FreezeBrush(byte a, byte r, byte g, byte b)
+    {
+        var brush = new SolidColorBrush(Color.FromArgb(a, r, g, b));
+        brush.Freeze();
+        return brush;
+    }
+
+    private static readonly SolidColorBrush PillLightSelectedBg = FreezeBrush(0xFF, 0x1D, 0x1D, 0x1F);
+    private static readonly SolidColorBrush PillDarkSelectedBg = FreezeBrush(0xFF, 0xF2, 0xF0, 0xE8);
+    private static readonly SolidColorBrush PillDarkSelectedFg = FreezeBrush(0xFF, 0x14, 0x14, 0x13);
+    private static readonly SolidColorBrush PillLightIdleBg = FreezeBrush(0x10, 0x14, 0x14, 0x13);
+    private static readonly SolidColorBrush PillDarkIdleBg = FreezeBrush(0x16, 0xFF, 0xFF, 0xFF);
+    private static readonly SolidColorBrush PillLightBorder = FreezeBrush(0x22, 0x14, 0x14, 0x13);
+    private static readonly SolidColorBrush PillDarkBorder = FreezeBrush(0x24, 0xFF, 0xFF, 0xFF);
+
+    private static readonly ControlTemplate PillButtonTemplate = BuildPillButtonTemplate();
+
+    private static ControlTemplate BuildPillButtonTemplate()
+    {
+        var border = new FrameworkElementFactory(typeof(Border));
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        border.SetBinding(Border.BackgroundProperty, new System.Windows.Data.Binding("Background") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        border.SetBinding(Border.BorderBrushProperty, new System.Windows.Data.Binding("BorderBrush") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        border.SetBinding(Border.BorderThicknessProperty, new System.Windows.Data.Binding("BorderThickness") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        border.SetBinding(Border.PaddingProperty, new System.Windows.Data.Binding("Padding") { RelativeSource = System.Windows.Data.RelativeSource.TemplatedParent });
+        var presenter = new FrameworkElementFactory(typeof(ContentPresenter));
+        presenter.SetValue(HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        presenter.SetValue(VerticalAlignmentProperty, VerticalAlignment.Center);
+        border.AppendChild(presenter);
+        return new ControlTemplate(typeof(Button)) { VisualTree = border };
+    }
+
     private Button Command(string title, string id, Action<string> action, bool selected = false)
     {
+        var label = Label(title);
+        if (selected) label.Foreground = Light ? Brushes.White : PillDarkSelectedFg;
         var button = new Button
         {
-            Content = Label(title), MaxWidth = 320, Padding = new Thickness(10, 4, 10, 4),
+            Content = label, MaxWidth = 320, Padding = new Thickness(11, 4, 11, 4),
             HorizontalAlignment = HorizontalAlignment.Left,
             Margin = new Thickness(0, 3, 6, 3), Cursor = Cursors.Hand,
-            Background = selected ? (Light ? Brushes.LightGray : Brushes.DarkSlateGray) : Brushes.Transparent,
-            BorderThickness = new Thickness(1), BorderBrush = Muted
+            Background = selected
+                ? (Light ? PillLightSelectedBg : PillDarkSelectedBg)
+                : (Light ? PillLightIdleBg : PillDarkIdleBg),
+            BorderThickness = new Thickness(selected ? 0 : 1),
+            BorderBrush = Light ? PillLightBorder : PillDarkBorder,
+            Template = PillButtonTemplate,
         };
         button.Click += (_, e) => { e.Handled = true; action(id); };
         return button;
@@ -105,13 +167,14 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
         _selected = view.Id;
         _package = view.PackageDirectory;
         var entries = enabled.Select(x => (x.Id, x.Name)).ToArray();
-        if (changed || !_entries.SequenceEqual(entries))
+        if (entries.Length > 1)
         {
-            _entries = entries;
-            _tabs.Children.Clear();
-            if (entries.Length > 1)
-                foreach (var entry in entries)
-                    _tabs.Children.Add(Command(entry.Name, entry.Id, _choose, entry.Id == view.Id));
+            _tabs.Visibility = Visibility.Visible;
+            _tabs.SetItems(entries, view.Id, light, animate: !changed);
+        }
+        else
+        {
+            _tabs.Visibility = Visibility.Collapsed;
         }
 
         var sample = view.Freshness == PluginFreshness.Expired ? null : view.Snapshot;
@@ -148,8 +211,7 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
         if (i < _rows.Children.Count)
         {
             var row = (FrameworkElement)_rows.Children[i];
-            if (!force && (Equals(row.Tag, block) || row.Tag is PluginActions before &&
-                block is PluginActions after && before.Items.SequenceEqual(after.Items))) return;
+            if (!force && SameBlock(row.Tag, block)) return;
             if (!force && row is ProgressRow progress && block is PluginProgress value)
             {
                 progress.Update(value, Light);
@@ -162,8 +224,7 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
             PluginHeader heading => Header(heading),
             PluginProgress p => new ProgressRow(p, Light),
             PluginText text => Label(text.Content, 12, text.Muted),
-            PluginActions actions when actions.Items.Any(a => a.Id == "refresh") =>
-                Command(Loc.Pick("Refresh", "立即刷新"), _selected!, _retry),
+            PluginActions actions when !actions.Items.IsEmpty => ActionRow(actions),
             _ => throw new InvalidOperationException("Unsupported validated block.")
         };
         element.Tag = block;
@@ -171,14 +232,54 @@ internal sealed class DeclarativeCardRenderer : ScrollViewer
         _rows.Children.Insert(i, element);
     }
 
+    private static bool SameBlock(object? existing, PluginBlock next)
+    {
+        if (existing is PluginActions prevActions && next is PluginActions nextActions)
+            return prevActions.Items.SequenceEqual(nextActions.Items);
+        return Equals(existing, next);
+    }
+
+    private WrapPanel ActionRow(PluginActions actions)
+    {
+        var panel = new WrapPanel();
+        var count = 0;
+        foreach (var item in actions.Items)
+        {
+            if (count >= 3) break;
+            if (item.Id == "refresh")
+            {
+                panel.Children.Add(Command(Loc.Pick("Refresh", "立即刷新"), _selected!, _retry));
+                count++;
+            }
+            else if (_invokeAction is not null)
+            {
+                var actionId = item.Id;
+                panel.Children.Add(Command(item.Label, _selected!, id => _invokeAction(id, actionId)));
+                count++;
+            }
+            else
+            {
+                panel.Children.Add(Command(item.Label, _selected!, _retry));
+                count++;
+            }
+        }
+        return panel;
+    }
+
     private DockPanel Header(PluginHeader header)
     {
         var panel = new DockPanel();
         if (header.Icon is { } icon)
         {
-            if (icon is "gauge" or "clock" or "info")
+            if (icon is "gauge" or "clock" or "info" or "book")
             {
-                var glyph = Label(icon switch { "gauge" => "\uE9D9", "clock" => "\uE823", _ => "\uE946" }, 18);
+                var glyph = Label(icon switch
+                {
+                    "gauge" => "\uE9D9",
+                    "clock" => "\uE823",
+                    "book" => "\uE736",
+                    _ => "\uE946",
+                }, 18);
                 glyph.FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
                 glyph.Margin = new Thickness(0, 0, 10, 0);
                 panel.Children.Add(glyph);

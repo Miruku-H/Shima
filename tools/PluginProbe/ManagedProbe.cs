@@ -114,6 +114,13 @@ internal static partial class ManagedProbe
                 Write(++seq);
             }
             else if (doc.RootElement.GetProperty("method").GetString() == "lifecycle.resume") Write(++seq);
+            else if (doc.RootElement.GetProperty("method").GetString() == "lifecycle.cadence")
+            {
+                var active = doc.RootElement.GetProperty("params").GetProperty("active").GetBoolean();
+                Write(++seq);
+                if (active)
+                    Console.WriteLine("""{"jsonrpc":"2.0","method":"notice.show","params":{"noticeId":"rec-1","kind":"recovered","windowMinutes":300,"remainingPercent":85,"message":"Codex 5h quota recovered to 85%"}}""");
+            }
         }
         return 0;
     }

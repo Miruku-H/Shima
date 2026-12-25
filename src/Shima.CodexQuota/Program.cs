@@ -19,7 +19,7 @@ internal static class Program
     private static Process _server;
     private static Bridge _bridge;
     private static string _path;
-    private static bool _english, _paused;
+    private static bool _english, _paused, _foreground;
     private static int _generation;
 
     private static readonly ReconnectSchedule Retry = new();
@@ -85,7 +85,7 @@ internal static class Program
             catch (Exception e) when (e is IOException or ObjectDisposedException) { }
         }) { IsBackground = true }.Start();
         Drain(_server.StandardOutput.BaseStream, ++_generation);
-        _bridge = new Bridge(_english, Notify, data => _server.StandardInput.WriteLine(Writer.Serialize(data)), SessionQuota);
+        _bridge = new Bridge(_english, Notify, data => _server.StandardInput.WriteLine(Writer.Serialize(data)), SessionQuota, _foreground);
         _bridge.Initialize(DateTimeOffset.UtcNow);
     }
 
@@ -104,14 +104,19 @@ internal static class Program
                 break;
             case "lifecycle.resume":
                 _paused = false;
-                if (_bridge == null) Connect();
+                if (_bridge == null || _bridge.ShouldRecycleOnRefresh) { Stop(); Connect(); }
                 else _bridge.Suspend(false, now);
+                break;
+            case "lifecycle.cadence":
+                _foreground = (string)message.Element("params")?.Element("active") == "true";
+                _bridge?.SetForeground(_foreground, now);
                 break;
             case "action.invoke":
                 if ((string)message.Element("params")?.Element("actionId") != "refresh" ||
                     message.Element("id") == null) return;
                 Output(new { jsonrpc = "2.0", id = message.Element("id").Value, result = new { } });
-                if (_bridge == null) Connect();
+                if (_paused) return;
+                if (_bridge == null || _bridge.ShouldRecycleOnRefresh) { Stop(); Connect(); }
                 else _bridge.Refresh(now);
                 break;
         }
@@ -129,6 +134,7 @@ internal static class Program
         _path = args.Length == 1 ? args[0] : null;
         _english = (string)init.Element("params")?.Element("language") == "en";
         _paused = (string)init.Element("params")?.Element("suspended") == "true";
+        _foreground = (string)init.Element("params")?.Element("active") == "true";
         Output(new { jsonrpc = "2.0", id = init.Element("id").Value, result = new
         {
             protocolMajor = 1, slots = new[] { "right_split", "expanded_card", "transient_notice" },
@@ -165,6 +171,11 @@ internal static class Program
                 }
                 _bridge?.Tick(DateTimeOffset.UtcNow);
                 if (_bridge?.Incompatible == true) Stop();
+                else if (_bridge?.NeedsReconnect == true)
+                {
+                    Stop();
+                    Retry.Failed(DateTimeOffset.UtcNow);
+                }
             }
             catch (Exception e) when (e is IOException or Win32Exception or InvalidOperationException)
             {

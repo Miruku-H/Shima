@@ -4,13 +4,16 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Shima.Contracts;
 using Shima.Core;
+using Shima.Plugins;
 using Shima.Providers;
 using Shima.Rendering;
+using Shima.Settings;
 
 namespace WeatherProbe;
 
@@ -2150,6 +2153,369 @@ public static class AgyQuotaTests
             }
         });
 
+        // ---- 14n. Shima 侧持久 AGY 多账号缓存（跨切换保留备号 / 离线归位 Ready / 备号 5h 里程碑 / 零空闲写盘 / 16 上限 / 隐私与 I/O 容错）----
+        RunCase("14n. AgyQuotaProvider 持久账号缓存：跨单号切换/重启保留备号、离线投影 Ready + AltFiveHourReady、零空闲写盘、16上限与 I/O 容错", () =>
+        {
+            var cacheTestDir = Path.Combine(Path.GetTempPath(), $"shima-agy-acctcache-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(cacheTestDir);
+            try
+            {
+                var pluginDir = Path.Combine(cacheTestDir, "plugin");
+                var convDir = Path.Combine(cacheTestDir, "conv");
+                var cachePath = Path.Combine(cacheTestDir, "agy-accounts-cache.json");
+                Directory.CreateDirectory(pluginDir);
+                Directory.CreateDirectory(convDir);
+
+                var qsPath = Path.Combine(pluginDir, "quota-samples.json");
+                var alice = string.Concat("alice.secret", "@", "corp.invalid");
+                var bob = string.Concat("bob.secret", "@", "corp.invalid");
+                var aliceKey = AgyQuotaParser.HashOpaqueAccountKey(alice);
+                var bobKey = AgyQuotaParser.HashOpaqueAccountKey(bob);
+
+                var simNow = BaseNow;
+                var aliceGemReset = BaseNow + HourMs;
+                var aliceTpReset = BaseNow + (2L * HourMs);
+
+                var milestones = new List<AgyMilestoneEvent>();
+                var accountsChangedCount = 0;
+
+                // 1) 初次仅写入 Account 1（alice），落盘且零邮箱/路径泄露
+                WriteQuotaSampleFile(qsPath, alice, gem5h: 0.40, gemReset: aliceGemReset, tp5h: 0.80, tpReset: aliceTpReset, lastAt: simNow - 5_000L);
+                using (var p1 = new AgyQuotaProvider(pluginDir, convDir, clockMs: () => simNow, isHostProcessAlive: () => false, accountCachePath: cachePath))
+                {
+                    p1.MilestoneTriggered += ev => milestones.Add(ev);
+                    p1.AccountsChanged += () => Interlocked.Increment(ref accountsChangedCount);
+
+                    var snap1 = p1.RefreshNowForTest();
+                    var cacheCreated = File.Exists(cachePath);
+                    var rawCacheJson = cacheCreated ? File.ReadAllText(cachePath, Encoding.UTF8) : string.Empty;
+                    var cachePrivacyOk = cacheCreated
+                        && !rawCacheJson.Contains('@', StringComparison.Ordinal)
+                        && !rawCacheJson.Contains("alice", StringComparison.OrdinalIgnoreCase)
+                        && !rawCacheJson.Contains("corp.invalid", StringComparison.OrdinalIgnoreCase)
+                        && !rawCacheJson.Contains(":\\", StringComparison.Ordinal)
+                        && rawCacheJson.Contains(aliceKey, StringComparison.Ordinal);
+
+                    // 2) 空闲重复刷新（内容未变）：0 磁盘写入，且 AccountsChanged 不抖动
+                    var pinnedWriteTime = DateTime.UtcNow.AddMinutes(-10);
+                    File.SetLastWriteTimeUtc(cachePath, pinnedWriteTime);
+                    var acBeforeIdle = accountsChangedCount;
+                    simNow += 30_000L;
+                    _ = p1.RefreshNowForTest();
+                    var idleZeroWriteOk = File.GetLastWriteTimeUtc(cachePath) == pinnedWriteTime
+                        && accountsChangedCount == acBeforeIdle;
+
+                    // 3) 切换至 Account 2（bob）：上游文件仅保留 bob 单个账号 -> 缓存自动保留 alice 为备号
+                    simNow += 10 * 60_000L;
+                    WriteQuotaSampleFile(qsPath, bob, gem5h: 0.90, gemReset: simNow + (4L * HourMs), tp5h: 0.95, tpReset: simNow + (4L * HourMs), lastAt: simNow - 2_000L);
+                    var snap2 = p1.RefreshNowForTest();
+                    var a1AfterSwitch = snap2.Accounts.FirstOrDefault(a => a.AccountKey == aliceKey);
+                    var a2AfterSwitch = snap2.Accounts.FirstOrDefault(a => a.AccountKey == bobKey);
+                    var switchPreservedOk = snap2.Accounts.Count == 2
+                        && a1AfterSwitch is { Index: 1, IsActive: false, IsCachedStandby: true }
+                        && a2AfterSwitch is { Index: 2, IsActive: true, IsCachedStandby: false }
+                        && snap2.Pools.FirstOrDefault(p => p.Key == "gemini")?.Window5h is { EffectiveFraction: >= 0.899 and <= 0.901 }
+                        && milestones.Count == 0
+                        && accountsChangedCount > acBeforeIdle;
+
+                    // 4) 推进时钟越过缓存备号 alice 的 gemini-5h resetTimeMs（上游仍仅有 bob 未变）
+                    //    -> alice 离线投影 100% Ready + 单次 AltFiveHourReady 里程碑 + 零磁盘写入
+                    File.SetLastWriteTimeUtc(cachePath, pinnedWriteTime);
+                    simNow = aliceGemReset + 5_000L;
+                    var snap3 = p1.RefreshNowForTest();
+                    var a1Projected = snap3.Accounts.FirstOrDefault(a => a.AccountKey == aliceKey);
+                    var a1GemAfterReset = a1Projected?.Pools.FirstOrDefault(p => p.Key == "gemini")?.Window5h;
+                    var a1TpStillActive = a1Projected?.Pools.FirstOrDefault(p => p.Key == "3p")?.Window5h;
+                    var altReadyCount1 = milestones.Count(m => m.Kind == AgyMilestoneKind.AltFiveHourReady);
+                    var projectionWriteZero = File.GetLastWriteTimeUtc(cachePath) == pinnedWriteTime;
+
+                    // 再次刷新不得重复触发 AltFiveHourReady，且仍零写盘
+                    simNow += 30_000L;
+                    _ = p1.RefreshNowForTest();
+                    var altReadyCount2 = milestones.Count(m => m.Kind == AgyMilestoneKind.AltFiveHourReady);
+                    var offlineProjectionOk = a1GemAfterReset is { IsReset: true, EffectiveFraction: 1.0, Tone: AgyQuotaTone.Ok }
+                        && a1TpStillActive is { IsReset: false, EffectiveFraction: >= 0.799 and <= 0.801 }
+                        && altReadyCount1 == 1
+                        && altReadyCount2 == 1
+                        && projectionWriteZero
+                        && File.GetLastWriteTimeUtc(cachePath) == pinnedWriteTime;
+
+                    if (!(snap1.Accounts.Count == 1 && cachePrivacyOk && idleZeroWriteOk && switchPreservedOk && offlineProjectionOk))
+                    {
+                        return (false, $"phase1-4 failed: s1={snap1.Accounts.Count}, priv={cachePrivacyOk}, idle0={idleZeroWriteOk}, sw={switchPreservedOk}, proj={offlineProjectionOk}(alt={altReadyCount1}/{altReadyCount2},w0={projectionWriteZero})");
+                    }
+                }
+
+                // 5) 进程重启（全新 AgyQuotaProvider 实例）+ 鲜活样本优先 + 隐藏账号过滤
+                using (var p2 = new AgyQuotaProvider(pluginDir, convDir, clockMs: () => simNow, isHostProcessAlive: () => false, accountCachePath: cachePath))
+                {
+                    var pinnedRestart = DateTime.UtcNow.AddMinutes(-5);
+                    File.SetLastWriteTimeUtc(cachePath, pinnedRestart);
+
+                    var snapRestart = p2.RefreshNowForTest();
+                    var restartLoadedOk = snapRestart.Accounts.Count == 2
+                        && snapRestart.Accounts[0] is { AccountKey: var k0, Index: 1, IsActive: false, IsCachedStandby: true } && k0 == aliceKey
+                        && snapRestart.Accounts[1] is { AccountKey: var k1, Index: 2, IsActive: true, IsCachedStandby: false } && k1 == bobKey
+                        && snapRestart.Accounts[0].Pools.FirstOrDefault(p => p.Key == "gemini")?.Window5h is { IsReset: true, EffectiveFraction: 1.0 }
+                        && File.GetLastWriteTimeUtc(cachePath) == pinnedRestart;
+
+                    // 鲜活 live 样本覆盖旧缓存（alice 仅上报 gemini-5h=0.77，保留缓存的 3p-5h）
+                    simNow += 60_000L;
+                    var freshAliceOnlyGem = $$"""
+                    [
+                      { "id": "{{alice}}::gemini-5h", "resetTimeMs": {{simNow + 4 * HourMs}}, "lastAt": {{simNow}}, "fraction": 0.77 }
+                    ]
+                    """;
+                    File.WriteAllText(qsPath, freshAliceOnlyGem, Encoding.UTF8);
+                    var snapFresh = p2.RefreshNowForTest();
+                    var aliceFresh = snapFresh.Accounts.FirstOrDefault(a => a.AccountKey == aliceKey);
+                    var freshWonOk = aliceFresh is { IsActive: true, IsCachedStandby: false }
+                        && aliceFresh.Pools.FirstOrDefault(p => p.Key == "gemini")?.Window5h is { EffectiveFraction: >= 0.769 and <= 0.771 }
+                        && aliceFresh.Pools.FirstOrDefault(p => p.Key == "3p")?.Window5h is not null;
+
+                    // 旧时间戳 live 样本不覆盖更新的缓存样本
+                    var staleAliceGem = $$"""
+                    [
+                      { "id": "{{alice}}::gemini-5h", "resetTimeMs": {{BaseNow + HourMs}}, "lastAt": {{BaseNow - 10_000L}}, "fraction": 0.25 }
+                    ]
+                    """;
+                    File.WriteAllText(qsPath, staleAliceGem, Encoding.UTF8);
+                    var snapStaleIgnored = p2.RefreshNowForTest();
+                    var staleIgnoredOk = snapStaleIgnored.Accounts.FirstOrDefault(a => a.AccountKey == aliceKey)
+                        ?.Pools.FirstOrDefault(p => p.Key == "gemini")?.Window5h is { EffectiveFraction: >= 0.769 and <= 0.771 };
+
+                    // 隐藏缓存备号 bob：不出现在 CurrentSnapshot，仍保留在 GetSettingsAccountItems 供恢复
+                    p2.SetHiddenAccountFilter(k => k == bobKey);
+                    var hideRespectedOk = p2.CurrentSnapshot?.Accounts.Count == 1
+                        && p2.CurrentSnapshot.Accounts[0].AccountKey == aliceKey
+                        && p2.GetSettingsAccountItems().Count == 2
+                        && p2.GetSettingsAccountItems().Any(i => i.Key == bobKey && i.IsHidden);
+
+                    if (!(restartLoadedOk && freshWonOk && staleIgnoredOk && hideRespectedOk))
+                    {
+                        return (false, $"phase5 failed: restart={restartLoadedOk}, fresh={freshWonOk}, stale={staleIgnoredOk}, hide={hideRespectedOk}");
+                    }
+                }
+
+                // 6) 16 账号上限（淘汰最旧备号）
+                var capCachePath = Path.Combine(cacheTestDir, "cap-cache.json");
+                var capNow = BaseNow;
+                using (var pCap = new AgyQuotaProvider(pluginDir, convDir, clockMs: () => capNow, isHostProcessAlive: () => false, accountCachePath: capCachePath))
+                {
+                    var expectedEvicted = new List<string>();
+                    string lastActiveKey = string.Empty;
+                    for (var i = 1; i <= 18; i++)
+                    {
+                        capNow += 60_000L;
+                        var email = string.Concat($"acct{i:D2}", "@", "cap.invalid");
+                        var key = AgyQuotaParser.HashOpaqueAccountKey(email);
+                        if (i <= 2) expectedEvicted.Add(key);
+                        lastActiveKey = key;
+                        WriteQuotaSampleFile(qsPath, email, gem5h: 0.50, gemReset: capNow + (4L * HourMs), tp5h: 0.60, tpReset: capNow + (4L * HourMs), lastAt: capNow);
+                        _ = pCap.RefreshNowForTest();
+                    }
+
+                    var capSnap = pCap.CurrentSnapshot!;
+                    var capOk = capSnap.Accounts.Count == 16
+                        && capSnap.Accounts.Select(a => a.Index).SequenceEqual(Enumerable.Range(1, 16))
+                        && capSnap.Accounts.Any(a => a.AccountKey == lastActiveKey && a.IsActive)
+                        && expectedEvicted.All(ev => capSnap.Accounts.All(a => a.AccountKey != ev));
+                    if (!capOk)
+                        return (false, $"cap16 failed: count={capSnap.Accounts.Count}, indices=[{string.Join(",", capSnap.Accounts.Select(a => a.Index))}]");
+                }
+
+                // 7) 不可写路径（指向已存在目录）绝不抛异常
+                var badCacheDir = Path.Combine(cacheTestDir, "unwritable-dir");
+                Directory.CreateDirectory(badCacheDir);
+                using (var pIo = new AgyQuotaProvider(pluginDir, convDir, clockMs: () => simNow, isHostProcessAlive: () => false, accountCachePath: badCacheDir))
+                {
+                    var ioSnap = pIo.RefreshNowForTest();
+                    if (!ioSnap.HasQuotaData)
+                        return (false, "ioErrorSafe failed: snapshot empty");
+                }
+
+                return (true, "ok");
+            }
+            finally
+            {
+                try { if (Directory.Exists(cacheTestDir)) Directory.Delete(cacheTestDir, recursive: true); } catch { }
+            }
+        });
+
+        // ---- 14o. SettingsWindow AGY 优化：零假槽位空态提示、SanitizeAlias 统一、聚焦安全原地刷新与延迟结构重建 ----
+        RunCase("14o. SettingsWindow AGY：空态只读提示替代假槽位、SanitizeAlias 统一含斜杠拒收、聚焦原地更新与失焦后提交重建", () =>
+        {
+            var result = (Ok: false, Detail: "STA not completed");
+            var sta = new Thread(() =>
+            {
+                var prevLang = Loc.Current;
+                try
+                {
+                    EnsureWpfApplication();
+                    Loc.SetLanguage(UiLanguage.En, notify: false);
+
+                    // 1) SanitizeAliasInput 与 AgyQuotaProvider.SanitizeAlias 完全一致（含 '/' 与 '\'）
+                    var sanitizeOk =
+                        SettingsWindow.SanitizeAliasInput("a/b") == AgyQuotaProvider.SanitizeAlias("a/b")
+                        && SettingsWindow.SanitizeAliasInput("a/b") == string.Empty
+                        && SettingsWindow.SanitizeAliasInput(@"a\b") == AgyQuotaProvider.SanitizeAlias(@"a\b")
+                        && SettingsWindow.SanitizeAliasInput(@"a\b") == string.Empty
+                        && SettingsWindow.SanitizeAliasInput(string.Concat("u", "@", "host")) == string.Empty
+                        && SettingsWindow.SanitizeAliasInput("  Main  ") == "Main"
+                        && SettingsWindow.SanitizeAliasInput("PrimaryLong") == "Primar";
+
+                    var cfg = new AppConfig { IsReadOnly = true, Language = UiLanguage.En };
+                    var items = new List<AgySettingsAccountItem>();
+                    var committed = new List<(string Key, string Alias)>();
+                    var connected = false;
+
+                    SettingsBridge? bridgeRef = null;
+                    var bridge = new SettingsBridge
+                    {
+                        Config = cfg,
+                        ToggleExpanded = () => { },
+                        Exit = () => { },
+                        SetDotMode = _ => { },
+                        SetPulse = _ => { },
+                        SetAirPodsEarDetection = _ => { },
+                        SetLyrics = _ => { },
+                        SetLyricTranslation = _ => { },
+                        SetLyricOffset = _ => { },
+                        SetWeather = _ => { },
+                        SetLocation = (_, _, _) => { },
+                        HotkeyLabel = _ => "Ctrl+Alt+I",
+                        SetHotkey = (_, c) => c,
+                        SubscribeHotkeyFired = _ => { },
+                        UnsubscribeHotkeyFired = _ => { },
+                        SetAutoStart = _ => true,
+                        AutoStartEnabled = () => false,
+                        SetStartMenu = _ => true,
+                        StartMenuRegistered = () => false,
+                        OpenConfigFolder = () => { },
+                        IsProviderEnabled = _ => true,
+                        GetAgyQuotaConnected = () => connected,
+                        GetAgyAccountItems = () => [.. items],
+                        SetAgyAccountAlias = (k, a) =>
+                        {
+                            committed.Add((k, a));
+                            var idx = items.FindIndex(x => x.Key == k);
+                            if (idx >= 0) items[idx] = items[idx] with { Alias = a };
+                        },
+                    };
+                    bridgeRef = bridge;
+
+                    var win = new SettingsWindow(bridge)
+                    {
+                        Left = -32000,
+                        Top = -32000,
+                        ShowActivated = false,
+                        ShowInTaskbar = false,
+                    };
+                    try
+                    {
+                        win.Show();
+                        win.SelectTabForTest(1);
+                        win.AgyDrawer.IsExpanded = true;
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        // 2) 0 真实账号且 0 隐藏账号：无假 acct-1..3 槽位，显示双语只读空态提示
+                        var emptyEnOk = win.AgyAliasesPanel.Visibility == Visibility.Visible
+                            && win.GetAgyAliasBoxesForTest().Count == 0
+                            && win.AgyAliasesEmptyHintPanel.Visibility == Visibility.Visible
+                            && !string.IsNullOrWhiteSpace(win.AgyAliasesEmptyHintText.Text)
+                            && win.AgyAliasesEmptyHintText.Text == Loc.Settings.AgyAliasesEmptyHint;
+
+                        Loc.SetLanguage(UiLanguage.Zh);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+                        var emptyZhOk = win.AgyAliasesEmptyHintPanel.Visibility == Visibility.Visible
+                            && ContainsCjk(win.AgyAliasesEmptyHintText.Text)
+                            && win.AgyAliasesEmptyHintText.Text == Loc.Settings.AgyAliasesEmptyHint;
+
+                        Loc.SetLanguage(UiLanguage.En);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        // 3) 实时桥接刷新：同步账号到达后空态收起、账号卡片立即出现
+                        connected = true;
+                        items.Add(new("0123456789ABCDEF", 1, "Main", IsActive: true, IsHidden: false, "G 5h 82%", BaseNow));
+                        items.Add(new("FEDCBA9876543210", 2, "", IsActive: false, IsHidden: false, "G 5h 100%", BaseNow - HourMs));
+                        bridge.NotifyChanged();
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        var boxesAfterSync = win.GetAgyAliasBoxesForTest();
+                        var liveSyncAppearOk = win.AgyAliasesEmptyHintPanel.Visibility == Visibility.Collapsed
+                            && boxesAfterSync.Count == 2
+                            && win.GetAgySummaryTextsForTest()[0].Text == "G 5h 82%"
+                            && win.GetAgyActiveDotsForTest()[0].Visibility == Visibility.Visible
+                            && win.GetAgyActiveDotsForTest()[1].Visibility == Visibility.Collapsed;
+
+                        // 4) 聚焦编辑时后台仅更新 QuotaSummary / IsActive -> 原地更新，绝不销毁 TextBox 或丢失输入
+                        var box0 = boxesAfterSync[0];
+                        Keyboard.Focus(box0);
+                        FlushDispatcher(DispatcherPriority.Input);
+                        var focusedInitial = box0.IsKeyboardFocusWithin;
+                        box0.Text = "Work";
+
+                        items[0] = items[0] with { IsActive = false, QuotaSummary = "G 5h 74%" };
+                        items[1] = items[1] with { IsActive = true, QuotaSummary = "G 5h 96%" };
+                        bridge.NotifyChanged();
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        var inPlaceOk = focusedInitial
+                            && ReferenceEquals(win.GetAgyAliasBoxesForTest()[0], box0)
+                            && box0.IsKeyboardFocusWithin
+                            && box0.Text == "Work"
+                            && !win.IsAgyAliasesRebuildDeferredForTest
+                            && win.GetAgySummaryTextsForTest()[0].Text == "G 5h 74%"
+                            && win.GetAgySummaryTextsForTest()[1].Text == "G 5h 96%"
+                            && win.GetAgyActiveDotsForTest()[0].Visibility == Visibility.Collapsed
+                            && win.GetAgyActiveDotsForTest()[1].Visibility == Visibility.Visible
+                            && win.GetAgyActiveBadgesForTest()[0].Visibility == Visibility.Collapsed
+                            && win.GetAgyActiveBadgesForTest()[1].Visibility == Visibility.Visible;
+
+                        // 5) 聚焦编辑时发生结构变化（新增第 3 号）-> 延迟结构重建直到失焦，失焦时先提交再重建
+                        items.Add(new("1111222233334444", 3, "Lab", IsActive: false, IsHidden: false, "G 5h 55%", BaseNow));
+                        bridge.NotifyChanged();
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        var deferredWhileTypingOk = win.IsAgyAliasesRebuildDeferredForTest
+                            && win.GetAgyAliasBoxesForTest().Count == 2
+                            && ReferenceEquals(win.GetAgyAliasBoxesForTest()[0], box0)
+                            && box0.IsKeyboardFocusWithin
+                            && box0.Text == "Work";
+
+                        Keyboard.Focus(win.AgyQuotaBox);
+                        FlushDispatcher(DispatcherPriority.Loaded);
+
+                        var flushedAfterBlurOk = !win.IsAgyAliasesRebuildDeferredForTest
+                            && committed.Any(c => c.Key == "0123456789ABCDEF" && c.Alias == "Work")
+                            && win.GetAgyAliasBoxesForTest().Count == 3
+                            && win.GetAgyAliasBoxesForTest()[0].Text == "Work"
+                            && win.GetAgyAliasBoxesForTest()[2].Text == "Lab";
+
+                        result = (sanitizeOk && emptyEnOk && emptyZhOk && liveSyncAppearOk && inPlaceOk && deferredWhileTypingOk && flushedAfterBlurOk,
+                            $"san={sanitizeOk}, empty=({emptyEnOk},{emptyZhOk}), live={liveSyncAppearOk}, inPlace={inPlaceOk}(foc={focusedInitial}), defer={deferredWhileTypingOk}, flush={flushedAfterBlurOk}");
+                    }
+                    finally
+                    {
+                        win.Close();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    result = (false, $"exception={ex.GetType().Name}: {ex.Message}");
+                }
+                finally
+                {
+                    Loc.SetLanguage(prevLang, notify: false);
+                }
+            });
+            sta.SetApartmentState(ApartmentState.STA);
+            sta.Start();
+            if (!sta.Join(20_000))
+                return (false, "STA timeout");
+            return result;
+        });
+
         // ---- 14m. Wave 2.4b：PrefixTailList 零拷贝前缀共享、不嵌套、同代/跨代增量与全量逐元素等价 ----
         RunCase("14m. Wave 2.4b：AgyUsageReader PrefixTailList 同代零拷贝共享前缀、跨代扁平化且与全量扫描逐元素等价", () =>
         {
@@ -3289,6 +3655,556 @@ public static class AgyQuotaTests
                 finally
                 {
                     bannerWin.Close();
+                }
+
+                // --- 15f. AGY + Codex 共享右侧运行态：祖母绿点 2.2s 横幅、并发合并、切模型、任务浮层、上下文预览双语标签、里程碑与过时守卫、右分栏让位/恢复、休眠暂停与 0% 空闲 CPU ---
+                {
+                    var prevLang15f = Loc.Current;
+                    var sharedTmpDir = Path.Combine(Path.GetTempPath(), $"shima-codex-shared-{Guid.NewGuid():N}");
+                    var codexSessDir = Path.Combine(sharedTmpDir, "sessions");
+                    var pluginRootDir = Path.Combine(sharedTmpDir, "plugins");
+                    Directory.CreateDirectory(codexSessDir);
+                    Directory.CreateDirectory(pluginRootDir);
+
+                    var sharedWin = new Shima.IslandWindow
+                    {
+                        Left = -32000,
+                        Top = -32000,
+                        ShowActivated = false,
+                        ShowInTaskbar = false,
+                    };
+                    using var pluginHost = new PluginHost(Dispatcher.CurrentDispatcher, pluginRootDir);
+                    try
+                    {
+                        Loc.SetLanguage(UiLanguage.En, notify: false);
+                        sharedWin.SetSurfaceThemeMode(SurfaceThemeMode.Dark);
+                        sharedWin.Show();
+
+                        // 1) Attach PluginHost + BindCodexLiveStatus + seed Codex 5h 82% right-split micro-capsule
+                        sharedWin.AttachPlugins(pluginHost);
+                        sharedWin.BindCodexLiveStatus(pluginHost);
+
+                        var nowUtc = DateTimeOffset.UtcNow;
+                        var codexSplitSnap = new PluginSnapshot(
+                            ActivityId: "codex-quota",
+                            Seq: 1,
+                            ObservedAt: nowUtc,
+                            LeaseSeconds: 300,
+                            Summary: "Codex 5h 82%",
+                            RightSplit: new PluginRightSplit("5h 82%", "ok", 0.82),
+                            Blocks: []);
+                        pluginHost.Store.Upsert(new PluginView(
+                            CodexPackage.Id,
+                            "Codex",
+                            "Reviewed",
+                            codexSplitSnap,
+                            PluginFreshness.Fresh,
+                            null,
+                            nowUtc));
+                        pluginHost.Store.SetRight(CodexPackage.Id);
+
+                        sharedWin.SetActivityForTest(new IslandActivity
+                        {
+                            Id = "clock:now",
+                            ProviderId = "clock",
+                            Priority = ActivityPriority.Low,
+                            Glyph = "\uE823",
+                            Title = "14:20",
+                            Subtitle = "Thu",
+                        }, agyRunningOverride: false);
+                        for (var i = 0; i < 160 && sharedWin.IsRenderHooked; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+
+                        var idlePluginSplitOk = sharedWin.PluginSplitShown
+                            && !sharedWin.IsAgyBannerDisplayed
+                            && !sharedWin.IsAgySpinnerDisplayed
+                            && !sharedWin.IsRenderHooked;
+
+                        // 2) Real CodexUsageReader JSONL session -> feeds real CodexTelemetrySnapshot into IslandWindow
+                        var jsonlPath = Path.Combine(codexSessDir, "session-live.jsonl");
+                        var t0Utc = DateTimeOffset.UtcNow.AddSeconds(-45);
+                        var t1Utc = t0Utc.AddSeconds(15);
+                        File.WriteAllText(jsonlPath,
+                            $"{{\"type\":\"session_meta\",\"timestamp\":\"{t0Utc:O}\",\"payload\":{{\"id\":\"sess-shared-1\"}}}}\n"
+                            + $"{{\"type\":\"turn_context\",\"timestamp\":\"{t0Utc:O}\",\"payload\":{{\"model\":\"gpt-5.3-codex\",\"effort\":\"xhigh\"}}}}\n"
+                            + $"{{\"type\":\"event_msg\",\"timestamp\":\"{t0Utc:O}\",\"payload\":{{\"type\":\"task_started\",\"started_at\":\"{t0Utc:O}\",\"model_context_window\":258000}}}}\n"
+                            + $"{{\"type\":\"event_msg\",\"timestamp\":\"{t1Utc:O}\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"model_context_window\":258000,\"last_token_usage\":{{\"input_tokens\":160000,\"cached_input_tokens\":120000,\"output_tokens\":2500,\"total_tokens\":162500}}}}}}}}\n",
+                            Encoding.UTF8);
+
+                        using var codexReader = new CodexUsageReader(
+                            sessionsDir: codexSessDir,
+                            isExternalCodexAlive: () => true);
+                        var codexSnap1 = codexReader.RefreshNowForTest();
+                        var readerParsedOk = codexReader.IsRunning
+                            && codexSnap1.Running.Count == 1
+                            && codexSnap1.Running[0].PoolKey == "codex"
+                            && codexSnap1.RunningTasks.Count == 1
+                            && codexSnap1.RunningTasks[0].Context is { IsValid: true, UsedTokens: 162_500, MaxContextTokens: 258_000 };
+
+                        // Codex starts running alone -> 2.2s emerald-dot banner, yields right-split plugin
+                        sharedWin.ApplyCodexTelemetryForTest(codexSnap1, isRunning: true);
+                        for (var i = 0; i < 200 && sharedWin.IsRenderHooked; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+
+                        var darkEmerald = Color.FromRgb(0x10, 0xB9, 0x81);
+                        var lightEmerald = Color.FromRgb(0x05, 0x96, 0x69);
+                        var codexDarkDotOk = sharedWin.AgySplitBannerDot.Background is SolidColorBrush cdb
+                            && cdb.Color == darkEmerald;
+                        var codexBannerOk = sharedWin.IsAgyBannerActive
+                            && sharedWin.IsAgyBannerDisplayed
+                            && sharedWin.AgyBannerText == "GPT-5.3 Codex (XHigh)"
+                            && codexDarkDotOk
+                            && !sharedWin.PluginSplitShown
+                            && !sharedWin.IsRenderHooked;
+
+                        // Light surface theme -> emerald dot switches cleanly to #059669
+                        sharedWin.SetSurfaceThemeMode(SurfaceThemeMode.Light);
+                        for (var i = 0; i < 80 && sharedWin.IsRenderHooked; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+                        var codexLightDotOk = sharedWin.AgySplitBannerDot.Background is SolidColorBrush clb
+                            && clb.Color == lightEmerald;
+                        sharedWin.SetSurfaceThemeMode(SurfaceThemeMode.Dark);
+                        for (var i = 0; i < 80 && sharedWin.IsRenderHooked; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+
+                        // Expire banner -> shrinks smoothly to 32x32 rotating orb
+                        sharedWin.ExpireAgyBannerForTest();
+                        for (var i = 0; i < 160; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+                        var codexOrbOk = !sharedWin.IsAgyBannerActive
+                            && !sharedWin.IsAgyBannerDisplayed
+                            && sharedWin.IsAgySpinnerDisplayed
+                            && sharedWin.AgySpinner.RunningCount == 1
+                            && sharedWin.AgySpinner.CountDisplayText == ""
+                            && sharedWin.IsAgyAnimating;
+
+                        // 3) Codex switches model while running (o3 High) -> re-pops 2.2s emerald banner
+                        var t2Utc = t1Utc.AddSeconds(10);
+                        File.AppendAllText(jsonlPath,
+                            $"{{\"type\":\"turn_context\",\"timestamp\":\"{t2Utc:O}\",\"payload\":{{\"model\":\"o3\",\"effort\":\"high\"}}}}\n"
+                            + $"{{\"type\":\"event_msg\",\"timestamp\":\"{t2Utc:O}\",\"payload\":{{\"type\":\"token_count\",\"info\":{{\"model_context_window\":258000,\"last_token_usage\":{{\"input_tokens\":215000,\"cached_input_tokens\":165000,\"output_tokens\":4500,\"total_tokens\":219500}}}}}}}}\n",
+                            Encoding.UTF8);
+                        var codexSnap2 = codexReader.RefreshNowForTest();
+                        sharedWin.ApplyCodexTelemetryForTest(codexSnap2, isRunning: true);
+                        for (var i = 0; i < 200 && sharedWin.IsRenderHooked; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+                        var codexModelSwitchBannerOk = sharedWin.IsAgyBannerActive
+                            && sharedWin.AgyBannerText == "o3 (High)"
+                            && sharedWin.AgySplitBannerDot.Background is SolidColorBrush swb
+                            && swb.Color == darkEmerald;
+
+                        sharedWin.ExpireAgyBannerForTest();
+                        for (var i = 0; i < 160; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+
+                        // 4) Combine AGY + Codex running simultaneously (deliberately SAME raw TaskKey to prove "codex:" disambiguation!)
+                        var sharedRawKey = codexSnap2.RunningTasks[0].TaskKey;
+                        var agyNormalCtx = new AgyContextWindowSnapshot(
+                            UsedTokens: 400_000,
+                            MaxContextTokens: 1_000_000,
+                            Categories:
+                            [
+                                new AgyContextCategorySlice(AgyContextCategoryKind.ChatMessages, false, 350_000),
+                                new AgyContextCategorySlice(AgyContextCategoryKind.SystemPrompt, true, 50_000),
+                            ],
+                            SampledAtMs: baseNow);
+                        var agyTask = new AgyRunningTaskInfo(sharedRawKey, "Tool", TimeSpan.FromSeconds(18), "Gemini 4 Neon (XHigh)", agyNormalCtx);
+                        var agyConv = new AgyRunningConversation("agy-comb-1", "Gemini 4 Neon (XHigh)", "G4 Neon · XHigh", "gemini", "tool");
+                        var agySnap = AgyQuotaProvider.CreateDemoSnapshot(baseNow) with
+                        {
+                            Running = [agyConv],
+                            RunningTasks = [agyTask],
+                        };
+                        sharedWin.ApplyAgySnapshotForBannerTest(agySnap, isRunning: true);
+                        sharedWin.RefreshAgyTasksPopoverForTest([agyTask]);
+                        var agyJoinBannerOk = sharedWin.IsAgyBannerActive
+                            && sharedWin.AgyBannerText == "Gemini 4 Neon (XHigh)";
+                        sharedWin.ExpireAgyBannerForTest();
+                        for (var i = 0; i < 160; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+
+                        // Combined spinner shows count "2" + peak context alert 85% Warning from Codex (219.5K / 258K)
+                        var combinedCountAndAlertOk = sharedWin.IsAgySpinnerDisplayed
+                            && sharedWin.AgySpinner.RunningCount == 2
+                            && sharedWin.AgySpinner.CountDisplayText == "2"
+                            && sharedWin.IsAgyContextSplitAlertActive
+                            && sharedWin.AgyContextSplitAlertTone == AgyContextTone.Warning
+                            && sharedWin.AgyContextSplitAlertText == "85%";
+
+                        // Open shared Tasks Popover: Row 0 = AGY (blue dot), Row 1 = Codex (emerald dot)
+                        sharedWin.OpenAgyTasksPopoverForTest(pinnedByClick: true, animate: false);
+                        var rebuildsBeforeRefresh = sharedWin.AgyTaskRowRebuildCount;
+                        var row0DotOk = sharedWin.GetAgyTaskRowDotBrushForTest(0) is SolidColorBrush r0b
+                            && r0b.Color == Color.FromRgb(0x60, 0xA5, 0xFA);
+                        var row1DotOk = sharedWin.GetAgyTaskRowDotBrushForTest(1) is SolidColorBrush r1b
+                            && r1b.Color == darkEmerald;
+                        var popoverCombinedOk = sharedWin.IsAgyTasksPopoverOpen
+                            && sharedWin.AgyTasksPopoverRows.Children.Count == 2
+                            && sharedWin.GetAgyTaskRowModelTextForTest(0) == "G4 Neon · XHigh"
+                            && sharedWin.GetAgyTaskRowModelTextForTest(1) == "o3 · High"
+                            && row0DotOk
+                            && row1DotOk;
+
+                        // Refresh Codex in-place -> 0 row rebuilds!
+                        sharedWin.ApplyCodexTelemetryForTest(codexSnap2, isRunning: true);
+                        var inPlaceCodexOk = sharedWin.AgyTaskRowRebuildCount == rebuildsBeforeRefresh;
+
+                        // 5) Context Preview Card bilingual labels for Codex vs AGY + real AgyContextPreviewWindow + zero-token edge cases
+                        static List<string> CollectAllCardTexts(DependencyObject root)
+                        {
+                            var list = new List<string>();
+                            void Walk(DependencyObject node)
+                            {
+                                if (node is UIElement ue && ue.Visibility != Visibility.Visible) return;
+                                if (node is TextBlock tb)
+                                {
+                                    if (tb.Inlines.Count > 0)
+                                    {
+                                        var sb = new StringBuilder();
+                                        foreach (var inl in tb.Inlines)
+                                            if (inl is System.Windows.Documents.Run run) sb.Append(run.Text);
+                                        if (sb.Length > 0) list.Add(sb.ToString());
+                                    }
+                                    else if (!string.IsNullOrWhiteSpace(tb.Text))
+                                    {
+                                        list.Add(tb.Text);
+                                    }
+                                }
+                                var n = VisualTreeHelper.GetChildrenCount(node);
+                                for (var idx = 0; idx < n; idx++) Walk(VisualTreeHelper.GetChild(node, idx));
+                            }
+                            Walk(root);
+                            return list;
+                        }
+
+                        var codexCardEn = sharedWin.RenderAgyContextPreviewForTest(1);
+                        var codexEnTexts = codexCardEn is not null ? CollectAllCardTexts(codexCardEn) : [];
+                        var codexCardEnOk = codexEnTexts.Contains("Cached Input")
+                            && codexEnTexts.Contains("Fresh Input")
+                            && codexEnTexts.Contains("Output")
+                            && codexEnTexts.Contains("Free")
+                            && !codexEnTexts.Contains("System Prompt")
+                            && codexEnTexts.Any(t => t.Contains("258K", StringComparison.Ordinal))
+                            && codexEnTexts.Any(t => t.Contains("85%", StringComparison.Ordinal));
+
+                        var agyCardEn = sharedWin.RenderAgyContextPreviewForTest(0);
+                        var agyEnTexts = agyCardEn is not null ? CollectAllCardTexts(agyCardEn) : [];
+                        var agyCardEnPreservedOk = agyEnTexts.Contains("Chat Messages")
+                            && agyEnTexts.Contains("System Prompt");
+
+                        Loc.SetLanguage(UiLanguage.Zh, notify: false);
+                        var codexCardZh = sharedWin.RenderAgyContextPreviewForTest(1);
+                        var codexZhTexts = codexCardZh is not null ? CollectAllCardTexts(codexCardZh) : [];
+                        var codexCardZhOk = codexZhTexts.Contains("缓存输入")
+                            && codexZhTexts.Contains("新增输入")
+                            && codexZhTexts.Contains("输出")
+                            && codexZhTexts.Contains("剩余")
+                            && !codexZhTexts.Contains("系统提示");
+                        Loc.SetLanguage(UiLanguage.En, notify: false);
+
+                        // Edge cases on AgyContextPreviewCard: blank Codex model -> "Codex", all-zero categories degrade cleanly to "Used", compacted badge renders
+                        var edgeCard = new AgyContextPreviewCard();
+                        var zeroSliceCtx = new AgyContextWindowSnapshot(
+                            UsedTokens: 80_000,
+                            MaxContextTokens: 258_000,
+                            Categories: [new AgyContextCategorySlice(AgyContextCategoryKind.ChatMessages, false, 0)],
+                            SampledAtMs: baseNow,
+                            LastCompactedSavedTokens: 64_000,
+                            LastCompactedAtMs: baseNow);
+                        edgeCard.Update(new AgyRunningTaskInfo("codex:#EDGE", "Thinking", TimeSpan.FromSeconds(5), null, zeroSliceCtx), lightSurface: true);
+                        var edgeTexts = CollectAllCardTexts(edgeCard);
+                        var edgeCardOk = edgeTexts.Contains("Codex")
+                            && !edgeTexts.Contains("AGY")
+                            && edgeTexts.Contains("Used")
+                            && !edgeTexts.Contains("Fresh Input")
+                            && edgeTexts.Any(t => t.Contains("64K", StringComparison.Ordinal));
+
+                        // Real AgyContextPreviewWindow opens on Codex row (row 1)
+                        var realCodexPreviewWinOk = sharedWin.OpenAgyContextPreviewWindowForTest(1)
+                            && sharedWin.IsAgyContextPreviewWindowVisible;
+
+                        // Close popover before testing milestones (popover DND suppresses context milestones while open)
+                        sharedWin.CloseAgyTasksPopoverForTest(animate: false);
+
+                        // 6) Codex milestones: QuotaDrop10 (no "AGY Codex" bug!), AltFiveHourReady, ContextWarning80, stale-task guard
+                        sharedWin.TriggerCodexMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.QuotaDrop10, "Work", "Codex 5h", 80, "o3 · High"));
+                        var dropBannerOk = sharedWin.IsMilestoneBannerActive
+                            && sharedWin.MilestoneBannerText == "Codex 5h · 80%"
+                            && !sharedWin.MilestoneBannerText.Contains("AGY", StringComparison.Ordinal);
+                        sharedWin.ExpireMilestoneBannerForTest();
+
+                        sharedWin.TriggerCodexMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.AltFiveHourReady, "Work", "Codex", 100, null));
+                        var altBannerOk = sharedWin.IsMilestoneBannerActive
+                            && sharedWin.MilestoneBannerText == "Work · 5h Ready";
+                        sharedWin.ExpireMilestoneBannerForTest();
+
+                        sharedWin.TriggerCodexMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.ContextWarning80, "", "Codex", 85, "o3 · High"));
+                        var ctxWarnBannerOk = sharedWin.IsMilestoneBannerActive
+                            && sharedWin.MilestoneBannerText == "Context 85%";
+                        sharedWin.ExpireMilestoneBannerForTest();
+
+                        // Stop Codex while AGY is still running -> dead Codex context milestone MUST be suppressed even though AGY still runs!
+                        sharedWin.ApplyCodexTelemetryForTest(null, isRunning: false);
+                        sharedWin.TriggerCodexMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.ContextCritical92, "", "Codex", 95, "o3 · High"));
+                        var staleCodexSuppressedOk = !sharedWin.IsMilestoneBannerActive
+                            && sharedWin.AgySpinner.RunningCount == 1
+                            && sharedWin.AgySpinner.CountDisplayText == ""
+                            && !sharedWin.IsAgyContextSplitAlertActive;
+
+                        // 7) SetRenderingSuspended(true) pauses Codex-triggered banner/popover & keeps 0 CPU
+                        sharedWin.SetAgyTasksPopoverOpenForTest(false);
+                        sharedWin.ApplyAgySnapshotForBannerTest(null, isRunning: false);
+                        sharedWin.ApplyCodexTelemetryForTest(codexSnap1, isRunning: true);
+                        sharedWin.ExpireAgyBannerForTest();
+                        for (var i = 0; i < 60; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+                        sharedWin.OpenAgyTasksPopoverForTest(pinnedByClick: true, animate: false);
+                        sharedWin.SetVisualPauseForTest(VisualPauseReason.Fullscreen, true);
+                        sharedWin.ApplyCodexTelemetryForTest(codexSnap2, isRunning: true);
+                        sharedWin.TriggerCodexMilestoneForTest(new AgyMilestoneEvent(AgyMilestoneKind.ContextWarning80, "", "Codex", 85, "o3 · High"));
+                        var suspendedCleanOk = !sharedWin.IsRenderHooked
+                            && !sharedWin.IsAgyTasksPopoverOpen
+                            && !sharedWin.IsAgyContextPreviewWindowVisible
+                            && !sharedWin.IsAgyBannerActive
+                            && !sharedWin.IsMilestoneBannerActive;
+
+                        // Resume, stop Codex -> 0% idle CPU & right-split plugin micro-capsule cleanly restored!
+                        sharedWin.SetVisualPauseForTest(VisualPauseReason.Fullscreen, false);
+                        sharedWin.ApplyCodexTelemetryForTest(null, isRunning: false);
+                        for (var i = 0; i < 200 && sharedWin.IsRenderHooked; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+                        var idleRestoredPluginOk = !sharedWin.IsAgyBannerDisplayed
+                            && !sharedWin.IsAgySpinnerDisplayed
+                            && !sharedWin.IsAgyAnimating
+                            && !sharedWin.IsRenderHooked
+                            && sharedWin.PluginSplitShown;
+
+                        results.Add((
+                            "AGY + Codex 共享右侧运行态：祖母绿点 2.2s 横幅、切模型、合并计数、任务浮层、双语上下文预览、里程碑守卫、休眠暂停与右分栏恢复",
+                            idlePluginSplitOk && readerParsedOk && codexBannerOk && codexLightDotOk && codexOrbOk
+                            && codexModelSwitchBannerOk && agyJoinBannerOk && combinedCountAndAlertOk
+                            && popoverCombinedOk && inPlaceCodexOk
+                            && codexCardEnOk && agyCardEnPreservedOk && codexCardZhOk && edgeCardOk && realCodexPreviewWinOk
+                            && dropBannerOk && altBannerOk && ctxWarnBannerOk && staleCodexSuppressedOk
+                            && suspendedCleanOk && idleRestoredPluginOk,
+                            $"idlePlug={idlePluginSplitOk}, reader={readerParsedOk}, cBan={codexBannerOk}(dot={codexDarkDotOk}/{codexLightDotOk}), orb={codexOrbOk}, "
+                            + $"sw={codexModelSwitchBannerOk}, agyJoin={agyJoinBannerOk}, comb={combinedCountAndAlertOk}(cnt={sharedWin.AgySpinner.RunningCount},al={sharedWin.AgyContextSplitAlertText}), "
+                            + $"pop={popoverCombinedOk}(inPlace={inPlaceCodexOk}), card=(en:{codexCardEnOk},agy:{agyCardEnPreservedOk},zh:{codexCardZhOk},edge:{edgeCardOk},win:{realCodexPreviewWinOk}), "
+                            + $"ms=(drop:{dropBannerOk},alt:{altBannerOk},warn:{ctxWarnBannerOk},stale:{staleCodexSuppressedOk}), susp={suspendedCleanOk}, restore={idleRestoredPluginOk}"));
+                    }
+                    finally
+                    {
+                        Loc.SetLanguage(prevLang15f, notify: false);
+                        sharedWin.Close();
+                        try { if (Directory.Exists(sharedTmpDir)) Directory.Delete(sharedTmpDir, recursive: true); } catch { }
+                    }
+                }
+
+                // --- 15g. AG-14：AGY 多账号底栏自适应双行堆叠（6 账号全宽零裁切 + 10 账号超宽滚轮横滑与柔边渐隐） ---
+                {
+                    var prevLang15g = Loc.Current;
+                    var scrollWin = new Shima.IslandWindow
+                    {
+                        Left = -32000,
+                        Top = -32000,
+                        ShowActivated = false,
+                        ShowInTaskbar = false,
+                    };
+                    try
+                    {
+                        Loc.SetLanguage(UiLanguage.En, notify: false);
+                        var demoBase = AgyQuotaProvider.CreateDemoSnapshot(baseNow);
+
+                        // 6 accounts fit cleanly inside full card width when stacked above standby summary (zero clipping!)
+                        var sixAccounts = new List<AgyAccountQuota>(6);
+                        for (var idx = 1; idx <= 6; idx++)
+                        {
+                            sixAccounts.Add(new AgyAccountQuota(
+                                Index: idx,
+                                Label: $"Account {idx}",
+                                IsActive: idx == 2,
+                                Pools: demoBase.Pools,
+                                LastSampleAtMs: baseNow - (idx * 60_000L),
+                                AccountKey: $"{idx:X16}",
+                                Alias: $"Acct {idx}"));
+                        }
+                        var sixSnap = demoBase with { Accounts = sixAccounts };
+                        scrollWin.RenderAgyQuotaSnapshotForTest(sixSnap, baseNow, resetSelectedAccount: true);
+                        scrollWin.AgyQuotaContent.Measure(new Size(400, 460));
+                        scrollWin.AgyQuotaContent.Arrange(new Rect(0, 0, 400, 460));
+                        scrollWin.AgyQuotaContent.UpdateLayout();
+
+                        var sixMaxW = scrollWin.AgyQuotaAccountScrollViewer.MaxWidth;
+                        var sixScrollableW = scrollWin.AgyQuotaAccountScrollViewer.ScrollableWidth;
+                        var sixSummaryW = scrollWin.AgyQuotaFooterSummary.ActualWidth;
+                        var sixStackedNoClipOk = scrollWin.AgyQuotaAccountSegments.Children.Count == 6
+                            && scrollWin.IsAgyFooterStackedForTest
+                            && sixMaxW >= 388.0
+                            && sixScrollableW <= 0.5
+                            && scrollWin.AgyQuotaAccountScrollViewer.HorizontalOffset <= 0.5
+                            && scrollWin.AgyQuotaAccountScrollViewer.OpacityMask is null
+                            && sixSummaryW >= 388.0
+                            && !string.IsNullOrWhiteSpace(scrollWin.AgyQuotaFooterSummary.Text);
+
+                        // 10 accounts genuinely overflow full card width -> wheel scroll + soft edge-fade OpacityMask
+                        var tenAccounts = new List<AgyAccountQuota>(10);
+                        for (var idx = 1; idx <= 10; idx++)
+                        {
+                            tenAccounts.Add(new AgyAccountQuota(
+                                Index: idx,
+                                Label: $"Account {idx}",
+                                IsActive: idx == 1,
+                                Pools: demoBase.Pools,
+                                LastSampleAtMs: baseNow - (idx * 60_000L),
+                                AccountKey: $"{idx:X16}",
+                                Alias: $"Acct {idx}"));
+                        }
+                        var tenSnap = demoBase with { Accounts = tenAccounts };
+                        scrollWin.RenderAgyQuotaSnapshotForTest(tenSnap, baseNow, resetSelectedAccount: true);
+                        scrollWin.AgyQuotaContent.Measure(new Size(400, 460));
+                        scrollWin.AgyQuotaContent.Arrange(new Rect(0, 0, 400, 460));
+                        scrollWin.AgyQuotaContent.UpdateLayout();
+
+                        var maxW = scrollWin.AgyQuotaAccountScrollViewer.MaxWidth;
+                        var scrollableW = scrollWin.AgyQuotaAccountScrollViewer.ScrollableWidth;
+                        var trackW = scrollWin.AgyQuotaAccountTrack.ActualWidth;
+                        var summaryW = scrollWin.AgyQuotaFooterSummary.ActualWidth;
+                        var summaryNotCrushedOk = scrollWin.AgyQuotaAccountSegments.Children.Count == 10
+                            && scrollWin.IsAgyFooterStackedForTest
+                            && maxW >= 388.0
+                            && scrollableW > 20.0
+                            && trackW <= 400.5
+                            && summaryW >= 388.0
+                            && scrollWin.AgyQuotaAccountScrollViewer.OpacityMask is LinearGradientBrush
+                            && !string.IsNullOrWhiteSpace(scrollWin.AgyQuotaFooterSummary.Text);
+
+                        // Horizontal mouse-wheel scroll right, clamp at end, scroll back left
+                        var wheelDown1 = scrollWin.ScrollAgyAccountSegmentsByWheelDelta(-120);
+                        scrollWin.AgyQuotaAccountScrollViewer.UpdateLayout();
+                        var offsetMid = scrollWin.AgyQuotaAccountScrollViewer.HorizontalOffset;
+
+                        for (var k = 0; k < 10; k++)
+                            _ = scrollWin.ScrollAgyAccountSegmentsByWheelDelta(-120);
+                        scrollWin.AgyQuotaAccountScrollViewer.UpdateLayout();
+                        var offsetEnd = scrollWin.AgyQuotaAccountScrollViewer.HorizontalOffset;
+
+                        for (var k = 0; k < 12; k++)
+                            _ = scrollWin.ScrollAgyAccountSegmentsByWheelDelta(120);
+                        scrollWin.AgyQuotaAccountScrollViewer.UpdateLayout();
+                        var offsetBack = scrollWin.AgyQuotaAccountScrollViewer.HorizontalOffset;
+
+                        var wheelScrollOk = wheelDown1
+                            && offsetMid > 10.0
+                            && Math.Abs(offsetEnd - scrollableW) < 1.0
+                            && offsetBack <= 0.5;
+
+                        // Selecting 10th account succeeds cleanly without vertical clipping
+                        var select10Ok = scrollWin.SelectAgyQuotaAccountForTest(10, baseNow)
+                            && scrollWin.SelectedAgyQuotaAccountIndex == 10
+                            && scrollWin.AgyQuotaFooterSummary.Text == Loc.Island.AgyStandbyFooterNotice;
+
+                        results.Add((
+                            "AG-14 AGY 多账号底栏：6 账号双行全宽零裁切，10 账号超宽滚轮横滑、柔边渐隐且选中第 10 账号无裁切",
+                            sixStackedNoClipOk && summaryNotCrushedOk && wheelScrollOk && select10Ok,
+                            $"sixOk={sixStackedNoClipOk}(maxW={sixMaxW:F1},scrollW={sixScrollableW:F1},sumW={sixSummaryW:F1}), "
+                            + $"tenOk={summaryNotCrushedOk}(seg={scrollWin.AgyQuotaAccountSegments.Children.Count},scrollW={scrollableW:F1},trackW={trackW:F1},sumW={summaryW:F1},sum='{scrollWin.AgyQuotaFooterSummary.Text}'), "
+                            + $"wheel={wheelScrollOk}(mid={offsetMid:F1},end={offsetEnd:F1},back={offsetBack:F1}), sel10={select10Ok}"));
+                    }
+                    finally
+                    {
+                        Loc.SetLanguage(prevLang15g, notify: false);
+                        scrollWin.Close();
+                    }
+                }
+
+                // --- 15h. AGY AccountsChanged -> SettingsBridge 实时同步：同步/换号即时刷新、1.5s fast-probe 零抖动、退订静默 ---
+                {
+                    var syncTmpDir = Path.Combine(Path.GetTempPath(), $"shima-agy-bridge-sync-{Guid.NewGuid():N}");
+                    var pluginDir = Path.Combine(syncTmpDir, "plugin");
+                    var convDir = Path.Combine(syncTmpDir, "conv");
+                    var cachePath = Path.Combine(syncTmpDir, "cache.json");
+                    Directory.CreateDirectory(pluginDir);
+                    Directory.CreateDirectory(convDir);
+                    try
+                    {
+                        var simNow = baseNow;
+                        const long HourMs = 3_600_000L;
+                        var qsPath = Path.Combine(pluginDir, "quota-samples.json");
+                        var acct1Email = string.Concat("sync1", "@", "bridge.invalid");
+                        var acct2Email = string.Concat("sync2", "@", "bridge.invalid");
+                        WriteQuotaSampleFile(qsPath, acct1Email, 0.80, simNow + (3 * HourMs), 0.70, simNow + (3 * HourMs), simNow);
+
+                        using var provider = new AgyQuotaProvider(
+                            pluginDir,
+                            convDir,
+                            clockMs: () => simNow,
+                            isHostProcessAlive: () => false,
+                            accountCachePath: cachePath);
+
+                        var bridgeNotifyCount = 0;
+                        var bridge = new SettingsBridge
+                        {
+                            Config = new AppConfig { IsReadOnly = true },
+                            ToggleExpanded = () => { },
+                            Exit = () => { },
+                            SetDotMode = _ => { },
+                            SetPulse = _ => { },
+                            SetAirPodsEarDetection = _ => { },
+                            SetLyrics = _ => { },
+                            SetLyricTranslation = _ => { },
+                            SetLyricOffset = _ => { },
+                            SetWeather = _ => { },
+                            SetLocation = (_, _, _) => { },
+                            HotkeyLabel = _ => "Ctrl+Alt+I",
+                            SetHotkey = (_, c) => c,
+                            SubscribeHotkeyFired = _ => { },
+                            UnsubscribeHotkeyFired = _ => { },
+                            SetAutoStart = _ => true,
+                            AutoStartEnabled = () => false,
+                            SetStartMenu = _ => true,
+                            StartMenuRegistered = () => false,
+                            OpenConfigFolder = () => { },
+                            IsProviderEnabled = _ => true,
+                        };
+                        bridge.Changed += () => bridgeNotifyCount++;
+
+                        Action onAccountsChanged = () => bridge.NotifyChanged();
+                        provider.AccountsChanged += onAccountsChanged;
+
+                        // Initial sync notifies SettingsBridge once
+                        _ = provider.RefreshNowForTest();
+                        var afterInitial = bridgeNotifyCount;
+
+                        // Fast probe & identical refresh must cause ZERO bridge churn
+                        simNow += 1_500L;
+                        _ = provider.FastProbeNowForTest();
+                        simNow += 1_500L;
+                        _ = provider.RefreshNowForTest();
+                        var zeroChurnOk = afterInitial == 1 && bridgeNotifyCount == 1;
+
+                        // Switching to 2nd account triggers immediate bridge refresh
+                        simNow += 10_000L;
+                        WriteQuotaSampleFile(qsPath, acct2Email, 0.92, simNow + (4 * HourMs), 0.88, simNow + (4 * HourMs), simNow);
+                        _ = provider.RefreshNowForTest();
+                        var afterSwitch = bridgeNotifyCount;
+                        var switchTriggeredOk = afterSwitch == 2;
+
+                        // Unsubscribe (OnExit parity) -> no further notifications
+                        provider.AccountsChanged -= onAccountsChanged;
+                        simNow += 10_000L;
+                        WriteQuotaSampleFile(qsPath, acct1Email, 0.50, simNow + (3 * HourMs), 0.40, simNow + (3 * HourMs), simNow);
+                        _ = provider.RefreshNowForTest();
+                        var unsubscribedSilentOk = bridgeNotifyCount == afterSwitch;
+
+                        results.Add((
+                            "AGY AccountsChanged 实时桥接同步：首同步/切号即时刷新、fast-probe 零抖动、退订后零泄漏",
+                            zeroChurnOk && switchTriggeredOk && unsubscribedSilentOk,
+                            $"init={afterInitial}, zeroChurn={zeroChurnOk}, afterSwitch={afterSwitch}, unsubSilent={unsubscribedSilentOk}(final={bridgeNotifyCount})"));
+                    }
+                    finally
+                    {
+                        try { if (Directory.Exists(syncTmpDir)) Directory.Delete(syncTmpDir, recursive: true); } catch { }
+                    }
                 }
             }
             catch (Exception ex)

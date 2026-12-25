@@ -1,3 +1,4 @@
+using System.Collections.Frozen;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
@@ -28,6 +29,19 @@ internal sealed record PackageLock(string Repository, long RepoId, long OwnerId,
         (Tag == Version || Tag == "v" + Version);
     internal static string Digest(byte[] data) => Convert.ToHexStringLower(SHA256.HashData(data));
 
+    internal static readonly FrozenSet<string> ReservedBuiltInIds = new[]
+    {
+        CodexPackage.Id,
+        QuotaSample.Id,
+        JapaneseStudyPlugin.Id,
+        RamCleanerPlugin.Id,
+        SedentaryReminderPlugin.Id,
+        QuickNotesPlugin.Id,
+    }.ToFrozenSet(StringComparer.OrdinalIgnoreCase);
+
+    internal static bool IsReservedBuiltInId(string? id) =>
+        !string.IsNullOrWhiteSpace(id) && ReservedBuiltInIds.Contains(id);
+
     private static readonly Version CurrentVersion = typeof(PackageLock).Assembly.GetName().Version!;
     private static void CheckMinimum(string minimum)
     {
@@ -50,7 +64,7 @@ internal sealed record PackageLock(string Repository, long RepoId, long OwnerId,
             var id = Text(root, "id", 32);
             Require(root.GetProperty("schemaVersion").GetInt32() == 1 &&
                 Regex.IsMatch(id, @"\A[a-z0-9][a-z0-9-]{1,31}\z") && SafePluginArchiveExtractor.ValidName(id) &&
-                id is not (CodexPackage.Id or QuotaSample.Id) && Text(root, "version") == Version);
+                !IsReservedBuiltInId(id) && Text(root, "version") == Version);
             CheckMinimum(Text(root, "minShimaVersion"));
             var runtime = root.GetProperty("runtime");
             var kind = Text(runtime, "kind");
