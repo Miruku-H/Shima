@@ -41,6 +41,7 @@ internal sealed class CodexAccountStore
     private sealed class PersistedAccount
     {
         public string AccountKey { get; set; } = string.Empty;
+        public string? LegacyWorkspaceKey { get; set; }
         public int Index { get; set; }
         public string? Alias { get; set; }
         public string? PlanType { get; set; }
@@ -61,6 +62,7 @@ internal sealed class CodexAccountStore
     private sealed class StoredAccount
     {
         public required string AccountKey { get; init; }
+        public string? LegacyWorkspaceKey { get; set; }
         public int Index { get; init; }
         public string? Alias { get; set; }
         public string? PlanType { get; set; }
@@ -127,7 +129,7 @@ internal sealed class CodexAccountStore
         IReadOnlyList<CodexAccountWindowSnapshot> windows,
         DateTimeOffset observedAt,
         out List<AgyMilestoneEvent> milestones) =>
-        RecordLiveSnapshot(rawAccountKey, planType, windows, observedAt, out milestones, activeModelShortName: null);
+        RecordLiveSnapshot(rawAccountKey, planType, windows, observedAt, out milestones, activeModelShortName: null, legacyRawAccountKey: null);
 
     internal string RecordLiveSnapshot(
         string rawAccountKey,
@@ -135,7 +137,8 @@ internal sealed class CodexAccountStore
         IReadOnlyList<CodexAccountWindowSnapshot> windows,
         DateTimeOffset observedAt,
         out List<AgyMilestoneEvent> milestones,
-        string? activeModelShortName)
+        string? activeModelShortName,
+        string? legacyRawAccountKey = null)
     {
         milestones = [];
         if (string.IsNullOrWhiteSpace(rawAccountKey))
@@ -148,7 +151,28 @@ internal sealed class CodexAccountStore
         lock (_gate)
         {
             var storedKey = ComputeStoredKeyLocked(rawAccountKey);
-            var switched = _hasLiveActive
+            var legacyStoredKey = ComputeDistinctLegacyStoredKeyLocked(rawAccountKey, legacyRawAccountKey);
+            var migratedActiveSlot = false;
+
+            if (legacyStoredKey is null)
+            {
+                // Older Codex clients without userId: if uniquely one migrated seat belongs to this
+                // workspace, keep updating it rather than creating a duplicate workspace-only entry.
+                if (!_accounts.ContainsKey(storedKey) && TryFindUniqueByLegacyWorkspaceLocked(storedKey) is { } uniqueSeat)
+                    storedKey = uniqueSeat.AccountKey;
+            }
+            else
+            {
+                _ = TryMigrateLegacyWorkspaceAccountLocked(
+                    storedKey,
+                    legacyStoredKey,
+                    cleanWindows,
+                    isLive: true,
+                    out migratedActiveSlot);
+            }
+
+            var switched = !migratedActiveSlot
+                && _hasLiveActive
                 && !string.IsNullOrEmpty(_activeAccountKey)
                 && !string.Equals(_activeAccountKey, storedKey, StringComparison.OrdinalIgnoreCase);
 
@@ -158,6 +182,7 @@ internal sealed class CodexAccountStore
                 acct = new StoredAccount
                 {
                     AccountKey = storedKey,
+                    LegacyWorkspaceKey = legacyStoredKey,
                     Index = _nextIndex++,
                     PlanType = cleanPlan,
                     FirstObservedAtUtc = utcObserved,
@@ -168,6 +193,7 @@ internal sealed class CodexAccountStore
             }
             else
             {
+                if (legacyStoredKey is not null) acct.LegacyWorkspaceKey = legacyStoredKey;
                 if (cleanPlan is not null) acct.PlanType = cleanPlan;
                 if (utcObserved >= acct.LastObservedAtUtc)
                 {
@@ -191,7 +217,8 @@ internal sealed class CodexAccountStore
         string? planType,
         IReadOnlyList<CodexAccountWindowSnapshot> windows,
         DateTimeOffset observedAt,
-        out List<AgyMilestoneEvent> milestones)
+        out List<AgyMilestoneEvent> milestones,
+        string? legacyRawAccountKey = null)
     {
         milestones = [];
         if (string.IsNullOrWhiteSpace(rawAccountKey) || windows is null || windows.Count == 0)
@@ -206,10 +233,34 @@ internal sealed class CodexAccountStore
         lock (_gate)
         {
             var storedKey = ComputeStoredKeyLocked(rawAccountKey);
+            var legacyStoredKey = ComputeDistinctLegacyStoredKeyLocked(rawAccountKey, legacyRawAccountKey);
+
+            if (legacyStoredKey is null)
+            {
+                // Never let legacy sessions lacking creator_user_id resurrect a collided workspace-only
+                // slot once any composite seat has already been tracked for that workspace.
+                if (HasAnyAccountWithLegacyWorkspaceLocked(storedKey))
+                    return false;
+            }
+
+            var migrated = legacyStoredKey is not null
+                && TryMigrateLegacyWorkspaceAccountLocked(
+                    storedKey,
+                    legacyStoredKey,
+                    cleanWindows,
+                    isLive: false,
+                    out _);
+
             if (_accounts.TryGetValue(storedKey, out var existing))
             {
+                if (legacyStoredKey is not null) existing.LegacyWorkspaceKey ??= legacyStoredKey;
                 if (utcObserved <= existing.LastObservedAtUtc)
-                    return false;
+                {
+                    if (!migrated)
+                        return false;
+                    SaveLocked();
+                    return true;
+                }
 
                 if (cleanPlan is not null) existing.PlanType = cleanPlan;
                 existing.LastObservedAtUtc = utcObserved;
@@ -221,6 +272,7 @@ internal sealed class CodexAccountStore
                 var acct = new StoredAccount
                 {
                     AccountKey = storedKey,
+                    LegacyWorkspaceKey = legacyStoredKey,
                     Index = _nextIndex++,
                     PlanType = cleanPlan,
                     FirstObservedAtUtc = utcObserved,
@@ -736,6 +788,137 @@ internal sealed class CodexAccountStore
         }
     }
 
+    private string? ComputeDistinctLegacyStoredKeyLocked(string rawAccountKey, string? legacyRawAccountKey)
+    {
+        if (string.IsNullOrWhiteSpace(legacyRawAccountKey))
+            return null;
+        if (string.Equals(rawAccountKey.Trim(), legacyRawAccountKey.Trim(), StringComparison.OrdinalIgnoreCase))
+            return null;
+        var legacyStored = ComputeStoredKeyLocked(legacyRawAccountKey);
+        return string.Equals(legacyStored, ComputeStoredKeyLocked(rawAccountKey), StringComparison.OrdinalIgnoreCase)
+            ? null
+            : legacyStored;
+    }
+
+    private StoredAccount? TryFindUniqueByLegacyWorkspaceLocked(string workspaceStoredKey)
+    {
+        StoredAccount? match = null;
+        foreach (var acct in _accounts.Values)
+        {
+            if (!string.Equals(acct.LegacyWorkspaceKey, workspaceStoredKey, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (match is not null)
+                return null;
+            match = acct;
+        }
+        return match;
+    }
+
+    private bool HasAnyAccountWithLegacyWorkspaceLocked(string workspaceStoredKey)
+    {
+        foreach (var acct in _accounts.Values)
+        {
+            if (string.Equals(acct.LegacyWorkspaceKey, workspaceStoredKey, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private bool TryMigrateLegacyWorkspaceAccountLocked(
+        string storedKey,
+        string legacyStoredKey,
+        List<CodexAccountWindowSnapshot> incomingWindows,
+        bool isLive,
+        out bool migratedActiveSlot)
+    {
+        migratedActiveSlot = false;
+        if (!_accounts.TryGetValue(legacyStoredKey, out var legacyAcct) || legacyAcct.LegacyWorkspaceKey is not null)
+            return false;
+
+        if (!isLive)
+        {
+            // During passive session scans, only claim the legacy slot when reset timestamps match
+            // so the live active seat (or matching reset cycle) inherits the existing slot/alias cleanly.
+            if (_accounts.ContainsKey(storedKey) || !WindowsMatchLegacyReset(legacyAcct.Windows, incomingWindows))
+                return false;
+        }
+
+        var wasActive = string.Equals(_activeAccountKey, legacyStoredKey, StringComparison.OrdinalIgnoreCase);
+        _accounts.Remove(legacyStoredKey);
+        _altFiveHourReadyState.Remove(legacyStoredKey);
+        RemoveDropStateForAccountLocked(legacyStoredKey);
+
+        if (_accounts.TryGetValue(storedKey, out var existingTarget))
+        {
+            if (string.IsNullOrEmpty(existingTarget.Alias) && !string.IsNullOrEmpty(legacyAcct.Alias))
+                existingTarget.Alias = legacyAcct.Alias;
+            existingTarget.LegacyWorkspaceKey ??= legacyStoredKey;
+        }
+        else
+        {
+            _accounts[storedKey] = new StoredAccount
+            {
+                AccountKey = storedKey,
+                LegacyWorkspaceKey = legacyStoredKey,
+                Index = legacyAcct.Index,
+                Alias = legacyAcct.Alias,
+                PlanType = legacyAcct.PlanType,
+                IsHidden = legacyAcct.IsHidden,
+                FirstObservedAtUtc = legacyAcct.FirstObservedAtUtc,
+                // For live migration, always allow the fresh live snapshot to overwrite previously
+                // collided workspace windows; for passive migration, preserve newer cached windows.
+                LastObservedAtUtc = isLive ? DateTimeOffset.MinValue : legacyAcct.LastObservedAtUtc,
+                Windows = isLive ? [] : legacyAcct.Windows,
+            };
+        }
+
+        if (wasActive)
+        {
+            _activeAccountKey = storedKey;
+            migratedActiveSlot = true;
+        }
+
+        return true;
+    }
+
+    private void RemoveDropStateForAccountLocked(string accountKey)
+    {
+        List<(string AccountKey, string WindowKey)>? staleKeys = null;
+        foreach (var k in _activeDropState.Keys)
+        {
+            if (string.Equals(k.AccountKey, accountKey, StringComparison.OrdinalIgnoreCase))
+            {
+                staleKeys ??= [];
+                staleKeys.Add(k);
+            }
+        }
+        if (staleKeys is not null)
+        {
+            foreach (var k in staleKeys)
+                _activeDropState.Remove(k);
+        }
+    }
+
+    private static bool WindowsMatchLegacyReset(
+        IReadOnlyList<CodexAccountWindowSnapshot> legacyWindows,
+        IReadOnlyList<CodexAccountWindowSnapshot> incomingWindows)
+    {
+        for (var i = 0; i < legacyWindows.Count; i++)
+        {
+            var lw = legacyWindows[i];
+            if (lw.ResetsAt is not { } lrt) continue;
+            for (var j = 0; j < incomingWindows.Count; j++)
+            {
+                var iw = incomingWindows[j];
+                if (!string.Equals(lw.Key, iw.Key, StringComparison.OrdinalIgnoreCase)) continue;
+                if (iw.ResetsAt is not { } irt) continue;
+                if (Math.Abs((lrt - irt).TotalSeconds) <= 120.0)
+                    return true;
+            }
+        }
+        return false;
+    }
+
     private string ComputeStoredKeyLocked(string rawAccountKey)
     {
         var salt = EnsureSaltLocked();
@@ -858,9 +1041,14 @@ internal sealed class CodexAccountStore
                     }
                 }
 
+                var legacyWorkspaceKey = IsValidStoredKey(raw.LegacyWorkspaceKey)
+                    ? raw.LegacyWorkspaceKey!.Trim().ToLowerInvariant()
+                    : null;
+
                 _accounts[key] = new StoredAccount
                 {
                     AccountKey = key,
+                    LegacyWorkspaceKey = legacyWorkspaceKey,
                     Index = index,
                     Alias = string.IsNullOrEmpty(alias) ? null : alias,
                     PlanType = SanitizePlanType(raw.PlanType),
@@ -906,6 +1094,7 @@ internal sealed class CodexAccountStore
                     .Select(a => new PersistedAccount
                     {
                         AccountKey = a.AccountKey,
+                        LegacyWorkspaceKey = a.LegacyWorkspaceKey,
                         Index = a.Index,
                         Alias = string.IsNullOrEmpty(a.Alias) ? null : a.Alias,
                         PlanType = a.PlanType,

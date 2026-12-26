@@ -120,4 +120,5 @@ internal sealed record CodexPassiveRateLimitObservation(
     string RawAccountKey,
     string? PlanType,
     IReadOnlyList<CodexAccountWindowSnapshot> Windows,
-    DateTimeOffset ObservedAt);
+    DateTimeOffset ObservedAt,
+    string? LegacyAccountKey = null);

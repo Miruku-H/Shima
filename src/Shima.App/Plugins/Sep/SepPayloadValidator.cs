@@ -135,8 +135,9 @@ internal static class SepPayloadValidator
                 burnRate, estimatedDepletionUtc));
         }
         var accountKey = OptionalHexKey(node, "accountKey");
+        var legacyAccountKey = OptionalHexKey(node, "legacyAccountKey");
         var planType = OptionalPlanType(node, "planType");
-        return new QuotaCardData(status, isSample, syncedAt, windows.ToImmutable(), accountKey, planType);
+        return new QuotaCardData(status, isSample, syncedAt, windows.ToImmutable(), accountKey, planType, legacyAccountKey);
     }
 
     private static string? OptionalHexKey(JsonElement node, string key)

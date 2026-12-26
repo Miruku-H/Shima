@@ -39,6 +39,7 @@ internal sealed class Quota
     private readonly Action<string, object> _notify;
     private bool _english;
     private string? _accountKey;
+    private string? _legacyAccountKey;
     private string? _planType;
     private long _sequence;
     private long _notice;
@@ -52,13 +53,15 @@ internal sealed class Quota
         _notify = notify;
     }
 
-    // Opaque 16-hex SHA-256 scope key (or test scope key) + optional safe plan type.
+    // Opaque 16-hex SHA-256 scope key (or test scope key) + optional safe plan type
+    // + optional legacy workspace-only key for seamless multi-seat store migration.
     // Raw email/userId/workspaceName must never be passed or emitted.
-    public void SetAccount(string? accountKey, string? planType = null)
+    public void SetAccount(string? accountKey, string? planType = null, string? legacyAccountKey = null)
     {
         if (_accountKey != null && !string.Equals(_accountKey, accountKey, StringComparison.Ordinal))
             Baseline();
         _accountKey = accountKey;
+        _legacyAccountKey = legacyAccountKey;
         if (planType != null) _planType = Bridge.SanitizePlanType(planType);
     }
 
@@ -68,6 +71,7 @@ internal sealed class Quota
     {
         _windows.Clear();
         _accountKey = null;
+        _legacyAccountKey = null;
         _planType = null;
         NextReset = null;
     }
@@ -351,6 +355,8 @@ internal sealed class Quota
         };
         if (IsValidHexKey(_accountKey))
             quotaPayload["accountKey"] = _accountKey;
+        if (IsValidHexKey(_legacyAccountKey) && !string.Equals(_legacyAccountKey, _accountKey, StringComparison.Ordinal))
+            quotaPayload["legacyAccountKey"] = _legacyAccountKey;
         var effectivePlanType = _planType ?? Bridge.SanitizePlanType((string?)bucket?.Element("planType"));
         if (effectivePlanType != null)
             quotaPayload["planType"] = effectivePlanType;

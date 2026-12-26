@@ -215,8 +215,16 @@ internal sealed class CodexMonitor : IDisposable
         _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
             if (_disposed || !Enabled) return;
-            if (!_accountStore.RecordPassiveSnapshot(obs.RawAccountKey, obs.PlanType, obs.Windows, obs.ObservedAt, out var milestones))
+            if (!_accountStore.RecordPassiveSnapshot(
+                obs.RawAccountKey,
+                obs.PlanType,
+                obs.Windows,
+                obs.ObservedAt,
+                out var milestones,
+                obs.LegacyAccountKey))
+            {
                 return;
+            }
             ScheduleStandbyResetTimer();
             CodexTelemetryChanged?.Invoke();
             if (!_suspended)
@@ -548,7 +556,8 @@ internal sealed class CodexMonitor : IDisposable
                     windows,
                     quota.SyncedAtUtc,
                     out accountMilestones,
-                    activeModelShort);
+                    activeModelShort,
+                    quota.LegacyAccountKey);
                 recordedAccount = true;
             }
         }

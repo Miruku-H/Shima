@@ -31,7 +31,8 @@ internal sealed record QuotaCardData(
     DateTimeOffset SyncedAtUtc,
     ImmutableArray<QuotaWindowData> Windows,
     string? AccountKey = null,
-    string? PlanType = null)
+    string? PlanType = null,
+    string? LegacyAccountKey = null)
 {
     public bool Equals(QuotaCardData? other) =>
         other is not null &&
@@ -40,6 +41,7 @@ internal sealed record QuotaCardData(
         SyncedAtUtc == other.SyncedAtUtc &&
         string.Equals(AccountKey, other.AccountKey, StringComparison.Ordinal) &&
         string.Equals(PlanType, other.PlanType, StringComparison.Ordinal) &&
+        string.Equals(LegacyAccountKey, other.LegacyAccountKey, StringComparison.Ordinal) &&
         Windows.SequenceEqual(other.Windows);
 
     public override int GetHashCode()
@@ -50,6 +52,7 @@ internal sealed record QuotaCardData(
         hash.Add(SyncedAtUtc);
         hash.Add(AccountKey, StringComparer.Ordinal);
         hash.Add(PlanType, StringComparer.Ordinal);
+        hash.Add(LegacyAccountKey, StringComparer.Ordinal);
         foreach (var window in Windows) hash.Add(window);
         return hash.ToHashCode();
     }
@@ -60,6 +63,7 @@ internal sealed record QuotaCardData(
         IsSample == other.IsSample &&
         string.Equals(AccountKey, other.AccountKey, StringComparison.Ordinal) &&
         string.Equals(PlanType, other.PlanType, StringComparison.Ordinal) &&
+        string.Equals(LegacyAccountKey, other.LegacyAccountKey, StringComparison.Ordinal) &&
         Windows.SequenceEqual(other.Windows);
 }
 

@@ -81,6 +81,7 @@ internal sealed partial class CodexUsageReader : IDisposable
         public long LastFileLength { get; set; }
         public long LastWriteUtcTicks { get; set; }
         public string? RawAccountKeyHash { get; set; }
+        public string? LegacyWorkspaceKeyHash { get; set; }
         public bool IsSubagent { get; set; }
         public string? CurrentModelRaw { get; set; }
         public string? CurrentEffort { get; set; }
@@ -101,6 +102,7 @@ internal sealed partial class CodexUsageReader : IDisposable
         {
             ByteOffset = 0;
             RawAccountKeyHash = null;
+            LegacyWorkspaceKeyHash = null;
             IsSubagent = false;
             CurrentModelRaw = null;
             CurrentEffort = null;
@@ -847,13 +849,15 @@ internal sealed partial class CodexUsageReader : IDisposable
             state.TaskKey = $"#{opaque[..6]}";
         }
 
-        var rawCreatorId = TryReadRawNonBlank(payload, "creator_account_id", 128)
+        var rawCreatorAccountId = TryReadRawNonBlank(payload, "creator_account_id", 128)
             ?? TryReadRawNonBlank(payload, "account_id", 128);
-        if (!string.IsNullOrEmpty(rawCreatorId))
-        {
-            // Immediately hash into 16-hex lowercase SHA-256 matching Bridge.ComputeOpaqueAccountKey.
-            state.RawAccountKeyHash = HashOpaqueKeyLower(rawCreatorId);
-        }
+        var rawCreatorUserId = TryReadRawNonBlank(payload, "creator_user_id", 128)
+            ?? TryReadRawNonBlank(payload, "user_id", 128);
+        // Immediately hash into 16-hex lowercase SHA-256 matching Bridge.ComputeCompositeAccountKey.
+        state.RawAccountKeyHash = ComputeCompositeAccountKeyHash(rawCreatorAccountId, rawCreatorUserId);
+        state.LegacyWorkspaceKeyHash = !string.IsNullOrEmpty(rawCreatorAccountId) && !string.IsNullOrEmpty(rawCreatorUserId)
+            ? HashOpaqueKeyLower(rawCreatorAccountId)
+            : null;
 
         if (payload.TryGetProperty("source", out var sourceProp))
         {
@@ -1080,7 +1084,8 @@ internal sealed partial class CodexUsageReader : IDisposable
             RawAccountKey: state.RawAccountKeyHash!,
             PlanType: planType,
             Windows: windows,
-            ObservedAt: DateTimeOffset.FromUnixTimeMilliseconds(eventMs)));
+            ObservedAt: DateTimeOffset.FromUnixTimeMilliseconds(eventMs),
+            LegacyAccountKey: state.LegacyWorkspaceKeyHash));
     }
 
     private static bool TryParsePassiveWindow(JsonElement rl, string key, out CodexAccountWindowSnapshot window)
@@ -1996,6 +2001,16 @@ internal sealed partial class CodexUsageReader : IDisposable
     }
 
     private static string HashOpaqueKeyLower(string raw) => HashOpaqueKey(raw).ToLowerInvariant();
+
+    internal static string? ComputeCompositeAccountKeyHash(string? rawAccountId, string? rawUserId)
+    {
+        var ws = string.IsNullOrWhiteSpace(rawAccountId) ? null : rawAccountId.Trim().ToLowerInvariant();
+        var user = string.IsNullOrWhiteSpace(rawUserId) ? null : rawUserId.Trim().ToLowerInvariant();
+        if (ws is not null && user is not null)
+            return HashOpaqueKeyLower($"{ws}:{user}");
+        var single = ws ?? user;
+        return single is null ? null : HashOpaqueKeyLower(single);
+    }
 
     private static long SaturatingAdd(long a, long b) =>
         a <= long.MaxValue - b ? a + b : long.MaxValue;

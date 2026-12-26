@@ -17,7 +17,9 @@ internal sealed class Bridge
     private readonly Quota _quota;
     private bool _initialized, _paused, _connected, _foreground;
     private string? _account;
+    private string? _legacyAccount;
     private string? _readAccountKey;
+    private string? _readUserId;
     private string? _planType;
     private string? _lastStatus;
     private int _request;
@@ -59,6 +61,15 @@ internal sealed class Bridge
             chars[i * 2 + 1] = Hex[b & 0x0F];
         }
         return new string(chars);
+    }
+
+    internal static string? ComputeCompositeAccountKey(string? workspaceAccountId, string? userIdentity)
+    {
+        var ws = string.IsNullOrWhiteSpace(workspaceAccountId) ? null : workspaceAccountId!.Trim().ToLowerInvariant();
+        var user = string.IsNullOrWhiteSpace(userIdentity) ? null : userIdentity!.Trim().ToLowerInvariant();
+        if (ws != null && user != null)
+            return ComputeOpaqueAccountKey(ws + ":" + user);
+        return ComputeOpaqueAccountKey(ws ?? user);
     }
 
     internal static string? SanitizePlanType(string? raw)
@@ -185,7 +196,9 @@ internal sealed class Bridge
         _notify("state.clear", new { });
         _connected = false;
         _account = null;
+        _legacyAccount = null;
         _readAccountKey = null;
+        _readUserId = null;
         _planType = null;
         _reset = null;
         _lastSuccess = null;
@@ -198,16 +211,31 @@ internal sealed class Bridge
         var limitsAccountId = NonBlank(data.Element("accountId"))
             ?? NonBlank(data.Element("rateLimits")?.Element("accountId"))
             ?? NonBlank(data.Element("rateLimitsByLimitId")?.Element("codex")?.Element("accountId"));
-        var limitsKey = ComputeOpaqueAccountKey(limitsAccountId);
+        string? limitsKey;
+        string? limitsLegacyKey;
+        if (limitsAccountId != null && _readUserId != null)
+        {
+            // Combine workspace accountId with the per-seat userId from account/read so multiple
+            // seats sharing a ChatGPT Team workspace never collide on the same accountKey.
+            limitsKey = ComputeCompositeAccountKey(limitsAccountId, _readUserId);
+            limitsLegacyKey = ComputeOpaqueAccountKey(limitsAccountId);
+        }
+        else
+        {
+            limitsKey = ComputeOpaqueAccountKey(limitsAccountId);
+            limitsLegacyKey = null;
+        }
         var limitsPlanType = SanitizePlanType(
             NonBlank(data.Element("planType"))
             ?? NonBlank(data.Element("rateLimits")?.Element("planType"))
             ?? NonBlank(data.Element("rateLimitsByLimitId")?.Element("codex")?.Element("planType")));
         var effectivePlan = limitsPlanType ?? _planType;
-        if (limitsKey != null && !string.Equals(_account, limitsKey, StringComparison.Ordinal))
+        if (limitsKey != null && (!string.Equals(_account, limitsKey, StringComparison.Ordinal)
+            || !string.Equals(_legacyAccount, limitsLegacyKey, StringComparison.Ordinal)))
         {
             _account = limitsKey;
-            _quota.SetAccount(_account, effectivePlan);
+            _legacyAccount = limitsLegacyKey;
+            _quota.SetAccount(_account, effectivePlan, _legacyAccount);
         }
         else if (effectivePlan != null)
         {
@@ -234,7 +262,9 @@ internal sealed class Bridge
             // Invalidate any in-flight rate-limit read and reset burn-rate baseline without wiping host cache.
             _connected = false;
             _account = null;
+            _legacyAccount = null;
             _readAccountKey = null;
+            _readUserId = null;
             _planType = null;
             _reset = null;
             _lastSuccess = null;
@@ -273,31 +303,43 @@ internal sealed class Bridge
                 var account = result.Element("account");
                 if (account == null || !Quota.Present(account)) { Clear(); Status("login"); return; }
                 if ((string?)account.Element("type") != "chatgpt") { Clear(); Status("unsupported"); return; }
-                // Hash locally to an opaque 16-hex key. Never forward raw email, userId, or workspaceName.
-                var rawIdentity =
+                // Hash locally to an opaque 16-hex composite key (workspace + seat userId).
+                // Never forward raw email, userId, accountId, or workspaceName.
+                var workspaceId =
                     NonBlank(result.Element("accountId"))
                     ?? NonBlank(result.Element("workspaceRouting")?.Element("chatgptAccountId"))
                     ?? NonBlank(account.Element("accountId"))
-                    ?? NonBlank(account.Element("id"))
-                    ?? NonBlank(result.Element("userId"))
+                    ?? NonBlank(account.Element("id"));
+                var userIdentity =
+                    NonBlank(result.Element("userId"))
                     ?? NonBlank(account.Element("userId"))
                     ?? NonBlank(account.Element("email"));
-                var readKey = ComputeOpaqueAccountKey(rawIdentity);
+                var readKey = ComputeCompositeAccountKey(workspaceId, userIdentity);
+                var readLegacyKey = workspaceId != null && userIdentity != null
+                    ? ComputeOpaqueAccountKey(workspaceId)
+                    : null;
                 var planType = SanitizePlanType(NonBlank(account.Element("planType")) ?? NonBlank(result.Element("planType")));
                 var switched = _readAccountKey != null && !string.Equals(_readAccountKey, readKey, StringComparison.Ordinal);
                 if (switched)
                 {
                     _account = readKey;
+                    _legacyAccount = readLegacyKey;
                     _reset = null;
                     _lastSuccess = null;
                 }
                 else if (_account == null)
                 {
                     _account = readKey;
+                    _legacyAccount = readLegacyKey;
+                }
+                else if (readLegacyKey != null)
+                {
+                    _legacyAccount = readLegacyKey;
                 }
                 _readAccountKey = readKey;
+                _readUserId = userIdentity == null ? null : userIdentity.Trim().ToLowerInvariant();
                 _planType = planType;
-                _quota.SetAccount(_account, planType);
+                _quota.SetAccount(_account, planType, _legacyAccount);
                 _connected = true;
                 Request("account/rateLimits/read", new { }, now);
                 break;
