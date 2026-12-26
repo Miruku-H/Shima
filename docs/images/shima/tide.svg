@@ -1,0 +1,311 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1200 480" width="1200" height="480" role="img" aria-labelledby="title description">
+  <title id="title">Shima 島 · Dynamic Island for Windows</title>
+  <desc id="description">A music capsule turns into a rose window and a clock. Across the water, two spires rise from a small island.</desc>
+  <style>
+    svg {
+      --paper:#f8f5ed; --sky:#f6ebd8; --sun:#ee9368; --haze:#ffe8bb;
+      --ink:#2a2825; --seal:#c56043; --type:#6c594a; --ring:#c98d60;
+      --cloud:#fffbf0; --far:#d9cbb6; --hill:#c4b5a1;
+      --sea:#c4d9d4; --foam:#fffbee; --wave:#759a97; --wake:#f5c080;
+      --stone:#fae6c1; --side:#d5ac80; --shade:#9c6e50; --slate:#745647;
+      --etch:#594136; --pine:#384e48; --leaf:#758678; --light:#ffcb78;
+      --pill:#181817; --song:#fffdf9; --artist:#c7c3be; --eq:#ffaa79
+    }
+    @media (prefers-color-scheme:dark) {
+      svg {
+        --paper:#141a26; --sky:#262c43; --sun:#ffda9b; --haze:#cd7963;
+        --ink:#fff6e6; --seal:#df8461; --type:#d9bf9e; --ring:#cf9f71;
+        --cloud:#39425d; --far:#363e58; --hill:#28364e;
+        --sea:#1b3548; --foam:#9cbfca; --wave:#568298; --wake:#eda673;
+        --stone:#867389; --side:#4e4f6b; --shade:#343754; --slate:#262943;
+        --etch:#171c31; --pine:#101f2b; --leaf:#3f5860; --light:#ffe69c;
+        --pill:#f8f5ef; --song:#23201e; --artist:#6c635e; --eq:#cd6539
+      }
+    }
+    .line {fill:none; stroke-linecap:round; stroke-linejoin:round}
+    .carved {fill:var(--stone); stroke:var(--etch); stroke-width:1.25; stroke-linejoin:round}
+    .dust {fill:var(--ring)}
+    .bar {transform-box:fill-box; transform-origin:center}
+    .glass,.time {opacity:0}
+    @media (prefers-reduced-motion:no-preference) {
+      .shell {animation:shape 14s cubic-bezier(.35,0,.15,1) infinite}
+      .music {animation:track 14s ease infinite}
+      .glass {animation:interlude 14s ease infinite}
+      .time {animation:clock 14s ease infinite}
+      .bar {animation:pulse .91s ease-in-out infinite alternate}
+      .spark {animation:glint 4s ease-in-out infinite alternate}
+      .glow {animation:warmth 5s ease-in-out infinite alternate}
+      .foam {animation:ripple 6s ease-in-out infinite alternate}
+      .distant {animation:drift 17s ease-in-out infinite alternate}
+      .flight {animation:glide 10s ease-in-out infinite alternate}
+      .wing {animation:beat 1.9s ease-in-out infinite alternate}
+      .ray {animation:refract 14s ease-in-out infinite}
+    }
+    /* All three states share one capsule. Hold the first pose if motion is off. */
+    @keyframes shape {
+      0%,29%,80%,100% {x:-216px;y:-43px;width:432px;height:86px}
+      34% {x:-46px;y:-46px;width:92px;height:92px}
+      36%,49% {x:-49px;y:-49px;width:98px;height:98px}
+      54% {x:-140px;y:-37px;width:280px;height:74px}
+      56%,73% {x:-134px;y:-38px;width:268px;height:76px}
+      78% {x:-221px;y:-44px;width:442px;height:88px}
+    }
+    @keyframes track {0%,26%,80%,100% {opacity:1} 29%,77% {opacity:0}}
+    @keyframes interlude {
+      0%,31%,53%,100% {opacity:0;transform:scale(.78)}
+      35%,49% {opacity:1;transform:scale(1)}
+    }
+    @keyframes clock {0%,53%,76%,100% {opacity:0} 56%,73% {opacity:1}}
+    @keyframes pulse {0% {transform:scaleY(.36)} 40% {transform:scaleY(1)} 72% {transform:scaleY(.56)} 100% {transform:scaleY(.83)}}
+    @keyframes glint {0%,27% {opacity:.12} 60% {opacity:1} 100% {opacity:.4}}
+    @keyframes warmth {from {opacity:.48} to {opacity:1}}
+    @keyframes ripple {from {transform:translateX(-7px);opacity:.45} to {transform:translateX(8px);opacity:.95}}
+    @keyframes drift {to {transform:translateX(38px)}}
+    @keyframes glide {to {transform:translate(44px,-17px)}}
+    @keyframes beat {to {transform:scaleY(.33)}}
+    @keyframes refract {0%,32%,52%,100% {transform:scaleX(.4)} 38%,48% {transform:scaleX(1)}}
+  </style>
+  <defs>
+    <clipPath id="frame"><rect width="1200" height="480" rx="26"/></clipPath>
+    <linearGradient id="air" x2="0" y2="1">
+      <stop stop-color="var(--paper)"/><stop offset=".8" stop-color="var(--sky)"/><stop offset="1" stop-color="var(--haze)"/>
+    </linearGradient>
+    <linearGradient id="disc" x2="0" y2="1">
+      <stop stop-color="var(--sun)"/><stop offset="1" stop-color="var(--haze)"/>
+    </linearGradient>
+    <linearGradient id="water" x2=".27" y2="1">
+      <stop stop-color="var(--paper)"/><stop offset=".18" stop-color="var(--sea)"/><stop offset="1" stop-color="var(--sea)" stop-opacity=".16"/>
+    </linearGradient>
+    <linearGradient id="margin">
+      <stop offset=".24" stop-color="var(--paper)"/><stop offset=".41" stop-color="var(--paper)" stop-opacity=".95"/><stop offset=".63" stop-color="var(--paper)" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="beam" gradientUnits="userSpaceOnUse" x1="-215" x2="215">
+      <stop stop-color="#c285eb" stop-opacity="0"/><stop offset=".32" stop-color="#dc92d1"/><stop offset=".5" stop-color="#ffa973"/><stop offset=".68" stop-color="#dc92d1"/><stop offset="1" stop-color="#c285eb" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="halo">
+      <stop stop-color="var(--light)" stop-opacity=".86"/><stop offset="1" stop-color="var(--light)" stop-opacity="0"/>
+    </radialGradient>
+    <path id="star" d="M0-11Q.8-.8 8 0Q.8.8 0 11Q-.8.8-8 0Q-.8-.8 0-11Z"/>
+    <g id="gull" fill="var(--type)">
+      <path class="wing" d="M-14-6Q-6-7 0-1Q5-8 15-8Q5-6 0 2Q-5-4-14-6"/>
+      <path d="M-3 0L3-1 0 2Z"/>
+    </g>
+    <g id="pine">
+      <path fill="var(--pine)" d="M-1 0V-13L-15-11L-10-15L-18-14L-9-21L-13-20L-6-27L-14-24L-8-32L-12-30L-6-37L-10-36L-4-44L-8-42L-3-50L-5-49L0-65L5-48L3-50L8-40L4-43L11-34L6-36L13-29L9-31L15-23L6-27L14-19L10-20L18-13L11-15L15-11L1-13V0Z"/>
+      <path fill="var(--leaf)" d="M0-55L-7-42L-3-46L-9-36L-1-41L-8-30L-4-32L-14-24L-4-28L-7-23L-16-15L-7-18L-12-12L-1-17Z"/>
+    </g>
+    <!-- Gothic lancet and stone belfry, drawn once for the twin spires. -->
+    <g id="arch">
+      <path d="M-6 0V-28Q-6-36 0-42Q6-36 6-28V0Z" fill="var(--etch)"/>
+      <path d="M-4 0V-28Q-4-34 0-39Q4-34 4-28V0Z" fill="var(--light)"/>
+      <path d="M0 0V-27M-4-22H4M-4-29L0-25L4-29" fill="none"/>
+    </g>
+    <g id="tower" class="carved">
+      <path d="M-20 0V-169H18L33-163V0Z"/>
+      <path d="M18 0V-169L33-163V0Z" fill="var(--side)"/>
+      <path d="M-19-168L1-267L19-168Z" fill="var(--slate)"/>
+      <path d="M1-267L31-163L18-168Z" fill="var(--etch)"/>
+      <path d="M-18-168L1-267L-5-168Z" fill="var(--side)"/>
+      <path d="M1-267L8-168M1-266V-281M-3-276H5M-15-181H18M-12-198H15M-9-215H11M-5-232H8" fill="none" stroke-width=".85"/>
+      <path d="M-22-168H18L35-162V-157L17-162H-22ZM-22-106H18L35-102V-97L17-100H-22ZM-22-95H18L35-91V-88L17-90H-22Z"/>
+      <path d="M-22-168V-179L-19-194L-16-179V-168ZM14-168V-179L17-194L20-179V-168ZM28-165V-176L31-188L34-176V-162Z"/>
+      <path d="M-17-106V-160H-14V-106M13-106V-160H16V-106M-14-106V-132Q-14-149-1-157Q12-149 12-132V-106" fill="none" stroke-width="1"/>
+      <path d="M-11-107V-131Q-11-145-1-153Q9-145 9-131V-107Z" fill="var(--shade)"/>
+      <path d="M-9-107V-130Q-9-137-6-141Q-2-137-2-130V-107ZM1-107V-130Q1-137 4-141Q7-137 7-130V-107ZM23-105V-132Q23-142 26-145Q30-139 30-129V-104Z" fill="var(--etch)"/>
+      <path d="M-6-114V-132M4-114V-132" stroke="var(--light)" stroke-width="1.8"/>
+      <path d="M-22 0V-76L-19-90L-15-76V0ZM12 0V-76L15-90L18-76V0ZM27 0V-76L30-86L33-76V0Z"/>
+      <path d="M-12-20V-59Q-12-72-1-82Q10-72 10-59V-20M-15-20H12M-15-16H12M-13-89H11" fill="none"/>
+      <use xlink:href="#arch" transform="translate(-1 -26) scale(1.1)"/>
+      <path d="M20-80L26-78M20-70L26-68M20-60L26-58M20-50L26-48M20-40L26-38M20-30L26-28M20-20L26-18" stroke-width=".7"/>
+    </g>
+    <g id="petal">
+      <path d="M0-6C-6-12-8-20 0-31C8-20 6-12 0-6Z" stroke="currentColor" fill="currentColor" fill-opacity=".3" stroke-width="1"/>
+      <path d="M0-12Q-4-20 0-26Q4-20 0-12" fill="currentColor"/>
+      <path d="M0-34V-37M9-33L10-36" stroke="currentColor" stroke-width="1.2"/>
+    </g>
+    <g id="rose">
+      <g id="petals">
+        <use xlink:href="#petal"/>
+        <use xlink:href="#petal" transform="rotate(30)"/>
+        <use xlink:href="#petal" transform="rotate(60)"/>
+      </g>
+      <use xlink:href="#petals" transform="rotate(90)"/>
+      <use xlink:href="#petals" transform="rotate(180)"/>
+      <use xlink:href="#petals" transform="rotate(270)"/>
+      <circle r="39" stroke="currentColor" stroke-width="1.6" fill="none"/>
+      <circle r="8" stroke="currentColor" fill="none"/>
+      <use xlink:href="#star" fill="currentColor" transform="scale(.64)"/>
+    </g>
+    <g id="nave" class="carved">
+      <path fill="var(--side)" d="M64-127L128-99V-3H56Z"/>
+      <path fill="var(--slate)" d="M62-130L119-107L138-66L64-76Z"/>
+      <path d="M72-74L139-65V-61L72-68ZM83-10V-78L86-92L89-77V-10ZM104-10V-75L107-88L110-75V-10ZM126-10V-72L129-85L132-72V-10Z"/>
+      <use xlink:href="#arch" transform="translate(97 -23) scale(.85)"/>
+      <use xlink:href="#arch" transform="translate(118 -22) scale(.8)"/>
+      <use xlink:href="#tower" x="-55"/>
+      <path d="M-36 0V-99L0-151L78-129V0Z" fill="var(--side)"/>
+      <path d="M-36 0V-99L0-151L36-99V0Z"/>
+      <path d="M-36-96L0-146L36-96M-36-89H37M-36-42H37M-36-38H37M0-151V-164M-4-159H4" fill="none"/>
+      <path d="M-32-98L0-141L32-98Z" fill="var(--side)"/>
+      <path d="M-13-101V-112L0-133L13-112V-101Z"/>
+      <circle cy="-112" r="6" fill="var(--slate)"/>
+      <circle cy="-112" r="3.6" fill="var(--light)"/>
+      <path d="M-31 0V-66Q-31-86 0-97Q31-86 31-66V0" fill="none"/>
+      <circle cy="-66" r="24.5"/>
+      <circle cy="-66" r="21.8" fill="var(--etch)"/>
+      <use xlink:href="#rose" transform="translate(0 -66) scale(.53)" stroke="none" color="var(--light)"/>
+      <circle class="glow" cy="-66" r="33" fill="url(#halo)" stroke="none"/>
+      <path d="M-25 0V-12Q-25-31 0-43Q25-31 25-12V0Z" fill="var(--side)"/>
+      <path d="M-21 0V-11Q-21-27 0-38Q21-27 21-11V0Z"/>
+      <path d="M-16 0V-10Q-16-24 0-33Q16-24 16-10V0Z" fill="var(--shade)"/>
+      <path d="M-11 0V-9Q-11-21 0-27Q11-21 11-9V0Z" fill="var(--etch)"/>
+      <use xlink:href="#tower" x="55"/>
+    </g>
+  </defs>
+
+  <g clip-path="url(#frame)">
+    <rect width="1200" height="480" fill="var(--paper)"/>
+    <rect width="1200" height="351" fill="url(#air)"/>
+    <!-- Light over the strait -->
+    <circle cx="872" cy="215" r="146" fill="url(#disc)"/>
+    <g class="line" stroke="var(--ring)">
+      <circle cx="872" cy="215" r="168" stroke-width=".9" opacity=".78"/>
+      <circle cx="872" cy="215" r="178" stroke-width="1.6" stroke-dasharray="1 8" opacity=".6"/>
+      <path d="M872 26V67M678 215H718M1026 215H1066" opacity=".72"/>
+    </g>
+    <g class="dust">
+      <use xlink:href="#star" x="872" y="47"/>
+      <use xlink:href="#star" x="704" y="215"/>
+      <use xlink:href="#star" x="1040" y="215"/>
+      <use class="spark" xlink:href="#star" x="1086" y="123"/>
+      <use class="spark" style="animation-delay:-2.4s" xlink:href="#star" x="665" y="101"/>
+      <circle cx="1121" cy="185" r="1.8"/><circle cx="1062" cy="78" r="1.8"/>
+      <circle cx="1015" cy="67" r="1.4"/><circle cx="700" cy="68" r="1.4"/>
+      <circle cx="608" cy="190" r="2"/><circle cx="641" cy="123" r="1.5"/>
+    </g>
+    <g class="distant" fill="var(--cloud)" opacity=".67">
+      <path d="M460 225Q563 221 596 213Q634 209 710 221L812 224L674 228L691 233L555 230ZM877 171L946 164L978 166Q1033 148 1086 164L1220 168L1042 171L1022 177L963 176L1012 171Z"/>
+      <path d="M670 274L775 268L793 270L886 263L985 269L907 272ZM987 249L1086 241L1121 242L1215 234V249Z"/>
+    </g>
+    <g class="flight">
+      <use xlink:href="#gull" transform="translate(662 164) rotate(-11) scale(.7)"/>
+      <use xlink:href="#gull" transform="translate(713 138) rotate(11)"/>
+      <use xlink:href="#gull" transform="translate(743 162) rotate(-14) scale(.57)"/>
+    </g>
+    <g fill="var(--far)">
+      <path d="M380 281Q500 247 614 310L670 300L801 352H380ZM889 350L1036 300Q1078 283 1127 301L1200 269V351Z"/>
+    </g>
+    <path fill="var(--hill)" d="M400 293L566 330L609 321Q665 330 677 331L745 351H400ZM960 350Q1010 320 1092 322L1146 310L1199 306L1200 353Z"/>
+    <path fill="url(#water)" d="M0 350H1200V480H0Z"/>
+    <g class="line" stroke="var(--wave)" opacity=".74">
+      <path d="M380 351H1200M495 361H703M1092 359H1199M531 402H616M588 407H680M1106 398H1200M1074 451H1173"/>
+      <path d="M602 375H685M652 383H748M960 375H1087M576 434H611M682 421H716M1035 405H1121M978 443H1050M707 458H785M888 469H917" stroke-width="2"/>
+    </g>
+    <g fill="var(--wake)">
+      <path d="M736 354H1016L954 361L995 366L932 372L962 377L914 384L1003 390L943 397L966 402L851 412L926 416L903 421L957 426L882 433L910 438L803 449L861 440L825 434L848 427L780 423L831 416L774 409L837 404L774 400L801 393L749 385L811 380L768 375L782 368L746 363L808 360Z" opacity=".76"/>
+      <path d="M764 461L880 454L905 458ZM945 435L1022 432L994 437ZM710 394L764 389L792 393Z" opacity=".72"/>
+    </g>
+    <!-- Mirrored silhouettes, broken by the surface -->
+    <path fill="var(--etch)" opacity=".22" d="M688 354H1088L997 363L1022 368L912 374L988 380L914 383L946 389L899 394L926 399L916 433L906 399L877 393L836 396L825 451L815 393L769 390L813 385L738 379L805 373L743 363Z"/>
+    <g class="line" stroke="var(--foam)">
+      <path stroke-width="2" d="M540 353H1195M550 365H658M661 368H782M1018 366H1194M719 377H899M921 378H1042M692 398H755M791 401H863M891 418H983M1012 428H1139M614 455H715"/>
+      <g class="foam">
+        <path stroke-width="3" d="M703 362H856M898 360H1024M778 371H977M728 386H883M855 392H1036M805 413H955M757 428H893M876 439H1002M742 447H922"/>
+        <path d="M552 381H626M589 390H678M709 404H811M924 398H1077M976 389H1166M725 433H825M713 468H887M938 461H995M1015 417H1118"/>
+      </g>
+    </g>
+    <g fill="var(--foam)">
+      <use xlink:href="#star" class="spark" x="712" y="372"/>
+      <use xlink:href="#star" class="spark" x="783" y="410" style="animation-delay:-4s"/>
+      <use xlink:href="#star" class="spark" x="998" y="388" style="animation-delay:-2s"/>
+      <use xlink:href="#star" class="spark" x="1032" y="412" style="animation-delay:-3.7s"/>
+      <use xlink:href="#star" class="spark" x="900" y="441" style="animation-delay:-1s"/>
+    </g>
+    <rect width="1200" height="480" fill="url(#margin)"/>
+    <use xlink:href="#nave" transform="translate(863 325) scale(.88)"/>
+    <!-- Tree line and rocky shore -->
+    <g>
+      <use xlink:href="#pine" transform="translate(744 343) scale(.83)"/>
+      <use xlink:href="#pine" transform="translate(764 334) scale(1.44)"/>
+      <use xlink:href="#pine" transform="translate(789 331) scale(1.02)"/>
+      <use xlink:href="#pine" transform="translate(801 330) scale(.53)"/>
+      <use xlink:href="#pine" transform="translate(972 332) scale(1.27)"/>
+      <use xlink:href="#pine" transform="translate(992 338) scale(.88)"/>
+      <use xlink:href="#pine" transform="translate(1009 341) scale(.61)"/>
+      <use xlink:href="#pine" transform="translate(952 331) scale(.78)"/>
+      <use xlink:href="#pine" transform="translate(932 324) scale(.54)"/>
+    </g>
+    <path fill="var(--pine)" d="M695 352L729 335L746 332L767 317L777 319L788 311L820 317L826 313L850 319L885 318L899 309L943 316L966 312L979 327L1003 330L1019 343L1041 351Z"/>
+    <g fill="var(--slate)" stroke="var(--etch)" stroke-linejoin="round">
+      <path d="M677 352L706 342L721 344L741 330L775 329L786 317L807 314L836 322L858 317L878 320L915 315L937 331L956 324L979 334L1007 334L1027 345L1045 345L1064 352L996 355L929 354L908 359L784 358L756 354Z"/>
+      <path fill="var(--side)" d="M695 351L720 344L708 351ZM721 344L741 331L772 329L744 338L741 347L736 338ZM770 349L787 318L807 314L793 324L791 337L785 329ZM809 329L835 322L858 317L878 320L852 330L905 329L842 335L892 337L823 345L877 345L841 354L774 356L819 347L846 325ZM878 321L915 315L937 331L914 323L898 327L907 321ZM924 348L956 324L979 334L954 331L946 340L944 336ZM979 340L1007 334L1027 345L1003 339L992 344Z"/>
+    </g>
+    <path class="line" stroke="var(--foam)" stroke-width="2.5" d="M646 353H760M715 357H795M924 356H1003M1011 353H1096"/>
+  </g>
+  <!-- Hand-drawn wordmark. The title stays the same across system fonts. -->
+  <g transform="translate(75 83) scale(1.24 1.27)" fill="var(--ink)">
+    <path d="M63 9L65 34H62C57 15 47 9 34 9C22 9 14 16 14 26C14 38 26 43 41 49C56 55 69 62 69 79C69 96 55 107 34 107C23 107 12 104 4 100L2 73H5C11 94 21 103 36 103C50 103 58 96 58 85C58 73 47 68 31 61C15 55 4 47 4 31C4 15 17 5 36 5C48 5 56 10 63 9Z"/>
+    <path d="M73 104V101Q82 101 82 94V16Q82 9 72 9V6L94 0H95V51Q106 37 120 37C134 37 140 46 140 61V93Q140 101 149 101V104H118V101Q127 101 127 93V62C127 50 124 44 115 44Q104 44 95 56V94Q95 101 104 101V104Z"/>
+    <path transform="translate(2)" d="M151 104V101Q161 101 161 93V54Q161 47 151 47V44L173 37H174V93Q174 101 183 101V104Z"/>
+    <circle cx="169" cy="16" r="8.3"/>
+    <path transform="translate(4)" d="M186 104V101Q195 101 195 94V54Q195 47 186 47V44L207 37H208V51Q219 37 232 37Q246 37 250 52Q261 37 275 37C289 37 295 46 295 61V93Q295 101 304 101V104H273V101Q282 101 282 93V62C282 50 279 44 270 44Q260 44 251 56V93Q251 101 260 101V104H229V101Q238 101 238 93V62C238 50 235 44 226 44Q216 44 208 56V94Q208 101 217 101V104Z"/>
+    <path fill-rule="evenodd" transform="translate(8)" d="M344 61V57C344 46 340 41 332 41Q321 41 321 52C321 62 308 62 308 54C308 46 321 37 336 37C352 37 358 44 358 58L357 89Q357 105 368 95L370 97C363 108 348 110 345 95Q333 106 321 106C311 106 304 99 304 90Q304 74 344 65ZM344 69Q317 76 317 88Q317 99 327 99Q336 99 344 90Z"/>
+  </g>
+  <g transform="translate(555 100)">
+    <rect width="40" height="47" rx="7" fill="var(--seal)"/>
+    <path class="line" stroke="#fff6e6" stroke-width="1.9" d="M19 6L16 11M10 11H30V21H10M10 16H28M10 11V29H33L32 38L28 40M10 25H34M7 33V37H24V33M16 30V37"/>
+  </g>
+  <text x="82" y="266" textLength="458" lengthAdjust="spacing" font-family="Arial,Helvetica,sans-serif" font-size="18" font-weight="500" letter-spacing="4.4" fill="var(--type)">DYNAMIC ISLAND FOR WINDOWS</text>
+
+  <g transform="translate(292 356)">
+    <g class="glass">
+      <g class="ray">
+        <path d="M-211 0H211" stroke="url(#beam)" stroke-width="2"/>
+        <path d="M-148 0Q-117-10-74 0Q-117 10-148 0M148 0Q117-10 74 0Q117 10 148 0Z" stroke="url(#beam)" fill="none"/>
+        <use xlink:href="#star" fill="#cd89b8" x="-180"/><use xlink:href="#star" fill="#cd89b8" x="180"/>
+      </g>
+    </g>
+    <rect class="shell" x="-216" y="-43" width="432" height="86" rx="50" fill="var(--pill)"/>
+    <g class="music">
+      <!-- Miniature of the sunset app icon -->
+      <g transform="translate(-201 -28)">
+        <defs>
+          <linearGradient id="cover" x2="0" y2="1">
+            <stop stop-color="#ff9d46"/><stop offset=".62" stop-color="#f94775"/><stop offset="1" stop-color="#b9487f"/>
+          </linearGradient>
+          <clipPath id="album"><rect width="56" height="56" rx="16"/></clipPath>
+        </defs>
+        <g clip-path="url(#album)">
+          <rect width="56" height="56" fill="url(#cover)"/>
+          <circle cx="29" cy="15" r="7" fill="#ffcf50"/>
+          <path d="M0 43Q9 16 24 25C42 36 45 21 56 43V56H0Z" fill="#601343"/>
+          <path d="M0 50Q11 27 29 36C40 42 49 32 56 47V56H0Z" fill="#27817b"/>
+          <path d="M4 56Q14 42 27 45C40 48 49 37 56 45V57H4Z" fill="#c5f4c6"/>
+        </g>
+      </g>
+      <g font-family="'Segoe UI',Helvetica,Arial,sans-serif">
+        <text x="-124" y="-2" font-size="24" font-weight="600" fill="var(--song)">Cathedral of Light</text>
+        <text x="-124" y="23" font-size="19" fill="var(--artist)">Miruku Ensemble</text>
+      </g>
+      <g fill="var(--eq)">
+        <rect class="bar" x="139" y="-9" width="6" height="18" rx="3"/>
+        <rect class="bar" x="149" y="-16" width="6" height="32" rx="3" style="animation-delay:-.6s"/>
+        <rect class="bar" x="159" y="-20" width="6" height="40" rx="3" style="animation-delay:-.28s"/>
+        <rect class="bar" x="169" y="-13" width="6" height="26" rx="3" style="animation-delay:-1.1s"/>
+        <rect class="bar" x="179" y="-17" width="6" height="34" rx="3" style="animation-delay:-1.46s"/>
+        <rect class="bar" x="189" y="-8" width="6" height="16" rx="3" style="animation-delay:-.03s"/>
+      </g>
+    </g>
+    <g class="glass">
+      <circle r="46" fill="#21192c"/>
+      <g color="#dcb6ff"><use xlink:href="#rose"/></g>
+      <g color="#f797bc"><use xlink:href="#petals" transform="rotate(-60)"/></g>
+      <g color="#99bdfa"><use xlink:href="#petals" transform="rotate(120)"/></g>
+      <circle r="15" fill="url(#halo)" class="glow"/>
+    </g>
+    <g class="time" font-family="'Segoe UI',Helvetica,Arial,sans-serif" text-anchor="middle">
+      <text x="-64" y="11" font-size="32" font-weight="500" fill="var(--song)">10:42</text>
+      <text x="49" y="9" font-size="23" fill="var(--artist)">Thu, Dec 17</text>
+    </g>
+  </g>
+</svg>

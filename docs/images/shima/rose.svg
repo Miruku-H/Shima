@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 640 104" width="640" height="104">
+  <title>Shima · Interlude</title>
+  <style>
+    svg {color:#b37954; --glass:#d48052}
+    @media (prefers-color-scheme:dark) {svg {color:#dbad7f; --glass:#f5b679}}
+    @media (prefers-reduced-motion:no-preference) {
+      .bloom {animation:breathe 5s ease-in-out infinite alternate}
+      .travel {animation:pass 9s cubic-bezier(.44,0,.24,1) infinite}
+    }
+    @keyframes breathe {from {opacity:.2} to {opacity:1}}
+    @keyframes pass {
+      0%,14% {opacity:0;transform:translateX(-276px)}
+      33% {opacity:1}
+      52%,100% {opacity:0;transform:translateX(-46px)}
+    }
+  </style>
+  <defs>
+    <linearGradient id="fade"><stop stop-color="currentColor" stop-opacity="0"/><stop offset="1" stop-color="currentColor"/></linearGradient>
+    <g id="spire" stroke="currentColor" fill="none">
+      <path d="M0-6Q-15-15 0-32Q15-15 0-6Z"/>
+      <path d="M0-7Q-7-14 0-23Q7-14 0-7Z" stroke-width=".72" fill="var(--glass)" fill-opacity=".2"/>
+      <path d="M0-32V-37"/>
+    </g>
+    <g id="quarter">
+      <use xlink:href="#spire"/>
+      <use xlink:href="#spire" transform="rotate(30)"/>
+      <use xlink:href="#spire" transform="rotate(60)"/>
+    </g>
+    <path id="glint" d="M0-9Q.5-.5 7 0Q.5.5 0 9Q-.5.5-7 0Q-.5-.5 0-9Z" fill="currentColor"/>
+    <g id="line">
+      <path d="M-320-.5H-41V.5H-320Z" fill="url(#fade)"/>
+      <path d="M-111 0L-84-2L-62 0L-84 2Z" fill="currentColor"/>
+      <use xlink:href="#glint" x="-52"/>
+      <circle cx="-128" r="2" fill="currentColor"/>
+      <g class="travel" opacity="0"><use xlink:href="#glint"/></g>
+    </g>
+  </defs>
+  <g transform="translate(320 52)">
+    <use xlink:href="#line"/>
+    <use xlink:href="#line" transform="scale(-1 1)"/>
+    <circle r="38" stroke="currentColor" fill="none"/>
+    <circle r="41" stroke="currentColor" stroke-width=".65" fill="none"/>
+    <circle r="35" stroke="currentColor" stroke-dasharray="1 2.054" fill="none"/>
+    <use xlink:href="#quarter"/>
+    <use xlink:href="#quarter" transform="rotate(90)"/>
+    <use xlink:href="#quarter" transform="rotate(180)"/>
+    <use xlink:href="#quarter" transform="rotate(270)"/>
+    <g class="bloom">
+      <use xlink:href="#glint" transform="scale(1.25)"/>
+      <circle r="12" stroke="var(--glass)" fill="none" stroke-dasharray="1 2.14"/>
+    </g>
+  </g>
+</svg>
