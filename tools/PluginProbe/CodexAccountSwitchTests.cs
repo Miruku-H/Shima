@@ -208,7 +208,7 @@ internal static class CodexAccountSwitchTests
                             id,
                             result = new
                             {
-                                account = new { type = "chatgpt", email = "acct1.fake@example.test", planType = "team", workspaceName = "TeamAlpha" },
+                                account = new { type = "chatgpt", email = "acct1.fake@example.test", planType = "team", workspaceName = "SharedTeam" },
                                 userId = "user-alpha",
                                 workspaceRouting = new { chatgptAccountId = "11111111-aaaa-bbbb-cccc-000000000001" }
                             }
@@ -216,14 +216,15 @@ internal static class CodexAccountSwitchTests
                     }
                     else
                     {
+                        // Different member seat inside the SAME ChatGPT Team workspace (identical chatgptAccountId).
                         Console.WriteLine(JsonSerializer.Serialize(new
                         {
                             id,
                             result = new
                             {
-                                account = new { type = "chatgpt", email = "acct2.fake@example.test", planType = "team", workspaceName = "TeamBeta" },
+                                account = new { type = "chatgpt", email = "acct2.fake@example.test", planType = "team", workspaceName = "SharedTeam" },
                                 userId = "user-beta",
-                                workspaceRouting = new { chatgptAccountId = "22222222-aaaa-bbbb-cccc-000000000002" }
+                                workspaceRouting = new { chatgptAccountId = "11111111-aaaa-bbbb-cccc-000000000001" }
                             }
                         }));
                     }
@@ -266,7 +267,7 @@ internal static class CodexAccountSwitchTests
                             id,
                             result = new
                             {
-                                accountId = "22222222-aaaa-bbbb-cccc-000000000002",
+                                accountId = "11111111-aaaa-bbbb-cccc-000000000001",
                                 rateLimits = new
                                 {
                                     limitId = "codex",
@@ -343,7 +344,7 @@ internal static class CodexAccountSwitchTests
         bridge.Initialize(clock.Now);
         Reply(new { });
 
-        // 1. Real codex app-server schema: workspaceRouting.chatgptAccountId matches rateLimits/read accountId
+        // 1. Real codex app-server schema: composite key (chatgptAccountId + userId) + legacyAccountKey
         var wsUuidA = "11111111-2222-3333-4444-555555555555";
         var wsUuidB = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
         Reply(new
@@ -368,8 +369,10 @@ internal static class CodexAccountSwitchTests
                 }
             }
         });
-        var expectedA = Bridge.ComputeOpaqueAccountKey(wsUuidA);
+        var expectedA = Bridge.ComputeCompositeAccountKey(wsUuidA, "user-shared-001");
+        var expectedLegacyA = Bridge.ComputeOpaqueAccountKey(wsUuidA);
         Check(lastSnapshot?.Quota?.AccountKey == expectedA
+            && lastSnapshot?.Quota?.LegacyAccountKey == expectedLegacyA
             && lastSnapshot?.Quota?.PlanType == "team"
             && !bridge.ShouldRecycleOnRefresh && !bridge.NeedsReconnect
             && rawPayloads.All(p =>
@@ -377,9 +380,9 @@ internal static class CodexAccountSwitchTests
                 && !p.Contains("PrivateTeamA", StringComparison.OrdinalIgnoreCase)
                 && !p.Contains("user-shared-001", StringComparison.OrdinalIgnoreCase)
                 && !p.Contains(wsUuidA, StringComparison.OrdinalIgnoreCase)),
-            "Bridge extracts workspaceRouting.chatgptAccountId with zero PII leakage");
+            "Bridge computes composite workspace+user key with legacyAccountKey and zero PII leakage");
 
-        // Same userId switching to Team B (different chatgptAccountId) resets burn rate cleanly
+        // Same workspace + same userId preserves burn rate across polls
         clock.Advance(600);
         bridge.Tick(clock.Now);
         Reply(new
@@ -393,9 +396,35 @@ internal static class CodexAccountSwitchTests
             accountId = wsUuidA,
             rateLimits = new { limitId = "codex", planType = "team", primary = new { usedPercent = 30, windowDurationMins = 300, resetsAt = resetA } }
         });
-        Check(lastSnapshot?.Quota?.Windows[0].BurnRatePctPerHour == 60.0,
-            "Bridge preserves burn rate across polls for same chatgptAccountId");
+        Check(lastSnapshot?.Quota?.AccountKey == expectedA
+            && lastSnapshot?.Quota?.Windows[0].BurnRatePctPerHour == 60.0,
+            "Bridge preserves burn rate across polls for same workspace + userId");
 
+        // Same Team workspace (wsUuidA), DIFFERENT member seat (user-shared-002): must NOT collide!
+        clock.Advance(300);
+        bridge.Tick(clock.Now);
+        Reply(new
+        {
+            account = new { type = "chatgpt", email = "seat2.private@example.test", planType = "team", workspaceName = "PrivateTeamA" },
+            userId = "user-shared-002",
+            workspaceRouting = new { chatgptAccountId = wsUuidA }
+        });
+        Reply(new
+        {
+            accountId = wsUuidA,
+            rateLimits = new { limitId = "codex", planType = "team", primary = new { usedPercent = 5, windowDurationMins = 300, resetsAt = resetA + 3600 } }
+        });
+        var expectedASeat2 = Bridge.ComputeCompositeAccountKey(wsUuidA, "user-shared-002");
+        Check(lastSnapshot?.Quota?.AccountKey == expectedASeat2
+            && expectedASeat2 != expectedA
+            && lastSnapshot?.Quota?.LegacyAccountKey == expectedLegacyA
+            && lastSnapshot?.Quota?.Windows[0].BurnRatePctPerHour is null
+            && rawPayloads.All(p =>
+                !p.Contains("seat2.private", StringComparison.OrdinalIgnoreCase)
+                && !p.Contains("user-shared-002", StringComparison.OrdinalIgnoreCase)),
+            "Bridge distinguishes two member seats inside the SAME ChatGPT Team workspace without rateLimits.accountId overwrite");
+
+        // Same userId switching to Team B (different chatgptAccountId) resets burn rate cleanly
         clock.Advance(300);
         bridge.Tick(clock.Now);
         Reply(new
@@ -409,9 +438,10 @@ internal static class CodexAccountSwitchTests
             accountId = wsUuidB,
             rateLimits = new { limitId = "codex", planType = "team", primary = new { usedPercent = 40, windowDurationMins = 300, resetsAt = resetA } }
         });
-        Check(lastSnapshot?.Quota?.AccountKey == Bridge.ComputeOpaqueAccountKey(wsUuidB)
+        Check(lastSnapshot?.Quota?.AccountKey == Bridge.ComputeCompositeAccountKey(wsUuidB, "user-shared-001")
+            && lastSnapshot?.Quota?.LegacyAccountKey == Bridge.ComputeOpaqueAccountKey(wsUuidB)
             && lastSnapshot?.Quota?.Windows[0].BurnRatePctPerHour is null,
-            "Bridge distinguishes two Team workspaces sharing the same userId via workspaceRouting.chatgptAccountId");
+            "Bridge distinguishes two Team workspaces sharing the same userId via composite workspace+user key");
 
         // 2. First retry error marks ShouldRecycleOnRefresh=true; second consecutive retry error marks NeedsReconnect=true
         clock.Advance(300);
@@ -831,16 +861,20 @@ internal static class CodexAccountSwitchTests
             using (var _ = WaitFor(el => el.TryGetProperty("id", out var id) && id.ValueEquals("h1"),
                 "Real Shima.CodexQuota.exe completed SEP initialize")) { }
 
-            // 2. First poll succeeds with Account 1 (7d 39%)
+            // 2. First poll succeeds with Account 1 (Seat Alpha in SharedTeam, 7d 39%)
             string key1;
+            string? legacy1;
             using (var upsert1 = WaitFor(el => el.TryGetProperty("method", out var m) && m.ValueEquals("state.upsert"),
                 "Real Shima.CodexQuota.exe published Account 1 from fake app-server #1"))
             {
                 var snap1 = SepPayloadValidator.ParseSnapshot(
                     Encoding.UTF8.GetBytes(upsert1.RootElement.GetProperty("params").GetRawText()), Allowed);
                 key1 = snap1.Quota?.AccountKey ?? "";
-                Check(snap1.Seq == 1 && snap1.Quota?.Windows[1].RemainingPercent == 39.0 && key1.Length == 16,
-                    "Real companion Account 1 snapshot parsed with seq=1 and 7d=39%");
+                legacy1 = snap1.Quota?.LegacyAccountKey;
+                Check(snap1.Seq == 1 && snap1.Quota?.Windows[1].RemainingPercent == 39.0
+                    && key1 == Bridge.ComputeCompositeAccountKey("11111111-aaaa-bbbb-cccc-000000000001", "user-alpha")
+                    && legacy1 == Bridge.ComputeOpaqueAccountKey("11111111-aaaa-bbbb-cccc-000000000001"),
+                    "Real companion Account 1 snapshot parsed with composite workspace+user key, legacyAccountKey, seq=1 and 7d=39%");
             }
 
             // 3. Trigger refresh on fake app-server #1 -> returns -32000 error -> companion emits state.status(retry)
@@ -849,7 +883,7 @@ internal static class CodexAccountSwitchTests
                 && el.GetProperty("params").GetProperty("code").ValueEquals("retry"),
                 "Real Shima.CodexQuota.exe emitted retry when stale app-server #1 errored")) { }
 
-            // 4. Next refresh sees ShouldRecycleOnRefresh==true -> recycles fake app-server (#2) -> publishes Account 2 (7d 36%) with seq=2!
+            // 4. Next refresh sees ShouldRecycleOnRefresh==true -> recycles fake app-server (#2) -> publishes Seat Beta in SAME SharedTeam (7d 36%) with seq=2!
             Send(new { jsonrpc = "2.0", id = "a2", method = "action.invoke", @params = new { actionId = "refresh" } });
             using (var upsert2 = WaitFor(el => el.TryGetProperty("method", out var m) && m.ValueEquals("state.upsert"),
                 "Real Shima.CodexQuota.exe recycled app-server on refresh after retry and published Account 2"))
@@ -857,10 +891,14 @@ internal static class CodexAccountSwitchTests
                 var snap2 = SepPayloadValidator.ParseSnapshot(
                     Encoding.UTF8.GetBytes(upsert2.RootElement.GetProperty("params").GetRawText()), Allowed);
                 var key2 = snap2.Quota?.AccountKey ?? "";
+                var legacy2 = snap2.Quota?.LegacyAccountKey;
                 var spawns = int.Parse(File.ReadAllText(stateFile).Trim());
-                Check(spawns == 2 && snap2.Seq == 2 && key2.Length == 16 && key2 != key1
+                Check(spawns == 2 && snap2.Seq == 2
+                    && key2 == Bridge.ComputeCompositeAccountKey("11111111-aaaa-bbbb-cccc-000000000001", "user-beta")
+                    && key2 != key1
+                    && legacy2 == legacy1
                     && snap2.Quota?.Windows[1].RemainingPercent == 36.0,
-                    $"Real companion spawned fresh app-server #{spawns}, preserved monotonic seq={snap2.Seq}, switched to Account 2 (7d=36%)");
+                    $"Real companion spawned fresh app-server #{spawns}, preserved monotonic seq={snap2.Seq}, and distinguished same-Team Seat Beta (7d=36%)");
             }
         }
         finally

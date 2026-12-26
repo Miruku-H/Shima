@@ -527,13 +527,13 @@ internal static partial class ManagedProbe
             throw new InvalidOperationException("Expected SEP rejection: " + label);
         }
 
-        var valid = ParseQuotaPayload(""" "accountKey":"0123456789abcdef","planType":"plus" """);
-        Check(valid.Quota is { AccountKey: "0123456789abcdef", PlanType: "plus" },
-            "SEP validates 16-hex accountKey and safe planType");
+        var valid = ParseQuotaPayload(""" "accountKey":"0123456789abcdef","legacyAccountKey":"1122334455667788","planType":"plus" """);
+        Check(valid.Quota is { AccountKey: "0123456789abcdef", LegacyAccountKey: "1122334455667788", PlanType: "plus" },
+            "SEP validates 16-hex accountKey, legacyAccountKey, and safe planType");
 
-        var nullFields = ParseQuotaPayload(""" "accountKey":null,"planType":null """);
-        Check(nullFields.Quota is { AccountKey: null, PlanType: null },
-            "SEP accepts null optional accountKey/planType");
+        var nullFields = ParseQuotaPayload(""" "accountKey":null,"legacyAccountKey":null,"planType":null """);
+        Check(nullFields.Quota is { AccountKey: null, LegacyAccountKey: null, PlanType: null },
+            "SEP accepts null optional accountKey/legacyAccountKey/planType");
 
         var acctB = ParseQuotaPayload(""" "accountKey":"fedcba9876543210","planType":"pro" """);
         Check(!valid.Quota!.SameContent(acctB.Quota) && valid.Quota != acctB.Quota,
@@ -542,6 +542,8 @@ internal static partial class ManagedProbe
         ExpectReject(""" "accountKey":"short77" """, "SEP rejects accountKey < 8 hex chars");
         ExpectReject(""" "accountKey":"user@example.com" """, "SEP rejects email in accountKey");
         ExpectReject(""" "accountKey":"zzzzzzzzzzzzzzzz" """, "SEP rejects non-hex accountKey");
+        ExpectReject(""" "legacyAccountKey":"user@example.com" """, "SEP rejects email in legacyAccountKey");
+        ExpectReject(""" "legacyAccountKey":"zzzzzzzzzzzzzzzz" """, "SEP rejects non-hex legacyAccountKey");
         ExpectReject(""" "accountKey":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0" """,
             "SEP rejects accountKey > 64 hex chars");
         ExpectReject(""" "planType":"team/secret" """, "SEP rejects slash in planType");
@@ -592,15 +594,17 @@ internal static partial class ManagedProbe
             rateLimits = Bucket(20, 300, resetA)
         });
 
-        var expectedKeyA = Bridge.ComputeOpaqueAccountKey("11111111-2222-3333-4444-555555555555");
+        var expectedKeyA = Bridge.ComputeCompositeAccountKey("11111111-2222-3333-4444-555555555555", "user-alice-999");
+        var expectedLegacyA = Bridge.ComputeOpaqueAccountKey("11111111-2222-3333-4444-555555555555");
         Check(lastSnapshot?.Quota?.AccountKey == expectedKeyA
+            && lastSnapshot?.Quota?.LegacyAccountKey == expectedLegacyA
             && lastSnapshot?.Quota?.PlanType == "plus"
             && rawPayloads.All(p =>
                 !p.Contains("alice.private", StringComparison.OrdinalIgnoreCase)
                 && !p.Contains("TopSecretCorp", StringComparison.OrdinalIgnoreCase)
                 && !p.Contains("user-alice-999", StringComparison.OrdinalIgnoreCase)
                 && !p.Contains("11111111-2222", StringComparison.OrdinalIgnoreCase)),
-            "Bridge hashes accountId to 16-hex key and never forwards email/userId/workspaceName");
+            "Bridge hashes composite accountId+userId to 16-hex key with legacyAccountKey and never forwards PII");
 
         // Second poll for same account preserves burn-rate samples (no false switch between userId and accountId)
         clock.Advance(600);
@@ -632,8 +636,9 @@ internal static partial class ManagedProbe
             accountId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
             rateLimits = Bucket(40, 300, resetA)
         });
-        var expectedKeyB = Bridge.ComputeOpaqueAccountKey("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        var expectedKeyB = Bridge.ComputeCompositeAccountKey("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", "user-bob-777");
         Check(lastSnapshot?.Quota?.AccountKey == expectedKeyB
+            && lastSnapshot?.Quota?.LegacyAccountKey == Bridge.ComputeOpaqueAccountKey("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
             && lastSnapshot?.Quota?.PlanType == "pro"
             && lastSnapshot?.Quota?.Windows[0].BurnRatePctPerHour is null
             && !methods.Contains("state.clear"),
@@ -765,6 +770,79 @@ internal static partial class ManagedProbe
         store.DeletePersistedFiles();
         Check(!File.Exists(store.AccountsFilePath) && !File.Exists(store.SaltFilePath) && File.Exists(foreign),
             "DeletePersistedFiles removes only store-owned files and preserves foreign files");
+
+        // Legacy workspace-only migration: collided Team slot upgrades cleanly to two distinct seats with zero zombie entry
+        var migDir = Path.Combine(dataDir, "legacy-team-migration");
+        var migStore = new CodexAccountStore(migDir);
+        var legacyWsKey = Bridge.ComputeOpaqueAccountKey("team-ws-shared-uuid")!;
+        var seat1Key = Bridge.ComputeCompositeAccountKey("team-ws-shared-uuid", "user-seat-one")!;
+        var seat2Key = Bridge.ComputeCompositeAccountKey("team-ws-shared-uuid", "user-seat-two")!;
+        var resetSeat1 = t0.AddHours(1);
+        var resetSeat2 = t0.AddHours(3);
+
+        // Pre-upgrade state: single collided legacy slot with alias "kaf" holding Seat 2's reset window
+        var legacyStored = migStore.RecordLiveSnapshot(
+            legacyWsKey,
+            "team",
+            [new("primary", 300, 11.0, resetSeat2)],
+            t0,
+            out _);
+        Check(migStore.SetAlias(legacyStored, "kaf"), "Pre-upgrade legacy slot alias set to kaf");
+
+        // Reload as upgraded app: passive scan sees Seat 1 (non-matching reset) then Seat 2 (matching reset)
+        var migReloaded = new CodexAccountStore(migDir);
+        Check(migReloaded.RecordPassiveSnapshot(
+            seat1Key,
+            "team",
+            [new("primary", 300, 100.0, resetSeat1)],
+            t0.AddMinutes(-10),
+            out _,
+            legacyWsKey),
+            "Passive scan adds same-Team Seat 1 as separate standby account");
+        Check(migReloaded.RecordPassiveSnapshot(
+            seat2Key,
+            "team",
+            [new("primary", 300, 10.0, resetSeat2)],
+            t0.AddMinutes(1),
+            out _,
+            legacyWsKey),
+            "Passive scan migrates matching legacy slot in-place to Seat 2");
+
+        // Live poll for Seat 2 confirms active status; old session lacking creator_user_id must NOT resurrect legacy slot
+        var seat2Stored = migReloaded.RecordLiveSnapshot(
+            seat2Key,
+            "team",
+            [new("primary", 300, 9.0, resetSeat2)],
+            t0.AddMinutes(2),
+            out var migLiveMilestones,
+            activeModelShortName: null,
+            legacyRawAccountKey: legacyWsKey);
+        Check(!migReloaded.RecordPassiveSnapshot(
+            legacyWsKey,
+            "team",
+            [new("primary", 300, 50.0, resetSeat1)],
+            t0.AddMinutes(5),
+            out _),
+            "Legacy workspace-only passive session cannot resurrect removed legacy key once composite seats exist");
+
+        var migSnap = migReloaded.GetSnapshot(CodexTelemetrySnapshot.Empty, t0.AddMinutes(3));
+        Check(migSnap.VisibleAccounts.Count == 2
+            && migSnap.ActiveAccountKey == seat2Stored
+            && migSnap.VisibleAccounts.Single(a => a.AccountKey == seat2Stored) is { Index: 1, Alias: "kaf", IsActive: true, IsCachedStandby: false }
+            && migSnap.VisibleAccounts.Single(a => a.AccountKey != seat2Stored) is { Index: 2, IsActive: false, IsCachedStandby: true }
+            && migLiveMilestones.Count == 0,
+            "Same-Team legacy migration yields exactly 2 seats, preserves alias/index, and eliminates phantom legacy entry");
+
+        // Reload again to confirm LegacyWorkspaceKey persistence prevents resurrection across restarts
+        var migReloaded2 = new CodexAccountStore(migDir);
+        Check(!migReloaded2.RecordPassiveSnapshot(
+            legacyWsKey,
+            "team",
+            [new("primary", 300, 42.0, resetSeat1)],
+            t0.AddMinutes(10),
+            out _)
+            && migReloaded2.TotalCount == 2,
+            "Persisted LegacyWorkspaceKey continues blocking workspace-only passive resurrection after restart");
     }
 
     private static void CodexUsageReaderTests(string sessionsDir)
@@ -895,10 +973,38 @@ internal static partial class ManagedProbe
 
         Check(passiveLimits.Count == 1
             && passiveLimits[0].RawAccountKey == Bridge.ComputeOpaqueAccountKey("acct-uuid-passive-1")
+            && passiveLimits[0].LegacyAccountKey is null
             && passiveLimits[0].PlanType == "plus"
             && passiveLimits[0].Windows.Count == 2
             && passiveLimits[0].Windows[0].RemainingPercent == 72.0,
             "CodexUsageReader extracts passive rate_limits with hashed account key");
+
+        // Same-Team two-seat passive sessions sharing creator_account_id with different creator_user_id
+        var seatFileA = Path.Combine(dayDir, "rollout-2026-12-24-seatA.jsonl");
+        var seatFileB = Path.Combine(dayDir, "rollout-2026-12-24-seatB.jsonl");
+        File.WriteAllText(seatFileA, string.Join("\n",
+        [
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(20).ToString("O"), type = "session_meta", payload = new { id = "sess-team-a", creator_account_id = "shared-team-ws", creator_user_id = "user-seat-a" } }),
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(21).ToString("O"), type = "event_msg", payload = new { type = "token_count", rate_limits = new { limit_id = "codex", plan_type = "team", primary = new { used_percent = 20.0, window_minutes = 300, resets_at = resetAt } } } }),
+        ]) + "\n", new System.Text.UTF8Encoding(false));
+        File.WriteAllText(seatFileB, string.Join("\n",
+        [
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(22).ToString("O"), type = "session_meta", payload = new { id = "sess-team-b", creator_account_id = "shared-team-ws", creator_user_id = "user-seat-b" } }),
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(23).ToString("O"), type = "event_msg", payload = new { type = "token_count", rate_limits = new { limit_id = "codex", plan_type = "team", primary = new { used_percent = 80.0, window_minutes = 300, resets_at = resetAt + 3600 } } } }),
+        ]) + "\n", new System.Text.UTF8Encoding(false));
+        File.SetLastWriteTimeUtc(seatFileA, t0.AddSeconds(21).UtcDateTime);
+        File.SetLastWriteTimeUtc(seatFileB, t0.AddSeconds(23).UtcDateTime);
+        _ = reader.RefreshNowForTest();
+        var seatObsA = passiveLimits.FirstOrDefault(x => x.RawAccountKey == Bridge.ComputeCompositeAccountKey("shared-team-ws", "user-seat-a"));
+        var seatObsB = passiveLimits.FirstOrDefault(x => x.RawAccountKey == Bridge.ComputeCompositeAccountKey("shared-team-ws", "user-seat-b"));
+        var sharedLegacy = Bridge.ComputeOpaqueAccountKey("shared-team-ws");
+        Check(seatObsA is not null && seatObsB is not null
+            && seatObsA.RawAccountKey != seatObsB.RawAccountKey
+            && seatObsA.LegacyAccountKey == sharedLegacy
+            && seatObsB.LegacyAccountKey == sharedLegacy
+            && seatObsA.Windows[0].RemainingPercent == 80.0
+            && seatObsB.Windows[0].RemainingPercent == 20.0,
+            "CodexUsageReader distinguishes two Team seats sharing creator_account_id via creator_user_id");
 
         Check(!serializedSnap1.Contains("SecretName", StringComparison.OrdinalIgnoreCase)
             && !serializedSnap1.Contains("hunter2", StringComparison.OrdinalIgnoreCase)
