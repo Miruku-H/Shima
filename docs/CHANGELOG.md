@@ -2,6 +2,16 @@
 
 本文件记录 **Shima**（基于开源项目 [fttawa/IslandX](https://github.com/fttawa/IslandX) MIT 版本演进）的主要新增能力、界面迭代与工程改进。
 
+## Unreleased
+
+### 中文
+
+- **Codex 同 Team 多席位账号识别与平滑迁移**：修复同一 ChatGPT Team 工作区下切换不同成员账号时，伴生端与会话被动扫描仅按工作区 `chatgptAccountId` 哈希导致账号键碰撞并原地覆盖主号的问题；改为 `chatgptAccountId + userId` 复合单向哈希键，同时补充 `legacyAccountKey` 平滑迁移旧版 `accounts.json` 别名与记录并阻止旧会话复活重复条目。
+
+### English
+
+- **Codex multi-seat account tracking within the same Team workspace**: Fixed account-key collisions when switching between different member seats inside the same ChatGPT Team workspace (where `chatgptAccountId` and `rateLimits.accountId` are shared across seats); switched both the companion bridge and passive session reader to a composite one-way hash of `chatgptAccountId + userId`, with seamless `legacyAccountKey` migration for existing `accounts.json` aliases and anti-resurrection protection against older session logs.
+
 ## v2.0.1 — 2026-12-25
 
 <!-- notesZh: Shima 2.0.1 修复双屏混合 DPI 托盘菜单宽度裁切与重定向用户目录插件开关失效，新增设置页零依赖模糊搜索（Ctrl+K / Ctrl+F）与灵动点「仅点击灵动点展开」子选项；圣诞帽开关改为仅 12 月 24–25 日显示，并补齐日语注音预览中「溶（と）」的缺失假名。 -->
