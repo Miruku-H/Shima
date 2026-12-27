@@ -22,6 +22,7 @@ namespace Shima.Core;
 /// </summary>
 public sealed partial class LyricsService : IDisposable
 {
+    private const string CloudSearchApi = "https://music.163.com/api/cloudsearch/pc";
     private const string SearchApi = "https://music.163.com/api/search/get";
     private const string LyricApi = "https://music.163.com/api/song/lyric";
     private const string SongDetailApi = "https://music.163.com/api/song/detail";
@@ -782,6 +783,46 @@ public sealed partial class LyricsService : IDisposable
             return (null, true, false);
         }
 
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(LrclibTimeout);
+
+        var hasAlbum = !string.IsNullOrWhiteSpace(album);
+        var hasPositiveDuration = duration is { } d && d > TimeSpan.Zero;
+
+        var first = await FetchLrclibOnceAsync(title, artist, album, duration, cts.Token, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (first.Lines is { Length: > 0 }
+            || first.TransientError
+            || first.ConfirmedInstrumental
+            || !first.RetryableMiss
+            || !hasAlbum
+            || !hasPositiveDuration)
+        {
+            return (first.Lines, first.TransientError, first.ConfirmedInstrumental);
+        }
+
+        // Apple Music 等播放器会上报译名专辑（如 "Crazy for you"）或 "- Single"/"- EP" 后缀，
+        // 导致带 album_name 的请求返回 404 或无同步歌词；在已知正时长（严格 ±3s 锁）的前提下，
+        // 共享剩余超时重试一次不带 album_name 的请求。
+        var retry = await FetchLrclibOnceAsync(title, artist, album: null, duration, cts.Token, cancellationToken)
+            .ConfigureAwait(false);
+        return (retry.Lines, retry.TransientError, retry.ConfirmedInstrumental);
+    }
+
+    private async Task<(LyricLine[]? Lines, bool TransientError, bool ConfirmedInstrumental, bool RetryableMiss)> FetchLrclibOnceAsync(
+        string title,
+        string artist,
+        string? album,
+        TimeSpan? duration,
+        CancellationToken effectiveCt,
+        CancellationToken callerCt)
+    {
+        if (Environment.TickCount64 < Volatile.Read(ref _lrclibCooldownUntilMs))
+        {
+            return (null, true, false, false);
+        }
+
         var url = new StringBuilder(LrclibGetApi);
         url.Append("?track_name=").Append(Uri.EscapeDataString(title.Trim()));
         url.Append("&artist_name=").Append(Uri.EscapeDataString((artist ?? "").Trim()));
@@ -794,42 +835,45 @@ public sealed partial class LyricsService : IDisposable
             url.Append("&duration=").Append((long)Math.Round(d.TotalSeconds));
         }
 
-        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        cts.CancelAfter(LrclibTimeout);
         try
         {
-            using var response = await SendExternalGetAsync(url.ToString(), cts.Token).ConfigureAwait(false);
+            using var response = await SendExternalGetAsync(url.ToString(), effectiveCt).ConfigureAwait(false);
 
             if (response.StatusCode is HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable)
             {
                 ApplyLrclibCooldown(response);
-                return (null, true, false);
+                return (null, true, false, false);
             }
 
             if (response.StatusCode == HttpStatusCode.RequestTimeout)
             {
-                return (null, true, false);
+                return (null, true, false, false);
+            }
+
+            if (response.StatusCode == HttpStatusCode.NotFound)
+            {
+                return (null, false, false, true);
             }
 
             var statusCode = (int)response.StatusCode;
             if (statusCode is >= 400 and < 500)
             {
-                return (null, false, false);
+                return (null, false, false, false);
             }
 
             if (!response.IsSuccessStatusCode)
             {
-                return (null, true, false);
+                return (null, true, false, false);
             }
 
-            var body = await FastHttp.ReadStringCappedAsync(response, MaxTextResponseBytes, cts.Token).ConfigureAwait(false);
+            var body = await FastHttp.ReadStringCappedAsync(response, MaxTextResponseBytes, effectiveCt).ConfigureAwait(false);
             if (body is null)
             {
-                return (null, true, false);
+                return (null, true, false, false);
             }
             using var doc = JsonDocument.Parse(body);
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return (null, true, false);
+            if (root.ValueKind != JsonValueKind.Object) return (null, true, false, false);
 
             if (duration is { } playingDur && playingDur > TimeSpan.Zero)
             {
@@ -840,33 +884,33 @@ public sealed partial class LyricsService : IDisposable
                     || respDurSec <= 0
                     || Math.Abs(respDurSec - playingDur.TotalSeconds) > LrclibMaxDurationDiffSec)
                 {
-                    return (null, false, false);
+                    return (null, false, false, true);
                 }
             }
 
             if (root.TryGetProperty("instrumental", out var instEl) && instEl.ValueKind == JsonValueKind.True)
             {
-                return (null, false, true);
+                return (null, false, true, false);
             }
 
             if (!root.TryGetProperty("syncedLyrics", out var syncedEl) || syncedEl.ValueKind != JsonValueKind.String)
             {
-                return (null, false, false);
+                return (null, false, false, true);
             }
 
             var synced = syncedEl.GetString();
-            if (string.IsNullOrWhiteSpace(synced)) return (null, false, false);
+            if (string.IsNullOrWhiteSpace(synced)) return (null, false, false, true);
 
             var parsed = Lyrics.Parse(synced);
-            return parsed.Length > 0 ? (parsed, false, false) : (null, false, false);
+            return parsed.Length > 0 ? (parsed, false, false, false) : (null, false, false, true);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (callerCt.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
         {
-            return (null, true, false);
+            return (null, true, false, false);
         }
     }
 
@@ -1230,7 +1274,136 @@ public sealed partial class LyricsService : IDisposable
         string Name,
         IReadOnlyList<string> Artists,
         string? AlbumName,
-        long DurationMs);
+        long DurationMs,
+        IReadOnlyList<string>? TitleAliases = null,
+        IReadOnlyList<string>? ArtistAliases = null,
+        IReadOnlyList<string>? AlbumAliases = null);
+
+    [GeneratedRegex(@"\s*(?:[-–—]\s*(?:Single|EP)|[\(\[（【]\s*(?:Single|EP)\s*[\)\]）】])\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AlbumReleaseSuffixRegex();
+
+    internal static string NormalizeAlbumForMatch(string? album)
+    {
+        if (string.IsNullOrWhiteSpace(album)) return "";
+        var stripped = AlbumReleaseSuffixRegex().Replace(album.Trim(), "").Trim();
+        return Normalize(stripped.Length > 0 ? stripped : album);
+    }
+
+    /// <summary>
+    /// 解析网易云搜索结果，兼容 <c>/api/cloudsearch/pc</c>（<c>ar</c>/<c>al</c>/<c>dt</c>/<c>alia</c>/<c>tns</c>）
+    /// 与 <c>/api/search/get</c>（<c>artists</c>/<c>album</c>/<c>duration</c>/<c>alias</c>/<c>transNames</c>）双结构，
+    /// 提取标题别名、艺人别名/译名与专辑译名以支持跨语言精确匹配。
+    /// </summary>
+    internal static List<SearchCandidate> ParseSearchCandidates(JsonElement root)
+    {
+        var candidates = new List<SearchCandidate>();
+        if (root.ValueKind != JsonValueKind.Object) return candidates;
+        if (!root.TryGetProperty("result", out var result) || result.ValueKind != JsonValueKind.Object) return candidates;
+        if (!result.TryGetProperty("songs", out var songs) || songs.ValueKind != JsonValueKind.Array) return candidates;
+
+        foreach (var song in songs.EnumerateArray())
+        {
+            if (song.ValueKind != JsonValueKind.Object) continue;
+
+            var id = ReadId(song);
+            var name = ReadTrimmedString(song, "name");
+            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name)) continue;
+
+            var titleAliases = new List<string>();
+            CollectStringArray(song, "alia", titleAliases);
+            CollectStringArray(song, "alias", titleAliases);
+            CollectStringArray(song, "tns", titleAliases);
+            CollectStringArray(song, "transNames", titleAliases);
+
+            var artists = new List<string>();
+            var artistAliases = new List<string>();
+            JsonElement arArr = default;
+            var hasArtists = (song.TryGetProperty("ar", out arArr) && arArr.ValueKind == JsonValueKind.Array)
+                || (song.TryGetProperty("artists", out arArr) && arArr.ValueKind == JsonValueKind.Array);
+            if (hasArtists)
+            {
+                foreach (var ar in arArr.EnumerateArray())
+                {
+                    if (ar.ValueKind != JsonValueKind.Object) continue;
+                    if (ReadTrimmedString(ar, "name") is { } arName)
+                    {
+                        artists.Add(arName);
+                    }
+                    CollectStringArray(ar, "alias", artistAliases);
+                    CollectStringArray(ar, "tns", artistAliases);
+                    CollectStringArray(ar, "transNames", artistAliases);
+                    if (ReadTrimmedString(ar, "trans") is { } arTrans)
+                    {
+                        AddUnique(artistAliases, arTrans);
+                    }
+                }
+            }
+
+            string? albumName = null;
+            var albumAliases = new List<string>();
+            JsonElement alObj = default;
+            var hasAlbum = (song.TryGetProperty("al", out alObj) && alObj.ValueKind == JsonValueKind.Object)
+                || (song.TryGetProperty("album", out alObj) && alObj.ValueKind == JsonValueKind.Object);
+            if (hasAlbum)
+            {
+                albumName = ReadTrimmedString(alObj, "name");
+                CollectStringArray(alObj, "tns", albumAliases);
+                CollectStringArray(alObj, "transNames", albumAliases);
+                CollectStringArray(alObj, "alias", albumAliases);
+            }
+
+            long durationMs = 0;
+            if (song.TryGetProperty("dt", out var dtEl) && dtEl.ValueKind == JsonValueKind.Number
+                && dtEl.TryGetInt64(out var dtVal) && dtVal > 0)
+            {
+                durationMs = dtVal;
+            }
+            else if (song.TryGetProperty("duration", out var durEl) && durEl.ValueKind == JsonValueKind.Number
+                && durEl.TryGetInt64(out var durVal) && durVal > 0)
+            {
+                durationMs = durVal;
+            }
+
+            candidates.Add(new SearchCandidate(
+                id,
+                name,
+                artists,
+                albumName,
+                durationMs,
+                titleAliases.Count > 0 ? titleAliases : null,
+                artistAliases.Count > 0 ? artistAliases : null,
+                albumAliases.Count > 0 ? albumAliases : null));
+        }
+
+        return candidates;
+
+        static string? ReadTrimmedString(JsonElement obj, string prop)
+        {
+            if (!obj.TryGetProperty(prop, out var el) || el.ValueKind != JsonValueKind.String) return null;
+            var s = el.GetString()?.Trim();
+            return string.IsNullOrEmpty(s) ? null : s;
+        }
+
+        static void CollectStringArray(JsonElement obj, string prop, List<string> target)
+        {
+            if (!obj.TryGetProperty(prop, out var arr) || arr.ValueKind != JsonValueKind.Array) return;
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String) continue;
+                var s = item.GetString()?.Trim();
+                if (!string.IsNullOrEmpty(s)) AddUnique(target, s);
+            }
+        }
+
+        static void AddUnique(List<string> target, string value)
+        {
+            for (var i = 0; i < target.Count; i++)
+            {
+                if (string.Equals(target[i], value, StringComparison.Ordinal)) return;
+            }
+            target.Add(value);
+        }
+    }
 
     private async Task<string?> SearchOnceAsync(
         string searchTitle,
@@ -1242,53 +1415,48 @@ public sealed partial class LyricsService : IDisposable
         CancellationToken cancellationToken)
     {
         var keyword = Uri.EscapeDataString($"{searchTitle} {searchArtist}".Trim());
-        var json = await GetStringResilientAsync($"{SearchApi}?s={keyword}&type=1&limit=15", cancellationToken).ConfigureAwait(false);
 
-        using var doc = JsonDocument.Parse(json);
-        EnsureApiSuccess(doc.RootElement);
-
-        if (!doc.RootElement.TryGetProperty("result", out var result)) return null;
-        if (!result.TryGetProperty("songs", out var songs) || songs.ValueKind != JsonValueKind.Array) return null;
-
-        var candidates = new List<SearchCandidate>();
-        foreach (var song in songs.EnumerateArray())
+        // 1. 优先走 /api/cloudsearch/pc（返回完整艺人别名 ar[].alias / ar[].tns 与专辑译名 al.tns）
+        List<SearchCandidate>? candidates = null;
+        try
         {
-            var id = ReadId(song);
-            var name = song.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String
-                ? n.GetString()
-                : null;
-            if (string.IsNullOrWhiteSpace(id) || string.IsNullOrWhiteSpace(name)) continue;
-
-            var artists = new List<string>();
-            if (song.TryGetProperty("artists", out var arArr) && arArr.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var ar in arArr.EnumerateArray())
-                {
-                    if (ar.TryGetProperty("name", out var an) && an.ValueKind == JsonValueKind.String
-                        && an.GetString() is { } arName && !string.IsNullOrWhiteSpace(arName))
-                    {
-                        artists.Add(arName);
-                    }
-                }
-            }
-
-            string? albumName = null;
-            if (song.TryGetProperty("album", out var alObj) && alObj.ValueKind == JsonValueKind.Object
-                && alObj.TryGetProperty("name", out var alName) && alName.ValueKind == JsonValueKind.String)
-            {
-                albumName = alName.GetString();
-            }
-
-            long durationMs = 0;
-            if (song.TryGetProperty("duration", out var durEl) && durEl.ValueKind == JsonValueKind.Number)
-            {
-                durEl.TryGetInt64(out durationMs);
-            }
-
-            candidates.Add(new SearchCandidate(id, name, artists, albumName, durationMs));
+            var json = await GetStringResilientAsync($"{CloudSearchApi}?s={keyword}&type=1&limit=15", cancellationToken)
+                .ConfigureAwait(false);
+            using var doc = JsonDocument.Parse(json);
+            EnsureApiSuccess(doc.RootElement);
+            candidates = ParseSearchCandidates(doc.RootElement);
+        }
+        catch (NetEaseRateLimitException)
+        {
+            // -460 限流立即上抛，绝不二次请求 /api/search/get 加重风控
+            throw;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
+        {
+            // 非限流失败（如 404/接口变动或测试 mock 仅处理 /api/search/get）允许回退
         }
 
-        return SelectBestCandidate(candidates, wantedTitle, wantedArtist, wantedAlbum, wantedDuration);
+        if (candidates is { Count: > 0 })
+        {
+            return SelectBestCandidate(candidates, wantedTitle, wantedArtist, wantedAlbum, wantedDuration);
+        }
+
+        // 2. cloudsearch 失败或返回空列表时回退 /api/search/get；已处于 -460 冷却时直接短路
+        if (IsNetEaseCoolingDown)
+        {
+            throw new NetEaseRateLimitException(-460);
+        }
+
+        var fallbackJson = await GetStringResilientAsync($"{SearchApi}?s={keyword}&type=1&limit=15", cancellationToken)
+            .ConfigureAwait(false);
+        using var fallbackDoc = JsonDocument.Parse(fallbackJson);
+        EnsureApiSuccess(fallbackDoc.RootElement);
+        var fallbackCandidates = ParseSearchCandidates(fallbackDoc.RootElement);
+        return SelectBestCandidate(fallbackCandidates, wantedTitle, wantedArtist, wantedAlbum, wantedDuration);
     }
 
     /// <summary>
@@ -1342,7 +1510,7 @@ public sealed partial class LyricsService : IDisposable
         var wantedHardQualifiers = ExtractHardQualifierGroups(wantedQualifiers);
         var wantedArtists = SplitArtists(wantedArtist);
         var normWantedArtists = wantedArtists.Select(Normalize).Where(x => x.Length > 0).Distinct(StringComparer.Ordinal).ToList();
-        var normWantedAlbum = !string.IsNullOrWhiteSpace(wantedAlbum) ? Normalize(wantedAlbum) : "";
+        var normWantedAlbum = NormalizeAlbumForMatch(wantedAlbum);
         var wantedMs = wantedDuration is { } d && d > TimeSpan.Zero ? d.TotalMilliseconds : 0.0;
 
         string? bestId = null;
@@ -1352,38 +1520,132 @@ public sealed partial class LyricsService : IDisposable
         {
             var c = candidates[i];
             var normCandTitle = Normalize(c.Name);
-            if (normCandTitle.Length == 0) continue;
+            var hasPrimaryTitle = normCandTitle.Length > 0;
+            var hasTitleAliases = c.TitleAliases is { Count: > 0 };
+            if (!hasPrimaryTitle && !hasTitleAliases) continue;
 
-            // 1. 标题硬门禁：无艺人信息时拒绝宽松子串包含（如 "Love" 误匹配 "Love Story"），
+            // 1. 标题硬门禁：支持主标题与跨语言别名（alia/tns，权重略低于主标题保证原名平分胜出）；
+            //    无艺人信息时拒绝宽松子串包含（如 "Love" 误匹配 "Love Story"），
             //    并拒绝缺艺人且缺时长的单字符极短标题。
-            var titleExact = string.Equals(normWantedTitle, normCandTitle, StringComparison.Ordinal);
-            var titleCoreExact = !titleExact && coreWantedTitle.Length > 0
-                && string.Equals(coreWantedTitle, Normalize(StripParensAndFeat(c.Name)), StringComparison.Ordinal);
-            var titleContains = normWantedTitle.Contains(normCandTitle, StringComparison.Ordinal)
-                || normCandTitle.Contains(normWantedTitle, StringComparison.Ordinal);
+            var titleScore = 0;
+            var titleExactOrCore = false;
+            string? matchedTitleAlias = null;
+
+            if (hasPrimaryTitle)
+            {
+                var primaryExact = string.Equals(normWantedTitle, normCandTitle, StringComparison.Ordinal);
+                var primaryCoreExact = !primaryExact && coreWantedTitle.Length > 0
+                    && string.Equals(coreWantedTitle, Normalize(StripParensAndFeat(c.Name)), StringComparison.Ordinal);
+                var primaryContains = !primaryExact && !primaryCoreExact
+                    && (normWantedTitle.Contains(normCandTitle, StringComparison.Ordinal)
+                        || normCandTitle.Contains(normWantedTitle, StringComparison.Ordinal));
+                if (primaryExact)
+                {
+                    titleScore = 1000;
+                    titleExactOrCore = true;
+                }
+                else if (primaryCoreExact)
+                {
+                    titleScore = 650;
+                    titleExactOrCore = true;
+                }
+                else if (primaryContains)
+                {
+                    titleScore = 300;
+                }
+            }
+
+            if (hasTitleAliases)
+            {
+                var bestAliasScore = 0;
+                var bestAliasExactOrCore = false;
+                string? bestAliasRaw = null;
+
+                foreach (var alias in c.TitleAliases!)
+                {
+                    var normAlias = Normalize(alias);
+                    if (normAlias.Length == 0) continue;
+
+                    var aliasExact = string.Equals(normWantedTitle, normAlias, StringComparison.Ordinal);
+                    var aliasCoreExact = !aliasExact && coreWantedTitle.Length > 0
+                        && string.Equals(coreWantedTitle, Normalize(StripParensAndFeat(alias)), StringComparison.Ordinal);
+                    var aliasContains = !aliasExact && !aliasCoreExact
+                        && Math.Min(normWantedTitle.Length, normAlias.Length) >= 2
+                        && (normWantedTitle.Contains(normAlias, StringComparison.Ordinal)
+                            || normAlias.Contains(normWantedTitle, StringComparison.Ordinal));
+
+                    int curScore;
+                    bool curExactOrCore;
+                    if (aliasExact)
+                    {
+                        curScore = 920;
+                        curExactOrCore = true;
+                    }
+                    else if (aliasCoreExact)
+                    {
+                        curScore = 600;
+                        curExactOrCore = true;
+                    }
+                    else if (aliasContains)
+                    {
+                        curScore = 260;
+                        curExactOrCore = false;
+                    }
+                    else
+                    {
+                        continue;
+                    }
+
+                    if (curScore > bestAliasScore)
+                    {
+                        bestAliasScore = curScore;
+                        bestAliasExactOrCore = curExactOrCore;
+                        bestAliasRaw = alias;
+                    }
+                }
+
+                if (bestAliasScore > titleScore
+                    || (normWantedArtists.Count == 0 && !titleExactOrCore && bestAliasExactOrCore))
+                {
+                    titleScore = bestAliasScore;
+                    titleExactOrCore = bestAliasExactOrCore;
+                    matchedTitleAlias = bestAliasRaw;
+                }
+            }
+
+            if (titleScore == 0) continue;
+
             if (normWantedArtists.Count == 0)
             {
-                if (!titleExact && !titleCoreExact) continue;
+                if (!titleExactOrCore) continue;
                 if (normWantedTitle.Length < 2 && wantedMs <= 0) continue;
                 if (wantedMs > 0 && c.DurationMs > 0 && Math.Abs(c.DurationMs - wantedMs) > 10_000) continue;
             }
             else
             {
-                if (!titleExact && !titleCoreExact && !titleContains) continue;
                 // 有艺人时同样执行时长硬上限，防止 TV Size / Radio Edit / Extended / Live 错配
                 if (wantedMs > 0 && c.DurationMs > 0 && Math.Abs(c.DurationMs - wantedMs) > MaxArtistDurationDiffMs) continue;
             }
 
-            var score = titleExact ? 1000 : (titleCoreExact ? 650 : 300);
+            var score = titleScore;
 
-            // 2. 艺人匹配：有期望艺人且候选带艺人列表时，零交集直接拒绝
-            if (normWantedArtists.Count > 0 && c.Artists.Count > 0)
+            // 2. 艺人匹配：有期望艺人且候选带艺人列表/别名时，零交集直接拒绝；
+            //    主艺人名支持重叠匹配，艺人别名/译名采用归一后精确相等（防止网易云垃圾投稿人的长段别名蹭热度误配）。
+            var hasCandArtists = c.Artists.Count > 0 || (c.ArtistAliases is { Count: > 0 });
+            if (normWantedArtists.Count > 0 && hasCandArtists)
             {
                 var normCandArtists = c.Artists.Select(Normalize).Where(x => x.Length > 0).ToList();
+                var normCandArtistAliases = c.ArtistAliases is { Count: > 0 }
+                    ? c.ArtistAliases.Select(Normalize).Where(x => x.Length > 0).ToList()
+                    : null;
+
                 var matchedCount = 0;
                 foreach (var wa in normWantedArtists)
                 {
-                    if (normCandArtists.Any(ca => ArtistsOverlap(wa, ca))) matchedCount++;
+                    var matchedPrimary = normCandArtists.Any(ca => ArtistsOverlap(wa, ca));
+                    var matchedAlias = !matchedPrimary && normCandArtistAliases is not null
+                        && normCandArtistAliases.Any(ca => string.Equals(wa, ca, StringComparison.Ordinal));
+                    if (matchedPrimary || matchedAlias) matchedCount++;
                 }
 
                 if (matchedCount == 0) continue;
@@ -1391,8 +1653,14 @@ public sealed partial class LyricsService : IDisposable
                 score += matchedCount == normWantedArtists.Count ? 800 : 400 + (matchedCount * 80);
             }
 
-            // 3. 版本修饰词一致性（节奏/人声冲突修饰词硬拒；其余修饰词按规范组评分加减）
+            // 3. 版本修饰词一致性（节奏/人声冲突修饰词硬拒；其余修饰词按规范组评分加减）：
+            //    始终检查主标题 c.Name；若通过标题别名命中则并入该命中别名的修饰词，
+            //    既拦截别名里的 Remix/Live/Slowed/Inst，又避免未命中别名里的动画 OP/ED/插曲附注误伤原曲。
             var candQualifiers = ExtractQualifiers(c.Name);
+            if (matchedTitleAlias is not null)
+            {
+                candQualifiers.UnionWith(ExtractQualifiers(matchedTitleAlias));
+            }
             var candHardQualifiers = ExtractHardQualifierGroups(candQualifiers);
             if (!wantedHardQualifiers.SetEquals(candHardQualifiers)) continue;
 
@@ -1420,13 +1688,37 @@ public sealed partial class LyricsService : IDisposable
                 };
             }
 
-            // 5. 专辑一致加成
-            if (normWantedAlbum.Length > 0 && !string.IsNullOrWhiteSpace(c.AlbumName))
+            // 5. 专辑一致加成（兼容 Apple Music "- Single"/"- EP" 后缀与专辑译名 al.tns）
+            if (normWantedAlbum.Length > 0)
             {
-                var normCandAlbum = Normalize(c.AlbumName);
-                if (normCandAlbum.Length > 0 &&
-                    (normWantedAlbum.Contains(normCandAlbum, StringComparison.Ordinal)
-                     || normCandAlbum.Contains(normWantedAlbum, StringComparison.Ordinal)))
+                var albumMatched = false;
+                if (!string.IsNullOrWhiteSpace(c.AlbumName))
+                {
+                    var normCandAlbum = NormalizeAlbumForMatch(c.AlbumName);
+                    if (normCandAlbum.Length > 0 &&
+                        (normWantedAlbum.Contains(normCandAlbum, StringComparison.Ordinal)
+                         || normCandAlbum.Contains(normWantedAlbum, StringComparison.Ordinal)))
+                    {
+                        albumMatched = true;
+                    }
+                }
+
+                if (!albumMatched && c.AlbumAliases is { Count: > 0 })
+                {
+                    foreach (var albumAlias in c.AlbumAliases)
+                    {
+                        var normCandAlbumAlias = NormalizeAlbumForMatch(albumAlias);
+                        if (normCandAlbumAlias.Length > 0 &&
+                            (normWantedAlbum.Contains(normCandAlbumAlias, StringComparison.Ordinal)
+                             || normCandAlbumAlias.Contains(normWantedAlbum, StringComparison.Ordinal)))
+                        {
+                            albumMatched = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (albumMatched)
                 {
                     score += 300;
                 }
