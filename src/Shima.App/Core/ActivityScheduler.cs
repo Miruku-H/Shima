@@ -478,6 +478,9 @@ public sealed class ActivityScheduler : IDisposable
                 || Math.Abs((a.LyricPosition - b.LyricPosition).TotalMilliseconds) < 100.0)
             && a.SongShowPhase == b.SongShowPhase
             && ReferenceEquals(a.Artwork, b.Artwork)
+            && string.Equals(a.SourceAppId, b.SourceAppId, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(a.SourceAppName, b.SourceAppName, StringComparison.Ordinal)
+            && ReferenceEquals(a.SourceAppIcon, b.SourceAppIcon)
             // 柱状图按引用比。Provider 每次拉取都产生新数组，但它只在"值得提醒"时
             // 才发活动，所以这里不会造成无谓的重播
             && ReferenceEquals(a.Chart, b.Chart)

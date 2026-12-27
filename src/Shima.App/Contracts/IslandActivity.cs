@@ -59,6 +59,15 @@ public sealed record IslandActivity
     /// <summary>展开态的封面图（如专辑封面）。</summary>
     public ImageSource? Artwork { get; init; }
 
+    /// <summary>当前媒体会话的规范化来源应用标识（SMTC SourceAppUserModelId）；非媒体或未知时为 null。</summary>
+    public string? SourceAppId { get; init; }
+
+    /// <summary>白名单音乐平台的本地化展示名（用于工具提示等）；非白名单或浏览器来源时为 null。</summary>
+    public string? SourceAppName { get; init; }
+
+    /// <summary>运行时从本机 Windows Shell 提取并冻结的音乐播放器图标；非白名单或未就绪时为 null。</summary>
+    public ImageSource? SourceAppIcon { get; init; }
+
     /// <summary>强调色，通常取自封面主色调。目前用于频谱条着色。</summary>
     public Color? AccentColor { get; init; }
 

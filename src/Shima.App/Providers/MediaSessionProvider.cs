@@ -139,6 +139,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
     // 最近播放持久化存储与串行异步写入链（零空闲线程，严格保序，绝不阻塞 PublishFromCache）
     private readonly RecentMediaStore _recentStore;
+    private readonly MusicPlayerIconResolver _iconResolver;
+    internal Action<string, ImageSource?>? SourceAppIconArrivedForTest { get; set; }
     private static readonly Lazy<RecentMediaStore> SharedRecentStore = new(() =>
     {
         var store = new RecentMediaStore();
@@ -959,13 +961,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         RecentMediaStore? recentStore,
         Func<NetEasePlaybackEvidence.Signal>? netEaseSignalProbe,
         Func<long>? clockMs = null,
-        Func<long>? unbiasedClockMs = null)
+        Func<long>? unbiasedClockMs = null,
+        MusicPlayerIconResolver? iconResolver = null)
     {
         _netEaseSignalProbe = netEaseSignalProbe;
         _clockMs = clockMs ?? (static () => Environment.TickCount64);
         _unbiasedClockMs = unbiasedClockMs ?? (clockMs is not null ? _clockMs : QueryUnbiasedClockMs);
         _tickTimer = new System.Threading.Timer(_ => OnPublishTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
         _recentStore = recentStore ?? DefaultRecentStore;
+        _iconResolver = iconResolver ?? MusicPlayerIconResolver.Shared;
         _recentStore.Changed += OnRecentStoreChanged;
     }
 
@@ -1198,7 +1202,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         bool shouldRepublish;
         lock (_stateLock)
         {
-            shouldRepublish = !_disposed && _session is not null && !_cachedHasRealTitle;
+            shouldRepublish = !_disposed && _session is not null
+                && (!_cachedHasRealTitle || MusicPlayerIconResolver.TryMatchMusicPlatform(_cachedSourceAppId, out string _));
         }
 
         if (shouldRepublish) SchedulePublishFromCache();
@@ -6062,10 +6067,14 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             }
             else if (emitExitedFallbackPaused && !IsDisposed)
             {
+                var (resolvedAppId, resolvedAppName, resolvedAppIcon) = ResolveSourceAppPresentation(sourceAppId);
                 ActivityChanged?.Invoke(BuildIslandActivity(
                     title, artist, isPlaying: false, progress: null,
                     lyric: null, lyricSub: null, artwork, accent,
-                    cue: null, lyricPosition: TimeSpan.Zero, isInstrumental: false));
+                    cue: null, lyricPosition: TimeSpan.Zero, isInstrumental: false,
+                    sourceAppId: resolvedAppId,
+                    sourceAppName: resolvedAppName,
+                    sourceAppIcon: resolvedAppIcon));
             }
             return;
         }
@@ -6293,12 +6302,14 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     outputLatencyMs,
                     Volatile.Read(ref _currentPipelineCalibrationDeltaMs),
                     genre);
+            var (resolvedAppId, resolvedAppName, resolvedAppIcon) = ResolveSourceAppPresentation(sourceAppId);
             ActivityChanged?.Invoke(BuildIslandActivity(
                 title, artist, isPlaying, usingNetEaseFallback ? null : ComputeProgress(position, duration),
                 lyric, lyricSub, artwork, accent, cue, lyricQueryPosition.GetValueOrDefault(), isInstrumental,
                 usingNetEaseFallback ? 1.0 : playbackRate,
                 album, activityTrackDuration, trackPosForActivity,
-                lyricPhonetic, lyricOriginal));
+                lyricPhonetic, lyricOriginal,
+                resolvedAppId, resolvedAppName, resolvedAppIcon));
         }
 
         if (freshPlaybackStarted && !IsDisposed)
@@ -6311,6 +6322,43 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             {
                 System.Diagnostics.Debug.WriteLine($"[media] FreshPlaybackStarted 回调异常: {ex.Message}");
             }
+        }
+    }
+
+    private (string? SourceAppId, string? SourceAppName, ImageSource? SourceAppIcon) ResolveSourceAppPresentation(string? sourceAppId)
+    {
+        var normalizedId = string.IsNullOrWhiteSpace(sourceAppId) ? null : sourceAppId.Trim();
+        if (normalizedId is null)
+            return (null, null, null);
+
+        if (!MusicPlayerIconResolver.TryMatchMusicPlatform(normalizedId, out var displayName))
+            return (normalizedId, null, null);
+
+        var icon = _iconResolver.GetOrRequestIcon(normalizedId, OnSourceAppIconResolved);
+        return (normalizedId, displayName, icon);
+    }
+
+    private void OnSourceAppIconResolved(string resolvedSourceAppId, ImageSource? icon)
+    {
+        if (icon is null || IsDisposed) return;
+
+        bool matchesRealSession;
+        bool matchesSynthetic;
+        lock (_stateLock)
+        {
+            if (_disposed) return;
+            var sameApp = string.Equals(_cachedSourceAppId, resolvedSourceAppId, StringComparison.OrdinalIgnoreCase);
+            matchesRealSession = sameApp && _session is not null;
+            matchesSynthetic = sameApp && _session is null && _syntheticSessionAttached;
+        }
+
+        if (matchesRealSession)
+        {
+            SchedulePublishFromCache();
+        }
+        else if (matchesSynthetic)
+        {
+            SourceAppIconArrivedForTest?.Invoke(resolvedSourceAppId, icon);
         }
     }
 
@@ -6331,7 +6379,10 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         TimeSpan? trackDuration = null,
         TimeSpan? trackPosition = null,
         string? lyricPhonetic = null,
-        string? lyricOriginal = null) => new()
+        string? lyricOriginal = null,
+        string? sourceAppId = null,
+        string? sourceAppName = null,
+        ImageSource? sourceAppIcon = null) => new()
     {
         Id = "media:current",
         ProviderId = ProviderId,
@@ -6353,6 +6404,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         IsInstrumental = isInstrumental,
         PlaybackRate = playbackRate,
         Artwork = artwork,
+        SourceAppId = sourceAppId,
+        SourceAppName = sourceAppName,
+        SourceAppIcon = sourceAppIcon,
         AccentColor = accent,
         HasTransportControls = true,
         IsPlaying = isPlaying,
