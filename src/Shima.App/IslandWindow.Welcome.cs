@@ -128,6 +128,7 @@ public partial class IslandWindow
             ApplyMotionAwareState();
 
         callback?.Invoke();
+        NotifyStartupBannerSettled();
     }
 
     private void ApplyMotionAwareState()

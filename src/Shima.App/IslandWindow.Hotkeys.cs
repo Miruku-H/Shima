@@ -121,7 +121,7 @@ public partial class IslandWindow
 
     private void OnIslandSurfaceRightButtonDown(Point posDip)
     {
-        if (_isClosed || !HasIslandRightDoubleClickBinding) return;
+        if (_isClosed || _startupInteractionLocked || !HasIslandRightDoubleClickBinding) return;
         _rightDblDetector.OnButtonDown(
             Environment.TickCount64,
             (int)Math.Round(posDip.X),
@@ -130,7 +130,7 @@ public partial class IslandWindow
 
     private void OnIslandSurfaceRightButtonUp(Point posDip, bool fromHoverZone, bool allowBannerDismiss = true)
     {
-        if (_isClosed) return;
+        if (_isClosed || _startupInteractionLocked) return;
         if (allowBannerDismiss)
         {
             if (_welcomeActive) return;
@@ -283,7 +283,7 @@ public partial class IslandWindow
 
     internal bool DispatchHotkey(int id, IntPtr data)
     {
-        if (_isClosed) return false;
+        if (_isClosed || _startupInteractionLocked) return false;
         var key = (uint)data.ToInt64() >> 16;
         var mods = (uint)data.ToInt64() & 0xffff & ~NoRepeat;
         foreach (var (kind, binding) in _bindings)

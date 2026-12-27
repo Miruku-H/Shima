@@ -191,6 +191,7 @@ namespace Shima
                 ApplyMotionAwareState();
 
             callback?.Invoke();
+            NotifyStartupBannerSettled();
         }
 
         private bool HandleUpdateBannerClick()
@@ -229,6 +230,7 @@ namespace Shima
 
             if (invokeOnDone)
                 callback?.Invoke();
+            NotifyStartupBannerSettled();
         }
 
         private void MaybeCollapseUpdateView()
@@ -453,6 +455,20 @@ namespace Shima.Rendering
 
         internal static bool HasBuiltEnCalligraphyForTest => EnCalligraphyLazy.IsValueCreated;
         internal static bool HasBuiltZhCalligraphyForTest => ZhCalligraphyLazy.IsValueCreated;
+
+        /// <summary>仅在即将播放更新手写胶囊时按当前语言后台预编译冻结贝塞尔路径，常规启动零开销。</summary>
+        internal static void PrewarmAssetsAsync(UiLanguage language)
+        {
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (language == UiLanguage.Zh) _ = ZhCalligraphyLazy.Value;
+                    else _ = EnCalligraphyLazy.Value;
+                }
+                catch { }
+            });
+        }
 
         private static UpdateThemePack GetThemePack(bool isLight)
             => isLight ? LightThemePack.Value : DarkThemePack.Value;

@@ -1173,11 +1173,25 @@ public partial class IslandWindow : Window
         Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplaySettingsChanged;
 
         SyncProgressTimer();
-        if (!_powerState.DesktopPaused && !_manuallyHidden) _guardTimer.Start();
-        InstallForegroundWinEventHook();
-        SyncBackdropSamplingTimer();
+        if (!_startupEntranceActive)
+        {
+            if (!_powerState.DesktopPaused && !_manuallyHidden) _guardTimer.Start();
+            InstallForegroundWinEventHook();
+            SyncBackdropSamplingTimer();
+        }
 
         ApplySurfaceTheme(_lightSurface.Current, force: true);
+        if (_startupEntranceActive)
+        {
+            _width.SnapTo(DotWidth);
+            _height.SnapTo(DotHeight);
+            _radius.SnapTo(DotRadius);
+            _compactOpacity.SnapTo(0);
+            _expandedOpacity.SnapTo(0);
+            _bootGreetingOpacity.SnapTo(0);
+            ApplyVisuals();
+            return;
+        }
         if (_welcomeActive)
         {
             _width.SnapTo(DotWidth);
@@ -1228,6 +1242,7 @@ public partial class IslandWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _isClosed = true;
+        DisposeStartupEntranceState();
         StopChristmasSeason();
         DetachPlugins();
         _powerState.Dispose();
@@ -3919,12 +3934,14 @@ public partial class IslandWindow : Window
 
         IslandBody.MouseLeftButtonDown += (_, _) =>
         {
+            if (_startupInteractionLocked) return;
             CancelPendingIslandRightClick();
             _islandBodyPressed = true;
         };
 
         IslandBody.MouseLeftButtonUp += (_, e) =>
         {
+            if (_startupInteractionLocked) return;
             e.Handled = true;
             var wasBodyPressed = _islandBodyPressed;
             _islandBodyPressed = false;
@@ -4003,6 +4020,7 @@ public partial class IslandWindow : Window
 
     private void HandleHoverZoneLeftClick()
     {
+        if (_startupInteractionLocked) return;
         if (_welcomeActive) return;
         if (HandleUpdateBannerClick()) return;
         if (_bootGreetingActive) DismissBootGreeting(applyState: false);
@@ -4332,6 +4350,7 @@ public partial class IslandWindow : Window
 
     private void OnPointerEnter(bool fromZone)
     {
+        if (_startupInteractionLocked) return;
         if (fromZone) _zoneHover = true;
         else _bodyHover = true;
 
@@ -4366,6 +4385,7 @@ public partial class IslandWindow : Window
 
     private void OnPointerMove()
     {
+        if (_startupInteractionLocked) return;
         // 常态单分支快速返回；仅在主动收回灵动点后的短冷却窗口内，若用户立刻移回核心磁吸区则及时响应
         if (!_dotMode || _dotClickOnly || _dotHoverEngaged || _expanded || _dotCollapseStartedMs is null) return;
         if (ComputeState() == IslandVisualState.Expanded) return;
@@ -4393,6 +4413,7 @@ public partial class IslandWindow : Window
     {
         if (fromZone) _zoneHover = false;
         else _bodyHover = false;
+        if (_startupInteractionLocked) return;
 
         if (!_hovering)
         {
@@ -4476,6 +4497,7 @@ public partial class IslandWindow : Window
 
     public void ToggleExpanded()
     {
+        if (_startupInteractionLocked) return;
         if (PluginCardOpen) { ClosePluginCard(); return; }
         if (_welcomeActive || _manuallyHidden) return;
         if (_updateBannerActive) StopUpdateAvailableAnimation(applyState: false, invokeOnDone: true);
@@ -4665,7 +4687,7 @@ public partial class IslandWindow : Window
 
     internal bool RevealFromActivation(bool yieldingToFullscreen)
     {
-        if (_isClosed || _powerState.DesktopPaused || _welcomeActive || yieldingToFullscreen) return false;
+        if (_isClosed || _powerState.DesktopPaused || _welcomeActive || _startupInteractionLocked || yieldingToFullscreen) return false;
 
         if (_manuallyHidden) SetManuallyHidden(false);
         ApplyFullscreenYield(false);
@@ -4804,6 +4826,7 @@ public partial class IslandWindow : Window
 
     private void ApplyStateCore(bool animate)
     {
+        if (_startupRevealPending) return;
         var state = ComputeState();
         var specialBanner = _welcomeActive || _updateBannerActive || _bootGreetingActive;
         var showPluginPeek = !specialBanner
@@ -5371,8 +5394,8 @@ public partial class IslandWindow : Window
         _recentMediaOpacity.SetTarget(showRecentMedia ? 1 : 0);
 
         var dotHoverEnabled = _dotMode && !_dotClickOnly;
-        SetSenseHitTargetActive(HoverZone, (dotHoverEnabled && state == IslandVisualState.Dot)
-            || (dotHoverEnabled && state == IslandVisualState.Pill && (_hovering || _dotHoverEngaged)));
+        SetSenseHitTargetActive(HoverZone, !_startupInteractionLocked && ((dotHoverEnabled && state == IslandVisualState.Dot)
+            || (dotHoverEnabled && state == IslandVisualState.Pill && (_hovering || _dotHoverEngaged))));
         UpdateProgressThumbTarget();
         if (showExpandedStandard)
             RefreshProgress(syncSplitSpinner: false);
@@ -5998,13 +6021,14 @@ public partial class IslandWindow : Window
                 _guardTimer.Stop();
                 SetRenderingSuspended(true);
                 ClearDesktopNotifications();
+                NotifyStartupDesktopPaused();
             }
             else if (IsLoaded && _hwnd != IntPtr.Zero)
             {
                 _crossMonitorRepositionGuard.Reset();
                 // Recheck the target screen before releasing the last pause bit.
                 // Visibility changes can synchronously re-enter this callback.
-                if (!_manuallyHidden)
+                if (!_manuallyHidden && !_startupEntranceActive)
                 {
                     ApplyFullscreenYield(ShouldYieldAtTarget());
                     _guardTimer.Start();
@@ -6153,6 +6177,7 @@ public partial class IslandWindow : Window
         _renderHooked = false;
         CompositionTarget.Rendering -= OnRendering;
         _frameClock.Stop();
+        CheckStartupEntranceAndMorphSettled();
     }
 
     private void OnRendering(object? sender, EventArgs e)
@@ -6273,6 +6298,7 @@ public partial class IslandWindow : Window
         }
 
         ApplyVisuals(dt);
+        CheckStartupEntranceAndMorphSettled();
 
 #if DEBUG
         // 形变期的帧统计，快段与尾段分开记 —— 尾段是刻意的半帧率，
@@ -7306,7 +7332,7 @@ public partial class IslandWindow : Window
     internal bool IsLightSurfaceForTest => _lightSurface.Current > 0.5;
     internal double CurrentLightSurfaceAmountForTest => _lightSurface.Current;
 
-    private bool CanSampleBackdrop => !_isClosed && !_renderingSuspended
+    private bool CanSampleBackdrop => !_isClosed && !_renderingSuspended && !_startupEntranceActive
         && _surfaceThemeMode == SurfaceThemeMode.Auto && _adaptiveLightSurfaceEnabled
         && !_lightSurfaceTestOverride && WindowState != WindowState.Minimized
         && ((_hwnd != IntPtr.Zero && IsVisible) || _backdropSampler.ReadForTest is not null);

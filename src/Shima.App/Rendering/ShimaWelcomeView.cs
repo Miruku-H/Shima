@@ -105,6 +105,20 @@ public sealed class ShimaWelcomeView : FrameworkElement
     internal static bool HasBuiltNiHaoForTest => NiHaoLazy.IsValueCreated;
     internal static bool HasBuiltHelloForTest => HelloLazy.IsValueCreated;
 
+    /// <summary>仅在即将播放首次欢迎动画时后台预编译冻结贝塞尔路径，常规启动零分配不触发静态构造。</summary>
+    internal static void PrewarmAssetsAsync()
+    {
+        _ = Task.Run(() =>
+        {
+            try
+            {
+                _ = HelloLazy.Value;
+                _ = NiHaoLazy.Value;
+            }
+            catch { }
+        });
+    }
+
     private static WelcomeThemePack GetThemePack(bool isLight)
         => isLight ? LightThemePack.Value : DarkThemePack.Value;
 
