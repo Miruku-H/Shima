@@ -790,11 +790,15 @@ public partial class IslandWindow : Window
         Chart.BarBrush = CreateFrozenBrush(0xF2, 0xFF, 0xFF, 0xFF);
         Chart.FloorBrush = CreateFrozenBrush(0x33, 0xFF, 0xFF, 0xFF);
 
-        // 封面缩略图尺寸固定，G3 圆角只需生成一次
+        // 封面缩略图与音乐平台来源徽章尺寸固定，G3 圆角只需生成一次
         CompactArt.Clip = Squircle.Build(new Rect(0, 0, CompactArtSize, CompactArtSize), 9);
         PluginPeekArt.Clip = Squircle.Build(new Rect(0, 0, CompactArtSize, CompactArtSize), 9);
         ExpandedArt.Clip = Squircle.Build(new Rect(0, 0, ExpandedArtSize, ExpandedArtSize), 22);
         ExpandedArtGoldRim.Data = Squircle.Build(new Rect(0.9, 0.9, ExpandedArtSize - 1.8, ExpandedArtSize - 1.8), 21.1);
+        ExpandedPlayerBadgeIcon.Clip = Squircle.Build(
+            new Rect(0, 0, ExpandedPlayerBadgeSize, ExpandedPlayerBadgeSize), 5.0);
+        ExpandedPlayerBadgeRim.Data = Squircle.Build(
+            new Rect(0.375, 0.375, ExpandedPlayerBadgeSize - 0.75, ExpandedPlayerBadgeSize - 0.75), 4.625);
         ProgressTrack.SizeChanged += (_, _) =>
         {
             UpdateProgressTrackClip();
@@ -2469,6 +2473,7 @@ public partial class IslandWindow : Window
         ExpandedSubtitleMarquee.Visibility = Visibility.Collapsed;
         ExpandedSubtitleMarquee.Pause();
         ExpandedSubtitleMarquee.Text = string.Empty;
+        SyncExpandedPlayerBadge(_lightSurface.Current, force: true);
         BatteryAirPodsLinkMarquee.Pause();
         BatteryAirPodsLinkMarquee.Text = string.Empty;
         UpdateBatteryAirPodsLink(null);
@@ -2920,13 +2925,79 @@ public partial class IslandWindow : Window
         CompactSubtitleMarquee.Visibility = Visibility.Visible;
     }
 
+    internal const double ExpandedPlayerBadgeSize = 20.0;
+    internal const double ExpandedHeaderLeadingGap = 10.0;
+    internal const double ExpandedPlayerBadgeEmblemGap = 8.0;
+    private static readonly Color ExpandedPlayerBadgeDarkRimColor = Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF);
+    private static readonly Color ExpandedPlayerBadgeLightRimColor = Color.FromArgb(0x24, 0x00, 0x00, 0x00);
+    private double _appliedPlayerBadgeRimLight = double.NaN;
+
+    internal static double ComputeExpandedHeaderRightReserve(bool hasBadge, bool hasEmblem)
+    {
+        if (hasBadge && hasEmblem)
+            return ExpandedHeaderLeadingGap + ExpandedPlayerBadgeSize + ExpandedPlayerBadgeEmblemGap + ExpandedArtistEmblemView.EmblemSize;
+        if (hasEmblem)
+            return ExpandedArtistEmblemView.ReservedHeaderWidth;
+        if (hasBadge)
+            return ExpandedHeaderLeadingGap + ExpandedPlayerBadgeSize;
+        return 0.0;
+    }
+
+    private void SyncExpandedPlayerBadge(double lightSurface, bool force = false)
+    {
+        var t = double.IsFinite(lightSurface) ? Math.Clamp(lightSurface, 0.0, 1.0) : 0.0;
+        var isMedia = _activity is not null && string.Equals(_activity.ProviderId, MediaViewId, StringComparison.Ordinal);
+        var icon = isMedia ? _activity!.SourceAppIcon : null;
+        var hasBadge = icon is not null;
+
+        if (hasBadge)
+        {
+            if (!ReferenceEquals(ExpandedPlayerBadgeIcon.Source, icon))
+                ExpandedPlayerBadgeIcon.Source = icon;
+
+            var tip = string.IsNullOrWhiteSpace(_activity!.SourceAppName) ? null : _activity.SourceAppName;
+            if (!Equals(ExpandedPlayerBadge.ToolTip, tip))
+                ExpandedPlayerBadge.ToolTip = tip;
+
+            if (ExpandedPlayerBadge.Visibility != Visibility.Visible)
+                ExpandedPlayerBadge.Visibility = Visibility.Visible;
+        }
+        else
+        {
+            if (ExpandedPlayerBadgeIcon.Source is not null)
+                ExpandedPlayerBadgeIcon.Source = null;
+
+            if (ExpandedPlayerBadge.ToolTip is not null)
+                ExpandedPlayerBadge.ToolTip = null;
+
+            if (ExpandedPlayerBadge.Visibility != Visibility.Collapsed)
+                ExpandedPlayerBadge.Visibility = Visibility.Collapsed;
+        }
+
+        if (force || double.IsNaN(_appliedPlayerBadgeRimLight) || Math.Abs(t - _appliedPlayerBadgeRimLight) > 0.002)
+        {
+            _appliedPlayerBadgeRimLight = t;
+            ExpandedPlayerBadgeRim.Stroke = LerpFrozenBrush(
+                ExpandedPlayerBadgeDarkRimColor,
+                ExpandedPlayerBadgeLightRimColor,
+                t);
+        }
+
+        var emblemGap = hasBadge && ExpandedArtistEmblem.Visibility == Visibility.Visible
+            ? ExpandedPlayerBadgeEmblemGap
+            : ExpandedHeaderLeadingGap;
+        if (Math.Abs(ExpandedArtistEmblem.Margin.Left - emblemGap) > 0.01)
+            ExpandedArtistEmblem.Margin = new Thickness(emblemGap, 0, 0, 0);
+    }
+
     private void UpdateExpandedMarqueeBudgets(IslandActivity activity)
     {
         var hasArt = activity.Artwork is not null || !string.IsNullOrEmpty(activity.Glyph);
         var media = string.Equals(activity.ProviderId, MediaViewId, StringComparison.Ordinal);
         var hasEmblem = media && (IsRrharilShowTrack(activity) || ResolveArtistIntroKind(activity.Title, activity.Subtitle) != ArtistIntroKind.None);
-        var emblemReserve = hasEmblem ? ExpandedArtistEmblemView.ReservedHeaderWidth : 0.0;
-        var rightBudget = Math.Max(120.0, _expandedWidth - (ExpandedPad * 2.0) - (hasArt ? ExpandedArtSize + ExpandedGap : 0) - emblemReserve);
+        var hasBadge = media && activity.SourceAppIcon is not null;
+        var rightReserve = ComputeExpandedHeaderRightReserve(hasBadge, hasEmblem);
+        var rightBudget = Math.Max(120.0, _expandedWidth - (ExpandedPad * 2.0) - (hasArt ? ExpandedArtSize + ExpandedGap : 0) - rightReserve);
         ExpandedTitleMarquee.MaxWidth = rightBudget;
         ExpandedTitle.MaxWidth = rightBudget;
         ExpandedTitle.Width = media ? rightBudget : double.NaN;
@@ -3078,7 +3149,10 @@ public partial class IslandWindow : Window
         {
             var titleSingle = MeasureText(activity.Title, 15, FontWeights.SemiBold, ppd);
             var subSingle = MeasureText(activity.Subtitle ?? "", 12, FontWeights.Normal, ppd);
-            var rightNeeded = Math.Max(subSingle, Math.Ceiling(titleSingle * 0.54));
+            var hasEmblem = IsRrharilShowTrack(activity) || ResolveArtistIntroKind(activity.Title, activity.Subtitle) != ArtistIntroKind.None;
+            var hasBadge = activity.SourceAppIcon is not null;
+            var rightReserve = ComputeExpandedHeaderRightReserve(hasBadge, hasEmblem);
+            var rightNeeded = Math.Max(subSingle, Math.Ceiling(titleSingle * 0.54)) + rightReserve;
             var mediaTotal = ExpandedPad + ExpandedArtSize + ExpandedGap + rightNeeded + ExpandedPad;
             return Math.Clamp(Math.Ceiling(mediaTotal), MediaExpandedMinWidth, MediaExpandedMaxWidth);
         }

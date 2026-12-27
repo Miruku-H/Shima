@@ -1593,6 +1593,7 @@
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*"/>
                                         <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
                                     </Grid.ColumnDefinitions>
                                     <StackPanel Grid.Column="0" VerticalAlignment="Center">
                                         <TextBlock x:Name="ExpandedTitle"
@@ -1687,9 +1688,31 @@
                                         </Grid>
                                     </StackPanel>
 
+                                    <!-- 展开音乐卡片右上角播放平台本地图标（仅音乐卡且命中白名单并成功提取图标时显示；无图标或非音乐卡 Collapsed 占 0px，零闲置开销） -->
+                                    <Grid x:Name="ExpandedPlayerBadge"
+                                          Grid.Column="1"
+                                          Width="20"
+                                          Height="20"
+                                          Margin="10,0,0,0"
+                                          VerticalAlignment="Center"
+                                          Visibility="Collapsed"
+                                          Background="Transparent">
+                                        <Image x:Name="ExpandedPlayerBadgeIcon"
+                                               Width="20"
+                                               Height="20"
+                                               Stretch="Uniform"
+                                               RenderOptions.BitmapScalingMode="HighQuality"
+                                               SnapsToDevicePixels="False"
+                                               IsHitTestVisible="False"/>
+                                        <Path x:Name="ExpandedPlayerBadgeRim"
+                                              StrokeThickness="0.75"
+                                              Stroke="#1AFFFFFF"
+                                              IsHitTestVisible="False"/>
+                                    </Grid>
+
                                     <!-- 艺人/曲目专属展开卡片徽章（无专属 Logo 时 Collapsed 占 0px，有 Logo 时清晰居右不遮挡长歌名） -->
                                     <r:ExpandedArtistEmblemView x:Name="ExpandedArtistEmblem"
-                                                                Grid.Column="1"
+                                                                Grid.Column="2"
                                                                 Width="28"
                                                                 Height="28"
                                                                 Margin="10,0,0,0"

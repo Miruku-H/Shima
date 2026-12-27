@@ -486,6 +486,7 @@ public partial class IslandWindow
     {
         var t = double.IsFinite(lightSurface) ? Math.Clamp(lightSurface, 0.0, 1.0) : 0.0;
         SyncExpandedArtistEmblem(t);
+        SyncExpandedPlayerBadge(t, force);
         var isMedia = _activity is not null && string.Equals(_activity.ProviderId, MediaViewId, StringComparison.Ordinal);
         var isInstrumental = isMedia && _activity!.IsInstrumental;
         var artistKind = isMedia && !isInstrumental ? ResolveActiveLyricArtistKind() : ArtistIntroKind.None;
