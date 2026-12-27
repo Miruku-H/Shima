@@ -191,6 +191,7 @@ public partial class IslandWindow
         }
     }
     private bool IsArtistIntroActive => _artistIntroKind != ArtistIntroKind.None;
+    private bool IsArtistIntroExitActive => IsArtistIntroActive && _artistIntroInHandoff;
     private bool IsExpandedInstrumentalCardActive => _expanded
         && IsOnMediaView
         && _activity?.IsInstrumental == true;
@@ -220,6 +221,7 @@ public partial class IslandWindow
     internal bool IsKafIntroActiveForTest => _artistIntroKind == ArtistIntroKind.Kaf;
     internal bool IsMikuIntroActiveForTest => _artistIntroKind == ArtistIntroKind.Miku;
     internal bool IsArtistIntroExpandingForTest => IsArtistIntroActive && _artistIntroExpandStarted && !_artistIntroInHandoff;
+    internal bool IsArtistIntroExitActiveForTest => IsArtistIntroExitActive;
     internal ArtistIntroTitleSlideView.H1FrameState ArtistIntroH1FrameForTest => _artistIntroLastH1Frame;
     internal bool IsRoseExitActiveForTest => _roseExitActive;
     internal bool IsExpandedInstrumentalSheenActiveForTest => IsExpandedInstrumentalCardActive;
@@ -938,6 +940,7 @@ public partial class IslandWindow
         ArtistIntroLockupScale.ScaleY = 1.0;
         ArtistIntroLockupShift.X = 0.0;
         ArtistIntroLockupShift.Y = 0.0;
+        ResetArtistIntroExitTransforms();
 
         ArtistIntroTitleSlide.Opacity = 0;
         ArtistIntroTitleSlide.Visibility = Visibility.Collapsed;
@@ -972,7 +975,10 @@ public partial class IslandWindow
         }
 
         _artistIntroLastH1Frame = EvaluateCurrentArtistIntroH1Frame();
-        ApplyArtistIntro();
+        ApplyArtistIntro(
+            _width.Current > 1.0 ? _width.Current : baseW,
+            _height.Current > 1.0 ? _height.Current : baseH,
+            compact: 1.0);
         HookRender();
         return true;
     }
@@ -992,6 +998,7 @@ public partial class IslandWindow
         ArtistIntroLockupScale.ScaleY = 1.0;
         ArtistIntroLockupShift.X = 0.0;
         ArtistIntroLockupShift.Y = 0.0;
+        ResetArtistIntroExitTransforms();
 
         ArtistIntroTitleSlide.Opacity = 0;
         ArtistIntroTitleSlide.Visibility = Visibility.Collapsed;
@@ -1009,7 +1016,7 @@ public partial class IslandWindow
         MikuIntro.Visibility = Visibility.Collapsed;
         MikuIntro.Reset();
 
-        if (_roseMix.Current <= 0.001 && _roseMix.Target <= 0.001)
+        if (!_roseExitActive && _roseMix.Current <= 0.001 && _roseMix.Target <= 0.001)
         {
             SetOpacityIfChanged(CompactArt, 1.0);
             SetOpacityIfChanged(CompactTextSlot, 1.0);
@@ -1018,6 +1025,64 @@ public partial class IslandWindow
 
         if (reapplyState && !_isClosed)
             ApplyState(animate: true);
+    }
+
+    private void ResetArtistIntroExitTransforms()
+    {
+        if (ArtistIntroExit.Visibility == Visibility.Visible || ArtistIntroExit.Opacity > 0)
+        {
+            ArtistIntroExit.Opacity = 0;
+            ArtistIntroExit.Visibility = Visibility.Collapsed;
+            ArtistIntroExit.Reset();
+        }
+
+        if (ArtistIntroLockupShift.Y != 0.0) ArtistIntroLockupShift.Y = 0.0;
+        if (CompactTextScale.ScaleX != 1.0) CompactTextScale.ScaleX = 1.0;
+        if (CompactTextScale.ScaleY != 1.0) CompactTextScale.ScaleY = 1.0;
+        if (CompactTextShift.Y != 0.0) CompactTextShift.Y = 0.0;
+
+        if (!_roseExitActive)
+        {
+            if (CompactArtScale.ScaleX != 1.0) CompactArtScale.ScaleX = 1.0;
+            if (CompactArtScale.ScaleY != 1.0) CompactArtScale.ScaleY = 1.0;
+            if (SpectrumScale.ScaleX != 1.0) SpectrumScale.ScaleX = 1.0;
+            if (SpectrumScale.ScaleY != 1.0) SpectrumScale.ScaleY = 1.0;
+            if (_instrumentalMix.Current <= 0.001 && _instrumentalMix.Target <= 0.001 && CompactArtGoldRim.Opacity > 0)
+                CompactArtGoldRim.Opacity = 0;
+        }
+    }
+
+    private void UpdateActiveArtistIntroView(
+        double clampedViewAge,
+        bool inExit,
+        in ArtistIntroExitView.FrameState exitFrame)
+    {
+        if (_artistIntroKind == ArtistIntroKind.AlanWalker)
+        {
+            AlanWalkerIntro.UpdateState(clampedViewAge, _lightSurface.Current);
+        }
+        else if (_artistIntroKind == ArtistIntroKind.Kaf)
+        {
+            KafIntro.UpdateState(
+                clampedViewAge,
+                _lightSurface.Current,
+                GetPixelsPerDip(),
+                Skip("blur"),
+                extraFlowerRotationDeg: inExit ? exitFrame.OldFlowerExtraRotDeg : 0.0,
+                liveMotionSeconds: _artistIntroAge,
+                fieldOpacityMultiplier: inExit ? exitFrame.OldFieldAlpha : 1.0,
+                orbitOpacityMultiplier: inExit ? exitFrame.OldOverlayAlpha * 0.85 : 1.0);
+        }
+        else if (_artistIntroKind == ArtistIntroKind.Miku)
+        {
+            MikuIntro.UpdateState(
+                clampedViewAge,
+                _lightSurface.Current,
+                GetPixelsPerDip(),
+                Skip("blur"),
+                liveFieldSeconds: _artistIntroAge,
+                fieldOpacityMultiplier: inExit ? exitFrame.OldFieldAlpha : 1.0);
+        }
     }
 
     private void StepArtistIntro(double dt)
@@ -1092,15 +1157,14 @@ public partial class IslandWindow
         }
 
         var clampedViewAge = Math.Min(_artistIntroAge, ArtistIntroTitleSlideView.GetViewHoldClampSeconds(_artistIntroKind));
-        if (_artistIntroKind == ArtistIntroKind.AlanWalker)
-            AlanWalkerIntro.UpdateState(clampedViewAge, _lightSurface.Current);
-        else if (_artistIntroKind == ArtistIntroKind.Kaf)
-            KafIntro.UpdateState(clampedViewAge, _lightSurface.Current, GetPixelsPerDip(), Skip("blur"));
-        else if (_artistIntroKind == ArtistIntroKind.Miku)
-            MikuIntro.UpdateState(clampedViewAge, _lightSurface.Current, GetPixelsPerDip(), Skip("blur"));
+        var exitStartAt = extendStart + ArtistIntroTitleSlideView.ExtendDurationSeconds + ArtistIntroTitleSlideView.DwellAfterExtendSeconds;
+        var exitFrame = h1.InExit
+            ? ArtistIntroExitView.EvaluateFrame(Math.Max(0.0, _artistIntroAge - exitStartAt))
+            : default;
+        UpdateActiveArtistIntroView(clampedViewAge, h1.InExit, in exitFrame);
     }
 
-    private void ApplyArtistIntro()
+    private void ApplyArtistIntro(double width, double height, double compact)
     {
         if (!IsArtistIntroActive)
         {
@@ -1108,44 +1172,53 @@ public partial class IslandWindow
             HideArtistIntroElement(KafIntro);
             HideArtistIntroElement(MikuIntro);
             HideArtistIntroElement(ArtistIntroTitleSlide);
+            HideArtistIntroElement(ArtistIntroExit);
             return;
         }
 
         var h1 = EvaluateCurrentArtistIntroH1Frame();
         _artistIntroLastH1Frame = h1;
 
+        var extendStart = ArtistIntroTitleSlideView.GetExtendStartSeconds(_artistIntroKind);
+        var exitStart = extendStart + ArtistIntroTitleSlideView.ExtendDurationSeconds + ArtistIntroTitleSlideView.DwellAfterExtendSeconds;
+        var inExit = h1.InExit;
+        var exitElapsed = inExit ? Math.Max(0.0, _artistIntroAge - exitStart) : 0.0;
+        var ef = inExit ? ArtistIntroExitView.EvaluateFrame(exitElapsed) : default;
+
         var clampedViewAge = Math.Min(_artistIntroAge, ArtistIntroTitleSlideView.GetViewHoldClampSeconds(_artistIntroKind));
-        var lockScale = h1.LockScale;
+        var lockScale = h1.LockScale * (inExit ? ef.OldLockupExtraScale : 1.0);
         if (Math.Abs(ArtistIntroLockupScale.ScaleX - lockScale) > 1e-5)
         {
             ArtistIntroLockupScale.ScaleX = lockScale;
             ArtistIntroLockupScale.ScaleY = lockScale;
         }
         SetTranslateXIfChanged(ArtistIntroLockupShift, h1.LockCenterX);
+        SetTranslateYIfChanged(ArtistIntroLockupShift, inExit ? ef.OldLockupShiftY : 0.0);
 
+        UpdateActiveArtistIntroView(clampedViewAge, inExit, in ef);
+
+        var outgoingAlpha = inExit ? ef.OldOverlayAlpha : h1.IntroOverlayAlpha;
         if (_artistIntroKind == ArtistIntroKind.AlanWalker)
         {
             HideArtistIntroElement(KafIntro);
             HideArtistIntroElement(MikuIntro);
-            AlanWalkerIntro.UpdateState(clampedViewAge, _lightSurface.Current);
-            SetOpacityIfChanged(AlanWalkerIntro, h1.IntroOverlayAlpha);
+            SetOpacityIfChanged(AlanWalkerIntro, outgoingAlpha);
         }
         else if (_artistIntroKind == ArtistIntroKind.Kaf)
         {
             HideArtistIntroElement(AlanWalkerIntro);
             HideArtistIntroElement(MikuIntro);
-            KafIntro.UpdateState(clampedViewAge, _lightSurface.Current, GetPixelsPerDip(), Skip("blur"));
-            SetOpacityIfChanged(KafIntro, h1.IntroOverlayAlpha);
+            SetOpacityIfChanged(KafIntro, outgoingAlpha);
         }
         else if (_artistIntroKind == ArtistIntroKind.Miku)
         {
             HideArtistIntroElement(AlanWalkerIntro);
             HideArtistIntroElement(KafIntro);
-            MikuIntro.UpdateState(clampedViewAge, _lightSurface.Current, GetPixelsPerDip(), Skip("blur"));
-            SetOpacityIfChanged(MikuIntro, h1.IntroOverlayAlpha);
+            SetOpacityIfChanged(MikuIntro, outgoingAlpha);
         }
 
-        if (h1.HasTitle && h1.TitleAlpha > 0.004)
+        var titleOpacity = h1.HasTitle ? (inExit ? ef.OldOverlayAlpha : h1.TitleAlpha) : 0.0;
+        if (h1.HasTitle && titleOpacity > 0.004)
         {
             if (ArtistIntroTitleSlide.Visibility != Visibility.Visible)
                 ArtistIntroTitleSlide.Visibility = Visibility.Visible;
@@ -1161,13 +1234,14 @@ public partial class IslandWindow
                 GetPixelsPerDip(),
                 h1.TitleX,
                 h1.RevealEdgeX,
-                h1.TitleAlpha,
+                titleOpacity,
                 _artistIntroKind switch
                 {
-                    ArtistIntroKind.Kaf => KafIntroView.LatinBaselineOffset * lockScale,
-                    ArtistIntroKind.Miku => MikuIntroView.NameBaselineOffset * lockScale,
+                    ArtistIntroKind.Kaf => KafIntroView.LatinBaselineOffset * h1.LockScale,
+                    ArtistIntroKind.Miku => MikuIntroView.NameBaselineOffset * h1.LockScale,
                     _ => null,
-                });
+                },
+                verticalOffset: inExit ? ef.OldTitleShiftY : 0.0);
             SetOpacityIfChanged(ArtistIntroTitleSlide, 1.0);
         }
         else
@@ -1175,9 +1249,58 @@ public partial class IslandWindow
             HideArtistIntroElement(ArtistIntroTitleSlide);
         }
 
-        SetOpacityIfChanged(CompactArt, h1.MediaInOpacity);
-        SetOpacityIfChanged(CompactTextSlot, h1.MediaInOpacity);
-        SetOpacityIfChanged(Spectrum, h1.MediaInOpacity);
+        if (inExit)
+        {
+            // KE05 星尘浮华统一谢幕：旧层在 p=0.42 彻底归零后，封面、歌词/标题与频谱按呼吸节拍依次凝结显影
+            if (ArtistIntroExit.Visibility != Visibility.Visible)
+                ArtistIntroExit.Visibility = Visibility.Visible;
+            SetOpacityIfChanged(ArtistIntroExit, compact);
+            ArtistIntroExit.UpdateState(
+                exitElapsed,
+                width,
+                height,
+                _lightSurface.Current,
+                _artistIntroKind,
+                _activity?.AccentColor);
+
+            SetOpacityIfChanged(CompactArt, ef.ArtOpacity);
+            CompactArtScale.ScaleX = CompactArtScale.ScaleY = ef.ArtScale;
+            if (ef.ArtRimOpacity > 0.005)
+            {
+                if (!ReferenceEquals(CompactArtGoldRim.BorderBrush, ArtistIntroExit.RimBrush))
+                    CompactArtGoldRim.BorderBrush = ArtistIntroExit.RimBrush;
+                SetOpacityIfChanged(CompactArtGoldRim, ef.ArtRimOpacity * compact);
+            }
+            else if (!_roseExitActive && _instrumentalMix.Current <= 0.001 && CompactArtGoldRim.Opacity > 0)
+            {
+                CompactArtGoldRim.Opacity = 0;
+            }
+
+            SetOpacityIfChanged(CompactTextSlot, ef.TextOpacity);
+            CompactTextScale.ScaleX = CompactTextScale.ScaleY = ef.TextScale;
+            SetTranslateYIfChanged(CompactTextShift, ef.TextOffsetY);
+
+            SetOpacityIfChanged(Spectrum, ef.SpectrumOpacity);
+            SpectrumScale.ScaleX = 1.0;
+            SpectrumScale.ScaleY = ef.SpectrumScaleY;
+        }
+        else
+        {
+            HideArtistIntroElement(ArtistIntroExit);
+            if (CompactArtScale.ScaleX != 1.0) CompactArtScale.ScaleX = 1.0;
+            if (CompactArtScale.ScaleY != 1.0) CompactArtScale.ScaleY = 1.0;
+            if (CompactTextScale.ScaleX != 1.0) CompactTextScale.ScaleX = 1.0;
+            if (CompactTextScale.ScaleY != 1.0) CompactTextScale.ScaleY = 1.0;
+            if (CompactTextShift.Y != 0.0) CompactTextShift.Y = 0.0;
+            if (SpectrumScale.ScaleX != 1.0) SpectrumScale.ScaleX = 1.0;
+            if (SpectrumScale.ScaleY != 1.0) SpectrumScale.ScaleY = 1.0;
+            if (!_roseExitActive && _instrumentalMix.Current <= 0.001 && CompactArtGoldRim.Opacity > 0)
+                CompactArtGoldRim.Opacity = 0;
+
+            SetOpacityIfChanged(CompactArt, 0.0);
+            SetOpacityIfChanged(CompactTextSlot, 0.0);
+            SetOpacityIfChanged(Spectrum, 0.0);
+        }
     }
 
     private static void HideArtistIntroElement(UIElement el)
@@ -1514,16 +1637,22 @@ public partial class IslandWindow
         InterludeRose.SetExitSparkBoost(1.0);
         if (InterludeRose.Effect is not null) InterludeRose.Effect = null;
 
-        if (CompactArtScale.ScaleX != 1.0) CompactArtScale.ScaleX = 1.0;
-        if (CompactArtScale.ScaleY != 1.0) CompactArtScale.ScaleY = 1.0;
+        if (!IsArtistIntroExitActive)
+        {
+            if (CompactArtScale.ScaleX != 1.0) CompactArtScale.ScaleX = 1.0;
+            if (CompactArtScale.ScaleY != 1.0) CompactArtScale.ScaleY = 1.0;
+        }
 
         if (LyricGroupScale.ScaleX != 1.0) LyricGroupScale.ScaleX = 1.0;
         if (LyricGroupScale.ScaleY != 1.0) LyricGroupScale.ScaleY = 1.0;
         if (LyricGroup.Clip is not null) LyricGroup.Clip = null;
         if (LyricGroup.Effect is not null) LyricGroup.Effect = null;
 
-        if (SpectrumScale.ScaleX != 1.0) SpectrumScale.ScaleX = 1.0;
-        if (SpectrumScale.ScaleY != 1.0) SpectrumScale.ScaleY = 1.0;
+        if (!IsArtistIntroExitActive)
+        {
+            if (SpectrumScale.ScaleX != 1.0) SpectrumScale.ScaleX = 1.0;
+            if (SpectrumScale.ScaleY != 1.0) SpectrumScale.ScaleY = 1.0;
+        }
     }
 
     // 单独识别曲目与间奏边界，不让展开、暂停、拖动或重新布局触发二次抽取。
@@ -1743,7 +1872,7 @@ public partial class IslandWindow
                 InstrumentalPrism.Opacity = 0;
                 InstrumentalPrism.UpdateState(0, 0, _compactTextSlotWidth, _lightSurface.Current, Loc.Current == UiLanguage.Zh, _activity?.AccentColor, MotionPreferences.IsReducedMotion, GetPixelsPerDip());
             }
-            if (!_roseExitActive && CompactArtGoldRim.Opacity > 0)
+            if (!_roseExitActive && !IsArtistIntroExitActive && CompactArtGoldRim.Opacity > 0)
                 CompactArtGoldRim.Opacity = 0;
             // 从纯音乐退回标题或歌词态时，还原 TitleGroup 与 LyricGroup 不透明度（V7-A 磁吸重组进行中时由其接管）
             if (!_kineticActive)

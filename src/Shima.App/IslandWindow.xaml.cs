@@ -5468,11 +5468,12 @@ public partial class IslandWindow : Window
             return;
         }
 
-        // 艺人专属开场（AW-2 / K01 绯樱星轨 / M04 青瓷折光）：与欢迎页同源的从容舒展（ω≈11.0, ζ≈0.80），交接阶段利落回弹至歌名胶囊（ω≈11.4, ζ≈0.74）
+        // 艺人专属开场（AW-2 / K01 绯樱星轨 / M04 青瓷折光及未来所有新增艺人开场）：
+        // 入场与欢迎页同源从容舒展（ω≈11.0, ζ≈0.80），KE05 星尘浮华退场期切为近临界柔和阻尼（ω≈10.9, ζ≈0.88）平滑落位至歌词或歌名胶囊
         if (IsArtistIntroActive)
         {
-            var stiffness = _artistIntroInHandoff ? 130.0 : 120.0;
-            var damping = _artistIntroInHandoff ? 16.9 : 17.6;
+            var stiffness = _artistIntroInHandoff ? 118.0 : 120.0;
+            var damping = _artistIntroInHandoff ? 19.0 : 17.6;
             _width.Configure(stiffness, damping);
             _height.Configure(stiffness, damping);
             _radius.Configure(stiffness, damping);
@@ -6662,7 +6663,7 @@ public partial class IslandWindow : Window
             }
             ApplyInstrumental(w, compact * oldGate);
             ApplyRose(w, compact * oldGate, frameDt);
-            ApplyArtistIntro();
+            ApplyArtistIntro(w, _height.Current, compact * oldGate);
             ApplyRrharilShow(compact * oldGate);
         }
 

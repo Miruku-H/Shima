@@ -1324,11 +1324,15 @@
                         <Grid x:Name="CompactTextSlot"
                               Width="340"
                               HorizontalAlignment="Center"
-                              VerticalAlignment="Center">
+                              VerticalAlignment="Center"
+                              RenderTransformOrigin="0.5,0.5">
                             <Grid.RenderTransform>
                                 <!-- 文本槽居于两侧固定占用之间。纯时钟左右等宽，文本整体居中；
                                      有封面、图标或频谱时按两侧占宽差平移。偏移量和胶囊宽度均由 CompactSides 计算。 -->
-                                <TranslateTransform x:Name="CompactTextShift"/>
+                                <TransformGroup>
+                                    <ScaleTransform x:Name="CompactTextScale"/>
+                                    <TranslateTransform x:Name="CompactTextShift"/>
+                                </TransformGroup>
                             </Grid.RenderTransform>
 
                             <StackPanel x:Name="TitleGroup"
@@ -1504,6 +1508,14 @@
                                              Visibility="Collapsed"
                                              IsHitTestVisible="False"/>
                         </Grid>
+                        <!-- 艺人专属开场统一谢幕星尘层（KE05 · 星尘浮华）：覆盖花譜 / 初音未来 / Alan Walker 及未来新增艺人开场，完播即摘除 0% CPU -->
+                        <r:ArtistIntroExitView x:Name="ArtistIntroExit"
+                                               HorizontalAlignment="Stretch"
+                                               VerticalAlignment="Stretch"
+                                               ClipToBounds="False"
+                                               Opacity="0"
+                                               Visibility="Collapsed"
+                                               IsHitTestVisible="False"/>
                         <!-- Phigros 版 Rrhar'il 单曲专属五幕演出视图（时钟双滑键 / Rrhar'il + AT 17 / 发光动态作业 / 02:10.105 敲钟 φ） -->
                         <r:RrharilShowView x:Name="RrharilShow"
                                            Width="560" Height="140"
