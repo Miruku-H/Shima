@@ -6,10 +6,12 @@
 
 ### 中文
 
+- **Apple Music 歌词与元信息匹配修复**：修复 Apple Music for Windows 通过 SMTC 传入 `Artist — Album` 拼接歌手名且专辑为空导致歌词检索失配的问题，改为仅对 Apple Music/iTunes 来源按首个带空格全角破折号拆分歌手与专辑；歌词匹配接入网易云 `cloudsearch` 接口解析跨语言歌曲/歌手/专辑别名（并在异常或空结果时回退旧搜索接口，保留混音/翻唱与时长防误配护栏），同时为 LRCLIB 增加带严格 ±3s 时长锁的去专辑名回退重试与 `- Single` / `- EP` 发行后缀归一化。
 - **Codex 同 Team 多席位账号识别与平滑迁移**：修复同一 ChatGPT Team 工作区下切换不同成员账号时，伴生端与会话被动扫描仅按工作区 `chatgptAccountId` 哈希导致账号键碰撞并原地覆盖主号的问题；改为 `chatgptAccountId + userId` 复合单向哈希键，同时补充 `legacyAccountKey` 平滑迁移旧版 `accounts.json` 别名与记录并阻止旧会话复活重复条目。
 
 ### English
 
+- **Apple Music metadata & cross-language lyrics matching fix**: Fixed Apple Music for Windows SMTC payloads that concatenate `Artist — Album` into the artist field with an empty album by splitting on the first spaced em-dash only for Apple Music/iTunes sources when album metadata is blank. Upgraded NetEase lyric search to use `cloudsearch` for cross-language track, artist, and album alias matching (with safe fallback to the legacy search endpoint, preserving remix/cover and duration guards), and added a duration-locked LRCLIB retry without `album_name` alongside `- Single` / `- EP` album suffix normalization.
 - **Codex multi-seat account tracking within the same Team workspace**: Fixed account-key collisions when switching between different member seats inside the same ChatGPT Team workspace (where `chatgptAccountId` and `rateLimits.accountId` are shared across seats); switched both the companion bridge and passive session reader to a composite one-way hash of `chatgptAccountId + userId`, with seamless `legacyAccountKey` migration for existing `accounts.json` aliases and anti-resurrection protection against older session logs.
 
 ## v2.0.1 — 2026-12-25
