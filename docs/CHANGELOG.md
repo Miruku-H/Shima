@@ -6,11 +6,13 @@
 
 ### 中文
 
+- **Codex 备用账号防跨号续聊串额与 120fps 切号动效**：修复切换 Codex 账号后在旧号创建的对话中继续发送消息时，被动会话扫描把当前活跃号实时额度误写给备用号的问题（新增会话内未到期重置时刻跳变拦截、运行期增量日志隔离、双窗口重置指纹防串与已污染备号缓存自动修复）；同步将 Codex 卡片切号过渡统一接入与 AGY 同源的 120fps 整卡快照无位移交叉淡化弹簧并加入渲染指纹跳过无变化重建，消除切号时底部黑块空洞、旧版 7 天用量重影压按钮与 60fps 横滑卡顿。
 - **Apple Music 歌词与元信息匹配修复**：修复 Apple Music for Windows 通过 SMTC 传入 `Artist — Album` 拼接歌手名且专辑为空导致歌词检索失配的问题，改为仅对 Apple Music/iTunes 来源按首个带空格全角破折号拆分歌手与专辑；歌词匹配接入网易云 `cloudsearch` 接口解析跨语言歌曲/歌手/专辑别名（并在异常或空结果时回退旧搜索接口，保留混音/翻唱与时长防误配护栏），同时为 LRCLIB 增加带严格 ±3s 时长锁的去专辑名回退重试与 `- Single` / `- EP` 发行后缀归一化。
 - **Codex 同 Team 多席位账号识别与平滑迁移**：修复同一 ChatGPT Team 工作区下切换不同成员账号时，伴生端与会话被动扫描仅按工作区 `chatgptAccountId` 哈希导致账号键碰撞并原地覆盖主号的问题；改为 `chatgptAccountId + userId` 复合单向哈希键，同时补充 `legacyAccountKey` 平滑迁移旧版 `accounts.json` 别名与记录并阻止旧会话复活重复条目。
 
 ### English
 
+- **Codex standby cross-account isolation & 120fps card account switching**: Prevented resumed threads (created under a standby seat and continued after switching accounts) from overwriting the standby account's cached quota with the live active account's rate limits (mid-session reset-anchor takeover detection, live-tail standby isolation, dual-reset collision rejection, and automatic self-healing of previously poisoned passive entries); unified Codex account-tab switching onto IslandWindow's 120fps full-card `PluginSwapSnapshot` spring (pixel-locked header crossfade with render fingerprinting), eliminating the bottom black void, unclipped `Model Usage (7d)` ghosting across footer buttons, and 60fps horizontal-slide stutter.
 - **Apple Music metadata & cross-language lyrics matching fix**: Fixed Apple Music for Windows SMTC payloads that concatenate `Artist — Album` into the artist field with an empty album by splitting on the first spaced em-dash only for Apple Music/iTunes sources when album metadata is blank. Upgraded NetEase lyric search to use `cloudsearch` for cross-language track, artist, and album alias matching (with safe fallback to the legacy search endpoint, preserving remix/cover and duration guards), and added a duration-locked LRCLIB retry without `album_name` alongside `- Single` / `- EP` album suffix normalization.
 - **Codex multi-seat account tracking within the same Team workspace**: Fixed account-key collisions when switching between different member seats inside the same ChatGPT Team workspace (where `chatgptAccountId` and `rateLimits.accountId` are shared across seats); switched both the companion bridge and passive session reader to a composite one-way hash of `chatgptAccountId + userId`, with seamless `legacyAccountKey` migration for existing `accounts.json` aliases and anti-resurrection protection against older session logs.
 
