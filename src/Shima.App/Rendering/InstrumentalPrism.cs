@@ -76,7 +76,7 @@ internal sealed class InstrumentalPrism : FrameworkElement
         int PassIndex);
 
     /// <summary>
-    /// 纯函数：生成零卡顿、带自然随机节奏（变周期、变间隔、变宽度、偶发轻柔反向掠过）的圣殿流光采样。
+    /// 纯函数：生成零卡顿、固定左→右且带自然随机节奏（变周期、变间隔、变宽度、变斜角与亮度）的圣殿流光采样。
     /// 每次掠过首尾包络严格归零（C² 连续），彻底消除传统取模循环开头的跳变与卡顿感。
     /// </summary>
     internal static OrganicSheenSample EvaluateOrganicSheen(double ageSeconds, uint seed)
@@ -124,7 +124,6 @@ internal sealed class InstrumentalPrism : FrameworkElement
                 cache = new OrganicSheenCursor { Seed = seed, Pass = pass, PassStart = cursor, Valid = true };
 
                 var local = Math.Max(0.0, ageSeconds - cursor);
-                var rDir = Hash01((uint)pass, seed ^ 0xC2B2AE35u);
                 var rWidth = Hash01((uint)pass, seed ^ 0x27D4EB2Fu);
                 var rTilt = Hash01((uint)pass, seed ^ 0x165667B1u);
                 var rWarm = Hash01((uint)pass, seed ^ 0xD3A2646Cu);
@@ -139,10 +138,9 @@ internal sealed class InstrumentalPrism : FrameworkElement
                 }
 
                 var u = Math.Clamp(local / activeDur, 0.0, 1.0);
-                // 轻微平滑变速曲线 + 微谐波呼吸，使移动像自然掠光而非匀速机械条
+                // 轻微平滑变速曲线 + 微谐波呼吸，固定自左向右掠过，避免匀速机械条感
                 var warped = u + (0.045 * Math.Sin(u * Math.PI * 2.0));
-                var travel = rDir < 0.82 ? warped : (1.0 - warped); // 82% 左→右，18% 轻柔右→左回掠
-                var center = -0.35 + (travel * 1.70);
+                var center = -0.35 + (warped * 1.70);
 
                 // 首尾 22% 严格平缓淡入淡出归零 -> 绝对零循环跳变与开头卡顿
                 var envIn = Smooth(Ramp(u, 0.0, 0.22));
