@@ -85,6 +85,8 @@ internal sealed class MikuIntroView : Grid
     private readonly BlurEffect _textBlur = new() { RenderingBias = RenderingBias.Performance };
 
     private double _elapsedSeconds = -1.0;
+    private double? _liveFieldSeconds;
+    private double _fieldOpacityMultiplier = 1.0;
     private double _lightAmount;
     private double _pixelsPerDip = 1.0;
     private bool _disableBlur;
@@ -205,23 +207,35 @@ internal sealed class MikuIntroView : Grid
             Completed: t >= TotalDurationSeconds);
     }
 
-    internal void UpdateState(double elapsedSeconds, double lightAmount, double pixelsPerDip = 1.0, bool disableBlur = false)
+    internal void UpdateState(
+        double elapsedSeconds,
+        double lightAmount,
+        double pixelsPerDip = 1.0,
+        bool disableBlur = false,
+        double? liveFieldSeconds = null,
+        double fieldOpacityMultiplier = 1.0)
     {
         var clampedT = double.IsFinite(elapsedSeconds) ? Math.Clamp(elapsedSeconds, 0.0, TotalDurationSeconds) : 0.0;
         var clampedLight = double.IsFinite(lightAmount) ? Math.Clamp(lightAmount, 0.0, 1.0) : 0.0;
         var validPpd = double.IsFinite(pixelsPerDip) && pixelsPerDip > 0.0 ? pixelsPerDip : 1.0;
+        double? validLive = liveFieldSeconds is { } lf && double.IsFinite(lf) ? Math.Max(0.0, lf) : null;
+        var clampedFieldOp = double.IsFinite(fieldOpacityMultiplier) ? Math.Clamp(fieldOpacityMultiplier, 0.0, 1.0) : 1.0;
 
         var lightChanged = Math.Abs(clampedLight - _lightAmount) >= 0.004;
         var ppdChanged = Math.Abs(validPpd - _pixelsPerDip) >= 0.01;
         var blurFlagChanged = disableBlur != _disableBlur;
         var timeChanged = Math.Abs(clampedT - _elapsedSeconds) >= 1e-5;
+        var fieldChanged = Math.Abs((validLive ?? -1.0) - (_liveFieldSeconds ?? -1.0)) >= 1e-4
+            || Math.Abs(clampedFieldOp - _fieldOpacityMultiplier) >= 0.004;
 
-        if (!timeChanged && !lightChanged && !ppdChanged && !blurFlagChanged)
+        if (!timeChanged && !lightChanged && !ppdChanged && !blurFlagChanged && !fieldChanged)
             return;
 
         var wasUninitialized = _elapsedSeconds < 0.0;
 
         _elapsedSeconds = clampedT;
+        _liveFieldSeconds = validLive;
+        _fieldOpacityMultiplier = clampedFieldOp;
         _lightAmount = clampedLight;
         _pixelsPerDip = validPpd;
         _disableBlur = disableBlur;
@@ -234,7 +248,7 @@ internal sealed class MikuIntroView : Grid
             _textLayer.InvalidateVisual();
         }
 
-        if (wasUninitialized || timeChanged || lightChanged || ppdChanged)
+        if (wasUninitialized || timeChanged || lightChanged || ppdChanged || fieldChanged)
             _markLayer.InvalidateVisual();
 
         if (Math.Abs(_textLayer.Opacity - _frame.TextOpacity) > 1e-4)
@@ -266,6 +280,8 @@ internal sealed class MikuIntroView : Grid
     internal void Reset()
     {
         _elapsedSeconds = -1.0;
+        _liveFieldSeconds = null;
+        _fieldOpacityMultiplier = 1.0;
         _frame = default;
         _textLayer.Opacity = 0.0;
         _textLayer.Effect = null;
@@ -332,7 +348,7 @@ internal sealed class MikuIntroView : Grid
     {
         if (_frame.LogoAlpha <= 0.004) return;
         ComputeLayout(width, height, out var cx, out var cy, out _);
-        ArtistMarks.DrawField(dc, width, height, _elapsedSeconds, _lightAmount, sakura: false);
+        ArtistMarks.DrawField(dc, width, height, _liveFieldSeconds ?? _elapsedSeconds, _lightAmount, sakura: false, _fieldOpacityMultiplier);
         ArtistMarks.DrawMiku(dc, Lerp(width * .5, cx, _frame.UnfoldProgress), cy, _lightAmount, _frame);
     }
 

@@ -111,6 +111,10 @@ internal sealed class KafIntroView : Grid
     private readonly BlurEffect _textBlur = new() { RenderingBias = RenderingBias.Performance };
 
     private double _elapsedSeconds = -1.0;
+    private double? _liveMotionSeconds;
+    private double _extraFlowerRotationDeg;
+    private double _fieldOpacityMultiplier = 1.0;
+    private double _orbitOpacityMultiplier = 1.0;
     private double _lightAmount;
     private double _pixelsPerDip = 1.0;
     private bool _disableBlur;
@@ -240,22 +244,42 @@ internal sealed class KafIntroView : Grid
             Completed: t >= TotalDurationSeconds);
     }
 
-    internal void UpdateState(double elapsedSeconds, double lightAmount, double pixelsPerDip = 1.0, bool disableBlur = false)
+    internal void UpdateState(
+        double elapsedSeconds,
+        double lightAmount,
+        double pixelsPerDip = 1.0,
+        bool disableBlur = false,
+        double extraFlowerRotationDeg = 0.0,
+        double? liveMotionSeconds = null,
+        double fieldOpacityMultiplier = 1.0,
+        double orbitOpacityMultiplier = 1.0)
     {
         var clampedT = double.IsFinite(elapsedSeconds) ? Math.Clamp(elapsedSeconds, 0.0, TotalDurationSeconds) : 0.0;
         var clampedLight = double.IsFinite(lightAmount) ? Math.Clamp(lightAmount, 0.0, 1.0) : 0.0;
         var validPpd = double.IsFinite(pixelsPerDip) && pixelsPerDip > 0.0 ? pixelsPerDip : 1.0;
+        var validExtraRot = double.IsFinite(extraFlowerRotationDeg) ? extraFlowerRotationDeg : 0.0;
+        double? validLive = liveMotionSeconds is { } lm && double.IsFinite(lm) ? Math.Max(0.0, lm) : null;
+        var clampedFieldOp = double.IsFinite(fieldOpacityMultiplier) ? Math.Clamp(fieldOpacityMultiplier, 0.0, 1.0) : 1.0;
+        var clampedOrbitOp = double.IsFinite(orbitOpacityMultiplier) ? Math.Clamp(orbitOpacityMultiplier, 0.0, 1.0) : 1.0;
 
         var lightChanged = Math.Abs(clampedLight - _lightAmount) >= 0.004;
         var ppdChanged = Math.Abs(validPpd - _pixelsPerDip) >= 0.01;
         var blurFlagChanged = disableBlur != _disableBlur;
         var timeChanged = Math.Abs(clampedT - _elapsedSeconds) >= 1e-5;
+        var motionChanged = Math.Abs(validExtraRot - _extraFlowerRotationDeg) >= 0.02
+            || Math.Abs((validLive ?? -1.0) - (_liveMotionSeconds ?? -1.0)) >= 1e-4
+            || Math.Abs(clampedFieldOp - _fieldOpacityMultiplier) >= 0.004
+            || Math.Abs(clampedOrbitOp - _orbitOpacityMultiplier) >= 0.004;
 
-        if (!timeChanged && !lightChanged && !ppdChanged && !blurFlagChanged)
+        if (!timeChanged && !lightChanged && !ppdChanged && !blurFlagChanged && !motionChanged)
             return;
 
         var wasUninitialized = _elapsedSeconds < 0.0;
         _elapsedSeconds = clampedT;
+        _liveMotionSeconds = validLive;
+        _extraFlowerRotationDeg = validExtraRot;
+        _fieldOpacityMultiplier = clampedFieldOp;
+        _orbitOpacityMultiplier = clampedOrbitOp;
         _lightAmount = clampedLight;
         _pixelsPerDip = validPpd;
         _disableBlur = disableBlur;
@@ -268,7 +292,7 @@ internal sealed class KafIntroView : Grid
             _textLayer.InvalidateVisual();
         }
 
-        if (wasUninitialized || timeChanged || lightChanged || ppdChanged)
+        if (wasUninitialized || timeChanged || lightChanged || ppdChanged || motionChanged)
             _flowerLayer.InvalidateVisual();
 
         if (Math.Abs(_textLayer.Opacity - _frame.TextOpacity) > 1e-4)
@@ -300,6 +324,10 @@ internal sealed class KafIntroView : Grid
     internal void Reset()
     {
         _elapsedSeconds = -1.0;
+        _liveMotionSeconds = null;
+        _extraFlowerRotationDeg = 0.0;
+        _fieldOpacityMultiplier = 1.0;
+        _orbitOpacityMultiplier = 1.0;
         _frame = default;
         _textLayer.Opacity = 0.0;
         _textLayer.Effect = null;
@@ -369,8 +397,18 @@ internal sealed class KafIntroView : Grid
         if (_frame.LogoAlpha <= 0.004) return;
         ComputeLayout(width, height, out var cx, out var cy, out _, out _);
         var p = CubicBezier(InvLerp(.26, 1.35, _elapsedSeconds), .32, .72, 0, 1);
-        ArtistMarks.DrawField(dc, width, height, _elapsedSeconds, _lightAmount, sakura: true);
-        ArtistMarks.DrawKaf(dc, Lerp(width * .5, cx, p), cy, _elapsedSeconds, _lightAmount, _frame);
+        var motionT = _liveMotionSeconds ?? _elapsedSeconds;
+        ArtistMarks.DrawField(dc, width, height, motionT, _lightAmount, sakura: true, _fieldOpacityMultiplier);
+        ArtistMarks.DrawKaf(
+            dc,
+            Lerp(width * .5, cx, p),
+            cy,
+            motionT,
+            _lightAmount,
+            _frame,
+            badge: false,
+            extraFlowerRotationDeg: _extraFlowerRotationDeg,
+            orbitOpacityMultiplier: _orbitOpacityMultiplier);
     }
 
     private void RenderText(DrawingContext dc, double width, double height)

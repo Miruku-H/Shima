@@ -84,12 +84,19 @@ internal static class ArtistMarks
         dc.Pop();
     }
 
-    internal static void DrawField(DrawingContext dc, double width, double height, double t, double light, bool sakura)
+    internal static void DrawField(
+        DrawingContext dc,
+        double width,
+        double height,
+        double t,
+        double light,
+        bool sakura,
+        double opacityMultiplier = 1.0)
     {
-        if (t <= 0) return;
+        if (t <= 0 || opacityMultiplier <= 0.004) return;
         var colors = GetPalette(light);
         var n = sakura ? 42 : 24;
-        var depth = Smooth(t / .95) * (1 - .24 * light);
+        var depth = Smooth(t / .95) * (1 - .24 * light) * Math.Clamp(opacityMultiplier, 0.0, 1.0);
         for (int i = 0; i < n; i++)
         {
             var u = (i * .618034 + t * (.045 + .023 * (i % 4))) % 1;
@@ -116,8 +123,16 @@ internal static class ArtistMarks
         }
     }
 
-    internal static void DrawKaf(DrawingContext dc, double x, double y, double t, double light,
-        KafIntroView.FrameState frame, bool badge = false)
+    internal static void DrawKaf(
+        DrawingContext dc,
+        double x,
+        double y,
+        double t,
+        double light,
+        KafIntroView.FrameState frame,
+        bool badge = false,
+        double extraFlowerRotationDeg = 0.0,
+        double orbitOpacityMultiplier = 1.0)
     {
         if (t <= 0) return;
         var p = GetPalette(light);
@@ -126,19 +141,25 @@ internal static class ArtistMarks
         var bloom = Smooth(t / .88);
         dc.PushOpacity(bloom);
         dc.DrawEllipse(p.RoseGlow, null, default, 24, 24);
-        for (var side = -1; side <= 1; side += 2)
+        var orbitMul = Math.Clamp(orbitOpacityMultiplier, 0.0, 1.0);
+        if (orbitMul > 0.004)
         {
-            var a = side * .83 * t + 1.1;
-            dc.PushTransform(side > 0 ? KafOrbitRight : KafOrbitLeft);
-            dc.PushOpacity(.58);
-            dc.DrawEllipse(null, p.Orbit, default, 24, 9);
-            dc.Pop();
-            Star(dc, p.Ink, 24 * Math.Cos(a), 9 * Math.Sin(a), 1.98);
-            dc.Pop();
+            if (orbitMul < 0.999) dc.PushOpacity(orbitMul);
+            for (var side = -1; side <= 1; side += 2)
+            {
+                var a = side * .83 * t + 1.1;
+                dc.PushTransform(side > 0 ? KafOrbitRight : KafOrbitLeft);
+                dc.PushOpacity(.58);
+                dc.DrawEllipse(null, p.Orbit, default, 24, 9);
+                dc.Pop();
+                Star(dc, p.Ink, 24 * Math.Cos(a), 9 * Math.Sin(a), 1.98);
+                dc.Pop();
+            }
+            if (orbitMul < 0.999) dc.Pop();
         }
         dc.Pop();
 
-        dc.PushTransform(new RotateTransform(frame.FlowerRotationDeg + 5 * t));
+        dc.PushTransform(new RotateTransform(frame.FlowerRotationDeg + (5 * t) + extraFlowerRotationDeg));
         for (var layer = 0; layer <= 1; layer++)
         {
             for (var i = 0; i < 5; i++)

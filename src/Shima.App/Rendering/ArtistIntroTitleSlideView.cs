@@ -15,7 +15,7 @@ internal sealed class ArtistIntroTitleSlideView : FrameworkElement
 {
     internal const double ExtendDurationSeconds = 1.25;
     internal const double DwellAfterExtendSeconds = 1.45;
-    internal const double ExitDurationSeconds = 0.48;
+    internal const double ExitDurationSeconds = ArtistIntroExitView.TotalDurationSeconds;
 
     internal const double LockScaleEnd = 0.86;
     internal const double TitleGap = 18.0;
@@ -66,6 +66,7 @@ internal sealed class ArtistIntroTitleSlideView : FrameworkElement
     private double? _nameBaselineOffset;
     private double _revealEdgeX;
     private double _slideOpacity;
+    private double _verticalOffset;
 
     private FormattedText? _cachedText;
     private string _cachedTitle = "";
@@ -160,9 +161,11 @@ internal sealed class ArtistIntroTitleSlideView : FrameworkElement
         var extP = canSlideTitle ? InvLerp(extStart, extEnd, t) : 0.0;
         var e = canSlideTitle ? CubicBezier(extP, 0.32, 0.72, 0.0, 1.0) : 0.0;
 
-        var exitP = InvLerp(exitStart, totalDur, t);
-        var exitOverlayAlpha = 1.0 - SmoothStep(0.0, 0.56, exitP);
-        var mediaIn = SmoothStep(0.36, 0.92, exitP);
+        var exitFrame = t >= exitStart
+            ? ArtistIntroExitView.EvaluateFrame(t - exitStart)
+            : default;
+        var exitOverlayAlpha = t < exitStart ? 1.0 : exitFrame.OldOverlayAlpha;
+        var mediaIn = t < exitStart ? 0.0 : exitFrame.TextOpacity;
 
         var curW = canSlideTitle ? Lerp(safeStartW, expandedW, e) : safeStartW;
         // 右滑展开阶段保持起始高度恒定平行，避免高度回缩导致视觉上跳
@@ -252,7 +255,8 @@ internal sealed class ArtistIntroTitleSlideView : FrameworkElement
         double titleX,
         double revealEdgeX,
         double opacity,
-        double? nameBaselineOffset)
+        double? nameBaselineOffset,
+        double verticalOffset = 0.0)
     {
         var cleanTitle = title?.Trim() ?? "";
         var validMaxW = double.IsFinite(titleMaxWidth) && titleMaxWidth > 16.0 ? titleMaxWidth : 320.0;
@@ -260,6 +264,7 @@ internal sealed class ArtistIntroTitleSlideView : FrameworkElement
         var clampedOpacity = double.IsFinite(opacity) ? Math.Clamp(opacity, 0.0, 1.0) : 0.0;
         var validTitleX = double.IsFinite(titleX) ? titleX : 0.0;
         var validEdgeX = double.IsFinite(revealEdgeX) ? revealEdgeX : 0.0;
+        var validOffsetY = double.IsFinite(verticalOffset) ? verticalOffset : 0.0;
 
         var textChanged = !string.Equals(cleanTitle, _title, StringComparison.Ordinal)
             || Math.Abs(validMaxW - _titleMaxWidth) > 0.5
@@ -270,6 +275,7 @@ internal sealed class ArtistIntroTitleSlideView : FrameworkElement
         var geomChanged = nameBaselineOffset != _nameBaselineOffset
             || Math.Abs(validTitleX - _titleX) > 0.02
             || Math.Abs(validEdgeX - _revealEdgeX) > 0.02
+            || Math.Abs(validOffsetY - _verticalOffset) > 0.02
             || Math.Abs(clampedOpacity - _slideOpacity) > 0.001;
 
         if (!textChanged && !geomChanged)
@@ -283,6 +289,7 @@ internal sealed class ArtistIntroTitleSlideView : FrameworkElement
         _titleX = validTitleX;
         _nameBaselineOffset = nameBaselineOffset;
         _revealEdgeX = validEdgeX;
+        _verticalOffset = validOffsetY;
         _slideOpacity = clampedOpacity;
 
         if (textChanged)
@@ -298,6 +305,7 @@ internal sealed class ArtistIntroTitleSlideView : FrameworkElement
         _titleX = 0.0;
         _nameBaselineOffset = null;
         _revealEdgeX = 0.0;
+        _verticalOffset = 0.0;
         _cachedText = null;
         _cachedTitle = "";
         _cachedMaxWidth = -1.0;
@@ -358,7 +366,7 @@ internal sealed class ArtistIntroTitleSlideView : FrameworkElement
 
         var edgePx = cx + _revealEdgeX;
         var titleLeftPx = cx + _titleX;
-        var titleTopPx = cy + GetTitleTopOffset(_cachedText);
+        var titleTopPx = cy + GetTitleTopOffset(_cachedText) + _verticalOffset;
 
         // 严格对应 H1：遮挡边紧跟歌手名右边缘移动，16px 线性柔边羽化，左侧完全隐藏于字标后，右侧 100% 实显
         var featherMask = new LinearGradientBrush
