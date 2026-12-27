@@ -593,16 +593,16 @@ internal static class ShimaV3Tests
                     && win.GetToolbarTooltipForTest("clock") == "时钟";
                 Loc.SetLanguage(UiLanguage.En, notify: false);
 
-                // 掉档横幅无闪电图标，整点横幅仅显示时间 "15:00"
+                // 掉档横幅无闪电图标，整点横幅无时钟图标且统一英文 12 小时制 "3:00 PM"
                 win.Collapse();
                 win.SetActivityForTest(MakeMediaActivity("Track", "Artist", 0.2), agyRunningOverride: false);
                 StepUntilSettled(win, 120);
 
                 win.TriggerClockTopOfHourForTest(new DateTime(2026, 12, 2, 15, 0, 0));
                 StepFrames(win, 40);
-                var topHourClean = win.MilestoneBannerText == "15:00"
-                    && win.MilestoneSplitBannerGlyph.Visibility == Visibility.Visible
-                    && win.MilestoneSplitBannerGlyph.Text == "\uE823";
+                var topHourClean = win.MilestoneBannerText == "3:00 PM"
+                    && win.MilestoneSplitBannerGlyph.Visibility == Visibility.Collapsed
+                    && win.MilestoneSplitBannerDot.Visibility == Visibility.Collapsed;
 
                 win.ExpireMilestoneBannerForTest();
                 win.TriggerBatteryDropMilestoneForTest(30);

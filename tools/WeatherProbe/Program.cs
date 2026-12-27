@@ -430,6 +430,15 @@ if (args.Contains("--agy-orb-aura-shots"))
     return WeatherProbe.AgyOrbMusicAuraTests.Run(shotDir) ? 0 : 2;
 }
 
+if (args.Contains("--right-split-alerts-shots"))
+{
+    var dirIdx = Array.IndexOf(args, "--right-split-alerts-shots");
+    var shotDir = dirIdx >= 0 && dirIdx + 1 < args.Length && !args[dirIdx + 1].StartsWith("--", StringComparison.Ordinal)
+        ? args[dirIdx + 1]
+        : Path.Combine(Environment.CurrentDirectory, "right-split-alerts-shots");
+    return WeatherProbe.RightSplitAlertsTests.Run(shotDir) ? 0 : 2;
+}
+
 if (args.Contains("--showcase-shots"))
 {
     var dirIdx = Array.IndexOf(args, "--showcase-shots");
@@ -554,6 +563,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("PlayerBadgeUiTests", () => WeatherProbe.PlayerBadgeUiTests.Run()),
         ("AgyOrbMusicAuraTests", () => WeatherProbe.AgyOrbMusicAuraTests.Run()),
         ("StartupEntranceTests", () => WeatherProbe.StartupEntranceTests.Run()),
+        ("RightSplitAlertsTests", () => WeatherProbe.RightSplitAlertsTests.Run()),
     };
 
     var realCfgPath = AppConfig.DefaultFilePath;

@@ -940,7 +940,7 @@ internal static class V2IslandTests
                 StepFrames(win, 60);
 
                 var firstBannerOk = win.IsMilestoneBannerActive
-                    && win.MilestoneBannerText == "15:00"
+                    && win.MilestoneBannerText == "3:00 PM"
                     && win.MilestoneBannerQueueCount == 2
                     && win.MilestoneSplitBannerHost.Opacity > 0.9;
 

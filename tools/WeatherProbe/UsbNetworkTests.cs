@@ -81,12 +81,12 @@ public static class UsbNetworkTests
             "未返回 null");
 
         var usbArrival = UsbDeviceProvider.BuildUsbActivity(["E:"], isArrival: true, detail: "Free 28 GB / 64 GB");
-        Check("BuildUsbActivity 接入活动字段完整准确（默认英文）",
+        Check("BuildUsbActivity 接入活动字段完整准确（统一英文 in）",
             usbArrival.Id == "usb:in:E:"
             && usbArrival.ProviderId == UsbDeviceProvider.ProviderKey
             && usbArrival.Priority == ActivityPriority.Normal
             && usbArrival.Glyph == "\uE88E"
-            && usbArrival.Title == "E: connected"
+            && usbArrival.Title == "E: in"
             && usbArrival.Subtitle == "Free 28 GB / 64 GB"
             && usbArrival.AccentColor == Color.FromRgb(0x60, 0xA5, 0xFA)
             && usbArrival.AutoDismissAfter == TimeSpan.FromSeconds(3.5)
@@ -99,12 +99,12 @@ public static class UsbNetworkTests
             $"Subtitle=「{usbArrivalFallback.Subtitle}」");
 
         var usbRemoval = UsbDeviceProvider.BuildUsbActivity(["E:"], isArrival: false, detail: null);
-        Check("BuildUsbActivity 安全弹出活动字段完整准确（默认英文）",
+        Check("BuildUsbActivity 安全弹出活动字段完整准确（统一英文 out）",
             usbRemoval.Id == "usb:out:E:"
             && usbRemoval.ProviderId == UsbDeviceProvider.ProviderKey
             && usbRemoval.Priority == ActivityPriority.Normal
             && usbRemoval.Glyph == "\uE88E"
-            && usbRemoval.Title == "E: safely ejected"
+            && usbRemoval.Title == "E: out"
             && usbRemoval.Subtitle == "Safe to remove"
             && usbRemoval.AccentColor == Color.FromRgb(0x34, 0xC7, 0x59)
             && usbRemoval.AutoDismissAfter == TimeSpan.FromSeconds(3.5)
@@ -112,8 +112,8 @@ public static class UsbNetworkTests
             $"Id={usbRemoval.Id} Title={usbRemoval.Title} Sub={usbRemoval.Subtitle} Color={usbRemoval.AccentColor}");
 
         var usbMulti = UsbDeviceProvider.BuildUsbActivity(["E:", "F:"], isArrival: true, detail: null);
-        Check("BuildUsbActivity 多盘符格式化（默认英文）",
-            usbMulti.Id == "usb:in:E:, F:" && usbMulti.Title == "E:, F: connected",
+        Check("BuildUsbActivity 多盘符格式化（统一英文 in）",
+            usbMulti.Id == "usb:in:E:, F:" && usbMulti.Title == "E:, F: in",
             $"Id={usbMulti.Id} Title={usbMulti.Title}");
 
         // ===== 3. UsbDeviceProvider.HandleDeviceChange：未启动忽略 / 1500ms 去重 / 非阻塞 / 异常兜底 =====
@@ -367,10 +367,10 @@ public static class UsbNetworkTests
                 NetworkConnectivityState.Offline, NetworkConnectivityState.Online, "Home-WiFi");
             var zhSw = NetworkStatusProvider.BuildTransitionActivity(
                 NetworkConnectivityState.Online, NetworkConnectivityState.Online, "WiFi-A", "Office-5G");
-            Check("USB & Network 切换中文后返回中文文案",
+            Check("USB 切换中文后仍保持统一英文 in/out，Network 返回中文文案",
                 zhDetail == "BACKUP · 可用 32 GB / 64 GB"
-                && zhIn.Title == "E: 已接入" && zhIn.Subtitle == "外接存储"
-                && zhOut.Title == "E: 已安全弹出" && zhOut.Subtitle == "可放心拔出"
+                && zhIn.Title == "E: in" && zhIn.Subtitle == "外接存储"
+                && zhOut.Title == "E: out" && zhOut.Subtitle == "可放心拔出"
                 && zhOff?.Title == "网络已断开" && zhOff.Subtitle == "Wi-Fi 或网络连接中断"
                 && zhCap?.Title == "网络受限" && zhCap.Subtitle == "Campus-WiFi · 需认证或受限"
                 && zhOn?.Title == "网络已重连" && zhOn.Subtitle == "Home-WiFi 已恢复"
