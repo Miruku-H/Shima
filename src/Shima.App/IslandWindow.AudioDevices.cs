@@ -285,6 +285,7 @@ public partial class IslandWindow
 
     private double ResolveSplitBubbleWidth(
         bool wantTransient,
+        bool wantHintGlyph,
         bool wantPrivacy,
         bool wantMilestoneBanner,
         bool wantMediaBanner,
@@ -292,7 +293,17 @@ public partial class IslandWindow
         bool wantAgySpinner,
         PrivacyStatus privacy)
     {
-        if (wantTransient) return SplitDotSize;
+        if (wantTransient)
+        {
+            return _transientVisualKind switch
+            {
+                TransientVisualKind.TextPill => Math.Max(SplitDotSize, _transientPillBubbleWidth),
+                TransientVisualKind.WifiLiquidPill => Math.Max(SplitDotSize, _wifiLiquidBubbleWidth),
+                _ => SplitDotSize,
+            };
+        }
+
+        if (wantHintGlyph) return SplitDotSize;
 
         if (wantPrivacy)
         {
@@ -458,11 +469,98 @@ public partial class IslandWindow
         return _splitAccentBrushCache;
     }
 
-    private void UpdateTransientVisualContent(IslandActivity transient)
+    private static TransientVisualKind ResolveTransientVisualKind(IslandActivity? transient)
     {
+        if (transient is null) return TransientVisualKind.None;
+
+        if (string.Equals(transient.ProviderId, UsbDeviceProvider.ProviderKey, StringComparison.Ordinal)
+            && !string.IsNullOrWhiteSpace(transient.Title)
+            && (transient.Id.StartsWith("usb:in:", StringComparison.Ordinal)
+                || transient.Id.StartsWith("usb:out:", StringComparison.Ordinal)))
+        {
+            return TransientVisualKind.TextPill;
+        }
+
+        if (ResolveWifiLiquidMode(transient) != Rendering.WifiLiquidMode.None)
+            return TransientVisualKind.WifiLiquidPill;
+
+        return TransientVisualKind.GlyphOrb;
+    }
+
+    private static Rendering.WifiLiquidMode ResolveWifiLiquidMode(IslandActivity? transient)
+    {
+        if (transient is null
+            || !string.Equals(transient.ProviderId, NetworkStatusProvider.ProviderKey, StringComparison.Ordinal))
+            return Rendering.WifiLiquidMode.None;
+
+        return transient.Id switch
+        {
+            "network:online" or "network:switched" => Rendering.WifiLiquidMode.Connected,
+            "network:offline" => Rendering.WifiLiquidMode.Disconnected,
+            _ => Rendering.WifiLiquidMode.None,
+        };
+    }
+
+    private double MeasureTransientPillWidth(string text, double pixelsPerDip)
+    {
+        var ppd = double.IsFinite(pixelsPerDip) && pixelsPerDip > 0 ? pixelsPerDip : 1.0;
+        var textW = Math.Min(MilestoneBannerMaxTextWidth, MeasureText(text, MilestoneBannerFontSize, FontWeights.Medium, ppd));
+        const double iconTake = 12.0 + 6.0;
+        return Math.Clamp(Math.Ceiling(12.0 + iconTake + textW + 12.0), MilestoneBannerMinWidth, MilestoneBannerMaxWidth);
+    }
+
+    private void UpdateTransientVisualContent(IslandActivity transient, bool restartAnimation = true)
+    {
+        var kind = ResolveTransientVisualKind(transient);
+        _transientVisualKind = kind;
+        var ppd = GetPixelsPerDip();
+
+        if (kind == TransientVisualKind.TextPill)
+        {
+            WifiLiquidPill.Reset();
+            var label = transient.Title ?? string.Empty;
+            _transientPillBubbleWidth = MeasureTransientPillWidth(label, ppd);
+            TransientSplitPillHost.Width = _transientPillBubbleWidth;
+            TransientSplitPillGlyph.Text = transient.Glyph;
+            TransientSplitPillText.Text = label;
+            ApplyTransientTheme();
+            return;
+        }
+
+        if (kind == TransientVisualKind.WifiLiquidPill)
+        {
+            var mode = ResolveWifiLiquidMode(transient);
+            _wifiLiquidBubbleWidth = Rendering.WifiLiquidSignalView.MeasureBubbleWidth(mode, ppd);
+            WifiLiquidPill.SetLightMix(_lightSurface.Current);
+            WifiLiquidPill.SetBubbleWidth(_wifiLiquidBubbleWidth);
+            if (restartAnimation || WifiLiquidPill.Mode != mode)
+                WifiLiquidPill.Trigger(mode);
+            return;
+        }
+
+        WifiLiquidPill.Reset();
         var fallback = _lightSurface.Current > 0.5 ? LightSplitDefaultGlyphBrush : SplitDefaultGlyphBrush;
         SplitGlyph.Text = transient.Glyph;
         SplitGlyph.Foreground = ResolveSplitAccentBrush(transient.AccentColor, fallback);
+    }
+
+    private void ApplyTransientTheme()
+    {
+        var t = Math.Clamp(_lightSurface.Current, 0.0, 1.0);
+        WifiLiquidPill.SetLightMix(t);
+
+        if (_transient is not { } transient || _transientVisualKind != TransientVisualKind.TextPill)
+            return;
+
+        var isUsbOut = transient.Id.StartsWith("usb:out:", StringComparison.Ordinal);
+        var (darkAcc, lightAcc) = isUsbOut
+            ? (Color.FromRgb(0x34, 0xC7, 0x59), Color.FromRgb(0x24, 0x8A, 0x3D))
+            : (Color.FromRgb(0x60, 0xA5, 0xFA), Color.FromRgb(0x00, 0x66, 0xCC));
+        TransientSplitPillGlyph.Foreground = LerpFrozenBrush(darkAcc, lightAcc, t);
+        TransientSplitPillText.Foreground = LerpFrozenBrush(
+            Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF),
+            Color.FromArgb(0xF2, 0x1D, 0x1D, 0x1F),
+            t);
     }
 
     // ================= 时钟整点里程碑绑定 =================

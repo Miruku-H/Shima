@@ -546,10 +546,25 @@ public partial class IslandWindow : Window
     /// 一撤下就置 null 的话渲染分支立刻停画，split 弹簧白跑一趟，
     /// 看到的是圆凭空消失。等 split 归零静止后才真正清掉。
     /// </summary>
+    private enum TransientVisualKind
+    {
+        None,
+        GlyphOrb,
+        TextPill,
+        WifiLiquidPill,
+    }
+
     private IslandActivity? _transient;
 
     /// <summary>逻辑上此刻有没有瞬时事件。决定 split 的目标值，与"还画不画"分开。</summary>
     private bool _hasTransient;
+
+    private TransientVisualKind _transientVisualKind;
+    private double _transientPillBubbleWidth = SplitDotSize;
+    private double _wifiLiquidBubbleWidth = Rendering.WifiLiquidSignalView.MinBubbleWidth;
+    private RectangleGeometry? _transientPillClip;
+    private double _lastTransientPillClipW = -1;
+    private double _lastTransientPillClipHostW = -1;
 
     /// <summary>SplitGlyph 此刻画的是非胶囊态的静音轻提示字形（而非 _transient 的字形）。退场动画期间仍保留。</summary>
     private bool _hintGlyphDisplayed;
@@ -862,6 +877,18 @@ public partial class IslandWindow : Window
             {
                 _milestoneBannerBubbleWidth = MeasureMilestoneBannerBubbleWidth(activeMilestone, dpi > 0 ? dpi : 1.0);
                 MilestoneSplitBannerHost.Width = _milestoneBannerBubbleWidth;
+                needApply = true;
+            }
+            if (_transient is not null && _transientVisualKind == TransientVisualKind.TextPill)
+            {
+                _transientPillBubbleWidth = MeasureTransientPillWidth(TransientSplitPillText.Text, dpi > 0 ? dpi : 1.0);
+                TransientSplitPillHost.Width = _transientPillBubbleWidth;
+                needApply = true;
+            }
+            if (_transient is not null && _transientVisualKind == TransientVisualKind.WifiLiquidPill)
+            {
+                _wifiLiquidBubbleWidth = Rendering.WifiLiquidSignalView.MeasureBubbleWidth(WifiLiquidPill.Mode, dpi > 0 ? dpi : 1.0);
+                WifiLiquidPill.SetBubbleWidth(_wifiLiquidBubbleWidth);
                 needApply = true;
             }
 
@@ -1878,20 +1905,25 @@ public partial class IslandWindow : Window
     {
         Diag.Log($"ui: SetActivitySet 主={set.Main?.ProviderId ?? "-"}");
 
-        // 瞬时事件只改右侧那个圆，不参与主体的交叉淡化 ——
+        // 瞬时事件只改右侧那个圆/胶囊，不参与主体的交叉淡化 ——
         // 让它走 SetActivity 的话，插一次电就会把正在播的歌当成"切歌"重播一次转场
+        var wasTransientActive = _hasTransient;
         _hasTransient = set.Transient is not null;
 
-        // 撤下时不清 _transient：圆还要缩回去，那期间仍得照着它画
+        // 撤下时不清 _transient：圆/胶囊还要缩回去，那期间仍得照着它画
         if (set.Transient is not null)
         {
-            var changed = _transient?.Id != set.Transient.Id
+            var changed = !wasTransientActive
+                || _transient?.Id != set.Transient.Id
                 || _transient?.Title != set.Transient.Title
+                || _transient?.Subtitle != set.Transient.Subtitle
                 || _transient?.Glyph != set.Transient.Glyph
-                || _transient?.AccentColor != set.Transient.AccentColor;
+                || _transient?.AccentColor != set.Transient.AccentColor
+                || (_transientVisualKind == TransientVisualKind.WifiLiquidPill
+                    && WifiLiquidPill.Mode == Rendering.WifiLiquidMode.None);
 
             _transient = set.Transient;
-            if (changed) UpdateTransientVisualContent(_transient);
+            if (changed) UpdateTransientVisualContent(_transient, restartAnimation: true);
         }
 
         SetActivity(set.Main);
@@ -5045,7 +5077,7 @@ public partial class IslandWindow : Window
         _showPluginSplit = !wantSplit && !specialBanner && !redundantPluginSplit && state == IslandVisualState.Pill && _pluginSplitValue != null;
         wantSplit |= _showPluginSplit;
         var targetBubbleW = _showPluginSplit ? PluginSplit.Width : wantSplit
-            ? ResolveSplitBubbleWidth(wantTransient || wantHintGlyph, wantPrivacy, wantMilestoneBanner, wantMediaBanner, wantAgyBanner, wantAgySpinner, effectivePrivacy)
+            ? ResolveSplitBubbleWidth(wantTransient, wantHintGlyph, wantPrivacy, wantMilestoneBanner, wantMediaBanner, wantAgyBanner, wantAgySpinner, effectivePrivacy)
             : SplitDotSize;
 
         if (!wantAgySpinner && _agyTasksPopoverOpen)
@@ -5262,7 +5294,7 @@ public partial class IslandWindow : Window
         if (wantTransient && _hintGlyphDisplayed && _transient is not null)
         {
             _hintGlyphDisplayed = false;
-            UpdateTransientVisualContent(_transient);
+            UpdateTransientVisualContent(_transient, restartAnimation: false);
         }
         else if (wantHintGlyph && _activeMilestoneBanner is { } hint)
         {
@@ -5273,9 +5305,12 @@ public partial class IslandWindow : Window
         _split.Configure(wantSplit ? 300 : 340, wantSplit ? 20 : 34);
         _split.SetTarget(wantSplit ? 1 : 0);
 
+        var wantTransientCapsule = wantTransient
+            && _transientVisualKind is TransientVisualKind.TextPill or TransientVisualKind.WifiLiquidPill;
+
         if (wantSplit)
         {
-            if (wantMilestoneBanner || wantMediaBanner || wantAgyBanner)
+            if (wantMilestoneBanner || wantMediaBanner || wantAgyBanner || wantTransientCapsule)
             {
                 _splitWidth.Configure(280, 29);
                 _milestoneBannerOpacity.Configure(wantMilestoneBanner ? 240 : 520, wantMilestoneBanner ? 31 : 45.6);
@@ -5326,7 +5361,16 @@ public partial class IslandWindow : Window
 
             if (_split.Current <= 0.01)
             {
-                _splitWidth.SnapTo(targetBubbleW);
+                if (wantTransient && _transientVisualKind == TransientVisualKind.WifiLiquidPill
+                    && animate && !MotionPreferences.IsReducedMotion)
+                {
+                    _splitWidth.SnapTo(SplitDotSize);
+                    _splitWidth.SetTarget(targetBubbleW);
+                }
+                else
+                {
+                    _splitWidth.SnapTo(targetBubbleW);
+                }
                 _transientGlyphOpacity.SnapTo(wantTransient || wantHintGlyph ? 1 : 0);
                 _privacyGlyphOpacity.SnapTo(wantPrivacy ? 1 : 0);
                 _milestoneBannerOpacity.SnapTo(wantMilestoneBanner ? 1 : 0);
@@ -5861,10 +5905,19 @@ public partial class IslandWindow : Window
         || IsPulsing
         || IsScrolling
         || IsLyricScrolling
+        || IsWifiLiquidAnimating
         || IsAgyAnimating
         || IsAgyTaskSheenAnimating
         || IsMarqueeScrolling
         || IsChartAnimating;
+
+    /// <summary>右侧 W2 Wi-Fi 琉璃波纹胶囊是否处于 120fps 活跃扫光/入场动效阶段（完播归 false，空闲 0% CPU）。</summary>
+    internal bool IsWifiLiquidAnimating =>
+        !_hintGlyphDisplayed
+        && _transientVisualKind == TransientVisualKind.WifiLiquidPill
+        && WifiLiquidPill.IsAnimating
+        && _split.Current > 0.01
+        && _transientGlyphOpacity.Current > 0.005;
 
     private MarqueeText[] _marquees = [];
 
@@ -6080,6 +6133,7 @@ public partial class IslandWindow : Window
             if (_mediaBannerSwapActive) EndMediaBannerSwapTransition();
             if (_agyBannerSwapActive) EndAgyBannerSwapTransition();
             if (_milestoneBannerSwapActive) EndMilestoneBannerSwapTransition();
+            WifiLiquidPill.Reset();
             FinishArtistIntro(reapplyState: false);
             FinishRoseExit(restoreCompactVisuals: true);
             FinishKineticTitleToLyric();
@@ -6231,7 +6285,7 @@ public partial class IslandWindow : Window
             HighFpsLyricFxMoving,
             IsScrolling,
             IsLyricScrolling,
-            _kineticActive || IsArtistIntroActive || IsRrharilShowAnimating || _roseExitActive,
+            _kineticActive || IsArtistIntroActive || IsRrharilShowAnimating || _roseExitActive || IsWifiLiquidAnimating,
             IsAgyAnimating,
             IsAgyTaskSheenAnimating,
             IsMarqueeScrolling);
@@ -6284,6 +6338,7 @@ public partial class IslandWindow : Window
         StepRrharilShow(dt);
         StepRoseExit(dt);
         StepInstrumental(dt);
+        if (IsWifiLiquidAnimating) WifiLiquidPill.Step(dt);
         StepMarquees(dt);
         if (IsChartAnimating) Chart.Step(dt);
         if (IsAgyTaskSheenAnimating) StepAgyTaskSheen(dt);
@@ -6804,7 +6859,10 @@ public partial class IslandWindow : Window
             SetSenseHitTargetActive(PluginSplitHitTarget, false);
         }
 
-        if (split > 0.01 && (_transient is not null || _hintGlyphDisplayed) && transientOp > 0.001)
+        var showSplitGlyph = split > 0.01
+            && transientOp > 0.001
+            && (_hintGlyphDisplayed || (_transient is not null && _transientVisualKind == TransientVisualKind.GlyphOrb));
+        if (showSplitGlyph)
         {
             var gw = SplitGlyph.ActualWidth;
             var gh = SplitGlyph.ActualHeight;
@@ -6815,6 +6873,58 @@ public partial class IslandWindow : Window
         else if (SplitGlyph.Opacity != 0)
         {
             SplitGlyph.Opacity = 0;
+        }
+
+        var showTransientPill = split > 0.01
+            && !_hintGlyphDisplayed
+            && _transient is not null
+            && _transientVisualKind == TransientVisualKind.TextPill
+            && transientOp > 0.001;
+        if (showTransientPill)
+        {
+            var hostW = !double.IsNaN(TransientSplitPillHost.Width) && TransientSplitPillHost.Width > 0
+                ? TransientSplitPillHost.Width
+                : Math.Max(SplitDotSize, _transientPillBubbleWidth);
+            const double hostH = SplitDotSize;
+            var pillSpan = Math.Max(20.0, hostW - SplitDotSize);
+            var pillWidthGate = Math.Clamp((liveSplitW - SplitDotSize - (pillSpan * 0.2)) / (pillSpan * 0.55), 0, 1);
+            var pillOp = transientOp * pillWidthGate;
+
+            SetUniformScaleIfChanged(TransientSplitPillScale, hostW / 2, hostH / 2, split);
+            SetTranslateIfChanged(TransientSplitPillShift, bubbleCenter.X - (hostW / 2), bubbleCenter.Y - (hostH / 2));
+            ApplySplitBannerClip(
+                TransientSplitPillHost,
+                ref _transientPillClip,
+                ref _lastTransientPillClipW,
+                ref _lastTransientPillClipHostW,
+                bubbleW,
+                hostW,
+                hostH);
+            SetOpacityIfChanged(TransientSplitPillHost, pillOp);
+        }
+        else if (TransientSplitPillHost.Opacity != 0)
+        {
+            TransientSplitPillHost.Opacity = 0;
+        }
+
+        var showWifiLiquid = split > 0.01
+            && !_hintGlyphDisplayed
+            && _transient is not null
+            && _transientVisualKind == TransientVisualKind.WifiLiquidPill
+            && WifiLiquidPill.Mode != Rendering.WifiLiquidMode.None
+            && transientOp > 0.001;
+        if (showWifiLiquid)
+        {
+            var hostW = Math.Clamp(bubbleW, SplitDotSize, Rendering.WifiLiquidSignalView.MaxBubbleWidth);
+            const double hostH = SplitDotSize;
+            WifiLiquidPill.SetBubbleWidth(hostW);
+            SetUniformScaleIfChanged(WifiLiquidPillScale, hostW / 2, hostH / 2, split);
+            SetTranslateIfChanged(WifiLiquidPillShift, bubbleCenter.X - (hostW / 2), bubbleCenter.Y - (hostH / 2));
+            SetOpacityIfChanged(WifiLiquidPill, transientOp);
+        }
+        else if (WifiLiquidPill.Opacity != 0)
+        {
+            WifiLiquidPill.Opacity = 0;
         }
 
         if (split > 0.01 && _displayedPrivacy.AnyActive && privacyOp > 0.001)
@@ -7082,13 +7192,22 @@ public partial class IslandWindow : Window
     private void CleanupSettledSplitVisuals(double split)
     {
         if (!_hasTransient && ((_split.IsAtRest && split <= 0.01) || (_transientGlyphOpacity.IsAtRest && _transientGlyphOpacity.Current <= 0.005)))
+        {
             _transient = null;
+            _transientVisualKind = TransientVisualKind.None;
+            TransientSplitPillHost.Opacity = 0;
+            TransientSplitPillHost.Clip = null;
+            _lastTransientPillClipW = -1;
+            _lastTransientPillClipHostW = -1;
+            WifiLiquidPill.Opacity = 0;
+            WifiLiquidPill.Reset();
+        }
 
         if (_hintGlyphDisplayed && !_wantHintGlyph
             && ((_split.IsAtRest && split <= 0.01) || (_transientGlyphOpacity.IsAtRest && _transientGlyphOpacity.Current <= 0.005)))
         {
             _hintGlyphDisplayed = false;
-            if (_transient is not null) UpdateTransientVisualContent(_transient);
+            if (_transient is not null) UpdateTransientVisualContent(_transient, restartAnimation: false);
         }
 
         if (!EffectivePrivacyStatus.AnyActive && ((_split.IsAtRest && split <= 0.01) || (_privacyGlyphOpacity.IsAtRest && _privacyGlyphOpacity.Current <= 0.005)))
@@ -7607,8 +7726,13 @@ public partial class IslandWindow : Window
         PluginSplitText.Foreground = bannerFg;
         if (lightFlipped) UpdatePluginTheme();
         MilestoneSplitBannerText.Foreground = bannerFg;
+        WifiLiquidPill.SetLightMix(t);
         if (_hintGlyphDisplayed && _activeMilestoneBanner is { } hintItem) UpdateHintGlyphVisualContent(hintItem);
-        else if (_transient is not null) UpdateTransientVisualContent(_transient);
+        else if (_transient is not null)
+        {
+            if (_transientVisualKind == TransientVisualKind.GlyphOrb) UpdateTransientVisualContent(_transient, restartAnimation: false);
+            else ApplyTransientTheme();
+        }
         else SplitGlyph.Foreground = bannerFg;
         ApplyMilestoneBannerTheme();
         ApplyBootGreetingTheme();
@@ -7760,13 +7884,18 @@ public partial class IslandWindow : Window
     private bool IsViewingMilestoneOwner =>
         _activeMilestoneBanner is not null && IsViewingMilestoneItem(_activeMilestoneBanner);
 
+    /// <summary>整点报时右侧横幅统一使用英文 12 小时制（如 <c>8:00 PM</c>、<c>12:00 AM</c>），不受界面中英文切换影响。</summary>
+    internal static string FormatTopOfHourBannerText(DateTime hour)
+        => new DateTime(hour.Year, hour.Month, hour.Day, hour.Hour, 0, 0, hour.Kind)
+            .ToString("h:00 tt", CultureInfo.InvariantCulture);
+
     private void OnClockTopOfHour(DateTime hour)
     {
         var item = new SideBannerItem(
             Kind: SideBannerKind.ClockTopOfHour,
             OwnerProviderId: "clock",
-            Text: $"{hour:HH:00}",
-            Glyph: "\uE823",
+            Text: FormatTopOfHourBannerText(hour),
+            Glyph: null,
             UseDot: false,
             DarkAccent: Color.FromArgb(0xFF, 0x60, 0xA5, 0xFA),
             LightAccent: Color.FromArgb(0xFF, 0x00, 0x66, 0xCC));
@@ -8339,6 +8468,21 @@ public partial class IslandWindow : Window
     internal bool IsMilestoneBannerDotVisible => MilestoneSplitBannerDot.Visibility == Visibility.Visible;
 
     internal void TriggerClockTopOfHourForTest(DateTime hour) => OnClockTopOfHour(hour);
+    internal void SetActivitySetForTest(ActivitySet set) => SetActivitySet(set);
+    internal bool IsTransientSplitPillVisibleForTest => TransientSplitPillHost.Opacity > 0.5;
+    internal string TransientSplitPillTextForTest => TransientSplitPillText.Text;
+    internal string TransientSplitPillGlyphForTest => TransientSplitPillGlyph.Text;
+    internal bool IsWifiLiquidPillVisibleForTest => WifiLiquidPill.Opacity > 0.5;
+    internal Rendering.WifiLiquidMode WifiLiquidModeForTest => WifiLiquidPill.Mode;
+    internal string WifiLiquidLabelForTest => WifiLiquidPill.LabelText;
+    internal void SnapWifiLiquidForTest(Rendering.WifiLiquidMode mode, double elapsedSeconds)
+    {
+        var ppd = GetPixelsPerDip();
+        var w = Rendering.WifiLiquidSignalView.MeasureBubbleWidth(mode, ppd);
+        _wifiLiquidBubbleWidth = w;
+        WifiLiquidPill.SnapForTest(mode, elapsedSeconds, w);
+        ApplyVisuals();
+    }
     internal void TriggerBatteryDropMilestoneForTest(int percent) => OnBatteryDropMilestone(percent);
     internal void TriggerBatteryChargeThresholdForTest(int percent) => OnBatteryChargeThreshold(percent);
     internal void TriggerAgyMilestoneForTest(AgyMilestoneEvent ev) => OnAgyMilestoneTriggered(ev);

@@ -1140,9 +1140,9 @@ public static class Loc
         public static string VolumeMuted => Pick("Muted", "已静音");
         public static string VolumeTitle => Pick("Volume", "音量");
 
-        // U 盘插拔
-        public static string UsbArrivedTitle(string drivesText) => Pick($"{drivesText} connected", $"{drivesText} 已接入");
-        public static string UsbEjectedTitle(string drivesText) => Pick($"{drivesText} safely ejected", $"{drivesText} 已安全弹出");
+        // U 盘插拔（盘符与 in / out 中英文统一）
+        public static string UsbArrivedTitle(string drivesText) => $"{drivesText} in";
+        public static string UsbEjectedTitle(string drivesText) => $"{drivesText} out";
         public static string UsbExternalStorage => Pick("External storage", "外接存储");
         public static string UsbSafeToRemove => Pick("Safe to remove", "可放心拔出");
         public static string UsbFreeSpace(string freeText, string totalText) => Pick(

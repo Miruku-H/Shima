@@ -222,6 +222,54 @@
                     </TextBlock.RenderTransform>
                 </TextBlock>
 
+                <!-- Split 态右侧瞬时事件胶囊（U 盘接入/弹出：[图标] E: in / E: out）。 -->
+                <Grid x:Name="TransientSplitPillHost"
+                      Height="32"
+                      HorizontalAlignment="Left"
+                      VerticalAlignment="Top"
+                      Opacity="0"
+                      IsHitTestVisible="False">
+                    <Grid.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="TransientSplitPillScale"/>
+                            <TranslateTransform x:Name="TransientSplitPillShift"/>
+                        </TransformGroup>
+                    </Grid.RenderTransform>
+                    <StackPanel Orientation="Horizontal"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center">
+                        <TextBlock x:Name="TransientSplitPillGlyph"
+                                   FontFamily="{StaticResource IconFont}"
+                                   FontSize="12"
+                                   Foreground="#60A5FA"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,6,0"/>
+                        <TextBlock x:Name="TransientSplitPillText"
+                                   FontFamily="{StaticResource UiFont}"
+                                   FontSize="11.5"
+                                   FontWeight="Medium"
+                                   Foreground="#F2FFFFFF"
+                                   VerticalAlignment="Center"
+                                   TextTrimming="CharacterEllipsis"
+                                   Typography.NumeralAlignment="Tabular"
+                                   MaxWidth="216"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Split 态右侧 Wi-Fi 连接/断开 W2 琉璃波纹胶囊（120fps 纯矢量渲染，完播 0% 空闲 CPU）。 -->
+                <r:WifiLiquidSignalView x:Name="WifiLiquidPill"
+                                        HorizontalAlignment="Left"
+                                        VerticalAlignment="Top"
+                                        Opacity="0"
+                                        IsHitTestVisible="False">
+                    <r:WifiLiquidSignalView.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="WifiLiquidPillScale"/>
+                            <TranslateTransform x:Name="WifiLiquidPillShift"/>
+                        </TransformGroup>
+                    </r:WifiLiquidSignalView.RenderTransform>
+                </r:WifiLiquidSignalView>
+
                 <!-- Split 态右侧隐私指示器（摄像头绿点 / 麦克风橙点 / 位置蓝点）。
                      与 SplitGlyph 同级、位于 ContentHost 之外，不被主胶囊轮廓裁切。
                      改用固定尺寸 Grid（64×32）+ 独立缩放/平移变换：1↔2↔3 传感器增减时全程零布局抖动，
