@@ -154,8 +154,29 @@ public partial class IslandWindow
         if (string.Equals(_selectedCodexAccountKey, nextSelected, StringComparison.Ordinal))
             return;
 
+        // Mirror AGY Quota account switching: capture the full Codex card into PluginSwapSnapshot
+        // and crossfade on the unified 120fps _pluginSwap spring in lockstep with _height,
+        // eliminating footer teleportation, empty black voids, and 60fps storyboard desync.
+        var shouldCrossFade = _pluginCardOpacity.Current > 0.5 && PluginMotion.ShouldAnimate;
+        if (shouldCrossFade)
+            CapturePluginSwapSnapshot();
+        else
+            EndPluginSwapTransition();
+
+        var prevHeight = _pluginCardHeight;
         _selectedCodexAccountKey = nextSelected;
-        RenderPluginCard();
+        RenderPluginCard(applyState: false);
+
+        var transitioned = shouldCrossFade && PluginSwapSnapshot.Source is not null;
+        if (transitioned)
+            StartPluginSwapTransition(isPluginSwitch: true, verticalShift: false);
+        else if (shouldCrossFade)
+            EndPluginSwapTransition();
+
+        if (Math.Abs(_pluginCardHeight - prevHeight) > 0.5 && !_inApplyState)
+            ApplyState(animate: true);
+        else if (transitioned)
+            HookRender();
     }
 
     private (string? Line, string? Sub) FormatCompactLyricWithPlugins(
@@ -753,7 +774,7 @@ public partial class IslandWindow
         }
     }
 
-    private void StartPluginSwapTransition(bool isPluginSwitch)
+    private void StartPluginSwapTransition(bool isPluginSwitch, bool verticalShift = true)
     {
         if (!PluginMotion.ShouldAnimate || PluginSwapSnapshot.Source is null)
         {
@@ -761,8 +782,12 @@ public partial class IslandWindow
             return;
         }
 
-        _pluginSwapOutShiftPx = isPluginSwitch ? PluginMotion.CardSwitchOutShiftPx : PluginMotion.CardRefreshOutShiftPx;
-        _pluginSwapInShiftPx = isPluginSwitch ? PluginMotion.CardSwitchInShiftPx : PluginMotion.CardRefreshInShiftPx;
+        _pluginSwapOutShiftPx = verticalShift
+            ? (isPluginSwitch ? PluginMotion.CardSwitchOutShiftPx : PluginMotion.CardRefreshOutShiftPx)
+            : 0;
+        _pluginSwapInShiftPx = verticalShift
+            ? (isPluginSwitch ? PluginMotion.CardSwitchInShiftPx : PluginMotion.CardRefreshInShiftPx)
+            : 0;
         _pluginSwap.Configure(
             isPluginSwitch ? PluginMotion.CardSwitchStiffness : PluginMotion.CardRefreshStiffness,
             isPluginSwitch ? PluginMotion.CardSwitchDamping : PluginMotion.CardRefreshDamping);
@@ -776,8 +801,10 @@ public partial class IslandWindow
     private void ApplyPluginSwapVisuals()
     {
         var swap = Math.Clamp(_pluginSwap.Current, 0, 1);
-        var fadeOut = Math.Clamp(1.0 - (swap * 1.55), 0, 1);
-        var fadeIn = Math.Clamp((swap - 0.10) / 0.72, 0, 1);
+        // Match AGY Quota's crisp staggered crossfade: outgoing clears before 100ms so
+        // removed sections (e.g. Model Usage) never ghost over the incoming account footer.
+        var fadeOut = Math.Clamp(1.0 - (swap * 1.65), 0, 1);
+        var fadeIn = Math.Clamp((swap - 0.12) / 0.65, 0, 1);
 
         if (PluginSwapSnapshot.Source is not null)
         {
@@ -905,8 +932,11 @@ public partial class IslandWindow
             : null;
         NormalizeSelectedCodexAccountKey(parity);
         var tabList = ResolveCardTabList(selected);
-        _codexCardView.Update(selected, tabList, _lightSurface.Current > 0.5, CurrentPluginUtcNow(), parity, _selectedCodexAccountKey);
-        SyncCodexCardLayout(applyState: true);
+        var layoutChanged = _codexCardView.Update(selected, tabList, _lightSurface.Current > 0.5, CurrentPluginUtcNow(), parity, _selectedCodexAccountKey);
+        if (layoutChanged)
+            SyncCodexCardLayout(applyState: true);
+        else
+            EnsurePluginCardCanvasHeight(_pluginCardHeight);
     }
 
     private void NormalizeSelectedCodexAccountKey(CodexMultiAccountSnapshot? parity)
@@ -958,24 +988,36 @@ public partial class IslandWindow
             EndPluginTextInput();
             _pluginRenderer = null;
             _quickNotesView = null;
-            _codexCardView ??= new CodexQuotaCardView(
-                SelectPluginFromCard,
-                id => _plugins?.Retry(id),
-                SelectCodexAccountFromCard);
+            var newlyAttached = false;
+            if (_codexCardView is null)
+            {
+                _codexCardView = new CodexQuotaCardView(
+                    SelectPluginFromCard,
+                    id => _plugins?.Retry(id),
+                    SelectCodexAccountFromCard);
+                newlyAttached = true;
+            }
             if (!ReferenceEquals(PluginContent.Content, _codexCardView))
+            {
                 PluginContent.Content = _codexCardView;
+                newlyAttached = true;
+            }
 
             var parity = string.Equals(selected.Id, CodexPackage.Id, StringComparison.Ordinal)
                 ? GetCodexParitySnapshot()
                 : null;
             NormalizeSelectedCodexAccountKey(parity);
 
+            var hostReconfigured = newlyAttached
+                || Math.Abs(_pluginCardWidth - AgyQuotaCardWidth) > 0.5
+                || PluginContentHost.Visibility != Visibility.Visible;
             _pluginCardWidth = AgyQuotaCardWidth;
             _pluginCardPadV = AgyQuotaPadV;
             PluginContentHost.Width = AgyQuotaContentWidth;
             PluginContentHost.Visibility = Visibility.Visible;
-            _codexCardView.Update(selected, tabList, light, CurrentPluginUtcNow(), parity, _selectedCodexAccountKey);
-            SyncCodexCardLayout(applyState);
+            var changed = _codexCardView.Update(selected, tabList, light, CurrentPluginUtcNow(), parity, _selectedCodexAccountKey);
+            if (changed || hostReconfigured)
+                SyncCodexCardLayout(applyState);
             return;
         }
 

@@ -26,10 +26,10 @@ internal enum PluginTransitionMode
 /// </summary>
 internal static class PluginMotion
 {
-    internal const double CardSwitchStiffness = 260.0;
-    internal const double CardSwitchDamping = 32.25;
-    internal const double CardSwitchOutShiftPx = 4.0;
-    internal const double CardSwitchInShiftPx = 5.0;
+    internal const double CardSwitchStiffness = 280.0;
+    internal const double CardSwitchDamping = 33.5;
+    internal const double CardSwitchOutShiftPx = 3.0;
+    internal const double CardSwitchInShiftPx = 4.0;
 
     internal const double CardRefreshStiffness = 230.0;
     internal const double CardRefreshDamping = 30.3;

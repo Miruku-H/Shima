@@ -223,7 +223,7 @@ internal sealed class CodexQuotaCardView : Border
     private bool _refreshHovered;
     private bool _hasRenderedOnce;
     private string? _lastViewedAccountKey;
-    private int _lastViewedAccountIdx = -1;
+    private string? _lastRenderFingerprint;
     private string _lastAccountFooterSignature = string.Empty;
     private int _accountScrollAnimGen;
     private double _accountScrollGoal;
@@ -739,7 +739,7 @@ internal sealed class CodexQuotaCardView : Border
             _retry(_selectedId);
     }
 
-    public void Update(
+    public bool Update(
         PluginView view,
         IReadOnlyList<PluginView> enabled,
         bool light,
@@ -756,23 +756,23 @@ internal sealed class CodexQuotaCardView : Border
 
         var pluginChanged = _hasRenderedOnce
             && !string.Equals(prevSelectedId, view.Id, StringComparison.Ordinal);
-        var nextAccountIdx = FindSelectedAccountIndex(model);
         var accountSwitched = _hasRenderedOnce
             && !string.Equals(_lastViewedAccountKey, model.ViewedAccountKey, StringComparison.Ordinal)
             && (!string.IsNullOrEmpty(_lastViewedAccountKey) || !string.IsNullOrEmpty(model.ViewedAccountKey));
-        var slideDirection = (nextAccountIdx >= 0 && _lastViewedAccountIdx >= 0 && nextAccountIdx < _lastViewedAccountIdx)
-            ? -1
-            : 1;
+
+        var fingerprint = ComputeRenderFingerprint(view.Id, enabled, light, model);
+        if (_hasRenderedOnce && !pluginChanged && !accountSwitched
+            && string.Equals(fingerprint, _lastRenderFingerprint, StringComparison.Ordinal))
+        {
+            if (!string.Equals(_syncText.Text, model.SyncText, StringComparison.Ordinal))
+                _syncText.Text = model.SyncText;
+            return false;
+        }
 
         if (pluginChanged || accountSwitched)
-            ResetContentScrollToHome();
-
-        if (accountSwitched)
         {
-            if (PluginMotion.ShouldAnimate)
-                _bodyTransition.CaptureSnapshot();
-            else
-                _bodyTransition.ResetImmediate();
+            ResetContentScrollToHome();
+            _bodyTransition.ResetImmediate();
         }
 
         RebuildTabs(view.Id, enabled, light);
@@ -784,28 +784,100 @@ internal sealed class CodexQuotaCardView : Border
         RebuildAccountFooter(model, light);
         ApplyFooter(model, light);
 
-        if (accountSwitched)
-        {
-            if (PluginMotion.ShouldAnimate)
-                _bodyTransition.PlayTransition(PluginTransitionMode.HorizontalSlide, slideDirection);
-            else
-                _bodyTransition.ResetImmediate();
-        }
-
         _lastViewedAccountKey = model.ViewedAccountKey;
-        _lastViewedAccountIdx = nextAccountIdx;
+        _lastRenderFingerprint = fingerprint;
         _hasRenderedOnce = true;
+        return true;
     }
 
-    private static int FindSelectedAccountIndex(CodexQuotaCardModel model)
+    private static string ComputeRenderFingerprint(
+        string selectedId,
+        IReadOnlyList<PluginView> enabled,
+        bool light,
+        CodexQuotaCardModel model)
     {
-        if (model.Accounts.IsDefaultOrEmpty) return -1;
-        for (var i = 0; i < model.Accounts.Length; i++)
+        var sb = new StringBuilder(384);
+        sb.Append(light ? 'L' : 'D').Append('|')
+          .Append(Loc.IsZh ? 'Z' : 'E').Append('|')
+          .Append(selectedId).Append('|');
+
+        if (enabled.Count > 1)
         {
-            if (model.Accounts[i].IsSelected)
-                return i;
+            for (var i = 0; i < enabled.Count; i++)
+                sb.Append(enabled[i].Id).Append('=').Append(enabled[i].Name).Append(',');
         }
-        return -1;
+        sb.Append('|')
+          .Append(model.Title).Append('|')
+          .Append(model.PlanType).Append('|')
+          .Append(model.IsSample ? '1' : '0')
+          .Append(model.IsStandbyView ? 'S' : 'A')
+          .Append(model.IsDimmed ? 'd' : 'n')
+          .Append(model.CanRefresh ? 'r' : '0').Append('|')
+          .Append((int)model.State).Append('|')
+          .Append((int)model.OverallTone).Append('|')
+          .Append(model.StatusMessage).Append('|')
+          .Append(model.WarningBanner).Append('|')
+          .Append(model.StandbySummaryText).Append('|')
+          .Append(model.FooterText).Append('|')
+          .Append(model.SampleNotice).Append('|');
+
+        if (!model.ModelCapsules.IsDefaultOrEmpty)
+        {
+            for (var i = 0; i < model.ModelCapsules.Length; i++)
+            {
+                var c = model.ModelCapsules[i];
+                sb.Append(c.IsRunning ? 'R' : 'I').Append(':').Append(c.Label).Append(',');
+            }
+        }
+        sb.Append('|');
+
+        if (!model.Windows.IsDefaultOrEmpty)
+        {
+            for (var i = 0; i < model.Windows.Length; i++)
+            {
+                var w = model.Windows[i];
+                sb.Append(w.Key).Append(':')
+                  .Append(w.Title).Append(':')
+                  .Append(w.PercentText).Append(':')
+                  .Append(w.CountdownText).Append(':')
+                  .Append(w.ResetClockText).Append(':')
+                  .Append(w.DepletionText).Append(':')
+                  .Append((int)w.Tone)
+                  .Append(w.IsExhausted ? 'X' : '-')
+                  .Append(w.IsRecovered ? 'R' : '-')
+                  .Append(w.IsMissing ? 'M' : '-')
+                  .Append(w.IsReset ? 'Z' : '-')
+                  .Append(';');
+            }
+        }
+        sb.Append('|');
+
+        if (!model.TopModels.IsDefaultOrEmpty)
+        {
+            for (var i = 0; i < model.TopModels.Length; i++)
+            {
+                var m = model.TopModels[i];
+                sb.Append(m.DisplayName).Append(':')
+                  .Append(m.TokensText).Append(':')
+                  .Append(m.RequestsText).Append(':')
+                  .Append(m.IsActive ? '1' : '0').Append(',');
+            }
+        }
+        sb.Append('|');
+
+        if (!model.Accounts.IsDefaultOrEmpty)
+        {
+            for (var i = 0; i < model.Accounts.Length; i++)
+            {
+                var a = model.Accounts[i];
+                sb.Append(a.AccountKey).Append(':')
+                  .Append(a.Label).Append(':')
+                  .Append(a.IsActive ? '1' : '0')
+                  .Append(a.IsSelected ? '*' : '-').Append(',');
+            }
+        }
+
+        return sb.ToString();
     }
 
     private void RebuildTabs(string selectedId, IReadOnlyList<PluginView> enabled, bool light)
