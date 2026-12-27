@@ -534,6 +534,8 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("RoseSyncTests", () => WeatherProbe.RoseSyncTests.Run()),
         ("MouseRightDoubleClickHotkeyTests", () => WeatherProbe.MouseRightDoubleClickHotkeyTests.Run()),
         ("SettingsSearchTests", () => WeatherProbe.SettingsSearchTests.Run().Item2 == 0),
+        ("AppleMusicMetadataTests", () => WeatherProbe.AppleMusicMetadataTests.Run()),
+        ("CrossLangLyricsTests", () => WeatherProbe.CrossLangLyricsTests.Run()),
     };
 
     var realCfgPath = AppConfig.DefaultFilePath;
