@@ -1980,6 +1980,7 @@ public partial class IslandWindow
         _agyContextAlertTaskKey = nextTaskKey;
 
         AgySplitSpinner.SetAlertTone(nextActive ? nextTone : AgyContextTone.Unknown);
+        AgyOrbMusicAura.SetAlertTone(nextActive ? nextTone : AgyContextTone.Unknown);
         if (!string.Equals(AgySplitContextPctText.Text, nextText, StringComparison.Ordinal))
             AgySplitContextPctText.Text = nextText;
         ApplyAgyContextAlertTheme();
@@ -2004,6 +2005,13 @@ public partial class IslandWindow
         if (ComputeState() != IslandVisualState.Pill) return;
 
         OpenAgyTasksPopover(pinnedByClick: true, animate: true);
+    }
+
+    internal void SetAgyRunningTasksOverrideForTest(IReadOnlyList<AgyRunningTaskInfo>? overrideTasks)
+    {
+        _agyRunningTasksOverrideForTest = overrideTasks;
+        SyncAgyContextSplitAlertState();
+        ApplyState(animate: false);
     }
 
     internal void OpenAgyTasksPopoverForTest(bool pinnedByClick = true, bool animate = true, IReadOnlyList<AgyRunningTaskInfo>? overrideTasks = null)

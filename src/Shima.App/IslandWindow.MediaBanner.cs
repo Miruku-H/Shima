@@ -61,6 +61,12 @@ public partial class IslandWindow
     private Color? _mediaPulseAccentOverrideForTest;
     private Color? _lastAppliedMediaSplitAccent;
     private bool _mediaSplitAccentInitialized;
+    private bool _agyOrbMusicAuraActive;
+    private bool _agyOrbAuraPaletteInitialized;
+    private Color? _lastAgyOrbAuraPrimary;
+    private Color? _lastAgyOrbAuraSecondary;
+    private bool _lastAgyOrbAuraLight;
+    private bool _agyOrbAuraSnapshotLockedForTest;
 
     /// <summary>当前主岛体是否正展示歌曲页面（处于歌曲页时主胶囊已自带切歌驻留，无需在右侧重复弹歌名）。</summary>
     private bool IsOnMediaView =>
@@ -97,6 +103,12 @@ public partial class IslandWindow
 
     /// <summary>右侧后台听歌律动小球内的频谱控件（供离线截图与几何测试读取）。</summary>
     internal Rendering.SpectrumBars MediaSplitSpectrumBars => MediaSplitSpectrum;
+
+    /// <summary>右侧 Agent 运行球内的背景音乐融合层（琉璃光球 + 环轨共振丝弦，供测试验证与 2× 渲染）。</summary>
+    internal Rendering.AgyOrbMusicAura AgyOrbMusicAuraView => AgyOrbMusicAura;
+
+    /// <summary>Agent 运行球当前是否处于背景音乐融合律动激活态。</summary>
+    internal bool IsAgyOrbMusicAuraActive => _agyOrbMusicAuraActive;
 
     /// <summary>由 App 同步音乐与频谱总开关：关掉频谱或音乐模块时同步收回右侧律动小球。</summary>
     public void SetMediaPulseEnabled(bool enabled)
@@ -177,6 +189,11 @@ public partial class IslandWindow
         _mediaPulseOpacity.SnapTo(0);
         MediaSplitSpectrum.Opacity = 0;
         SetSenseHitTargetActive(MediaSplitPulseHitTarget, false);
+
+        _agyOrbMusicAuraActive = false;
+        _agyOrbAuraSnapshotLockedForTest = false;
+        AgyOrbMusicAura.Reset();
+        AgyOrbMusicAura.Opacity = 0;
         if (!_isClosed && hadSplit) ApplyState(animate: true);
     }
 
@@ -234,6 +251,12 @@ public partial class IslandWindow
 
         if (changed)
             SyncMediaSplitPulseState();
+        else if (_agyOrbMusicAuraActive || _mediaPulseDisplayed)
+        {
+            // 同封面色但切到花譜 / 初音 / 纯音乐等主题曲目时，仍需同步刷新双色主题
+            if (_mediaPulseDisplayed) ApplyMediaSplitSpectrumAccent();
+            if (_agyOrbMusicAuraActive || AgyOrbMusicAura.IsVisualActive) ApplyAgyOrbMusicAuraPalette();
+        }
     }
 
     private bool ResolveBackgroundMediaPlaying()
@@ -281,23 +304,106 @@ public partial class IslandWindow
         MediaSplitSpectrum.SetAccent(resolved);
     }
 
+    private (Color? Primary, Color? Secondary) ResolveAgyOrbMusicAuraColors()
+    {
+        var t = Math.Clamp(_lightSurface.Current, 0.0, 1.0);
+        if (_mediaPulseAccentOverrideForTest is { } forcedAccent)
+        {
+            var resolved = t <= 0.5 ? forcedAccent : AdjustAccentForLightSurface(forcedAccent);
+            return (resolved, null);
+        }
+
+        var target = ResolveActiveOrBackgroundMediaActivity();
+        if (target?.IsInstrumental == true)
+        {
+            return (
+                LerpColor(Color.FromRgb(0xF8, 0xD4, 0x86), Color.FromRgb(0xA8, 0x74, 0x1E), t),
+                LerpColor(Color.FromRgb(0xE5, 0xA4, 0x5C), Color.FromRgb(0x8E, 0x52, 0x1C), t));
+        }
+
+        if (target is not null && string.Equals(target.ProviderId, MediaViewId, StringComparison.Ordinal))
+        {
+            var artistKind = ResolveArtistIntroKind(target.Title, target.Subtitle);
+            if (artistKind == ArtistIntroKind.Kaf)
+            {
+                return (
+                    LerpColor(Color.FromRgb(0xFF, 0xB8, 0xD9), Color.FromRgb(0xC8, 0x37, 0x71), t),
+                    LerpColor(Color.FromRgb(0xD8, 0x92, 0xFF), Color.FromRgb(0x84, 0x3E, 0xC6), t));
+            }
+            if (artistKind == ArtistIntroKind.Miku)
+            {
+                return (
+                    LerpColor(Color.FromRgb(0x7A, 0xDA, 0xFF), Color.FromRgb(0x0E, 0x74, 0xB8), t),
+                    LerpColor(Color.FromRgb(0x5E, 0xEA, 0xD4), Color.FromRgb(0x0F, 0x94, 0x88), t));
+            }
+        }
+
+        return (ResolveSpectrumAccentForTheme(ResolveBackgroundMediaAccent(), target), null);
+    }
+
+    private void ApplyAgyOrbMusicAuraPalette(bool force = false)
+    {
+        var isLight = _lightSurface.Current > 0.5;
+        var (primary, secondary) = ResolveAgyOrbMusicAuraColors();
+        if (!force
+            && _agyOrbAuraPaletteInitialized
+            && _lastAgyOrbAuraLight == isLight
+            && _lastAgyOrbAuraPrimary == primary
+            && _lastAgyOrbAuraSecondary == secondary)
+        {
+            return;
+        }
+
+        _agyOrbAuraPaletteInitialized = true;
+        _lastAgyOrbAuraLight = isLight;
+        _lastAgyOrbAuraPrimary = primary;
+        _lastAgyOrbAuraSecondary = secondary;
+        AgyOrbMusicAura.SetLightSurface(isLight);
+        AgyOrbMusicAura.SetPalette(primary, secondary);
+    }
+
     private void SyncMediaSplitPulseState()
     {
         if (_isClosed) return;
 
         if (_mediaPulseDisplayed)
             ApplyMediaSplitSpectrumAccent();
+        if (_agyOrbMusicAuraActive || AgyOrbMusicAura.IsVisualActive)
+            ApplyAgyOrbMusicAuraPalette();
 
         var wantPulse = ShouldWantMediaPulseNow();
-        var synced = wantPulse == (_mediaPulseDisplayed && _mediaPulseOpacity.Target > 0.5 && _split.Target > 0.5);
+        var wantAgyAura = ShouldWantAgyOrbMusicAuraNow();
+        var synced = wantPulse == (_mediaPulseDisplayed && _mediaPulseOpacity.Target > 0.5 && _split.Target > 0.5)
+            && wantAgyAura == _agyOrbMusicAuraActive;
         if (!synced)
         {
             ApplyState(animate: true);
         }
-        else if (wantPulse && !_renderHooked && IsMediaSplitPulsing)
+        else if ((wantPulse && !_renderHooked && IsMediaSplitPulsing)
+            || (wantAgyAura && !_renderHooked && IsAgyAnimating))
         {
             HookRender();
         }
+    }
+
+    private bool ShouldWantAgyOrbMusicAuraNow()
+    {
+        if (!_backgroundMusicOrbEnabled || MotionPreferences.IsReducedMotion || IsOnMediaView || !ResolveBackgroundMediaPlaying())
+            return false;
+
+        var state = ComputeState();
+        if (state != IslandVisualState.Pill) return false;
+        var specialBanner = _welcomeActive || _updateBannerActive || _bootGreetingActive;
+        if (specialBanner) return false;
+        var effectivePrivacy = EffectivePrivacyStatus;
+        var effectiveAgyRunning = ResolveAgyRunning();
+        var wantTransient = _hasTransient;
+        var muteHintActive = !wantTransient && IsMuteHintActive;
+        var wantPrivacy = !wantTransient && !muteHintActive && effectivePrivacy.AnyActive;
+        var wantMilestone = !wantTransient && !wantPrivacy && _milestoneBannerActive && !IsViewingMilestoneOwner;
+        var wantMediaBanner = !wantTransient && !wantPrivacy && !wantMilestone && _mediaBannerActive;
+        var wantAgyBanner = !wantTransient && !wantPrivacy && !wantMilestone && !wantMediaBanner && effectiveAgyRunning && _agyBannerActive;
+        return !wantTransient && !wantPrivacy && !wantMilestone && !wantMediaBanner && effectiveAgyRunning && !wantAgyBanner;
     }
 
     private bool ShouldWantMediaPulseNow()
@@ -333,11 +439,28 @@ public partial class IslandWindow
     {
         _mediaPulseOverrideForTest = playing;
         _mediaPulseAccentOverrideForTest = accent;
+        _agyOrbAuraSnapshotLockedForTest = playing == true && spectrum is not null;
         if (spectrum is not null)
             MediaSplitSpectrum.SetValues(spectrum);
         EnsureMediaSplitPulseHitWired();
         ApplyMediaSplitSpectrumAccent(force: true);
+        ApplyAgyOrbMusicAuraPalette(force: true);
         ApplyState(animate: true);
+        if (_agyOrbAuraSnapshotLockedForTest && spectrum is not null && _agyOrbMusicAuraActive)
+            AgyOrbMusicAura.SnapForTest(true, spectrum, presence: 1.0, phaseTime: 1.35);
+    }
+
+    /// <summary>STA 测试入口：确定性注入运行球内音乐融合层（琉璃光球 + 共振丝弦）的动画帧，供 2× 离屏渲染验收。</summary>
+    internal void SetAgyOrbMusicAuraFrameForTest(
+        bool active,
+        float[]? spectrum,
+        double presence = 1.0,
+        double phaseTime = 1.35)
+    {
+        _agyOrbAuraSnapshotLockedForTest = active;
+        ApplyAgyOrbMusicAuraPalette(force: true);
+        AgyOrbMusicAura.SnapForTest(active, spectrum ?? [], presence, phaseTime);
+        ApplyVisuals();
     }
 
     /// <summary>STA 测试入口：模拟单击右侧律动小球，验证一键切回音乐页。</summary>

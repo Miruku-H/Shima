@@ -4994,14 +4994,27 @@ public partial class IslandWindow : Window
         if (wantAgySpinner)
             SyncAgyContextSplitAlertState();
         else
+        {
             AgySplitSpinner.SetAlertTone(AgyContextTone.Unknown);
-        var wantMediaPulse = _backgroundMusicOrbEnabled && !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && !wantAgyBanner && !wantAgySpinner && !IsOnMediaView && state == IslandVisualState.Pill && ResolveBackgroundMediaPlaying();
+            AgyOrbMusicAura.SetAlertTone(AgyContextTone.Unknown);
+        }
+        var bgMusicEligible = _backgroundMusicOrbEnabled && !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && !wantAgyBanner && !IsOnMediaView && state == IslandVisualState.Pill && ResolveBackgroundMediaPlaying();
+        var wantMediaPulse = bgMusicEligible && !wantAgySpinner;
+        var wantAgyMusicAura = bgMusicEligible && wantAgySpinner && !MotionPreferences.IsReducedMotion;
+        _agyOrbMusicAuraActive = wantAgyMusicAura;
+        AgyOrbMusicAura.SetActive(wantAgyMusicAura);
+        if (wantAgyMusicAura)
+        {
+            AgyOrbMusicAura.SetAlertTone(_agyContextAlertActive ? _agyContextAlertTone : AgyContextTone.Unknown);
+            ApplyAgyOrbMusicAuraPalette();
+        }
         // Demand cannot depend on AudioPulse.IsAvailable: the capture thread may still be stopped.
         var wantMain = !specialBanner && !showPluginPeek && !PluginCardOpen && state == IslandVisualState.Pill && _activity is { HasTransportControls: true };
-        if (NeedsMainSpectrum != wantMain || NeedsBackgroundSpectrum != wantMediaPulse)
+        var wantBgAudio = wantMediaPulse || wantAgyMusicAura;
+        if (NeedsMainSpectrum != wantMain || NeedsBackgroundSpectrum != wantBgAudio)
         {
             NeedsMainSpectrum = wantMain;
-            NeedsBackgroundSpectrum = wantMediaPulse;
+            NeedsBackgroundSpectrum = wantBgAudio;
             AudioDemandChanged?.Invoke();
         }
         var wantSplit = wantTransient || wantHintGlyph || wantPrivacy || wantMilestoneBanner || wantMediaBanner || wantAgyBanner || wantAgySpinner || wantMediaPulse;
@@ -5754,24 +5767,26 @@ public partial class IslandWindow : Window
             CloseAgyTasksPopover(animate: true);
         }
 
-        var wantMediaPulse = _backgroundMusicOrbEnabled
+        var bgMusicEligible = _backgroundMusicOrbEnabled
             && !_hasTransient
             && !EffectivePrivacyStatus.AnyActive
             && !wantMilestone
             && !wantMediaBanner
             && !wantBanner
-            && !wantSpinner
             && !IsOnMediaView
             && state == IslandVisualState.Pill
             && ResolveBackgroundMediaPlaying();
+        var wantMediaPulse = bgMusicEligible && !wantSpinner;
+        var wantAgyMusicAura = bgMusicEligible && wantSpinner && !MotionPreferences.IsReducedMotion;
 
         var bannerSynced = wantBanner == (_agyBannerDisplayed && _agyBannerOpacity.Target > 0.5 && _split.Target > 0.5);
         var spinnerSynced = wantSpinner == (_agySpinnerDisplayed && _agySpinnerOpacity.Target > 0.5 && _split.Target > 0.5);
         var targetSpinnerWidth = wantSpinner && _agyContextAlertActive ? Math.Max(SplitDotSize, _agyContextAlertBubbleWidth) : SplitDotSize;
         var spinnerWidthSynced = !wantSpinner || Math.Abs(_splitWidth.Target - targetSpinnerWidth) <= 0.5;
         var mediaPulseSynced = wantMediaPulse == (_mediaPulseDisplayed && _mediaPulseOpacity.Target > 0.5 && _split.Target > 0.5);
+        var agyAuraSynced = wantAgyMusicAura == _agyOrbMusicAuraActive;
 
-        if (!bannerSynced || !spinnerSynced || !spinnerWidthSynced || !mediaPulseSynced || alertChanged)
+        if (!bannerSynced || !spinnerSynced || !spinnerWidthSynced || !mediaPulseSynced || !agyAuraSynced || alertChanged)
         {
             ApplyState(animate: true);
         }
@@ -6896,6 +6911,32 @@ public partial class IslandWindow : Window
             SetTranslateIfChanged(AgySplitShift, rawX, rawY);
             SetOpacityIfChanged(AgySplitSpinner, agySpinnerOp);
 
+            if (AgyOrbMusicAura.IsVisualActive)
+            {
+                AgyOrbMusicAura.SetBubbleWidth(liveSplitW);
+                SetUniformScaleIfChanged(AgyOrbMusicAuraScale, liveSplitW / 2.0, SplitDotSize / 2.0, effScale);
+                var auraX = bubbleLeft;
+                var auraY = bubbleCenter.Y - (SplitDotSize / 2.0);
+                if (effScale == 1.0)
+                {
+                    auraX = Math.Round(auraX * ppd) / ppd;
+                    auraY = Math.Round(auraY * ppd) / ppd;
+                }
+                SetTranslateIfChanged(AgyOrbMusicAuraShift, auraX, auraY);
+                SetOpacityIfChanged(AgyOrbMusicAura, agySpinnerOp);
+                if (frameDt > 0.0 && !_agyOrbAuraSnapshotLockedForTest)
+                {
+                    ReadOnlySpan<float> auraTargets = _agyOrbMusicAuraActive && _audio is { IsAvailable: true, IsActive: true }
+                        ? _audio.Spectrum
+                        : default;
+                    AgyOrbMusicAura.Step(auraTargets, frameDt);
+                }
+            }
+            else if (AgyOrbMusicAura.Opacity != 0)
+            {
+                AgyOrbMusicAura.Opacity = 0;
+            }
+
             var pctTextWidthGate = _agyContextAlertActive && liveSplitW > SplitDotSize + 2.0
                 ? Math.Clamp((liveSplitW - SplitDotSize - 4.0) / Math.Max(14.0, (bubbleW - SplitDotSize) * 0.55), 0.0, 1.0)
                 : 0.0;
@@ -6943,6 +6984,8 @@ public partial class IslandWindow : Window
         {
             if (AgySplitSpinner.Opacity != 0)
                 AgySplitSpinner.Opacity = 0;
+            if (AgyOrbMusicAura.Opacity != 0)
+                AgyOrbMusicAura.Opacity = 0;
             if (AgySplitContextPctText.Opacity != 0)
                 AgySplitContextPctText.Opacity = 0;
             SetSenseHitTargetActive(AgySplitSpinnerHitTarget, false);
@@ -7114,6 +7157,10 @@ public partial class IslandWindow : Window
                 AgySplitSpinner.SetSpinning(false);
                 AgySplitSpinner.SetRunningCount(0);
                 AgySplitSpinner.SetAlertTone(AgyContextTone.Unknown);
+                _agyOrbMusicAuraActive = false;
+                AgyOrbMusicAura.SetAlertTone(AgyContextTone.Unknown);
+                AgyOrbMusicAura.Reset();
+                AgyOrbMusicAura.Opacity = 0;
                 AgySplitContextPctText.Opacity = 0;
                 SetSenseHitTargetActive(AgySplitSpinnerHitTarget, false);
                 if (_agyTasksPopoverOpen) CloseAgyTasksPopover(animate: true);
@@ -7514,6 +7561,8 @@ public partial class IslandWindow : Window
             Spectrum.SetAccent(ResolveSpectrumAccentForTheme(_activity?.AccentColor));
         if (_mediaPulseDisplayed)
             ApplyMediaSplitSpectrumAccent(force: true);
+        if (_agyOrbMusicAuraActive || AgyOrbMusicAura.IsVisualActive)
+            ApplyAgyOrbMusicAuraPalette(force: true);
 
         // 4. 媒体传输按钮、节电按钮、AirPods 入口、天气设置按钮与时钟内存清理按钮
         ApplyTransportButtonColors(t);
@@ -7543,6 +7592,7 @@ public partial class IslandWindow : Window
             WelcomeView.IsLightSurface = isLight;
             UpdateView.IsLightSurface = isLight;
             AgySplitSpinner.SetLightSurface(isLight);
+            AgyOrbMusicAura.SetLightSurface(isLight);
             UpdateProgressGlowBrushes(isLight);
             RefreshToolbarStates();
             ApplyAgyQuotaTheme(rebuildIfVisible: true);
