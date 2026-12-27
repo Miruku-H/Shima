@@ -25,6 +25,7 @@ internal sealed class CodexMonitor : IDisposable
 
     private readonly Dispatcher _dispatcher;
     private readonly DispatcherTimer _expiry, _restart, _standbyResetTimer, _authDebounce;
+    private DispatcherTimer? _deferredLaunch;
     private readonly PluginStateStore _store;
     private readonly CodexPackage _package;
     private readonly CodexAccountStore _accountStore;
@@ -267,7 +268,7 @@ internal sealed class CodexMonitor : IDisposable
         }
     }
 
-    internal void Start(bool confirmed = false)
+    internal void Start(bool confirmed = false, int deferLaunchMs = 0)
     {
         if (Enabled || _disposed) return;
         try
@@ -289,10 +290,39 @@ internal sealed class CodexMonitor : IDisposable
             _usageReader.SetSuspended(_suspended);
             _usageReader.Start();
             ScheduleStandbyResetTimer();
-            Launch();
+            if (deferLaunchMs > 0 && !_suspended)
+            {
+                _status = "starting";
+                Publish();
+                ScheduleDeferredStartupLaunch(deferLaunchMs);
+            }
+            else
+            {
+                Launch();
+            }
         }
         catch (Exception e) when (Expected(e)) { Stop(); _status = "storage"; }
         finally { _updated(); }
+    }
+
+    private void ScheduleDeferredStartupLaunch(int delayMs)
+    {
+        _deferredLaunch ??= CreateDeferredLaunchTimer();
+        _deferredLaunch.Stop();
+        _deferredLaunch.Interval = TimeSpan.FromMilliseconds(Math.Max(50, delayMs));
+        _deferredLaunch.Start();
+    }
+
+    private DispatcherTimer CreateDeferredLaunchTimer()
+    {
+        var timer = new DispatcherTimer(DispatcherPriority.Background, _dispatcher);
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (!_disposed && Enabled && !_suspended && _transport is null)
+                Launch();
+        };
+        return timer;
     }
 
     // Metadata-only stat for auth.json changes; NEVER opens or reads credential file bytes.
@@ -649,6 +679,7 @@ internal sealed class CodexMonitor : IDisposable
 
     internal void Retry()
     {
+        _deferredLaunch?.Stop();
         if (!CheckAuthorization() || _suspended) return;
         EnsureAuthWatcher();
         var currentAuthWrite = TryGetAuthLastWriteUtc();
@@ -685,6 +716,7 @@ internal sealed class CodexMonitor : IDisposable
         if (value)
         {
             DisarmAuthWatcher();
+            _deferredLaunch?.Stop();
             _restart.Stop();
             if (_transport is null && _status == "starting")
             {
@@ -751,6 +783,11 @@ internal sealed class CodexMonitor : IDisposable
         if (_disposed) return;
         var wasForeground = IsForeground;
         _activeVisible = isForeground;
+        if (isForeground && Enabled && !_suspended && _deferredLaunch is { IsEnabled: true })
+        {
+            _deferredLaunch.Stop();
+            if (_transport is null) Launch();
+        }
         UpdateCadence(wasForeground, openedNow: isForeground);
     }
 
@@ -808,6 +845,7 @@ internal sealed class CodexMonitor : IDisposable
         Volatile.Write(ref _companionPid, 0);
         var transport = _transport;
         _transport = null;
+        _deferredLaunch?.Stop();
         _restart.Stop();
         if (preserveView)
         {

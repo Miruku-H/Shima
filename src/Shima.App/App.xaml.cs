@@ -61,6 +61,7 @@ public partial class App : Application
     private bool _justUpdatedLaunch;
     private bool _clearExitFilesOnStart;
     private readonly CancellationTokenSource _shutdownCts = new();
+    private CancellationTokenSource? _bootQuietWakeCts;
 
     /// <summary>歌词偏移滑块的提交防抖（落盘 + 通知设置页），见 <see cref="ScheduleLyricOffsetCommit"/>。</summary>
     private DispatcherTimer? _lyricOffsetCommitTimer;
@@ -168,13 +169,34 @@ public partial class App : Application
 
             AttachSingleInstanceAcceptance(_singleInstance);
 
-            LegacyIdentity.ImportProfile();
             _isAutoStartLaunch = AutoStart.IsAutoStartLaunch(e.Args);
             var justUpdated = UpdateService.TryGetJustUpdatedFromVersion(e.Args, out _);
             var isRecoveredLaunch = RenderHealthGuard.IsRecoveredLaunch(e.Args);
             _clearExitFilesOnStart = Array.Exists(e.Args,
                 a => string.Equals(a, ClearExitFilesOnStartArg, StringComparison.OrdinalIgnoreCase));
-            InitializePrimaryInstance(startupSw, _isAutoStartLaunch, justUpdated, isRecoveredLaunch);
+
+            var profile = StartupTimingBudget.ResolveProfile(_isAutoStartLaunch, isRecoveredLaunch);
+            var budget = StartupTimingBudget.For(profile);
+            var bootQuietMs = StartupTimingBudget.ResolveEffectiveBootQuietDelayMs(
+                profile,
+                HasStartupAutomationOrPreviewOverride());
+
+            if (bootQuietMs > 0)
+            {
+                Diag.Log($"[startup] 开机自启静默避峰 {bootQuietMs}ms（零 CPU 等待系统桌面与驱动稳定）");
+                StartPrimaryInstanceAfterBootQuietAsync(
+                    startupSw,
+                    bootQuietMs,
+                    budget,
+                    _isAutoStartLaunch,
+                    justUpdated,
+                    isRecoveredLaunch);
+            }
+            else
+            {
+                LegacyIdentity.ImportProfile();
+                InitializePrimaryInstance(startupSw, budget, _isAutoStartLaunch, justUpdated, isRecoveredLaunch);
+            }
         }
         catch (Exception ex)
         {
@@ -234,23 +256,91 @@ public partial class App : Application
         return _handledUiExceptionTicks.Count > UiCrashLoopMaxHandled;
     }
 
+    private static bool HasStartupAutomationOrPreviewOverride() =>
+        !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(UpdateService.PreviewWelcomeVersionEnvVar))
+        || UpdateService.TryCreatePreviewUpdateFromEnvironment() is not null
+        || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SHIMA_SHELF"))
+        || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SHIMA_AIRPODS_DEMO"))
+        || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SHIMA_AGY_QUOTA_DEMO"))
+        || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SHIMA_PRIVACY_DEMO"))
+        || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SHIMA_STARTUP_BENCH_FILE"))
+        || string.Equals(Environment.GetEnvironmentVariable("SHIMA_SETTINGS"), "1", StringComparison.Ordinal);
+
+    private void CancelBootQuietWait()
+    {
+        var wake = Volatile.Read(ref _bootQuietWakeCts);
+        if (wake is null) return;
+        try { wake.Cancel(); } catch { }
+    }
+
+    private async void StartPrimaryInstanceAfterBootQuietAsync(
+        Stopwatch startupSw,
+        int bootQuietMs,
+        StartupTimingBudget budget,
+        bool isAutoStartLaunch,
+        bool justUpdatedLaunch,
+        bool isRecoveredLaunch)
+    {
+        var wakeCts = new CancellationTokenSource();
+        var prev = Interlocked.Exchange(ref _bootQuietWakeCts, wakeCts);
+        prev?.Dispose();
+        try
+        {
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(_shutdownCts.Token, wakeCts.Token);
+            try
+            {
+                await Task.Delay(bootQuietMs, linked.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                if (_isExiting || _shutdownCts.IsCancellationRequested) return;
+                Diag.Log("[startup] 用户手动唤起，提前结束开机静默避峰");
+            }
+
+            if (_isExiting || _shutdownCts.IsCancellationRequested) return;
+            LegacyIdentity.ImportProfile();
+            InitializePrimaryInstance(startupSw, budget, isAutoStartLaunch, justUpdatedLaunch, isRecoveredLaunch);
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"!!! 开机延迟启动失败: {ex}");
+            var crashPath = Diag.WriteCrash("Startup", ex);
+            _singleInstance?.Dispose();
+            _singleInstance = null;
+
+            try
+            {
+                MessageBox.Show(
+                    Loc.App.StartupFailedMessage(ex.Message, crashPath),
+                    Loc.App.StartupFailedTitle,
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Error);
+            }
+            catch { }
+
+            Shutdown(1);
+        }
+        finally
+        {
+            if (Interlocked.CompareExchange(ref _bootQuietWakeCts, null, wakeCts) == wakeCts)
+                wakeCts.Dispose();
+        }
+    }
+
     /// <summary>
-    /// 第一阶段（同步极速首帧）：仅加载轻量配置、创建岛体窗口与兜底时钟并立即 Show()，
-    /// 不在首帧前阻塞等待蓝牙 WinRT、WASAPI、WinForms GDI+ 托盘或中转站磁盘 I/O。
+    /// Phase 0/1（不可见预热 + 独占丝滑入场）：仅加载轻量配置、创建岛体窗口与兜底时钟，
+    /// 先在不可见态完成首帧 JIT/MIL 预热、单次桌面亮暗对齐与连续流畅帧门禁，
+    /// 再以 100% 独占 UI 线程完成丝滑展翅入场；期间锁住点击/悬停并推迟所有后台服务，
+    /// 入场落定后再在 Phase 2 错峰挂载托盘、各 Provider 与插件并解锁交互。
     /// </summary>
     private void InitializePrimaryInstance(
         Stopwatch startupSw,
+        StartupTimingBudget budget,
         bool isAutoStartLaunch,
         bool justUpdatedLaunch = false,
         bool isRecoveredLaunch = false)
     {
         _justUpdatedLaunch = justUpdatedLaunch;
-
-        // 提前在后台预热最近播放存储（磁盘读取 + DPAPI 解密）与快捷方式迁移，绝不在首帧 Show() 前阻塞 UI 线程
-        var recentStoreWarmup = Task.Run(() =>
-        {
-            try { _ = MediaSessionProvider.DefaultRecentStore; } catch { }
-        });
 
         var config = AppConfig.Load();
         _config = config;
@@ -265,7 +355,8 @@ public partial class App : Application
             requestRelaunch: (reason, cause) => PerformCleanRelaunch(reason, cause, isAutomaticRecovery: true),
             dispatcher: Dispatcher,
             isDesktopPaused: () => _island?.IsDesktopPausedForHealth ?? false,
-            invalidateVisual: () => _island?.RequestRenderHealthInvalidation());
+            invalidateVisual: () => _island?.RequestRenderHealthInvalidation(),
+            deferInitialDwmPidLookup: true);
         _renderHealth = renderHealth;
         island.BindRenderHealthGuard(renderHealth);
         island.TaskbarCreated += OnTaskbarCreated;
@@ -317,38 +408,18 @@ public partial class App : Application
         island.SetDotClickOnly(config.DotClickOnly);
         island.SetHoverAutoExpand(config.HoverAutoExpand);
 
-        var deferredStarted = 0;
-        void TriggerDeferred()
-        {
-            if (Interlocked.Exchange(ref deferredStarted, 1) != 0 || _isExiting) return;
-            _ = Dispatcher.BeginInvoke(
-                DispatcherPriority.Background,
-                () => InitializeDeferredServicesAsync(startupSw, recentStoreWarmup));
-        }
-
-        island.ContentRendered += (_, _) =>
-        {
-            var ms = startupSw.ElapsedMilliseconds;
-            _firstFrameMs ??= ms;
-            Diag.Log($"[startup] 首帧渲染完成: {ms}ms");
-            TryWriteStartupBenchFile();
-            TriggerDeferred();
-        };
-
-        island.SetChristmasHatPreference(config.ChristmasHatEnabled);
-        island.Show();
-        island.StartChristmasSeason();
-
-        // 兜底：若极端无头环境未触发 ContentRendered，120ms 后同样启动后台挂载
-        _ = Task.Delay(120, _shutdownCts.Token).ContinueWith(
-            t => { if (!t.IsCanceled) TriggerDeferred(); },
-            TaskScheduler.Default);
-
         var currentAppVersion = UpdateService.GetCurrentAppVersion();
         var previewWelcomeVer = Environment.GetEnvironmentVariable(UpdateService.PreviewWelcomeVersionEnvVar)?.Trim();
         var upgradedFromPrevious = !config.IsReadOnly
             && !string.IsNullOrWhiteSpace(config.LastLaunchedVersion)
             && UpdateService.IsNewerVersion(currentAppVersion, config.LastLaunchedVersion);
+
+        Action revealEntrance = static () => { };
+        var waitForBannerCompletion = false;
+        var prewarmWelcomeCalligraphy = false;
+        var prewarmUpdateCalligraphy = false;
+        var prewarmBootGreeting = false;
+        var bannerSafetyTimeoutMs = StartupTimingBudget.ShortBannerSafetyTimeoutMs;
 
         // 渲染自愈/手动重启（--recovered）：静默恢复，跳过首次欢迎、版本欢迎与开机问候
         if (isRecoveredLaunch)
@@ -369,12 +440,23 @@ public partial class App : Application
             var firstRun = !config.HasSeenWelcome;
             config.HasSeenWelcome = true;
             config.Save();
+            waitForBannerCompletion = true;
             if (firstRun)
-                island.PlayFirstLaunchWelcome(island.PlayChristmasGreeting);
+            {
+                prewarmWelcomeCalligraphy = true;
+                bannerSafetyTimeoutMs = StartupTimingBudget.WelcomeBannerSafetyTimeoutMs + StartupTimingBudget.ShortBannerSafetyTimeoutMs;
+                revealEntrance = () => island.PlayFirstLaunchWelcome(island.PlayChristmasGreeting);
+            }
             else if (justUpdatedLaunch || upgradedFromPrevious)
-                island.PlayVersionWelcomeAnimation(currentAppVersion, island.PlayChristmasGreeting);
+            {
+                prewarmUpdateCalligraphy = true;
+                bannerSafetyTimeoutMs = StartupTimingBudget.ShortBannerSafetyTimeoutMs * 2;
+                revealEntrance = () => island.PlayVersionWelcomeAnimation(currentAppVersion, island.PlayChristmasGreeting);
+            }
             else
-                island.PlayChristmasGreeting();
+            {
+                revealEntrance = island.PlayChristmasGreeting;
+            }
         }
         // 只读会话（config.json 被占用读不到）拿到的是默认值，HasSeenWelcome 恒为 false —— 不能据此重放欢迎引导
         else if (!config.HasSeenWelcome && !config.IsReadOnly)
@@ -382,11 +464,16 @@ public partial class App : Application
             config.HasSeenWelcome = true;
             config.LastLaunchedVersion = currentAppVersion;
             config.Save();
-            island.PlayFirstLaunchWelcome();
+            waitForBannerCompletion = true;
+            prewarmWelcomeCalligraphy = true;
+            bannerSafetyTimeoutMs = StartupTimingBudget.WelcomeBannerSafetyTimeoutMs;
+            revealEntrance = () => island.PlayFirstLaunchWelcome();
         }
         else if (!string.IsNullOrWhiteSpace(previewWelcomeVer))
         {
-            island.PlayVersionWelcomeAnimation(previewWelcomeVer);
+            waitForBannerCompletion = true;
+            prewarmUpdateCalligraphy = true;
+            revealEntrance = () => island.PlayVersionWelcomeAnimation(previewWelcomeVer);
         }
         else if (justUpdatedLaunch || upgradedFromPrevious)
         {
@@ -395,7 +482,9 @@ public partial class App : Application
                 config.LastLaunchedVersion = currentAppVersion;
                 config.Save();
             }
-            island.PlayVersionWelcomeAnimation(currentAppVersion);
+            waitForBannerCompletion = true;
+            prewarmUpdateCalligraphy = true;
+            revealEntrance = () => island.PlayVersionWelcomeAnimation(currentAppVersion);
         }
         else
         {
@@ -406,31 +495,101 @@ public partial class App : Application
             }
             if (isAutoStartLaunch)
             {
-                island.PlayBootGreeting(DateTime.Now);
+                // 在真正揭幕展开那一帧才开始开机问候与 3.6s 计时，避免预热期吞掉问候时长
+                prewarmBootGreeting = true;
+                revealEntrance = () => island.PlayBootGreeting(DateTime.Now);
             }
         }
+
+        island.BeginStartupEntranceProtection(budget, waitForBannerCompletion);
+
+        island.ContentRendered += (_, _) =>
+        {
+            var ms = startupSw.ElapsedMilliseconds;
+            _firstFrameMs ??= ms;
+            Diag.Log($"[startup] 首帧渲染完成: {ms}ms");
+            TryWriteStartupBenchFile();
+            island.NotifyStartupContentRendered();
+        };
+
+        island.SetChristmasHatPreference(config.ChristmasHatEnabled);
+        island.Show();
+        island.StartChristmasSeason();
+
+        RunThreePhaseStartupAsync(
+            startupSw,
+            budget,
+            revealEntrance,
+            prewarmWelcomeCalligraphy,
+            prewarmUpdateCalligraphy,
+            prewarmBootGreeting,
+            bannerSafetyTimeoutMs);
     }
 
     /// <summary>
-    /// 第二阶段（首帧渲染让位后分片异步挂载）：把磁盘 I/O、DPAPI 解密、CoreAudio COM、
-    /// WinRT 蓝牙监听、注册表隐私扫描与节电对账全部卸载到后台线程，UI 接线按微片让出帧边界，
-    /// 确保开机问候与岛体入场全程维持 120fps 零掉帧。
+    /// 三阶段启动主控：
+    /// Phase 0（不可见 JIT/MIL 预热 + 单次桌面亮暗对齐 + 连续流畅帧门禁）→
+    /// Phase 1（100% 独占 UI 线程的丝滑展开入场，零后台争抢）→
+    /// Phase 2（入场落定后错峰轻载挂载托盘、服务与插件，finally 无条件解锁交互）。
     /// </summary>
-    private async void InitializeDeferredServicesAsync(Stopwatch startupSw, Task recentStoreWarmup)
+    private async void RunThreePhaseStartupAsync(
+        Stopwatch startupSw,
+        StartupTimingBudget budget,
+        Action revealEntrance,
+        bool prewarmWelcomeCalligraphy,
+        bool prewarmUpdateCalligraphy,
+        bool prewarmBootGreeting,
+        int bannerSafetyTimeoutMs)
     {
+        var island = _island;
         try
         {
-            await InitializeDeferredServicesCoreAsync(startupSw, recentStoreWarmup);
+            if (_isExiting || island is null) return;
+
+            await island.RunStartupWarmupAndEntranceAsync(
+                revealEntrance,
+                prewarmWelcomeCalligraphy,
+                prewarmUpdateCalligraphy,
+                prewarmBootGreeting,
+                bannerSafetyTimeoutMs,
+                _shutdownCts.Token);
+            if (_isExiting) return;
+
+            Diag.Log($"[startup] 入场展开落定: {startupSw.ElapsedMilliseconds}ms");
+            island.CompleteStartupEntranceProtection();
+
+            // 给入场末帧留出 1 个呼吸间隔后再开始后台服务错峰挂载
+            await DelayUnlessCanceledAsync(Math.Min(budget.DeferredWaveGapMs, 120), _shutdownCts.Token);
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            if (_isExiting) return;
+
+            await InitializeDeferredServicesCoreAsync(startupSw, budget);
         }
         catch (Exception ex)
         {
-            // 第二阶段跑在 Dispatcher 回调里，OnStartup 的 try/catch 罩不住它。
+            // 异步启动链路跑在 Dispatcher 回调里，OnStartup 的 try/catch 罩不住它。
             // 这里不兜底的话，异常只会被 DispatcherUnhandledException 吞掉：岛体在、托盘没有，
             // 用户连退出的入口都找不到。
             Diag.Log($"!!! 后台服务挂载失败: {ex}");
             var crashPath = Diag.WriteCrash("StartupDeferred", ex);
             EnsureExitPathAfterDeferredFailure(ex, crashPath);
         }
+        finally
+        {
+            if (!_isExiting && island is not null)
+            {
+                island.CompleteStartupEntranceProtection();
+                island.SetStartupInteractionLocked(false);
+                Diag.Log($"[startup] 启动交互已解锁: {startupSw.ElapsedMilliseconds}ms");
+            }
+        }
+    }
+
+    private static async Task DelayUnlessCanceledAsync(int delayMs, CancellationToken ct)
+    {
+        if (delayMs <= 0 || ct.IsCancellationRequested) return;
+        try { await Task.Delay(delayMs, ct); }
+        catch (OperationCanceledException) { }
     }
 
     /// <summary>
@@ -468,35 +627,17 @@ public partial class App : Application
         Shutdown(1);
     }
 
-    private async Task InitializeDeferredServicesCoreAsync(Stopwatch startupSw, Task recentStoreWarmup)
+    private async Task InitializeDeferredServicesCoreAsync(Stopwatch startupSw, StartupTimingBudget budget)
     {
         if (_isExiting || _island is not { } island || _scheduler is not { } scheduler || _config is not { } config)
             return;
 
-        // 切片 1：等待后台完成 RecentMediaStore 磁盘+DPAPI 预热后再绑定媒体（0ms UI 阻塞）
-        if (config.MediaEnabled)
-        {
-            await recentStoreWarmup;
-            if (_isExiting) return;
-            CreateAndBindMedia(config);
-            _mediaStarted = true;
-        }
+        var ct = _shutdownCts.Token;
 
-        // 音频能量源：让频谱条随音乐律动。采集失败不影响其余功能；无音乐播放 5s 后自动挂起释放 WASAPI 环回
-        var audio = new AudioPulse();
-        _audio = audio;
-        island.BindAudio(audio);
-        _media?.BindAudioPulse(audio);
-        if (config.MediaEnabled && config.PulseEnabled)
-        {
-            SetAudioPulsePowerState(true);
-            ScheduleAudioPulseIdleSuspend();
-        }
+        // 后台补齐初始 DWM PID（绝不在首帧 Show() 前于 UI 线程扫进程快照）
+        _ = Task.Run(() => _renderHealth?.SeedInitialDwmPidIfNeeded());
 
-        await Dispatcher.Yield(DispatcherPriority.Background);
-        if (_isExiting) return;
-
-        // 切片 2：AirPods BLE / CoreAudio 输出枚举 / 隐私注册表扫描均卸载到后台线程池启动，不卡 UI 动画帧
+        // Wave 1（纯轻量对象构造与事件接线，暂不启动任何重型后台线程、WinRT、COM 或子进程）
         var airPods = new AirPodsService();
         _airPods = airPods;
         island.BindAirPodsService(airPods);
@@ -517,17 +658,6 @@ public partial class App : Application
             {
                 if (!_isExiting) _island?.HandleAirPodsDisconnected();
             });
-        if (config.AirPodsEnabled)
-        {
-            _ = Task.Run(() =>
-            {
-                if (!_isExiting)
-                {
-                    try { airPods.Start(); }
-                    catch (Exception ex) { Diag.Log($"[startup] AirPods 启动异常: {ex.Message}"); }
-                }
-            });
-        }
 
         // 音频输出一键切换（扬声器 ↔ AirPods）与实时麦克风占用检测（零 NuGet CoreAudio）
         var audioDevice = new AudioDeviceService(airPods);
@@ -545,33 +675,12 @@ public partial class App : Application
             });
         };
         island.BindAudioDevice(audioDevice);
-        _ = Task.Run(() =>
-        {
-            if (_isExiting) return;
-            try
-            {
-                audioDevice.Start();
-                _ = Dispatcher.BeginInvoke(() =>
-                {
-                    if (_isExiting) return;
-                    ApplyActiveLyricOffset();
-                    _bridge?.NotifyChanged();
-                });
-            }
-            catch (Exception ex) { Diag.Log($"[startup] AudioDevice 启动异常: {ex.Message}"); }
-        });
 
         // 独立右侧 Split 隐私指示气泡（摄像头 / 麦克风 / 位置，后台线程首轮注册表扫描，零 UI 卡顿）
         var privacy = new PrivacyIndicatorService(audioDevice);
         _privacy = privacy;
         if (island.IsVisualSuspended) privacy.SetSuspended(true);
         island.BindPrivacyIndicator(privacy);
-        _ = Task.Run(() =>
-        {
-            if (_isExiting) return;
-            try { privacy.Start(); }
-            catch (Exception ex) { Diag.Log($"[startup] Privacy 启动异常: {ex.Message}"); }
-        });
 
         var privacyDemo = PrivacyIndicatorService.ParseDemoOverride(
             Environment.GetEnvironmentVariable("SHIMA_PRIVACY_DEMO"));
@@ -581,7 +690,7 @@ public partial class App : Application
             island.SetPrivacyDemoOverride(demoStatus);
         }
 
-        // AirPods 入耳检测：摘下自动暂停、60 秒内重戴自动恢复（挂在第二阶段，不影响首帧）
+        // AirPods 入耳检测：摘下自动暂停、60 秒内重戴自动恢复
         var earDetection = new AirPodsEarDetectionProvider(airPods, mediaProvider: () => _media, audioDevice: audioDevice)
         {
             Enabled = config.MediaEnabled && config.AirPodsEnabled && config.AirPodsEarDetection,
@@ -592,7 +701,7 @@ public partial class App : Application
         await Dispatcher.Yield(DispatcherPriority.Background);
         if (_isExiting) return;
 
-        // 切片 3：电源 / 音量 / USB / 网络 / 剪贴板中转站（中转站磁盘解密与节电对账卸载后台）
+        // 电源 / 音量 / USB / 网络 / 剪贴板中转站（仅对象构造与接线）
         var power = new PowerProvider(airPods);
         _power = power;
         RegisterToggleable(power, Loc.ProviderLabel(power.Id, "Power"));
@@ -603,25 +712,11 @@ public partial class App : Application
                 config.PowerSaverRestoreThreshold,
                 config.PowerSaverEnabledByShima,
                 config.PowerSaverAppliedThreshold, config.PowerSaverSchemeId);
-            var shutdownToken = _shutdownCts.Token;
             powerSaver.PersistState = ps => InvokePersistPowerSaverState(
                 Dispatcher,
-                shutdownToken,
+                ct,
                 () => _isExiting,
                 () => PersistPowerSaverState(ps));
-            _ = Task.Run(() =>
-            {
-                if (_isExiting) return;
-                try
-                {
-                    _ = powerSaver.ReconcileStartupState();
-                    _ = Dispatcher.BeginInvoke(() =>
-                    {
-                        if (!_isExiting) HandleStartupPowerSaverManualRestoreNotice(power, island);
-                    });
-                }
-                catch (Exception ex) { Diag.Log($"[startup] 节电对账异常: {ex.Message}"); }
-            });
         }
         island.BindPower(power);
         island.BindPowerSaver(power);
@@ -637,7 +732,7 @@ public partial class App : Application
         _network = network;
         RegisterToggleable(network, Loc.ProviderLabel(network.Id, "Network"));
 
-        // 剪贴板历史与文件中转站：只在本机，不联网（磁盘读取与 DPAPI 解密放到后台线程，零 UI 卡顿）
+        // 剪贴板历史与文件中转站：只在本机，不联网
         var shelf = new ShelfStore();
         _shelf = shelf;
         shelf.SetRetention(
@@ -645,43 +740,10 @@ public partial class App : Application
             config.EffectiveFilesRetentionTtl);
         island.BindShelf(shelf);
         island.SetShelfDropEnabled(_config?.ShelfEnabled ?? true);
-        _ = shelf.LoadAsync(Dispatcher, _shutdownCts.Token).ContinueWith(
-            t =>
-            {
-                if (t.IsFaulted && t.Exception is { } ex)
-                {
-                    Diag.Log($"[startup] ShelfStore 加载异常: {ex.GetBaseException().Message}");
-                    return;
-                }
-
-                if (_clearExitFilesOnStart
-                    && t.IsCompletedSuccessfully
-                    && !_isExiting
-                    && _config?.FilesRetention == FilesRetentionMode.ClearOnExit
-                    && ReferenceEquals(_shelf, shelf))
-                {
-                    _ = Dispatcher.BeginInvoke(() =>
-                    {
-                        if (!_isExiting
-                            && _config?.FilesRetention == FilesRetentionMode.ClearOnExit
-                            && ReferenceEquals(_shelf, shelf))
-                        {
-                            shelf.ClearFiles();
-                        }
-                    });
-                }
-            },
-            CancellationToken.None,
-            TaskContinuationOptions.None,
-            TaskScheduler.Default);
         var clipboard = new ClipboardProvider(shelf);
         _clipboard = clipboard;
         RegisterToggleable(clipboard, Loc.ProviderLabel(clipboard.Id, "Clipboard & Screenshots"));
 
-        await Dispatcher.Yield(DispatcherPriority.Background);
-        if (_isExiting) return;
-
-        // 切片 4：右侧快捷提示 / AGY 配额 / 天气 / 更新服务 / 桥接与托盘
         var sideAlerts = new SideAlertsProvider(power);
         _sideAlerts = sideAlerts;
         RegisterToggleable(sideAlerts, Loc.ProviderLabel(sideAlerts.Id, "Quick Status Popups"));
@@ -1254,18 +1316,162 @@ public partial class App : Application
         island.BindPluginGroupingPredicate(id => _config?.IsPluginGroupedInToolbar(id) == true);
         island.AttachPlugins(_plugins);
         island.BindCodexLiveStatus(_plugins);
-        _plugins.Start();
-        if (_scheduler?.Peek() is { ProviderId: MediaProviderId } initialMedia)
-            _plugins.OnMediaActivity(initialMedia);
 
+        await island.WaitForCurrentMorphSettledAsync(StartupTimingBudget.MorphYieldMaxWaitMs, ct);
         await Dispatcher.Yield(DispatcherPriority.Background);
         if (_isExiting) return;
 
+        // Wave 1 收尾：单独隔离 WinForms/GDI+/Shell_NotifyIcon 托盘创建，绝不与入场动画重叠
         _tray = new TrayIconHost(bridge, _renderHealth);
 
         // 岛体右键工具栏能切换的视图（按已启用模块动态组装，关闭模块立即隐藏入口）。
         var clockId = _clock?.Id ?? "clock";
         RebuildToolbarViews();
+
+        await DelayUnlessCanceledAsync(budget.DeferredWaveGapMs, ct);
+        await Dispatcher.Yield(DispatcherPriority.Background);
+        if (_isExiting) return;
+
+        // Wave 2：启动轻量系统 Provider（电源/音量/USB/网络/剪贴板/右侧轻提示）与后台中转站/节电对账
+        _ = scheduler.StartAllAsync(id =>
+            id != clockId
+            && id != weather.Id
+            && id != MediaProviderId
+            && id != earDetection.Id
+            && id != agyQuota.Id
+            && (!_toggleable.ContainsKey(id) || IsEffectiveProviderEnabled(id)));
+
+        if (power.PowerSaver is { } startupPowerSaver)
+        {
+            _ = Task.Run(() =>
+            {
+                if (_isExiting) return;
+                try
+                {
+                    _ = startupPowerSaver.ReconcileStartupState();
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        if (!_isExiting) HandleStartupPowerSaverManualRestoreNotice(power, island);
+                    });
+                }
+                catch (Exception ex) { Diag.Log($"[startup] 节电对账异常: {ex.Message}"); }
+            });
+        }
+
+        _ = shelf.LoadAsync(Dispatcher, ct).ContinueWith(
+            t =>
+            {
+                if (t.IsFaulted && t.Exception is { } ex)
+                {
+                    Diag.Log($"[startup] ShelfStore 加载异常: {ex.GetBaseException().Message}");
+                    return;
+                }
+
+                if (_clearExitFilesOnStart
+                    && t.IsCompletedSuccessfully
+                    && !_isExiting
+                    && _config?.FilesRetention == FilesRetentionMode.ClearOnExit
+                    && ReferenceEquals(_shelf, shelf))
+                {
+                    _ = Dispatcher.BeginInvoke(() =>
+                    {
+                        if (!_isExiting
+                            && _config?.FilesRetention == FilesRetentionMode.ClearOnExit
+                            && ReferenceEquals(_shelf, shelf))
+                        {
+                            shelf.ClearFiles();
+                        }
+                    });
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.None,
+            TaskScheduler.Default);
+
+        await DelayUnlessCanceledAsync(budget.DeferredWaveGapMs, ct);
+        await Dispatcher.Yield(DispatcherPriority.Background);
+        if (_isExiting) return;
+
+        // Wave 3：媒体（先后台完成 RecentMediaStore DPAPI 读取）、音频频谱与错峰硬件外设探测（CoreAudio / 隐私 / BLE）
+        if (config.MediaEnabled)
+        {
+            await Task.Run(() =>
+            {
+                try { _ = MediaSessionProvider.DefaultRecentStore; } catch { }
+            }, ct);
+            if (_isExiting) return;
+            CreateAndBindMedia(config);
+            _mediaStarted = true;
+        }
+
+        var audio = new AudioPulse();
+        _audio = audio;
+        island.BindAudio(audio);
+        _media?.BindAudioPulse(audio);
+        if (config.MediaEnabled && config.PulseEnabled)
+        {
+            SetAudioPulsePowerState(true);
+            ScheduleAudioPulseIdleSuspend();
+        }
+
+        _ = scheduler.StartAllAsync(id =>
+            (id == MediaProviderId && config.MediaEnabled)
+            || (id == earDetection.Id && config.MediaEnabled && config.AirPodsEnabled && config.AirPodsEarDetection)
+            || (id == weather.Id && config.WeatherEnabled));
+
+        _ = Task.Run(() =>
+        {
+            if (_isExiting) return;
+            try
+            {
+                audioDevice.Start();
+                _ = Dispatcher.BeginInvoke(() =>
+                {
+                    if (_isExiting) return;
+                    ApplyActiveLyricOffset();
+                    _bridge?.NotifyChanged();
+                });
+            }
+            catch (Exception ex) { Diag.Log($"[startup] AudioDevice 启动异常: {ex.Message}"); }
+        });
+
+        _ = Task.Run(async () =>
+        {
+            await DelayUnlessCanceledAsync(100, ct).ConfigureAwait(false);
+            if (_isExiting || ct.IsCancellationRequested) return;
+            try { privacy.Start(); }
+            catch (Exception ex) { Diag.Log($"[startup] Privacy 启动异常: {ex.Message}"); }
+        });
+
+        if (config.AirPodsEnabled)
+        {
+            _ = Task.Run(async () =>
+            {
+                await DelayUnlessCanceledAsync(220, ct).ConfigureAwait(false);
+                if (_isExiting || ct.IsCancellationRequested) return;
+                try { airPods.Start(); }
+                catch (Exception ex) { Diag.Log($"[startup] AirPods 启动异常: {ex.Message}"); }
+            });
+        }
+
+        await DelayUnlessCanceledAsync(budget.DeferredWaveGapMs, ct);
+        await island.WaitForCurrentMorphSettledAsync(StartupTimingBudget.MorphYieldMaxWaitMs, ct);
+        await Dispatcher.Yield(DispatcherPriority.Background);
+        if (_isExiting) return;
+
+        // Wave 4：AGY 配额监控（SQLite/文件监听）与逐项错峰插件启动（推迟 Codex 伴生子进程冷启）
+        if (IsEffectiveProviderEnabled(agyQuota.Id))
+            _ = scheduler.StartAllAsync(id => id == agyQuota.Id);
+
+        await _plugins.StartStaggeredAsync(
+            ct,
+            stepDelayMs: 45,
+            codexCompanionDelayMs: budget.CodexCompanionDelayMs,
+            yieldWhileMorphing: token => island.WaitForCurrentMorphSettledAsync(StartupTimingBudget.MorphYieldMaxWaitMs, token));
+        if (_isExiting) return;
+
+        if (_scheduler?.Peek() is { ProviderId: MediaProviderId } initialMedia)
+            _plugins.OnMediaActivity(initialMedia);
 
         // 调试入口：SHIMA_SHELF=clipboard|files 时直接把面板拉起来，
         // 省得为了看一眼布局每次都要右键点工具栏（自动化点击打不进 NOACTIVATE 窗口）。
@@ -1289,14 +1495,13 @@ public partial class App : Application
         var airPodsDemo = Environment.GetEnvironmentVariable("SHIMA_AIRPODS_DEMO");
         if (!string.IsNullOrEmpty(airPodsDemo))
         {
-            var token = _shutdownCts.Token;
-            _ = Task.Delay(1000, token).ContinueWith(t =>
+            _ = Task.Delay(1000, ct).ContinueWith(t =>
             {
-                if (t.IsCanceled || token.IsCancellationRequested || _isExiting) return;
+                if (t.IsCanceled || ct.IsCancellationRequested || _isExiting) return;
 
                 Dispatcher.InvokeAsync(() =>
                 {
-                    if (_isExiting || token.IsCancellationRequested || _airPods is null) return;
+                    if (_isExiting || ct.IsCancellationRequested || _airPods is null) return;
                     var demoBytes = Convert.FromHexString("071901142055887805000000000000000000000000000000000000");
                     _airPods.InjectAdvertisement(AppleBleParser.AppleCompanyId, demoBytes, -55);
                 });
@@ -1321,15 +1526,6 @@ public partial class App : Application
         }
 #endif
 
-        // Provider 启动可能等待系统服务，不阻塞 UI 线程。
-        // 被用户关掉的模块压根不启动；时钟已在第一阶段预热启动（且自身幂等），此处跳过避免重复调度。
-        _ = scheduler.StartAllAsync(id =>
-            id != clockId && (
-                id == weather.Id ? config.WeatherEnabled
-                : id == MediaProviderId ? config.MediaEnabled
-                : id == earDetection.Id ? (config.MediaEnabled && config.AirPodsEnabled && config.AirPodsEarDetection)
-                : !_toggleable.ContainsKey(id) || IsEffectiveProviderEnabled(id)));
-
         // 调试/验收入口：SHIMA_AGY_QUOTA_DEMO=1（演示快照）或 live（实时本机缓存）直接钉住并展开 AGY 额度卡
         var agyQuotaDemo = Environment.GetEnvironmentVariable("SHIMA_AGY_QUOTA_DEMO");
         if (!string.IsNullOrEmpty(agyQuotaDemo) && !agyQuotaDemo.Equals("0", StringComparison.OrdinalIgnoreCase))
@@ -1352,7 +1548,7 @@ public partial class App : Application
         HandleStartupUpdateFailureNotice(updateService, scheduler, island);
 
         // 自启命令行升级 + 开始菜单快捷方式迁移与状态缓存放到低优后台 STA 线程延迟执行，零 UI / 动画干扰
-        _ = Task.Delay(800, _shutdownCts.Token).ContinueWith(t =>
+        _ = Task.Delay(800, ct).ContinueWith(t =>
         {
             if (t.IsCanceled || _isExiting) return;
             var bgSta = new Thread(() =>
@@ -2716,7 +2912,9 @@ public partial class App : Application
     {
         guard.StartListeningForAcceptance(() =>
         {
-            if (_isExiting || Dispatcher.HasShutdownStarted || _island is null) return false;
+            if (_isExiting || Dispatcher.HasShutdownStarted) return false;
+            CancelBootQuietWait();
+            if (_island is null) return true;
             _renderHealth?.OnSingleInstanceActivation();
             // 立即向 UI 线程高优派发唤醒并立刻 ACK，避免次实例阻塞等待完整布局/渲染
             _ = Dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
@@ -3181,6 +3379,8 @@ public partial class App : Application
         _island = null;
         _bridge = null;
 
+        CancelBootQuietWait();
+        Interlocked.Exchange(ref _bootQuietWakeCts, null)?.Dispose();
         _shutdownCts.Dispose();
 
         base.OnExit(e);

@@ -108,6 +108,50 @@ internal sealed class PluginHost : IDisposable
         JapaneseStudy.Start();
     });
 
+    /// <summary>
+    /// 启动错峰版本：逐项让出 UI 帧边界并推迟 Codex 伴生子进程冷启，避免所有插件磁盘/DPAPI/子进程在单帧集中爆发。
+    /// 若宿主岛体正处于形变过渡期，可通过 <paramref name="yieldWhileMorphing"/> 短暂礼让。
+    /// </summary>
+    internal async Task StartStaggeredAsync(
+        CancellationToken ct,
+        int stepDelayMs = 45,
+        int codexCompanionDelayMs = 450,
+        Func<CancellationToken, Task>? yieldWhileMorphing = null)
+    {
+        Action[] steps =
+        [
+            () => RamCleaner.Start(),
+            () => Sedentary.Start(),
+            () => JapaneseStudy.Start(),
+            () => Notes.Start(),
+            () => { _ = Community.Start(); },
+            () => Monitor.Start(confirmed: false, deferLaunchMs: codexCompanionDelayMs),
+        ];
+
+        for (var i = 0; i < steps.Length; i++)
+        {
+            if (_disposed || ct.IsCancellationRequested || _dispatcher.HasShutdownStarted)
+                return;
+
+            if (yieldWhileMorphing is not null)
+            {
+                await yieldWhileMorphing(ct);
+                if (_disposed || ct.IsCancellationRequested || _dispatcher.HasShutdownStarted)
+                    return;
+            }
+
+            Run(steps[i]);
+
+            if (i + 1 >= steps.Length) break;
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            if (stepDelayMs > 0 && !_disposed && !ct.IsCancellationRequested)
+            {
+                try { await Task.Delay(stepDelayMs, ct); }
+                catch (OperationCanceledException) { return; }
+            }
+        }
+    }
+
     public void ChooseRight(string? id) => Run(() =>
     {
         if (id is not null && Store.Find(id) is null) return;

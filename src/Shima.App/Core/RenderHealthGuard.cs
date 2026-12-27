@@ -100,7 +100,8 @@ internal sealed class RenderHealthGuard : IDisposable
         string? crashLogPathOverride = null,
         int probeTimeoutMs = DefaultProbeTimeoutMs,
         bool subscribeTierChanged = true,
-        Func<Action, IDisposable>? renderProbeStarterOverride = null)
+        Func<Action, IDisposable>? renderProbeStarterOverride = null,
+        bool deferInitialDwmPidLookup = false)
     {
         _requestRelaunch = requestRelaunch;
         _dispatcher = dispatcher;
@@ -115,9 +116,12 @@ internal sealed class RenderHealthGuard : IDisposable
         _probeTimeoutMs = Math.Max(10, probeTimeoutMs);
         _renderProbeStarterOverride = renderProbeStarterOverride;
 
-        var initialPid = SafeGetDwmPid();
-        if (initialPid is > 0)
-            _lastKnownDwmPid = initialPid.Value;
+        if (!deferInitialDwmPidLookup)
+        {
+            var initialPid = SafeGetDwmPid();
+            if (initialPid is > 0)
+                _lastKnownDwmPid = initialPid.Value;
+        }
 
         if (subscribeTierChanged)
         {
@@ -131,6 +135,17 @@ internal sealed class RenderHealthGuard : IDisposable
                 Diag.Log($"[render-health] 订阅 RenderCapability.TierChanged 失败: {ex.GetType().Name}");
             }
         }
+    }
+
+    /// <summary>在后台线程补齐初始 DWM 进程 ID，避免冷启首帧前在 UI 线程扫描系统进程快照。</summary>
+    internal void SeedInitialDwmPidIfNeeded()
+    {
+        if (Volatile.Read(ref _disposed) != 0 || Volatile.Read(ref _lastKnownDwmPid) > 0)
+            return;
+
+        var pid = SafeGetDwmPid();
+        if (pid is > 0)
+            Interlocked.CompareExchange(ref _lastKnownDwmPid, pid.Value, 0);
     }
 
     // ===== CLI 与 HRESULT 分类 =====
