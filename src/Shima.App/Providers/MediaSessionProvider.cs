@@ -4243,6 +4243,48 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         PublishAndScheduleFollowups(session, snap, art, committed);
     }
 
+    /// <summary>判断 SMTC 来源 AppId 是否属于 Apple Music / iTunes。</summary>
+    internal static bool IsAppleMusicSource(string? sourceAppId)
+    {
+        if (string.IsNullOrWhiteSpace(sourceAppId)) return false;
+        return sourceAppId.Contains("applemusic", StringComparison.OrdinalIgnoreCase)
+            || sourceAppId.Contains("itunes", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 规范化 SMTC 艺人/专辑元数据：
+    /// Apple Music for Windows / iTunes 常将“艺人 — 专辑”（带空白的 U+2014 长破折号）拼入 Artist 字段并留空 AlbumTitle；
+    /// 仅当来源为 Apple Music / iTunes 且原始 AlbumTitle 为空时，在首个带空白的 U+2014 处拆分（且两侧裁剪后均非空才生效），
+    /// 避免污染歌词检索、艺人展示与最近播放记录。
+    /// </summary>
+    internal static (string Artist, string Album) NormalizeTrackMetadata(
+        string? sourceAppId,
+        string? rawArtist,
+        string? rawAlbum)
+    {
+        var artist = (rawArtist ?? "").Trim();
+        var album = (rawAlbum ?? "").Trim();
+
+        if (!IsAppleMusicSource(sourceAppId) || album.Length > 0 || string.IsNullOrEmpty(rawArtist))
+            return (artist, album);
+
+        for (var i = 1; i < rawArtist.Length - 1; i++)
+        {
+            if (rawArtist[i] == '\u2014'
+                && char.IsWhiteSpace(rawArtist[i - 1])
+                && char.IsWhiteSpace(rawArtist[i + 1]))
+            {
+                var splitArtist = rawArtist[..i].Trim();
+                var splitAlbum = rawArtist[(i + 1)..].Trim();
+                if (splitArtist.Length > 0 && splitAlbum.Length > 0)
+                    return (splitArtist, splitAlbum);
+                break;
+            }
+        }
+
+        return (artist, album);
+    }
+
     private async Task<MediaSnapshot?> TryReadMediaSnapshotAsync(GlobalSystemMediaTransportControlsSession session)
     {
         GlobalSystemMediaTransportControlsSessionMediaProperties? props;
@@ -4262,14 +4304,13 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         if (props is null || IsDisposed || !ReferenceEquals(session, GetSession()))
             return null;
 
-        var hasRealTitle = !string.IsNullOrWhiteSpace(props.Title);
-        var title = hasRealTitle ? props.Title!.Trim() : Loc.Island.UnknownTrack;
-        var rawArtist = (props.Artist ?? "").Trim();
-        var album = (props.AlbumTitle ?? "").Trim();
-        var artist = !string.IsNullOrWhiteSpace(rawArtist) ? rawArtist : album;
-
         var sourceAppId = "";
         try { sourceAppId = (session.SourceAppUserModelId ?? "").Trim(); } catch { }
+
+        var hasRealTitle = !string.IsNullOrWhiteSpace(props.Title);
+        var title = hasRealTitle ? props.Title!.Trim() : Loc.Island.UnknownTrack;
+        var (rawArtist, album) = NormalizeTrackMetadata(sourceAppId, props.Artist, props.AlbumTitle);
+        var artist = !string.IsNullOrWhiteSpace(rawArtist) ? rawArtist : album;
 
         var isPlayingNow = false;
         try
@@ -5454,13 +5495,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         DateTime? trackChangedUtc = null,
         Action? onBeforeCancelLyrics = null)
     {
+        var cleanAppId = (sourceAppId ?? "").Trim();
         var cleanTitle = hasRealTitle && !string.IsNullOrWhiteSpace(title)
             ? title.Trim()
             : Loc.Island.UnknownTrack;
-        var cleanRawArtist = (artist ?? "").Trim();
-        var cleanAlbum = (album ?? "").Trim();
+        var (cleanRawArtist, cleanAlbum) = NormalizeTrackMetadata(cleanAppId, artist, album);
         var cleanArtist = !string.IsNullOrWhiteSpace(cleanRawArtist) ? cleanRawArtist : cleanAlbum;
-        var cleanAppId = (sourceAppId ?? "").Trim();
         var cleanGenre = genre ?? "";
 
         LyricsService? preCancelLyrics = null;
