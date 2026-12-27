@@ -13,25 +13,25 @@
   <sub><a href="https://github.com/Miruku-H/Shima/releases/tag/v2.0.1">v2.0.1</a> · Windows 10 / 11 x64 · <a href="LICENSE">MIT</a></sub>
 </p>
 
-<p align="center"><sub>Select any animation to try the related demo on the website. Illustrations use sample data.</sub></p>
+<p align="center"><sub>Captured from the Shima Windows app with sample data. Select a clip to open the demo.</sub></p>
 
 ## Music
 
 To see lyrics, turn on **Settings → Music & Lyrics → Show live lyrics**. For furigana, enable **Japanese Ruby** in Plugins.
 
 <p align="center">
-  <a href="https://shima.miruku.tech/#music"><img src="docs/images/shima/gallery/en/player.svg" width="400" alt="Music playback and audio output" /></a> &ensp;
-  <a href="https://shima.miruku.tech/#music"><img src="docs/images/shima/gallery/en/lyrics.svg" width="400" alt="Bilingual lyrics with timed highlighting" /></a>
+  <a href="https://shima.miruku.tech/?preview=player#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/player-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/player-light-motion.png" /><img src="site/native/player-dark-motion.png" width="400" alt="Music playback and audio output" title="Music playback and audio output" /></picture></a> &ensp;
+  <a href="https://shima.miruku.tech/#airpods"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/pods-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/pods-light-motion.png" /><img src="site/native/pods-dark-motion.png" width="400" alt="Open the AirPods case to see all three battery levels" title="Open the AirPods case to see all three battery levels" /></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://shima.miruku.tech/#rose-showcase"><img src="docs/images/shima/gallery/en/rose.svg" width="400" alt="Watch the interlude light up and try six rose windows" /></a> &ensp;
-  <a href="https://shima.miruku.tech/#music"><img src="docs/images/shima/gallery/en/orb.svg" width="400" alt="Background music orb beside the clock" /></a>
+  <a href="https://shima.miruku.tech/#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/lyrics-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/lyrics-light-motion.png" /><img src="site/native/lyrics-dark-motion.png" width="345" alt="Bilingual lyrics and spectrum" title="Bilingual lyrics with timed highlighting" /></picture></a> &ensp;
+  <a href="https://shima.miruku.tech/?preview=jp#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/jp-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/jp-light-motion.png" /><img src="site/native/jp-dark-motion.png" width="400" alt="Furigana plugin for Japanese lyrics" title="Furigana plugin for Japanese lyrics" /></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://shima.miruku.tech/#airpods"><img src="docs/images/shima/gallery/en/airpods.svg" width="400" alt="Open the AirPods case to see all three battery levels" /></a> &ensp;
-  <a href="https://shima.miruku.tech/#plugins"><img src="docs/images/shima/gallery/en/ruby.svg" width="400" alt="Furigana plugin for Japanese lyrics" /></a>
+  <a href="https://shima.miruku.tech/#rose-showcase"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/rose-5.png" /><img src="site/native/rose-5-motion.png" width="260" alt="Watch the interlude light up and try six rose windows" title="Watch the interlude light up and try six rose windows" /></picture></a> &ensp;
+  <a href="https://shima.miruku.tech/?preview=orb#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/orb-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/orb-light-motion.png" /><img src="site/native/orb-dark-motion.png" width="296" alt="Background music orb beside the clock" title="Background music orb beside the clock" /></picture></a>
 </p>
 
 ## Work
@@ -39,18 +39,21 @@ To see lyrics, turn on **Settings → Music & Lyrics → Show live lyrics**. For
 Drag files onto the island to keep them for five hours by default. Enable **Codex Quota** in Plugins to track your limits.
 
 <p align="center">
-  <a href="https://shima.miruku.tech/#clipboard"><img src="docs/images/shima/gallery/en/files.svg" width="400" alt="Drag files between windows with the file shelf" /></a> &ensp;
-  <a href="https://shima.miruku.tech/#clipboard"><img src="docs/images/shima/gallery/en/clipboard.svg" width="400" alt="Pick a clipboard entry to paste" /></a>
+  <a href="https://shima.miruku.tech/?preview=files#clipboard"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/drop-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/drop-light-motion.png" /><img src="site/native/drop-dark-motion.png" width="400" alt="Drag files between windows with the file shelf" title="Drag files between windows with the file shelf" /></picture></a> &ensp;
+  <a href="https://shima.miruku.tech/#clipboard"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/paste-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/paste-light-motion.png" /><img src="site/native/paste-dark-motion.png" width="400" alt="Pick a clipboard entry to paste" title="Pick a clipboard entry to paste" /></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://shima.miruku.tech/#plugins"><img src="docs/images/shima/gallery/en/codex.svg" width="400" alt="Codex 5-hour and 7-day limits" /></a> &ensp;
-  <a href="https://shima.miruku.tech/#antigravity"><img src="docs/images/shima/gallery/en/agy.svg" width="400" alt="Antigravity quotas and reset times" /></a>
+  <a href="https://shima.miruku.tech/#plugins"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/codex-en-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/codex-en-light-motion.png" /><img src="site/native/codex-en-dark-motion.png" width="400" alt="Codex 5-hour and 7-day limits" title="Codex 5-hour and 7-day limits" /></picture></a> &ensp;
+  <a href="https://shima.miruku.tech/?preview=dock#demo"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/tools-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/tools-light-motion.png" /><img src="site/native/tools-dark-motion.png" width="330" alt="Right-click the island to switch views" title="Right-click the island to switch views" /></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://shima.miruku.tech/#antigravity"><img src="docs/images/shima/gallery/en/context.svg" width="400" alt="Context breakdown and task progress" /></a> &ensp;
-  <a href="https://shima.miruku.tech/#demo"><img src="docs/images/shima/gallery/en/toolbar.svg" width="400" alt="Right-click the island to switch views" /></a>
+  <a href="https://shima.miruku.tech/#antigravity"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/quota-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/quota-light-motion.png" /><img src="site/native/quota-dark-motion.png" width="400" alt="Antigravity quotas and reset times" title="Antigravity quotas and reset times" /></picture></a>
+</p>
+
+<p align="center">
+  <a href="https://shima.miruku.tech/?preview=context#antigravity"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/report-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/report-light-motion.png" /><img src="site/native/report-dark-motion.png" width="640" alt="Context breakdown and task progress" title="Context breakdown and task progress" /></picture></a>
 </p>
 
 ## Everyday tools
@@ -58,18 +61,18 @@ Drag files onto the island to keep them for five hours by default. Enable **Code
 Right-click the island to switch views. To see rain forecasts, turn on **Settings → Features → Weather**.
 
 <p align="center">
-  <a href="https://shima.miruku.tech/#demo"><img src="docs/images/shima/gallery/en/clock.svg" width="400" alt="Local time with seconds and UTC offset" /></a> &ensp;
-  <a href="https://shima.miruku.tech/#system"><img src="docs/images/shima/gallery/en/weather.svg" width="400" alt="Three-hour rain forecast" /></a>
+  <a href="https://shima.miruku.tech/?preview=clock#demo"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/clock-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/clock-light-motion.png" /><img src="site/native/clock-dark-motion.png" width="400" alt="Local time with seconds and UTC offset" title="Local time with seconds and UTC offset" /></picture></a> &ensp;
+  <a href="https://shima.miruku.tech/?preview=weather#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/rain.png" /><img src="site/native/rain-motion.png" width="400" alt="Three-hour rain forecast" title="Three-hour rain forecast" /></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://shima.miruku.tech/#system"><img src="docs/images/shima/gallery/en/power.svg" width="400" alt="Battery level and energy saver" /></a> &ensp;
-  <a href="https://shima.miruku.tech/#system"><img src="docs/images/shima/gallery/en/privacy.svg" width="400" alt="Camera, microphone and location indicators" /></a>
+  <a href="https://shima.miruku.tech/?preview=power#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/energy.png" /><img src="site/native/energy-motion.png" width="400" alt="Battery level and energy saver" title="Battery level and energy saver" /></picture></a> &ensp;
+  <a href="https://shima.miruku.tech/?preview=privacy#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/privacy-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/privacy-light-motion.png" /><img src="site/native/privacy-dark-motion.png" width="314" alt="Camera, microphone and location indicators" title="Camera, microphone and location indicators" /></picture></a>
 </p>
 
 <p align="center">
-  <a href="https://shima.miruku.tech/#appearance"><img src="docs/images/shima/gallery/en/theme.svg" width="400" alt="Drag the divider to try adaptive contrast" /></a> &ensp;
-  <a href="https://shima.miruku.tech/#craft"><img src="docs/images/shima/gallery/en/spring.svg" width="400" alt="Replay the spring animation as the island expands" /></a>
+  <a href="https://shima.miruku.tech/#appearance"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/contrast.png" /><img src="site/native/contrast-motion.png" width="225" alt="Drag the divider to try adaptive contrast" title="Drag the divider to try adaptive contrast" /></picture></a> &ensp;
+  <a href="https://shima.miruku.tech/#craft"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/spring.png" /><img src="site/native/spring-motion.png" width="400" alt="Replay the spring animation as the island expands" title="Replay the spring animation as the island expands" /></picture></a>
 </p>
 
 ## Getting started
