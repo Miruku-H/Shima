@@ -13,149 +13,70 @@
   <sub><a href="https://github.com/Miruku-H/Shima/releases/tag/v2.0.1">v2.0.1</a> · Windows 10 / 11 x64 · <a href="LICENSE">MIT</a></sub>
 </p>
 
-## From lyrics to playback
+<p align="center"><sub>Select any animation to try the related demo on the website. Illustrations use sample data.</sub></p>
 
-The current line and its translation sit between the cover art and the spectrum. Click once to skip a track, adjust the volume or switch audio outputs. When you switch to the clock, a small orb keeps time with the music. Click it to get back to the player.
+## Music
 
-<picture>
-  <source media="(max-width: 600px) and (prefers-color-scheme: dark)" srcset="docs/images/shima/music-white.png" />
-  <source media="(max-width: 600px)" srcset="docs/images/shima/music-dark.png" />
-  <img src="docs/images/shima/readme-hero.png" alt="Shima music player with volume and audio output controls" />
-</picture>
-
-**On first launch**, right-click the Shima tray icon and turn on **Settings → Music & Lyrics → Show live lyrics**. Lyrics and weather are off by default. Bluetooth headphones have their own timing adjustment. If lyrics appear early, move the slider to the right.
-
-<details>
-<summary><strong>Music and lyrics</strong></summary>
-
-Shima looks for word timing in AMLL TTML DB first, then tries NetEase Music and LRCLIB. It remembers timing adjustments for individual tracks and calibrates speakers and headphones separately.
-
-During an interlude, the rose window lights up petal by petal. The lit marks pulse inward to the beat, then a sweep of color brings the next line back. [Try all six windows](https://shima.miruku.tech/#rose-showcase)
+To see lyrics, turn on **Settings → Music & Lyrics → Show live lyrics**. For furigana, enable **Japanese Ruby** in Plugins.
 
 <p align="center">
-  <img src="docs/images/shima/music-dark.png" width="376" alt="Expanded music player, dark island" />
-  <img src="docs/images/shima/music-white.png" width="376" alt="Expanded music player, adaptive light island" />
+  <a href="https://shima.miruku.tech/#music"><img src="docs/images/shima/gallery/en/player.svg" width="400" alt="Music playback and audio output" /></a> &ensp;
+  <a href="https://shima.miruku.tech/#music"><img src="docs/images/shima/gallery/en/lyrics.svg" width="400" alt="Bilingual lyrics with timed highlighting" /></a>
 </p>
 
 <p align="center">
-  <img src="docs/images/shima/music-lyrics-dark.png" width="376" alt="Compact live bilingual lyrics" />
-  <img src="docs/images/shima/music-lyrics-light.png" width="376" alt="Light island with bilingual lyrics and a six-band spectrum" />
+  <a href="https://shima.miruku.tech/#rose-showcase"><img src="docs/images/shima/gallery/en/rose.svg" width="400" alt="Watch the interlude light up and try six rose windows" /></a> &ensp;
+  <a href="https://shima.miruku.tech/#music"><img src="docs/images/shima/gallery/en/orb.svg" width="400" alt="Background music orb beside the clock" /></a>
 </p>
 
 <p align="center">
-  <img src="docs/images/shima/music-orb-light.png" width="420" alt="Detached 32x32 background music orb" />
+  <a href="https://shima.miruku.tech/#airpods"><img src="docs/images/shima/gallery/en/airpods.svg" width="400" alt="Open the AirPods case to see all three battery levels" /></a> &ensp;
+  <a href="https://shima.miruku.tech/#plugins"><img src="docs/images/shima/gallery/en/ruby.svg" width="400" alt="Furigana plugin for Japanese lyrics" /></a>
+</p>
+
+## Work
+
+Drag files onto the island to keep them for five hours by default. Enable **Codex Quota** in Plugins to track your limits.
+
+<p align="center">
+  <a href="https://shima.miruku.tech/#clipboard"><img src="docs/images/shima/gallery/en/files.svg" width="400" alt="Drag files between windows with the file shelf" /></a> &ensp;
+  <a href="https://shima.miruku.tech/#clipboard"><img src="docs/images/shima/gallery/en/clipboard.svg" width="400" alt="Pick a clipboard entry to paste" /></a>
 </p>
 
 <p align="center">
-  <img src="docs/images/shima/music-interlude-rose.png" width="360" alt="Interlude 12-petal stained-glass rose window" />
-  <img src="docs/images/shima/music-interlude-exit.png" width="376" alt="Prismatic unfurl transition from stained-glass interlude back to lyrics" />
-</p>
-
-</details>
-
-## While you work
-
-**Check your limits while you code.** Shima shows your 5-hour and 7-day Antigravity quotas, context usage and task progress. For Codex, enable the quota monitor in **Settings → Plugins** to see reset times and an estimate of when you’ll reach your limit.
-
-<details>
-<summary><strong>Quotas and context</strong></summary>
-
-Use aliases for multiple Antigravity accounts and expand the card for a context breakdown, an estimate of when the window will fill and a task checklist. The cards show sample data.
-
-<p align="center">
-  <img src="docs/images/shima/codex-dark-en.png" width="376" alt="Codex quota card in dark mode" />
-  <img src="docs/images/shima/codex-light-en.png" width="376" alt="Codex quota card in light mode" />
+  <a href="https://shima.miruku.tech/#plugins"><img src="docs/images/shima/gallery/en/codex.svg" width="400" alt="Codex 5-hour and 7-day limits" /></a> &ensp;
+  <a href="https://shima.miruku.tech/#antigravity"><img src="docs/images/shima/gallery/en/agy.svg" width="400" alt="Antigravity quotas and reset times" /></a>
 </p>
 
 <p align="center">
-  <img src="docs/images/shima/agy-quota-dark.png" width="376" alt="Antigravity dual-pool quota card" />
-  <img src="docs/images/shima/agy-context-dark.png" width="376" alt="AGY context window and task checklist, dark island" />
+  <a href="https://shima.miruku.tech/#antigravity"><img src="docs/images/shima/gallery/en/context.svg" width="400" alt="Context breakdown and task progress" /></a> &ensp;
+  <a href="https://shima.miruku.tech/#demo"><img src="docs/images/shima/gallery/en/toolbar.svg" width="400" alt="Right-click the island to switch views" /></a>
+</p>
+
+## Everyday tools
+
+Right-click the island to switch views. To see rain forecasts, turn on **Settings → Features → Weather**.
+
+<p align="center">
+  <a href="https://shima.miruku.tech/#demo"><img src="docs/images/shima/gallery/en/clock.svg" width="400" alt="Local time with seconds and UTC offset" /></a> &ensp;
+  <a href="https://shima.miruku.tech/#system"><img src="docs/images/shima/gallery/en/weather.svg" width="400" alt="Three-hour rain forecast" /></a>
 </p>
 
 <p align="center">
-  <img src="docs/images/shima/agy-context-light.png" width="600" alt="AGY context window and task checklist, light island" />
-</p>
-
-</details>
-
-**Carry files between windows.** Drag files onto the island, switch windows, then drag them out. The shelf keeps files for five hours by default. You can also paste from clipboard history.
-
-**Check your AirPods.** Open the lid to see the battery level of each earbud and the case at the top of the screen.
-
-<details>
-<summary><strong>Everyday tools</strong></summary>
-
-With supported ear detection, removing an earbud pauses playback. Put it back within 60 seconds to resume. The clock shows seconds, the local date and UTC offset without location access. Separate dots indicate camera, microphone and location activity.
-
-<p align="center">
-  <img src="docs/images/shima/airpods-dark.png" width="376" alt="AirPods open-case three-column battery card" />
-  <img src="docs/images/shima/clock-expanded-dark.png" width="376" alt="Expanded clock with seconds and UTC time zone" />
+  <a href="https://shima.miruku.tech/#system"><img src="docs/images/shima/gallery/en/power.svg" width="400" alt="Battery level and energy saver" /></a> &ensp;
+  <a href="https://shima.miruku.tech/#system"><img src="docs/images/shima/gallery/en/privacy.svg" width="400" alt="Camera, microphone and location indicators" /></a>
 </p>
 
 <p align="center">
-  <img src="docs/images/shima/clipboard-white.png" width="376" alt="DPAPI-encrypted clipboard history" />
-  <img src="docs/images/shima/files-shelf.png" width="376" alt="Temporary file shelf" />
+  <a href="https://shima.miruku.tech/#appearance"><img src="docs/images/shima/gallery/en/theme.svg" width="400" alt="Drag the divider to try adaptive contrast" /></a> &ensp;
+  <a href="https://shima.miruku.tech/#craft"><img src="docs/images/shima/gallery/en/spring.svg" width="400" alt="Replay the spring animation as the island expands" /></a>
 </p>
-
-<p align="center">
-  <img src="docs/images/shima/battery-powersaver.png" width="376" alt="Battery and Windows 11 one-click Energy Saver" />
-  <img src="docs/images/shima/weather-chart.png" width="376" alt="Weather and rainfall forecast chart" />
-</p>
-
-<p align="center">
-  <img src="docs/images/shima/privacy-dots.png" width="376" alt="Three-color separate privacy dots" />
-  <img src="docs/images/shima/capsule-white-dock.png" width="376" alt="Adaptive white capsule and bottom view toolbar" />
-</p>
-
-</details>
-
-**Keep the tools you use.** Right-click the island to open the toolbar. Give plugins their own tiles, group them or pin one on the right. To keep browser tabs within reach, enable Dot mode and select **Click dot only to expand**.
-
-<details>
-<summary><strong>Settings and plugins</strong></summary>
-
-Codex Quota, Japanese Ruby, RAM Cleaner, Stand-up Reminder and Quick Notes are all off by default. Preview them in **Settings → Plugins** before enabling them.
-
-<p align="center">
-  <img src="docs/images/shima/settings-general-en.png" width="376" alt="Warm-cream Settings center, General tab" />
-  <img src="docs/images/shima/settings-music-en.png" width="376" alt="Warm-cream Settings center, Music and Lyrics tab" />
-</p>
-
-<p align="center">
-  <img src="docs/images/shima/settings-features-en.png" width="376" alt="Features" />
-  <img src="docs/images/shima/settings-plugins-en.png" width="376" alt="Plugin settings" />
-</p>
-
-<p align="center">
-  <img src="docs/images/shima/settings-about-en.png" width="376" alt="Warm-cream Settings center, About and Feedback tab" />
-  <img src="docs/images/shima/tray-menu-en.png" width="230" alt="Warm-cream Tray Menu" />
-</p>
-
-</details>
-
-<details>
-<summary><strong>Motion and appearance</strong></summary>
-
-As the capsule opens, its width leads and its height follows. G3 continuous-curvature corners keep the outline smooth. The island turns light on dark backgrounds and dark on light backgrounds. Rendering stops when idle.
-
-UI screenshots come from the Windows app at 2× resolution with sample data. The cover is a separate illustration.
-
-<p align="center">
-  <img src="docs/images/g3-corner-4x.png" width="376" alt="G3 continuous-curvature squircle vs circular arc diagram" />
-  <img src="docs/images/morph-expand.png" width="320" alt="Real WPF staggered spring expansion frames" />
-</p>
-
-</details>
 
 ## Getting started
 
-[Downloads and checksums](https://github.com/Miruku-H/Shima/releases/latest) · Windows 10 version 1809 or later and Windows 11 (x64). For Windows on ARM, build the native ARM64 version from source.
+[Downloads and checksums](https://github.com/Miruku-H/Shima/releases/latest) · Windows 10 1809+ or Windows 11 (x64). The installer and portable app share settings and include .NET. ARM64 builds are available from source.
 
-The installer (`Shima-Setup.exe`) adds a Start menu entry and an uninstaller without requiring administrator rights. The portable app (`Shima.exe`) runs as a single file. Both use the same local settings and include the .NET runtime.
-
-- **Click** to expand or collapse a card. To open cards on hover, enable **Hover Auto-Expand**.
-- **Right-click the tray icon** to change language, switch themes or temporarily hide the island. Shima steps aside for full-screen games.
-- **Press `Ctrl+K` or `Ctrl+F` in Settings** to search in English, Chinese or Pinyin. Global shortcuts start unassigned. Set them in **Features → Shortcuts**.
+Click to expand. Right-click the tray icon for settings, then press `Ctrl+K` to search or set shortcuts.
 
 <details>
 <summary><strong>Privacy and network access</strong></summary>
@@ -168,20 +89,9 @@ The installer (`Shima-Setup.exe`) adds a Start menu entry and an uninstaller wit
 
 </details>
 
-<details>
-<summary><strong>Recent releases</strong></summary>
-
-- [2.0.1](https://github.com/Miruku-H/Shima/releases/tag/v2.0.1) adds settings search and click-only Dot mode. It fixes tray menu clipping across displays and plugin toggles in redirected user folders.
-- [2.0.0](https://github.com/Miruku-H/Shima/releases/tag/v2.0.0) introduces optional plugins, toolbar groups and offline verification for community plugins.
-- [1.5.1](https://github.com/Miruku-H/Shima/releases/tag/v1.5.1) adds an installer, compressed updates, hover expansion, a tray option to hide the island and automatic lyrics timing calibration.
-
-[Full changelog](docs/CHANGELOG.md)
-
-</details>
-
 ## Development
 
-[Architecture and performance](docs/DESIGN.md) · [Project history](docs/PLAN.md) · [Plugin starter](https://github.com/Miruku-H/shima-plugin-template) · [Plugin registry](https://github.com/Miruku-H/shima-plugins-registry) · [Contributing](CONTRIBUTING.md)
+[Architecture and performance](docs/DESIGN.md) · [Changelog](docs/CHANGELOG.md) · [Project history](docs/PLAN.md) · [Plugin starter](https://github.com/Miruku-H/shima-plugin-template) · [Plugin registry](https://github.com/Miruku-H/shima-plugins-registry) · [Contributing](CONTRIBUTING.md)
 
 <details>
 <summary><strong>Build from source</strong> · Windows and .NET 10 SDK</summary>
