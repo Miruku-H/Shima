@@ -265,7 +265,7 @@ const altPairs = [
   ['alt="Antigravity 双池额度卡片"', 'alt="Antigravity dual-pool quota card"'],
   ['alt="Antigravity 上下文窗口与任务清单进度（深色岛）"', 'alt="Antigravity context window usage &amp; task checklist progress (dark island)"'],
   ['alt="Antigravity 上下文窗口与任务清单进度（浅色岛）"', 'alt="Antigravity context window usage &amp; task checklist progress (light island)"'],
-  ['src="/settings-general-zh.png?v=200"', 'src="/settings-general-en.png?v=200"'],
+  ['src="/settings-general-zh.png?v=201"', 'src="/settings-general-en.png?v=201"'],
   ['alt="剪贴板历史卡片"', 'alt="Clipboard history card"'],
   ['alt="文件中转站"', 'alt="Temporary file shelf"'],
   ['alt="分体隐私指示点"', 'alt="Separate camera, microphone and location privacy dots"'],
