@@ -221,7 +221,8 @@ internal sealed class CodexMonitor : IDisposable
                 obs.Windows,
                 obs.ObservedAt,
                 out var milestones,
-                obs.LegacyAccountKey))
+                obs.LegacyAccountKey,
+                isLiveFileTail: !obs.IsInitialBackfill))
             {
                 return;
             }
@@ -557,7 +558,22 @@ internal sealed class CodexMonitor : IDisposable
                     quota.SyncedAtUtc,
                     out accountMilestones,
                     activeModelShort,
-                    quota.LegacyAccountKey);
+                    quota.LegacyAccountKey,
+                    out var healedPoisonedStandby);
+                if (healedPoisonedStandby)
+                {
+                    foreach (var cleanObs in _usageReader.GetCleanPassiveObservations())
+                    {
+                        _ = _accountStore.RecordPassiveSnapshot(
+                            cleanObs.RawAccountKey,
+                            cleanObs.PlanType,
+                            cleanObs.Windows,
+                            cleanObs.ObservedAt,
+                            out _,
+                            cleanObs.LegacyAccountKey,
+                            isLiveFileTail: false);
+                    }
+                }
                 recordedAccount = true;
             }
         }

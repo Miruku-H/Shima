@@ -97,6 +97,10 @@ internal sealed partial class CodexUsageReader : IDisposable
         public ContextTrackState ContextTrack { get; } = new();
         public List<ModelUsageSample> UsageRecords { get; } = [];
         public long LastEmittedRateLimitsMs { get; set; } = long.MinValue;
+        public long? LastValidPrimaryResetSec { get; set; }
+        public long? LastValidSecondaryResetSec { get; set; }
+        public bool RateLimitsContaminated { get; set; }
+        public CodexPassiveRateLimitObservation? LastCleanPassiveObservation { get; set; }
 
         public void ResetParsedState()
         {
@@ -124,6 +128,10 @@ internal sealed partial class CodexUsageReader : IDisposable
             ContextTrack.BaselineSeeded = false;
             UsageRecords.Clear();
             LastEmittedRateLimitsMs = long.MinValue;
+            LastValidPrimaryResetSec = null;
+            LastValidSecondaryResetSec = null;
+            RateLimitsContaminated = false;
+            LastCleanPassiveObservation = null;
         }
     }
 
@@ -358,6 +366,22 @@ internal sealed partial class CodexUsageReader : IDisposable
             _forceFullDiscovery = true;
         }
         return ExecuteScanPass(requireStarted: false);
+    }
+
+    internal IReadOnlyList<CodexPassiveRateLimitObservation> GetCleanPassiveObservations()
+    {
+        lock (_gate)
+        {
+            if (_files.Count == 0) return [];
+            var list = new List<CodexPassiveRateLimitObservation>();
+            foreach (var state in _files.Values)
+            {
+                if (state.LastCleanPassiveObservation is { } obs)
+                    list.Add(obs with { IsInitialBackfill = true });
+            }
+            list.Sort(static (a, b) => a.ObservedAt.CompareTo(b.ObservedAt));
+            return list;
+        }
     }
 
     internal bool EvaluateStopDebounceNowForTest()
@@ -1050,7 +1074,7 @@ internal sealed partial class CodexUsageReader : IDisposable
             && payload.TryGetProperty("rate_limits", out var rl)
             && rl.ValueKind == JsonValueKind.Object)
         {
-            TryExtractPassiveRateLimits(state, rl, eventMs, passiveObservations);
+            TryExtractPassiveRateLimits(state, rl, eventMs, isInitialBackfill: suppressMilestones, passiveObservations);
         }
     }
 
@@ -1058,9 +1082,10 @@ internal sealed partial class CodexUsageReader : IDisposable
         SessionFileState state,
         JsonElement rl,
         long eventMs,
+        bool isInitialBackfill,
         List<CodexPassiveRateLimitObservation> passiveObservations)
     {
-        if (eventMs <= state.LastEmittedRateLimitsMs)
+        if (state.RateLimitsContaminated || eventMs <= state.LastEmittedRateLimitsMs)
             return;
 
         // Only accept the primary codex bucket (ignore unrelated metered buckets like "premium").
@@ -1071,21 +1096,63 @@ internal sealed partial class CodexUsageReader : IDisposable
         var planType = TryReadSafeString(rl, "plan_type", 24) ?? TryReadSafeString(rl, "planType", 24);
         var windows = new List<CodexAccountWindowSnapshot>(2);
 
+        long? primaryResetSec = null;
+        long? secondaryResetSec = null;
         if (TryParsePassiveWindow(rl, "primary", out var primary))
+        {
             windows.Add(primary);
+            primaryResetSec = primary.ResetsAt?.ToUnixTimeSeconds();
+        }
         if (TryParsePassiveWindow(rl, "secondary", out var secondary))
+        {
             windows.Add(secondary);
+            secondaryResetSec = secondary.ResetsAt?.ToUnixTimeSeconds();
+        }
 
         if (windows.Count == 0)
             return;
 
+        // Detect mid-session cross-account takeover (continuing an existing thread after switching
+        // accounts writes the new account's rate_limits under the original creator_user_id).
+        // Within a single account, an unexpired window's resets_at is fixed (only +/-1-2s jitter)
+        // and a 5h reset never moves backwards by >60s.
+        var eventSec = eventMs / 1000L;
+        if (IsCrossAccountResetTakeover(state.LastValidPrimaryResetSec, primaryResetSec, eventSec)
+            || IsCrossAccountResetTakeover(state.LastValidSecondaryResetSec, secondaryResetSec, eventSec))
+        {
+            state.RateLimitsContaminated = true;
+            return;
+        }
+
+        if (primaryResetSec.HasValue) state.LastValidPrimaryResetSec = primaryResetSec;
+        if (secondaryResetSec.HasValue) state.LastValidSecondaryResetSec = secondaryResetSec;
+
         state.LastEmittedRateLimitsMs = eventMs;
-        passiveObservations.Add(new CodexPassiveRateLimitObservation(
+        var obs = new CodexPassiveRateLimitObservation(
             RawAccountKey: state.RawAccountKeyHash!,
             PlanType: planType,
             Windows: windows,
             ObservedAt: DateTimeOffset.FromUnixTimeMilliseconds(eventMs),
-            LegacyAccountKey: state.LegacyWorkspaceKeyHash));
+            LegacyAccountKey: state.LegacyWorkspaceKeyHash,
+            IsInitialBackfill: isInitialBackfill);
+        state.LastCleanPassiveObservation = obs;
+        passiveObservations.Add(obs);
+    }
+
+    private static bool IsCrossAccountResetTakeover(long? prevResetSec, long? currResetSec, long eventSec)
+    {
+        if (prevResetSec is not { } prev || currResetSec is not { } curr)
+            return false;
+
+        // A single account's rolling reset timestamp never jumps backward by >60s.
+        if (curr < prev - 60L)
+            return true;
+
+        // While the previous window has not yet expired, its reset anchor stays within +/-10s.
+        if (prev > eventSec + 60L && Math.Abs(curr - prev) > 10L)
+            return true;
+
+        return false;
     }
 
     private static bool TryParsePassiveWindow(JsonElement rl, string key, out CodexAccountWindowSnapshot window)

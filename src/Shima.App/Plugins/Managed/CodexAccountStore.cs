@@ -46,6 +46,7 @@ internal sealed class CodexAccountStore
         public string? Alias { get; set; }
         public string? PlanType { get; set; }
         public bool IsHidden { get; set; }
+        public bool LastObservedLive { get; set; }
         public DateTimeOffset FirstObservedAtUtc { get; set; }
         public DateTimeOffset LastObservedAtUtc { get; set; }
         public List<PersistedWindow> Windows { get; set; } = [];
@@ -67,6 +68,7 @@ internal sealed class CodexAccountStore
         public string? Alias { get; set; }
         public string? PlanType { get; set; }
         public bool IsHidden { get; set; }
+        public bool LastObservedLive { get; set; }
         public DateTimeOffset FirstObservedAtUtc { get; init; }
         public DateTimeOffset LastObservedAtUtc { get; set; }
         public List<CodexAccountWindowSnapshot> Windows { get; set; } = [];
@@ -129,7 +131,7 @@ internal sealed class CodexAccountStore
         IReadOnlyList<CodexAccountWindowSnapshot> windows,
         DateTimeOffset observedAt,
         out List<AgyMilestoneEvent> milestones) =>
-        RecordLiveSnapshot(rawAccountKey, planType, windows, observedAt, out milestones, activeModelShortName: null, legacyRawAccountKey: null);
+        RecordLiveSnapshot(rawAccountKey, planType, windows, observedAt, out milestones, activeModelShortName: null, legacyRawAccountKey: null, out _);
 
     internal string RecordLiveSnapshot(
         string rawAccountKey,
@@ -138,9 +140,21 @@ internal sealed class CodexAccountStore
         DateTimeOffset observedAt,
         out List<AgyMilestoneEvent> milestones,
         string? activeModelShortName,
-        string? legacyRawAccountKey = null)
+        string? legacyRawAccountKey = null) =>
+        RecordLiveSnapshot(rawAccountKey, planType, windows, observedAt, out milestones, activeModelShortName, legacyRawAccountKey, out _);
+
+    internal string RecordLiveSnapshot(
+        string rawAccountKey,
+        string? planType,
+        IReadOnlyList<CodexAccountWindowSnapshot> windows,
+        DateTimeOffset observedAt,
+        out List<AgyMilestoneEvent> milestones,
+        string? activeModelShortName,
+        string? legacyRawAccountKey,
+        out bool healedPoisonedStandby)
     {
         milestones = [];
+        healedPoisonedStandby = false;
         if (string.IsNullOrWhiteSpace(rawAccountKey))
             return string.Empty;
 
@@ -185,6 +199,7 @@ internal sealed class CodexAccountStore
                     LegacyWorkspaceKey = legacyStoredKey,
                     Index = _nextIndex++,
                     PlanType = cleanPlan,
+                    LastObservedLive = true,
                     FirstObservedAtUtc = utcObserved,
                     LastObservedAtUtc = utcObserved,
                     Windows = cleanWindows,
@@ -195,16 +210,34 @@ internal sealed class CodexAccountStore
             {
                 if (legacyStoredKey is not null) acct.LegacyWorkspaceKey = legacyStoredKey;
                 if (cleanPlan is not null) acct.PlanType = cleanPlan;
-                if (utcObserved >= acct.LastObservedAtUtc)
+                if (utcObserved >= acct.LastObservedAtUtc || !acct.LastObservedLive)
                 {
                     acct.LastObservedAtUtc = utcObserved;
                     acct.Windows = cleanWindows;
+                    acct.LastObservedLive = true;
                 }
             }
 
             _activeAccountKey = storedKey;
             _hasLiveActive = true;
             _altFiveHourReadyState.Remove(storedKey);
+
+            // Auto-heal any passive-only standby entry previously poisoned by continuing a thread
+            // created under that standby seat while this active account was logged in.
+            foreach (var other in _accounts.Values)
+            {
+                if (string.Equals(other.AccountKey, storedKey, StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (other.LastObservedLive || other.Windows.Count == 0)
+                    continue;
+                if (WindowsMatchDualResetCycle(other.Windows, cleanWindows))
+                {
+                    other.Windows = [];
+                    other.LastObservedAtUtc = other.FirstObservedAtUtc;
+                    _altFiveHourReadyState.Remove(other.AccountKey);
+                    healedPoisonedStandby = true;
+                }
+            }
 
             EvaluateMilestonesLocked(utcObserved, switched, activeModelShortName, milestones);
             SaveLocked();
@@ -218,7 +251,8 @@ internal sealed class CodexAccountStore
         IReadOnlyList<CodexAccountWindowSnapshot> windows,
         DateTimeOffset observedAt,
         out List<AgyMilestoneEvent> milestones,
-        string? legacyRawAccountKey = null)
+        string? legacyRawAccountKey = null,
+        bool isLiveFileTail = false)
     {
         milestones = [];
         if (string.IsNullOrWhiteSpace(rawAccountKey) || windows is null || windows.Count == 0)
@@ -243,6 +277,31 @@ internal sealed class CodexAccountStore
                     return false;
             }
 
+            var isMigratingActiveLegacy = legacyStoredKey is not null
+                && !string.IsNullOrEmpty(_activeAccountKey)
+                && string.Equals(_activeAccountKey, legacyStoredKey, StringComparison.OrdinalIgnoreCase);
+
+            // While an authoritative live account is active on this machine, live incremental JSONL
+            // appends can only come from the active account (resuming a thread created by a standby
+            // seat still carries the old creator_user_id in session_meta).
+            var isDifferentFromLiveActive = _hasLiveActive
+                && !isMigratingActiveLegacy
+                && !string.IsNullOrEmpty(_activeAccountKey)
+                && !string.Equals(storedKey, _activeAccountKey, StringComparison.OrdinalIgnoreCase);
+            if (isLiveFileTail && isDifferentFromLiveActive)
+                return false;
+
+            // Even during initial startup backfill, reject passive windows whose dual reset cycle
+            // duplicates a different active account's windows (resumed-thread contamination).
+            if (!isMigratingActiveLegacy
+                && !string.IsNullOrEmpty(_activeAccountKey)
+                && !string.Equals(storedKey, _activeAccountKey, StringComparison.OrdinalIgnoreCase)
+                && _accounts.TryGetValue(_activeAccountKey, out var activeAcct)
+                && WindowsMatchDuplicateAccountCycle(cleanWindows, activeAcct.Windows))
+            {
+                return false;
+            }
+
             var migrated = legacyStoredKey is not null
                 && TryMigrateLegacyWorkspaceAccountLocked(
                     storedKey,
@@ -254,7 +313,7 @@ internal sealed class CodexAccountStore
             if (_accounts.TryGetValue(storedKey, out var existing))
             {
                 if (legacyStoredKey is not null) existing.LegacyWorkspaceKey ??= legacyStoredKey;
-                if (utcObserved <= existing.LastObservedAtUtc)
+                if (existing.Windows.Count > 0 && utcObserved <= existing.LastObservedAtUtc)
                 {
                     if (!migrated)
                         return false;
@@ -265,6 +324,7 @@ internal sealed class CodexAccountStore
                 if (cleanPlan is not null) existing.PlanType = cleanPlan;
                 existing.LastObservedAtUtc = utcObserved;
                 existing.Windows = cleanWindows;
+                existing.LastObservedLive = false;
             }
             else
             {
@@ -275,6 +335,7 @@ internal sealed class CodexAccountStore
                     LegacyWorkspaceKey = legacyStoredKey,
                     Index = _nextIndex++,
                     PlanType = cleanPlan,
+                    LastObservedLive = false,
                     FirstObservedAtUtc = utcObserved,
                     LastObservedAtUtc = utcObserved,
                     Windows = cleanWindows,
@@ -899,6 +960,56 @@ internal sealed class CodexAccountStore
         }
     }
 
+    private static bool WindowsMatchDualResetCycle(
+        IReadOnlyList<CodexAccountWindowSnapshot> a,
+        IReadOnlyList<CodexAccountWindowSnapshot> b)
+    {
+        DateTimeOffset? aPri = null, aSec = null, bPri = null, bSec = null;
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (string.Equals(a[i].Key, "primary", StringComparison.OrdinalIgnoreCase)) aPri = a[i].ResetsAt;
+            else if (string.Equals(a[i].Key, "secondary", StringComparison.OrdinalIgnoreCase)) aSec = a[i].ResetsAt;
+        }
+        for (var i = 0; i < b.Count; i++)
+        {
+            if (string.Equals(b[i].Key, "primary", StringComparison.OrdinalIgnoreCase)) bPri = b[i].ResetsAt;
+            else if (string.Equals(b[i].Key, "secondary", StringComparison.OrdinalIgnoreCase)) bSec = b[i].ResetsAt;
+        }
+
+        return aPri is { } ap && bPri is { } bp && Math.Abs((ap - bp).TotalSeconds) <= 15.0
+            && aSec is { } aS && bSec is { } bS && Math.Abs((aS - bS).TotalSeconds) <= 15.0;
+    }
+
+    private static bool WindowsMatchDuplicateAccountCycle(
+        IReadOnlyList<CodexAccountWindowSnapshot> candidate,
+        IReadOnlyList<CodexAccountWindowSnapshot> active)
+    {
+        if (WindowsMatchDualResetCycle(candidate, active))
+            return true;
+
+        // Single-window fallback: only reject if both reset anchor (+/-10s) AND remaining % (+/-3%) align.
+        if (candidate.Count == 1 && active.Count >= 1)
+        {
+            var cw = candidate[0];
+            if (cw.ResetsAt is { } crt && cw.RemainingPercent is { } cp)
+            {
+                for (var i = 0; i < active.Count; i++)
+                {
+                    var aw = active[i];
+                    if (!string.Equals(cw.Key, aw.Key, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (aw.ResetsAt is { } art && aw.RemainingPercent is { } ap
+                        && Math.Abs((crt - art).TotalSeconds) <= 10.0
+                        && Math.Abs(cp - ap) <= 3.0)
+                    {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static bool WindowsMatchLegacyReset(
         IReadOnlyList<CodexAccountWindowSnapshot> legacyWindows,
         IReadOnlyList<CodexAccountWindowSnapshot> incomingWindows)
@@ -1053,6 +1164,7 @@ internal sealed class CodexAccountStore
                     Alias = string.IsNullOrEmpty(alias) ? null : alias,
                     PlanType = SanitizePlanType(raw.PlanType),
                     IsHidden = raw.IsHidden,
+                    LastObservedLive = raw.LastObservedLive,
                     FirstObservedAtUtc = raw.FirstObservedAtUtc == default ? raw.LastObservedAtUtc.ToUniversalTime() : raw.FirstObservedAtUtc.ToUniversalTime(),
                     LastObservedAtUtc = raw.LastObservedAtUtc.ToUniversalTime(),
                     Windows = windows,
@@ -1099,6 +1211,7 @@ internal sealed class CodexAccountStore
                         Alias = string.IsNullOrEmpty(a.Alias) ? null : a.Alias,
                         PlanType = a.PlanType,
                         IsHidden = a.IsHidden,
+                        LastObservedLive = a.LastObservedLive,
                         FirstObservedAtUtc = a.FirstObservedAtUtc,
                         LastObservedAtUtc = a.LastObservedAtUtc,
                         Windows = a.Windows.Select(w => new PersistedWindow
