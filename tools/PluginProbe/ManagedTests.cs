@@ -843,6 +843,96 @@ internal static partial class ManagedProbe
             out _)
             && migReloaded2.TotalCount == 2,
             "Persisted LegacyWorkspaceKey continues blocking workspace-only passive resurrection after restart");
+
+        // Standby isolation: live incremental JSONL tail from a resumed thread must NEVER overwrite standby;
+        // dual-reset collision guard rejects resumed-thread backfill; pre-fix poisoned standby auto-heals!
+        var isoDir = Path.Combine(dataDir, "standby-isolation");
+        var isoStore = new CodexAccountStore(isoDir);
+        var seatActive = Bridge.ComputeCompositeAccountKey("team-ws-iso", "user-seat-active")!;
+        var seatStandby = Bridge.ComputeCompositeAccountKey("team-ws-iso", "user-seat-standby")!;
+        var activeReset5h = t0.AddHours(2).AddMinutes(44);
+        var activeReset7d = t0.AddDays(6).AddSeconds(15);
+        var standbyReset5h = t0.AddHours(4).AddMinutes(24);
+        var standbyReset7d = t0.AddDays(5).AddHours(23).AddMinutes(59).AddSeconds(53);
+
+        // Simulate pre-fix accounts.json where standby was passively poisoned with active seat's dual reset cycle
+        _ = isoStore.RecordPassiveSnapshot(
+            seatStandby,
+            "team",
+            [
+                new("primary", 300, 20.0, activeReset5h.AddSeconds(1)),
+                new("secondary", 10080, 69.0, activeReset7d),
+            ],
+            t0.AddMinutes(30),
+            out _);
+
+        // Live snapshot arrives for active seat -> auto-heals poisoned standby (clears poisoned windows, preserves alias)
+        var standbyStoredKey = isoStore.GetSnapshot(CodexTelemetrySnapshot.Empty, t0.AddMinutes(31)).VisibleAccounts.Single().AccountKey;
+        Check(isoStore.SetAlias(standbyStoredKey, "SeatB"), "Standby isolation: alias set");
+        _ = isoStore.RecordLiveSnapshot(
+            seatActive,
+            "team",
+            [
+                new("primary", 300, 24.0, activeReset5h),
+                new("secondary", 10080, 70.0, activeReset7d),
+            ],
+            t0.AddMinutes(31),
+            out _,
+            activeModelShortName: null,
+            legacyRawAccountKey: null,
+            out var healedPoisonedStandby);
+        Check(healedPoisonedStandby, "RecordLiveSnapshot auto-heals pre-existing passively poisoned standby sharing dual reset cycle");
+
+        // Clean backfill restores standby's true 1% snapshot (accepted because auto-heal cleared poisoned windows)
+        Check(isoStore.RecordPassiveSnapshot(
+            seatStandby,
+            "team",
+            [
+                new("primary", 300, 1.0, standbyReset5h),
+                new("secondary", 10080, 67.0, standbyReset7d),
+            ],
+            t0.AddMinutes(10),
+            out _,
+            legacyRawAccountKey: null,
+            isLiveFileTail: false),
+            "Clean historical backfill restores standby's true 1% quota after auto-heal");
+
+        // Live file tail update for standby while active seat is live must be rejected
+        Check(!isoStore.RecordPassiveSnapshot(
+            seatStandby,
+            "team",
+            [
+                new("primary", 300, 18.0, activeReset5h.AddSeconds(1)),
+                new("secondary", 10080, 68.0, activeReset7d),
+            ],
+            t0.AddMinutes(32),
+            out _,
+            legacyRawAccountKey: null,
+            isLiveFileTail: true),
+            "Live incremental JSONL tail while another account is active cannot overwrite standby");
+
+        // Startup backfill carrying active seat's dual reset cycle must also be rejected for standby
+        Check(!isoStore.RecordPassiveSnapshot(
+            seatStandby,
+            "team",
+            [
+                new("primary", 300, 18.0, activeReset5h.AddSeconds(1)),
+                new("secondary", 10080, 68.0, activeReset7d),
+            ],
+            t0.AddMinutes(35),
+            out _,
+            legacyRawAccountKey: null,
+            isLiveFileTail: false),
+            "Backfill carrying active account's dual reset cycle cannot overwrite standby");
+
+        var isoSnap = isoStore.GetSnapshot(CodexTelemetrySnapshot.Empty, t0.AddMinutes(36));
+        var standbyAfter = isoSnap.VisibleAccounts.Single(a => a.AccountKey == standbyStoredKey);
+        Check(standbyAfter.Alias == "SeatB"
+            && standbyAfter.IsCachedStandby
+            && standbyAfter.Windows.Count == 2
+            && standbyAfter.Windows[0].RemainingPercent == 1.0
+            && standbyAfter.Windows[0].ResetsAt == standbyReset5h,
+            "Standby preserves alias and true 1% quota immune to active seat's resumed-thread turns");
     }
 
     private static void CodexUsageReaderTests(string sessionsDir)
@@ -1005,6 +1095,34 @@ internal static partial class ManagedProbe
             && seatObsA.Windows[0].RemainingPercent == 80.0
             && seatObsB.Windows[0].RemainingPercent == 20.0,
             "CodexUsageReader distinguishes two Team seats sharing creator_account_id via creator_user_id");
+
+        // Mid-session cross-account takeover detection: thread created by Seat A, then continued under Seat B
+        // (unexpired 5h reset jumps backward / 7d reset shifts by >10s) must stop emitting passive rate_limits
+        // before Seat B's contaminated entries!
+        var resumedFile = Path.Combine(dayDir, "rollout-2026-12-24-resumed-takeover.jsonl");
+        var seatAReset5h = t0.AddHours(4).ToUnixTimeSeconds();
+        var seatAReset7d = t0.AddDays(6).ToUnixTimeSeconds();
+        var seatBReset5h = t0.AddHours(2).ToUnixTimeSeconds();
+        var seatBReset7d = seatAReset7d + 23;
+        File.WriteAllText(resumedFile, string.Join("\n",
+        [
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(30).ToString("O"), type = "session_meta", payload = new { id = "sess-resumed-1", creator_account_id = "shared-team-ws", creator_user_id = "user-seat-resumed" } }),
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(31).ToString("O"), type = "event_msg", payload = new { type = "token_count", rate_limits = new { limit_id = "codex", plan_type = "team", primary = new { used_percent = 99.0, window_minutes = 300, resets_at = seatAReset5h }, secondary = new { used_percent = 33.0, window_minutes = 10080, resets_at = seatAReset7d } } } }),
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(32).ToString("O"), type = "event_msg", payload = new { type = "token_count", rate_limits = new { limit_id = "codex", plan_type = "team", primary = new { used_percent = 5.0, window_minutes = 300, resets_at = seatBReset5h }, secondary = new { used_percent = 19.0, window_minutes = 10080, resets_at = seatBReset7d } } } }),
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(33).ToString("O"), type = "event_msg", payload = new { type = "token_count", rate_limits = new { limit_id = "codex", plan_type = "team", primary = new { used_percent = 80.0, window_minutes = 300, resets_at = seatBReset5h }, secondary = new { used_percent = 30.0, window_minutes = 10080, resets_at = seatBReset7d } } } }),
+        ]) + "\n", new System.Text.UTF8Encoding(false));
+        File.SetLastWriteTimeUtc(resumedFile, t0.AddSeconds(33).UtcDateTime);
+        _ = reader.RefreshNowForTest();
+        var resumedKey = Bridge.ComputeCompositeAccountKey("shared-team-ws", "user-seat-resumed");
+        var resumedObs = passiveLimits.Where(x => x.RawAccountKey == resumedKey).ToList();
+        var cleanReplay = reader.GetCleanPassiveObservations().Where(x => x.RawAccountKey == resumedKey).ToList();
+        Check(resumedObs.Count == 1
+            && resumedObs[0].Windows[0].RemainingPercent == 1.0
+            && !resumedObs[0].IsInitialBackfill
+            && cleanReplay.Count == 1
+            && cleanReplay[0].IsInitialBackfill
+            && cleanReplay[0].Windows[0].RemainingPercent == 1.0,
+            "CodexUsageReader detects mid-session cross-account takeover and keeps only pre-takeover clean observation");
 
         Check(!serializedSnap1.Contains("SecretName", StringComparison.OrdinalIgnoreCase)
             && !serializedSnap1.Contains("hunter2", StringComparison.OrdinalIgnoreCase)

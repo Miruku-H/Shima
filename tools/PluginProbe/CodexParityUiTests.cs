@@ -472,6 +472,73 @@ internal static class CodexParityUiTests
             Check(card.StandbySummaryText == "Standby 副号 · 5h Ready",
                 $"Island: EN active card footer localized ({card.StandbySummaryText})");
 
+            // 8. Animated 120fps account switch parity (matches AGY Quota):
+            //    full-card PluginSwapSnapshot + _pluginSwap spring in lockstep with _height,
+            //    zero competing 60fps inner _bodyTransition horizontal slide, zero rebuild on unchanged telemetry!
+            MotionPreferences.ReducedMotionOverrideForTest = false;
+            var currentView = store.Find(CodexPackage.Id)!;
+            var unchangedRebuild = card.Update(currentView, [currentView], false, now, parity, null);
+            Check(!unchangedRebuild, "CodexQuotaCardView: unchanged telemetry update skips visual tree rebuild");
+            _ = card.Update(currentView, [currentView], false, now.AddSeconds(60), parity, null);
+            var beforeSync = card.SyncText;
+            var syncOnlyRebuild = card.Update(currentView, [currentView], false, now.AddSeconds(66), parity, null);
+            Check(!syncOnlyRebuild
+                && !string.Equals(card.SyncText, beforeSync, StringComparison.Ordinal)
+                && card.SyncText.StartsWith("Updated ", StringComparison.Ordinal),
+                $"CodexQuotaCardView: sync-only tick updates text in-place without rebuild ({beforeSync} -> {card.SyncText})");
+
+            island.PluginClockOverrideForTest = () => now;
+            island.NotifyCodexTelemetryChangedForTest();
+            Drain();
+            SettleFrames(island, "codex-switch-active-before", save: true);
+            var activeH = island.CurrentHeight;
+
+            var animatedSegs = card.GetAccountSegmentBordersForTest();
+            Check(animatedSegs.Count == 2, "Animated switch: two account segments ready");
+            SimulateWpfLeftClick(animatedSegs[1]);
+            Drain();
+
+            Check(island.IsPluginSwapActiveForTest
+                && !card.BodyTransitionForTest.IsTransitionActiveForTest
+                && island.IsRenderHooked,
+                "Animated switch: uses unified 120fps PluginSwapSnapshot spring instead of inner 60fps horizontal slide");
+
+            // Capture mid-transition frames at ~42ms (5 frames @ 120fps) and ~100ms (12 frames @ 120fps)
+            for (var f = 0; f < 5; f++) island.StepRenderFrameForTest(1d / 120);
+            island.UpdateLayout();
+            Save(island.IslandBody, "codex-switch-to-standby-mid-42ms");
+            Check(island.IsPluginSwapActiveForTest && !card.BodyTransitionForTest.IsTransitionActiveForTest,
+                "Animated switch: mid-transition 42ms frame keeps unified swap active cleanly");
+
+            for (var f = 0; f < 7; f++) island.StepRenderFrameForTest(1d / 120);
+            island.UpdateLayout();
+            Save(island.IslandBody, "codex-switch-to-standby-mid-100ms");
+
+            SettleFrames(island, "codex-switch-to-standby-settled", save: true);
+            var standbyH = island.CurrentHeight;
+            Check(!island.IsPluginSwapActiveForTest
+                && !island.IsRenderHooked
+                && standbyH < activeH - 40.0
+                && island.SelectedCodexAccountKeyForTest == "2222222222222222",
+                $"Animated switch: shrinks smoothly from {activeH:F1} to {standbyH:F1} and settles at 0% idle CPU");
+
+            // Switch back standby -> active (expanding smoothly) and verify mid-transition + settle
+            var backSegs = card.GetAccountSegmentBordersForTest();
+            SimulateWpfLeftClick(backSegs[0]);
+            Drain();
+            Check(island.IsPluginSwapActiveForTest && !card.BodyTransitionForTest.IsTransitionActiveForTest,
+                "Animated switch back: activates unified 120fps swap on expansion");
+            for (var f = 0; f < 6; f++) island.StepRenderFrameForTest(1d / 120);
+            island.UpdateLayout();
+            Save(island.IslandBody, "codex-switch-back-active-mid-50ms");
+            SettleFrames(island, "codex-switch-back-active-settled", save: true);
+            Check(!island.IsPluginSwapActiveForTest
+                && !island.IsRenderHooked
+                && Math.Abs(island.CurrentHeight - activeH) <= 1.5
+                && island.SelectedCodexAccountKeyForTest is null,
+                $"Animated switch back: expands cleanly back to {island.CurrentHeight:F1} and settles at 0% idle CPU");
+
+            MotionPreferences.ReducedMotionOverrideForTest = true;
             Check(card.SelectAccountForTest("2222222222222222") && island.SelectedCodexAccountKeyForTest == "2222222222222222",
                 "Island: select standby before collapse");
             island.Collapse();
