@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="250" viewBox="0 0 480 250" role="img">
+  <title>隐私提示 · Shima</title>
+  <style>
+    text{font-family:"Segoe UI",Arial,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+    .title{font-family:Georgia,"Songti SC","Noto Serif CJK SC","SimSun",serif;font-weight:500}
+    @keyframes sensor{0%,45%,100%{opacity:1}60%,80%{opacity:.1}}
+    @media(prefers-reduced-motion:reduce){*{animation:none!important}}
+  </style>
+  <defs><linearGradient id="back" x2="0.36" y2="1"><stop stop-color="#f8f5fa"/><stop offset="1" stop-color="#e5dff1"/></linearGradient><clipPath id="frame"><rect x="0" y="0" width="480" height="250" rx="20" fill="#faf9f6" /></clipPath></defs>
+  <g clip-path="url(#frame)" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="0" y="0" width="480" height="250" rx="0" fill="url(#back)" /><g opacity="0.27"><circle cx="240" cy="152" r="100" fill="none" stroke="#9d80b4" stroke-width=".8" /><circle cx="240" cy="152" r="123" fill="none" stroke="#9d80b4" stroke-width=".8" stroke-dasharray="1 6"/><circle cx="240" cy="152" r="146" fill="none" stroke="#9d80b4" stroke-width=".8" /><circle cx="240" cy="152" r="169" fill="none" stroke="#9d80b4" stroke-width=".8" stroke-dasharray="1 6"/></g><g opacity="0.55"><g transform="translate(71 152) scale(1)"><path d="M0-9Q1-1 8 0Q1 1 0 9Q-1 1-8 0Q-1-1 0-9" fill="#9d80b4" /></g><g transform="translate(409 152) scale(1)"><path d="M0-9Q1-1 8 0Q1 1 0 9Q-1 1-8 0Q-1-1 0-9" fill="#9d80b4" /></g><g transform="translate(240 52) scale(0.65)"><path d="M0-9Q1-1 8 0Q1 1 0 9Q-1 1-8 0Q-1-1 0-9" fill="#9d80b4" /></g></g>
+    <text x="26" y="42" font-size="24" fill="#403352" font-weight="550" text-anchor="start" class="title">隐私提示</text><path d="M438 42l14-14m-12 0h12v12" fill="none" stroke="#9d80b4" stroke-width="2.1" />
+    <rect x="58" y="116" width="226" height="62" rx="31" fill="#121420" opacity=".065"/><rect x="58" y="112" width="226" height="62" rx="31" fill="#101013" stroke="#29282c" stroke-width="1.3"/><text x="171" y="150" font-size="20" fill="#faf9f6" font-weight="500" text-anchor="middle" >10:42   Thu, Dec 17</text><rect x="293" y="116" width="129" height="62" rx="31" fill="#121420" opacity=".065"/><rect x="293" y="112" width="129" height="62" rx="31" fill="#101013" stroke="#29282c" stroke-width="1.3"/><g transform="translate(325 143) scale(1)"><g style="animation:sensor 6s ease-in-out 0s infinite"><circle cx="0" cy="0" r="14" fill="#36d77c" opacity=".14"/><circle cx="0" cy="0" r="8" fill="#36d77c" /></g></g><g transform="translate(357 143) scale(1)"><g style="animation:sensor 6s ease-in-out -1.5s infinite"><circle cx="0" cy="0" r="14" fill="#ffab32" opacity=".14"/><circle cx="0" cy="0" r="8" fill="#ffab32" /></g></g><g transform="translate(389 143) scale(1)"><g style="animation:sensor 6s ease-in-out -3s infinite"><circle cx="0" cy="0" r="14" fill="#2795ff" opacity=".14"/><circle cx="0" cy="0" r="8" fill="#2795ff" /></g></g>
+  </g>
+</svg>

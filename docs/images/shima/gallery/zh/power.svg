@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="480" height="250" viewBox="0 0 480 250" role="img">
+  <title>电池与节能 · Shima</title>
+  <style>
+    text{font-family:"Segoe UI",Arial,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}
+    .title{font-family:Georgia,"Songti SC","Noto Serif CJK SC","SimSun",serif;font-weight:500}
+    @keyframes glimmer{0%,100%{opacity:1}50%{opacity:.22}}
+    @keyframes grow{0%,68%,100%{transform:scaleX(1)}82%{transform:scaleX(.25)}}
+    @media(prefers-reduced-motion:reduce){*{animation:none!important}}
+  </style>
+  <defs><linearGradient id="back" x2="0.36" y2="1"><stop stop-color="#faf6ec"/><stop offset="1" stop-color="#f3e3cb"/></linearGradient><clipPath id="frame"><rect x="0" y="0" width="480" height="250" rx="20" fill="#faf9f6" /></clipPath></defs>
+  <g clip-path="url(#frame)" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="0" y="0" width="480" height="250" rx="0" fill="url(#back)" /><g opacity="0.24"><path d="M-15 169C128 284 267 104 502 206" fill="none" stroke="#c78253" stroke-width="1" /><path d="M-15 179C128 287 267 126 502 198" fill="none" stroke="#c78253" stroke-width="1" /><path d="M-15 189C128 290 267 148 502 190" fill="none" stroke="#c78253" stroke-width="1" /><path d="M-15 199C128 293 267 170 502 182" fill="none" stroke="#c78253" stroke-width="1" /><path d="M-15 209C128 296 267 192 502 174" fill="none" stroke="#c78253" stroke-width="1" /><path d="M-15 219C128 299 267 214 502 166" fill="none" stroke="#c78253" stroke-width="1" /><path d="M-15 229C128 302 267 236 502 158" fill="none" stroke="#c78253" stroke-width="1" /></g><g opacity="0.35"><g transform="translate(44 200) scale(1)"><path d="M0-9Q1-1 8 0Q1 1 0 9Q-1 1-8 0Q-1-1 0-9" fill="#c78253" /></g><g transform="translate(414 88) scale(0.6)"><path d="M0-9Q1-1 8 0Q1 1 0 9Q-1 1-8 0Q-1-1 0-9" fill="#c78253" /></g></g>
+    <text x="26" y="42" font-size="24" fill="#4d372b" font-weight="550" text-anchor="start" class="title">电池与节能</text><path d="M438 42l14-14m-12 0h12v12" fill="none" stroke="#c78253" stroke-width="2.1" />
+    <rect x="39" y="80" width="402" height="136" rx="37" fill="#121420" opacity=".065"/><rect x="39" y="76" width="402" height="136" rx="37" fill="#101013" stroke="#29282c" stroke-width="1.3"/><rect x="60" y="98" width="92" height="92" rx="23" fill="#262522" /><g transform="translate(105 144) scale(1)"><path d="M-19-12H16Q20-12 20-8V8Q20 12 16 12H-19Q-23 12-23 8V-8Q-23-12-19-12ZM25-4V4" fill="none" stroke="#eebb48" stroke-width="3" /><rect x="-18" y="-8" width="31" height="16" rx="4" fill="#c78b23" /><g style="animation:glimmer 2.4s ease-in-out 0s infinite"><path d="M1-15L-10 2H-2L-4 16L9-4H1Z" fill="#ffed9d" /></g></g><text x="173" y="125" font-size="23" fill="#faf9f6" font-weight="600" text-anchor="start" >电池 92%</text><text x="173" y="153" font-size="16" fill="#adaeb5" font-weight="400" text-anchor="start" >充电中 · 节能模式</text><g transform="translate(173 172) scale(1)"><rect x="0" y="0" width="235" height="5" rx="2.5" fill="#38383d" /><g style="animation:grow 9s ease-in-out 0s infinite"><rect x="0" y="0" width="216.2" height="5" rx="2.5" fill="#ffca45" /></g></g>
+  </g>
+</svg>
