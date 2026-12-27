@@ -469,6 +469,11 @@ if (args.Contains("--render-health"))
     return WeatherProbe.RenderHealthTests.Run() ? 0 : 2;
 }
 
+if (args.Contains("--startup-entrance"))
+{
+    return WeatherProbe.StartupEntranceTests.Run() ? 0 : 2;
+}
+
 if (args.Contains("--tier1"))
 {
     var idleOk = WeatherProbe.Tier1IslandIdleTests.Run();
@@ -548,6 +553,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("MusicPlayerBadgeTests", () => WeatherProbe.MusicPlayerBadgeTests.Run()),
         ("PlayerBadgeUiTests", () => WeatherProbe.PlayerBadgeUiTests.Run()),
         ("AgyOrbMusicAuraTests", () => WeatherProbe.AgyOrbMusicAuraTests.Run()),
+        ("StartupEntranceTests", () => WeatherProbe.StartupEntranceTests.Run()),
     };
 
     var realCfgPath = AppConfig.DefaultFilePath;
