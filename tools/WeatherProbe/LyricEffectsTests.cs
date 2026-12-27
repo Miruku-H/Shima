@@ -261,6 +261,146 @@ public static class LyricEffectsTests
                 exactOk ? $"hitCap={hitCap}, brushExact={brushExact}" : exactDetail);
         }
 
+        // 2c-ter. 纯音乐金色流光固定左→右且完整保留多维随机性（覆盖多曲目种子与 200+ 连续掠过段）
+        {
+            uint[] testSeeds =
+            [
+                0x51A7BEEFu,
+                12345u,
+                67890u,
+                InstrumentalPrism.ComputeTrackSheenSeed("Gymnopédie No. 1", "Erik Satie"),
+                InstrumentalPrism.ComputeTrackSheenSeed("Merry Christmas Mr. Lawrence", "Ryuichi Sakamoto"),
+                InstrumentalPrism.ComputeTrackSheenSeed("River Flows in You", "Yiruma"),
+                InstrumentalPrism.ComputeTrackSheenSeed("Flow", "RUQOA"),
+                InstrumentalPrism.ComputeTrackSheenSeed("Summer", "Joe Hisaishi"),
+            ];
+
+            var allLeftToRight = true;
+            var ltrDetail = "";
+            var totalPassesChecked = 0;
+
+            foreach (var seed in testSeeds)
+            {
+                InstrumentalPrism.OrganicSheenCursor cursor = default;
+                var prevPass = -1;
+                var prevActive = false;
+                var prevCenter = double.NegativeInfinity;
+                var prevPeakOffset = double.NegativeInfinity;
+                var passMinCenter = double.PositiveInfinity;
+                var passMaxCenter = double.NegativeInfinity;
+                var activeSamplesInPass = 0;
+
+                for (var step = 0; step <= 3200; step++) // 160s @ 50ms -> 约 30+ 轮掠过/种子
+                {
+                    var t = step * 0.05;
+                    var s = InstrumentalPrism.EvaluateOrganicSheen(t, seed, ref cursor);
+                    var active = s.Intensity > 0.0;
+
+                    if (s.PassIndex != prevPass)
+                    {
+                        if (prevPass >= 0 && activeSamplesInPass >= 2)
+                        {
+                            totalPassesChecked++;
+                            if (passMinCenter > 0.0 || passMaxCenter < 1.0)
+                            {
+                                allLeftToRight = false;
+                                ltrDetail = $"seed={seed:X8} pass={prevPass} span=[{passMinCenter:F3},{passMaxCenter:F3}]";
+                                break;
+                            }
+                        }
+                        prevPass = s.PassIndex;
+                        prevActive = false;
+                        prevCenter = double.NegativeInfinity;
+                        prevPeakOffset = double.NegativeInfinity;
+                        passMinCenter = double.PositiveInfinity;
+                        passMaxCenter = double.NegativeInfinity;
+                        activeSamplesInPass = 0;
+                    }
+
+                    if (active)
+                    {
+                        if (prevActive && s.Center <= prevCenter)
+                        {
+                            allLeftToRight = false;
+                            ltrDetail = $"reverse sweep at seed={seed:X8} pass={s.PassIndex} t={t:F2}: {prevCenter:F4} -> {s.Center:F4}";
+                            break;
+                        }
+
+                        var brush = IslandWindow.BuildInstrumentalGoldSheenBrush(0.0, s);
+                        var peakOffset = brush.GradientStops[2].Offset;
+                        if (prevActive && peakOffset < prevPeakOffset - 1e-12)
+                        {
+                            allLeftToRight = false;
+                            ltrDetail = $"reverse brush peak at seed={seed:X8} pass={s.PassIndex} t={t:F2}: {prevPeakOffset:F4} -> {peakOffset:F4}";
+                            break;
+                        }
+
+                        prevActive = true;
+                        prevCenter = s.Center;
+                        prevPeakOffset = peakOffset;
+                        if (s.Center < passMinCenter) passMinCenter = s.Center;
+                        if (s.Center > passMaxCenter) passMaxCenter = s.Center;
+                        activeSamplesInPass++;
+                    }
+                    else
+                    {
+                        prevActive = false;
+                    }
+                }
+
+                if (!allLeftToRight) break;
+            }
+
+            // 核验单曲目跨轮次仍保留随机时长、随机呼吸留白、随机带宽、随机斜角与随机亮度
+            var randSeed = InstrumentalPrism.ComputeTrackSheenSeed("Gymnopédie No. 1", "Erik Satie");
+            InstrumentalPrism.OrganicSheenCursor randCursor = default;
+            var activeStartByPass = new Dictionary<int, double>();
+            var activeEndByPass = new Dictionary<int, double>();
+            var widthByPass = new Dictionary<int, double>();
+            var tiltByPass = new Dictionary<int, double>();
+            var warmthByPass = new Dictionary<int, double>();
+
+            for (var step = 0; step <= 4000; step++) // 200s @ 50ms -> 约 40 轮
+            {
+                var t = step * 0.05;
+                var s = InstrumentalPrism.EvaluateOrganicSheen(t, randSeed, ref randCursor);
+                widthByPass[s.PassIndex] = s.HalfWidth;
+                tiltByPass[s.PassIndex] = s.Tilt;
+                warmthByPass[s.PassIndex] = s.Warmth;
+                if (s.Intensity > 0.0)
+                {
+                    if (!activeStartByPass.ContainsKey(s.PassIndex)) activeStartByPass[s.PassIndex] = t;
+                    activeEndByPass[s.PassIndex] = t;
+                }
+            }
+
+            var completePasses = activeStartByPass.Keys.Where(p => activeStartByPass.ContainsKey(p + 1)).OrderBy(p => p).ToArray();
+            var durs = completePasses.Select(p => activeEndByPass[p] - activeStartByPass[p]).ToArray();
+            var gaps = completePasses.Select(p => activeStartByPass[p + 1] - activeEndByPass[p]).ToArray();
+            var widths = completePasses.Select(p => widthByPass[p]).ToArray();
+            var tilts = completePasses.Select(p => tiltByPass[p]).ToArray();
+            var warmths = completePasses.Select(p => warmthByPass[p]).ToArray();
+
+            var durSpread = durs.Length > 0 ? durs.Max() - durs.Min() : 0.0;
+            var gapSpread = gaps.Length > 0 ? gaps.Max() - gaps.Min() : 0.0;
+            var widthSpread = widths.Length > 0 ? widths.Max() - widths.Min() : 0.0;
+            var tiltSpread = tilts.Length > 0 ? tilts.Max() - tilts.Min() : 0.0;
+            var warmthSpread = warmths.Length > 0 ? warmths.Max() - warmths.Min() : 0.0;
+
+            var randomnessPreserved = completePasses.Length >= 25
+                && durSpread > 1.2
+                && gapSpread > 0.8
+                && widthSpread > 0.06
+                && tiltSpread > 0.16
+                && warmthSpread > 0.14;
+
+            Check("纯音乐金色流光固定左→右（零逆扫）并保留多维随机节奏（时长/留白/带宽/斜角/亮度）",
+                allLeftToRight && totalPassesChecked >= 200 && randomnessPreserved,
+                allLeftToRight
+                    ? $"passes={totalPassesChecked}, complete={completePasses.Length}, durSpread={durSpread:F2}s, gapSpread={gapSpread:F2}s, wSpread={widthSpread:F3}, tiltSpread={tiltSpread:F3}, warmSpread={warmthSpread:F3}"
+                    : ltrDetail);
+        }
+
         // 2d. Alan Walker AW-2 曲目识别、单曲去重键与极简墨迹时间轴纯函数核验
         var awMatches = AlanWalkerIntroView.IsAlanWalkerTrack("Sing Me to Sleep", "Alan Walker / Iselin Solheim")
             && AlanWalkerIntroView.IsAlanWalkerTrack("Better Off (Alone, Pt. III)", "Alan Walker / Dash Berlin / Vikkstar")
