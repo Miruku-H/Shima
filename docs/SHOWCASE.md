@@ -9,6 +9,10 @@ The README and website share the files in `site/native/`. The island itself come
 - [PluginProbe](../tools/PluginProbe/IslandTests.cs) supplies the Codex card and compact view via `--shots`. Only the structured demo account is used.
 - The cover's landscape is artwork. Its three island states are embedded PNGs from the same capture set.
 
+## Handwritten greetings
+
+Run `dotnet run --project tools/WeatherProbe -c Release -- --greeting-shots <output-directory>` on Windows. For the hero, package each surface's 150 numbered `intro-` frames into a one-play APNG at 30 fps. Use frame 140 for its still. This plays the client's hello and 你好 phases in five seconds before the existing tour starts. The numbered `boot-` frames sample the sign-in pen clock at 30 fps. The unnumbered files show the finished greetings.
+
 ## Updating an island
 
 Render the relevant client view at 192 DPI with synthetic data. For motion, step the client's rendering loop and save the frames, including both light and dark surfaces when supported. Keep individual frames at their captured aspect ratio. When packaging an APNG, pad to a common transparent canvas and retain the original pixels. Use the matching static PNG for reduced motion. Compare the decoded frames with the source captures.

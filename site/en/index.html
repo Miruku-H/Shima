@@ -470,13 +470,6 @@
         .x-step__vis .x-stage-item { position: static; opacity: 1; transform: none; pointer-events: auto; margin-top: 8px; }
         .x-step__vis .x-stage-item > * { width: 100%; }
       }
-      .x-intro-layer { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; opacity: 0; transition: opacity .45s ease, filter .7s ease, transform .9s var(--spring); }
-      .x-intro-layer.is-on { opacity: 1; }
-      .x-intro-hello path { stroke-dasharray: 1 2; stroke-dashoffset: 1; opacity: 0; transition: opacity .45s ease, stroke-dashoffset 0s linear .45s; }
-      .x-intro-hello.is-on path { stroke-dashoffset: 0; opacity: 1; transition: stroke-dashoffset 1.25s cubic-bezier(.42, 0, .25, 1), opacity .08s linear; }
-      @media (prefers-reduced-motion: reduce) { .x-intro-hello path, .x-intro-hello.is-on path { transition: none; stroke-dashoffset: 0; opacity: 1; } }
-      .x-intro-nihao { filter: blur(10px); }
-      .x-intro-nihao.is-on { filter: blur(0); }
       .x-wordmark { transform: translateY(14px); }
       .x-wordmark.is-on { transform: none; }
       .x-wordmark .x-wm { letter-spacing: .45em; transition: letter-spacing 1.1s var(--spring); position: relative; display: inline-block; overflow: hidden; padding: 0 2px; line-height: 1.15; }
@@ -2312,7 +2305,7 @@
         });
       })();
     </script>
-    <script src="/native-showcase.js?v=1" defer></script>
+    <script src="/native-showcase.js?v=2" defer></script>
     <script>
       /* current-release labels & download URLs always revalidate /update.json, falling back to raw GitHub manifest and Releases API */
       (function () {

@@ -4,6 +4,7 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Shima;
 using Shima.Contracts;
@@ -22,6 +23,66 @@ namespace WeatherProbe;
 internal static class ShowcaseShotsExporter
 {
     private const double Scale = 2.0;
+
+    public static bool RunGreetingShots(string outDir)
+    {
+        Directory.CreateDirectory(outDir);
+        AppConfig.BlockDefaultPathWritesForTests = true;
+        return RunSta(() =>
+        {
+            var previous = Loc.Current;
+            var reduced = MotionPreferences.ReducedMotionOverrideForTest;
+            var win = new IslandWindow();
+            try
+            {
+                MotionPreferences.ReducedMotionOverrideForTest = false;
+                void Save(string name)
+                {
+                    var bitmap = TrimTransparent(CaptureElementBitmap(win.IslandBody, 560, 140), padPx: 2);
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var file = File.Create(Path.Combine(outDir, name + ".png"));
+                    encoder.Save(file);
+                }
+
+                foreach (var light in new[] { false, true })
+                {
+                    var tone = light ? "light" : "dark";
+                    // Two handwriting phases only. The web tour takes over before the brand card.
+                    for (var i = 0; i < 150; i++)
+                    {
+                        win.SnapWelcomeForTest(1.15 + i * .05, light);
+                        Save($"intro-{tone}-{i:D3}");
+                    }
+
+                    foreach (var lang in new[] { UiLanguage.En, UiLanguage.Zh })
+                    {
+                        Loc.SetLanguage(lang, notify: false);
+                        foreach (var hour in new[] { 8, 14, 19, 23 })
+                        {
+                            win.SnapBootGreetingForTest(new DateTime(2026, 1, 1, hour, 0, 0), light);
+                            var key = $"boot-{tone}-{lang}-{hour}";
+                            Save(key);
+                            var clock = win.BootInk.Play()!;
+                            for (var i = 0; i < 72; i++)
+                            {
+                                clock.Controller!.SeekAlignedToLastTick(TimeSpan.FromSeconds(i / 30d), TimeSeekOrigin.BeginTime);
+                                Save($"{key}-{i:D3}");
+                            }
+                            win.BootInk.Stop();
+                        }
+                    }
+                }
+                return true;
+            }
+            finally
+            {
+                MotionPreferences.ReducedMotionOverrideForTest = reduced;
+                Loc.SetLanguage(previous, notify: false);
+                win.Close();
+            }
+        });
+    }
 
     public static bool Run(string outDir, string repoRoot)
     {

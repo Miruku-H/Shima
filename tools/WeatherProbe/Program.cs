@@ -452,6 +452,13 @@ if (args.Contains("--right-split-alerts-shots"))
     return WeatherProbe.RightSplitAlertsTests.Run(shotDir) ? 0 : 2;
 }
 
+var greetingIndex = Array.IndexOf(args, "--greeting-shots");
+if (greetingIndex >= 0)
+{
+    var output = args.ElementAtOrDefault(greetingIndex + 1) ?? "greeting-shots";
+    return WeatherProbe.ShowcaseShotsExporter.RunGreetingShots(output) ? 0 : 2;
+}
+
 if (args.Contains("--showcase-shots"))
 {
     var dirIdx = Array.IndexOf(args, "--showcase-shots");

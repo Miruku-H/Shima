@@ -113,6 +113,11 @@
     function update() {
       if (!last) return;
       const [id, label, animate, scale] = last;
+      // A one-shot greeting must start on its first frame, even below the fold on phones.
+      if (id.startsWith('intro-') && !visible) {
+        request++;
+        return;
+      }
       const target = url(id, visible && animate);
       button.setAttribute('aria-label', label);
       if (image.getAttribute('src') === target) {
@@ -129,6 +134,10 @@
       };
       incoming.onerror = () => {
         if (version !== request) return;
+        if (id.startsWith('intro-')) {
+          api.skipIntro();
+          return;
+        }
         if (animate && !rm.matches && visible) {
           last[2] = false;
           update();
@@ -189,7 +198,7 @@
     context: ['上下文', 'Context'],
   };
   function mediaScreen(container, hero) {
-    let mode = 'lyrics',
+    let mode = hero && !rm.matches ? 'intro' : 'lyrics',
       theme = hero ? 'auto' : tone(),
       track = 0,
       vol = 68,
@@ -224,6 +233,7 @@
         return select('player');
       }
       const next = {
+        intro: 'lyrics',
         idle: 'clock',
         clock: 'idle',
         lyrics: 'player',
@@ -293,8 +303,9 @@
     function draw() {
       const t = theme === 'auto' ? tone() : theme,
         suffix = '-' + t;
-      const label = text(...(views[mode] || views.player));
-      if (mode === 'player' && seek !== null) clip.show('seek-' + seek + suffix, label);
+      const label = mode === 'intro' ? text('你好，Shima', 'Hello, Shima') : text(...(views[mode] || views.player));
+      if (mode === 'intro') clip.show('intro' + suffix, label, true);
+      else if (mode === 'player' && seek !== null) clip.show('seek-' + seek + suffix, label);
       else if (mode === 'player') {
         if (!track && playing && !muted && vol === 68 && !buds) clip.show('player' + suffix, label, true);
         else
@@ -385,6 +396,13 @@
       let index = 0;
       function auto() {
         clearTimeout(hold);
+        if (mode === 'intro') {
+          if (rm.matches) return select('lyrics', 'music');
+          // Start the one-shot timer only once the animated capture is actually visible.
+          if (!clip.image.getAttribute('src')?.endsWith('-motion.png')) return;
+          hold = setTimeout(clip.skipIntro, 5000);
+          return;
+        }
         if (manual !== 'auto' || document.hidden || rm.matches) return;
         hold = setTimeout(
           () => {
@@ -395,7 +413,18 @@
           mode === 'rose' ? 4500 : 3800,
         );
       }
-      document.addEventListener('visibilitychange', auto);
+      clip.skipIntro = () => {
+        if (mode !== 'intro') return;
+        mode = 'lyrics';
+        draw();
+        auto();
+      };
+      clip.image.addEventListener('load', () => {
+        if (mode === 'intro') auto();
+      });
+      document.addEventListener('visibilitychange', () => {
+        if (mode !== 'intro') auto();
+      });
       rm.addEventListener('change', auto);
       all('[data-show]').forEach(
         (btn) =>
