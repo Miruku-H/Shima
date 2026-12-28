@@ -1055,6 +1055,7 @@ public partial class SettingsWindow : Window
         DotClickOnlyBox.IsChecked = c.DotClickOnly;
         SyncDotClickOnlyVisibility(c.DotMode, c.DotClickOnly);
         HoverAutoExpandBox.IsChecked = c.HoverAutoExpand;
+        ReducedMotionBox.IsChecked = c.ReducedMotion;
         SyncChristmasHatVisibility();
         MediaEnabledBox.IsChecked = c.MediaEnabled;
         AgyQuotaBox.IsChecked = _bridge.IsProviderEnabled(AgyQuotaProviderId);
@@ -1148,6 +1149,7 @@ public partial class SettingsWindow : Window
             DotClickOnlyBox.IsChecked = c.DotClickOnly;
             SyncDotClickOnlyVisibility(c.DotMode, c.DotClickOnly);
             HoverAutoExpandBox.IsChecked = c.HoverAutoExpand;
+            ReducedMotionBox.IsChecked = c.ReducedMotion;
             SyncChristmasHatVisibility();
             MediaEnabledBox.IsChecked = c.MediaEnabled;
             AgyQuotaBox.IsChecked = _bridge.IsProviderEnabled(AgyQuotaProviderId);
@@ -1325,6 +1327,8 @@ public partial class SettingsWindow : Window
         SyncDotClickOnlyVisibility(_bridge.Config.DotMode, _bridge.Config.DotClickOnly);
         HoverAutoExpandBox.Content = Loc.Settings.HoverAutoExpandLabel;
         HoverAutoExpandHintText.Text = Loc.Settings.HoverAutoExpandCardHint;
+        ReducedMotionBox.Content = Loc.Settings.ReducedMotionLabel;
+        ReducedMotionHintText.Text = Loc.Settings.ReducedMotionCardHint;
         ChristmasHatBox.Content = Loc.Settings.ChristmasHatLabel;
         ChristmasHatHintText.Text = Loc.Settings.ChristmasHatCardHint;
         ResetPositionLabelText.Text = Loc.Settings.ResetPositionLabel;
@@ -1566,6 +1570,8 @@ public partial class SettingsWindow : Window
         AutomationProperties.SetHelpText(DotClickOnlyBox, Loc.Settings.DotClickOnlyCardHint);
         AutomationProperties.SetName(HoverAutoExpandBox, Loc.Settings.HoverAutoExpandLabel);
         AutomationProperties.SetHelpText(HoverAutoExpandBox, Loc.Settings.HoverAutoExpandCardHint);
+        AutomationProperties.SetName(ReducedMotionBox, Loc.Settings.ReducedMotionLabel);
+        AutomationProperties.SetHelpText(ReducedMotionBox, Loc.Settings.ReducedMotionCardHint);
         AutomationProperties.SetName(ChristmasHatBox, Loc.Settings.ChristmasHatLabel);
         AutomationProperties.SetHelpText(ChristmasHatBox, Loc.Settings.ChristmasHatCardHint);
         AutomationProperties.SetName(ResetPositionButton, Loc.Settings.ResetPositionButton);
@@ -2811,6 +2817,10 @@ public partial class SettingsWindow : Window
         {
             _bridge.ApplyHoverAutoExpand(enabled);
         });
+        Toggle(ReducedMotionBox, enabled =>
+        {
+            _bridge.ApplyReducedMotion(enabled);
+        });
         Toggle(ChristmasHatBox, enabled =>
         {
             _bridge.ApplyChristmasHatEnabled(enabled);
@@ -3395,6 +3405,7 @@ public partial class SettingsWindow : Window
                 SnapSwitch(DotModeBox);
                 SnapSwitch(DotClickOnlyBox);
                 SnapSwitch(HoverAutoExpandBox);
+                SnapSwitch(ReducedMotionBox);
                 if (ChristmasHatRow.Visibility == Visibility.Visible)
                     SnapSwitch(ChristmasHatBox);
                 SnapSwitch(AutoStartBox);

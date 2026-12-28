@@ -471,10 +471,14 @@ public sealed class ActivityScheduler : IDisposable
             // 双行模式下译文就永远停在第一句
             && a.LyricSub == b.LyricSub
             && a.Cue == b.Cue
+            && a.IntroVocalEnd == b.IntroVocalEnd
+            && a.IntroWaveReady == b.IntroWaveReady
             && a.IsInstrumental == b.IsInstrumental
             && a.OpeningAfterInterlude == b.OpeningAfterInterlude
-            // 暂停态在同一次玫瑰窗间奏内发生外部拖拽跳转时，需要推一次视觉更新重绘指针位置
-            && (a.IsPlaying || b.IsPlaying || a.Cue?.End is null || b.Cue?.End is null
+            // 暂停态在同一次玫瑰窗间奏或长前奏水波内发生外部拖拽跳转时，需要推一次视觉更新重绘画面
+            && (a.IsPlaying || b.IsPlaying
+                || ((a.Cue?.End is null || b.Cue?.End is null)
+                    && (a.IntroVocalEnd is null || b.IntroVocalEnd is null))
                 || Math.Abs((a.LyricPosition - b.LyricPosition).TotalMilliseconds) < 100.0)
             && a.SongShowPhase == b.SongShowPhase
             && ReferenceEquals(a.Artwork, b.Artwork)

@@ -506,6 +506,9 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>鼠标悬停在岛体上片刻自动展开详情卡，移开后平滑收起。默认关闭。</summary>
     public bool HoverAutoExpand { get; set; }
 
+    /// <summary>全局减弱动态效果：关闭前奏水波、间奏玫瑰彩窗与装饰性弹簧动效（默认关闭，关闭时仍自动跟随系统设置）。</summary>
+    public bool ReducedMotion { get; set; }
+
     public const double CompactScaleFactor = 0.90;
     public const double StandardScaleFactor = 1.00;
     public const double LargeScaleFactor = 1.15;
@@ -1299,6 +1302,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 DotMode = false;
                 DotClickOnly = false;
                 HoverAutoExpand = false;
+                ReducedMotion = false;
                 ChristmasHatEnabled = null;
                 MonitorTarget = MonitorTargetMode.Primary;
                 TargetMonitorDeviceName = null;
@@ -1973,6 +1977,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             DotMode = DotMode,
             DotClickOnly = DotClickOnly,
             HoverAutoExpand = HoverAutoExpand,
+            ReducedMotion = ReducedMotion,
             ChristmasHatEnabled = ChristmasHatEnabled,
             MonitorTarget = MonitorTarget,
             TargetMonitorDeviceName = TargetMonitorDeviceName,
@@ -2054,6 +2059,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         if (ShouldCopy(nameof(DotMode))) DotMode = source.DotMode;
         if (ShouldCopy(nameof(DotClickOnly))) DotClickOnly = source.DotClickOnly;
         if (ShouldCopy(nameof(HoverAutoExpand))) HoverAutoExpand = source.HoverAutoExpand;
+        if (ShouldCopy(nameof(ReducedMotion))) ReducedMotion = source.ReducedMotion;
         if (ShouldCopy(nameof(ChristmasHatEnabled))) ChristmasHatEnabled = source.ChristmasHatEnabled;
         if (ShouldCopy(nameof(MonitorTarget))) MonitorTarget = source.MonitorTarget;
         if (ShouldCopy(nameof(TargetMonitorDeviceName))) TargetMonitorDeviceName = source.TargetMonitorDeviceName;

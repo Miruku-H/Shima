@@ -111,6 +111,16 @@ public sealed class SettingsBridge
         _ = TrySaveConfig(nameof(ApplyHoverAutoExpand));
         NotifyChanged();
     }
+    public Action<bool>? SetReducedMotion { get; set; }
+    public bool ReducedMotion => Config.ReducedMotion;
+    public void ApplyReducedMotion(bool enabled)
+    {
+        if (SetReducedMotion is { } custom) { custom(enabled); return; }
+        MotionPreferences.UserReducedMotion = enabled;
+        Config.ReducedMotion = enabled;
+        _ = TrySaveConfig(nameof(ApplyReducedMotion));
+        NotifyChanged();
+    }
     public Func<DateTime>? ClockNow { get; set; }
     public bool IsChristmasSeasonNow => IslandWindow.HasChristmasHat(ClockNow?.Invoke() ?? DateTime.Now);
     public Action<bool>? SetChristmasHatEnabled { get; set; }

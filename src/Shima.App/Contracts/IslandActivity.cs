@@ -99,9 +99,13 @@ public sealed record IslandActivity
     internal string? LyricOriginal { get; init; }
 
     internal const int RosePreOpenLeadMs = 280;
+    internal const int IntroWaveEmergeDelayMs = 2200;
+    internal const int IntroWaveMinRemainingMs = 5000;
+    internal const int IntroWaveShoreLeadMs = 280;
 
     internal LyricCue? Cue { get; init; }
     internal TimeSpan LyricPosition { get; init; }
+    internal TimeSpan? IntroVocalEnd { get; init; }
     internal TimeSpan? TrackPosition { get; init; }
     internal TimeSpan? TrackDuration { get; init; }
     internal string? AlbumTitle { get; init; }
@@ -109,6 +113,12 @@ public sealed record IslandActivity
     internal double PlaybackRate { get; init; } = 1.0;
     internal bool OpeningAfterInterlude => Cue?.End is { } end
         && end - LyricPosition <= TimeSpan.FromMilliseconds(RosePreOpenLeadMs);
+    internal bool IntroWaveReady => !IsInstrumental
+        && Lyric is null
+        && Cue is null
+        && IntroVocalEnd is { } end
+        && LyricPosition >= TimeSpan.FromMilliseconds(IntroWaveEmergeDelayMs)
+        && LyricPosition < end;
     internal Rendering.RrharilPhase SongShowPhase =>
         string.Equals(ProviderId, "media", StringComparison.Ordinal)
         && Rendering.RrharilTrackMatcher.IsPhigrosRrharil(Title, Subtitle, AlbumTitle, TrackDuration)

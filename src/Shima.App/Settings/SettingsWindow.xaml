@@ -1871,6 +1871,12 @@
                                     <TextBlock x:Name="HoverAutoExpandHintText" Style="{StaticResource Hint}"
                                                Text="Immediately expands the detail card when you hover over the island and collapses right away when you move away."/>
 
+                                    <Border Style="{StaticResource RowDivider}" Margin="0,8"/>
+
+                                    <CheckBox x:Name="ReducedMotionBox" Content="Reduce motion"/>
+                                    <TextBlock x:Name="ReducedMotionHintText" Style="{StaticResource Hint}"
+                                               Text="Turns off decorative motion including the intro liquid wave, interlude rose window, and spring overshoots (also follows Windows Reduce Motion)."/>
+
                                     <StackPanel x:Name="ChristmasHatRow" Visibility="Collapsed">
                                         <Border Style="{StaticResource RowDivider}" Margin="0,8"/>
 

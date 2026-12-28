@@ -1992,6 +1992,8 @@ public partial class IslandWindow : Window
             FinishEcho();
             FinishKineticTitleToLyric();
             FinishRoseExit(restoreCompactVisuals: true);
+            FinishIntroLiquidTide(restoreVisuals: true);
+            _introLatchedTrackKey = null;
             _roseMix.SnapTo(0); // the existing content snapshot owns any outgoing rose
             _instrumentalMix.SnapTo(0);
             _instrumentalAge = 0;
@@ -2296,7 +2298,7 @@ public partial class IslandWindow : Window
         }
         else
         {
-            var wantLyricHold = line is not null || activity.Cue?.End is not null;
+            var wantLyricHold = line is not null || (!MotionPreferences.IsReducedMotion && activity.Cue?.End is not null);
             _titleHold.SetTarget(wantLyricHold ? 1 : 0);
             if (!wantLyricHold && (_lyricText.Length > 0 || _lyricSlotFloor > 0 || LyricA.TextWidth > 0 || LyricB.TextWidth > 0))
                 _lyricDirty = true;
@@ -4882,7 +4884,7 @@ public partial class IslandWindow : Window
 
         var wasRoseVisible = _roseMix.Target > 0.5 || _roseMix.Current > 0.45;
         var rrharilOverride = !showPluginPeek && !PluginCardOpen && IsRrharilShowOverrideActive;
-        var inInterlude = !specialBanner && !showPluginPeek && !PluginCardOpen && !IsArtistIntroActive && !rrharilOverride && state == IslandVisualState.Pill && _activity?.Cue?.End is not null;
+        var inInterlude = !MotionPreferences.IsReducedMotion && !specialBanner && !showPluginPeek && !PluginCardOpen && !IsArtistIntroActive && !rrharilOverride && state == IslandVisualState.Pill && _activity?.Cue?.End is not null;
         var roseOpening = inInterlude && _activity!.IsPlaying && _activity.OpeningAfterInterlude;
         var rose = inInterlude && !roseOpening;
         if (rose)
@@ -4921,14 +4923,24 @@ public partial class IslandWindow : Window
 
             if (!_roseExitActive)
             {
-                _roseMix.Configure(440, 42);
-                _roseMix.SetTarget(0);
+                if (MotionPreferences.IsReducedMotion)
+                {
+                    _roseMix.SnapTo(0);
+                    _roseClock.Reset();
+                }
+                else
+                {
+                    _roseMix.Configure(440, 42);
+                    _roseMix.SetTarget(0);
+                }
             }
         }
 
         var instrumental = !specialBanner && !showPluginPeek && !PluginCardOpen && !IsArtistIntroActive && !rrharilOverride && state == IslandVisualState.Pill && _activity?.IsInstrumental == true && !inInterlude;
         _instrumentalMix.Configure(instrumental ? 220 : 380, instrumental ? 29 : 39);
         _instrumentalMix.SetTarget(instrumental ? 1 : 0);
+
+        UpdateIntroLiquidTideEligibility(state, specialBanner, showPluginPeek, rrharilOverride, inInterlude, instrumental);
 
         // 严格互斥：最近播放卡片优先于 AGY 额度卡片（防止点击音乐标签但无实况播放时回落到 AGY 额度视图）
         var showRecentMedia = !specialBanner
@@ -6338,6 +6350,7 @@ public partial class IslandWindow : Window
         StepRrharilShow(dt);
         StepRoseExit(dt);
         StepInstrumental(dt);
+        StepIntroLiquidTide(dt);
         if (IsWifiLiquidAnimating) WifiLiquidPill.Step(dt);
         StepMarquees(dt);
         if (IsChartAnimating) Chart.Step(dt);
@@ -6469,6 +6482,7 @@ public partial class IslandWindow : Window
 
         var compact = ApplyOverlayLayerOpacitiesAndTransforms(w, offsetY, frameDt);
         ApplyMediaCardSpecialTheme(_lightSurface.Current);
+        ApplyIntroTitleGleam(_lightSurface.Current);
         ApplyAgyTasksPopoverAnimationVisuals();
         StepActiveTransitionsAndSubAnimations();
         ApplyRightSplitVisuals(w, h, offsetX, offsetY, split, bubbleW, shapeChanged, frameDt);
@@ -6720,6 +6734,7 @@ public partial class IslandWindow : Window
             ApplyRose(w, compact * oldGate, frameDt);
             ApplyArtistIntro(w, _height.Current, compact * oldGate);
             ApplyRrharilShow(compact * oldGate);
+            ApplyIntroLiquidTide(w, _height.Current, compact * oldGate, frameDt);
         }
 
         SetHitTestIfChanged(CompactContent, !PluginCardOpen && !_pluginPeekActive && compact > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible);

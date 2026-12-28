@@ -1535,6 +1535,46 @@ public static partial class Lyrics
     private static readonly TimeSpan ImplicitInterludeGap = TimeSpan.FromSeconds(18);
     private static readonly TimeSpan ImplicitVocalHold = TimeSpan.FromSeconds(6);
 
+    /// <summary>长前奏等待水波特效的最小前奏时长门槛（12 秒，锁定用户定案）。</summary>
+    internal static readonly TimeSpan IntroWaveMinDuration = TimeSpan.FromSeconds(12);
+
+    /// <summary>防脏歌词漏主歌误判的假超长前奏上限（90 秒）。</summary>
+    internal static readonly TimeSpan IntroWaveMaxDuration = TimeSpan.FromSeconds(90);
+
+    /// <summary>已知歌曲总时长时，首句超过全曲 45% 视为残缺词库，不触发前奏水波。</summary>
+    internal const double IntroWaveMaxTrackRatio = 0.45;
+
+    /// <summary>
+    /// 解析一首人声曲目的真实首句开唱时刻，用于判定是否满足 ≥12s 长前奏水波条件：
+    /// 跳过前导空行（制作信息与段落结构标签已在解析期滤除），排除纯音乐提示行与超长残缺脏歌词。
+    /// </summary>
+    internal static TimeSpan? ResolveIntroVocalTime(LyricLine[]? lines, TimeSpan? trackDuration = null)
+    {
+        if (lines is not { Length: > 0 }) return null;
+
+        TimeSpan? firstVocal = null;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            var text = lines[i].Text;
+            if (string.IsNullOrWhiteSpace(text)) continue;
+            if (IsInstrumentalNotice(text)) return null;
+            firstVocal = lines[i].Time;
+            break;
+        }
+
+        if (firstVocal is not { } vocalTime) return null;
+        if (vocalTime < IntroWaveMinDuration || vocalTime > IntroWaveMaxDuration) return null;
+
+        if (trackDuration is { } dur
+            && dur > TimeSpan.Zero
+            && vocalTime.TotalSeconds > dur.TotalSeconds * IntroWaveMaxTrackRatio)
+        {
+            return null;
+        }
+
+        return vocalTime;
+    }
+
     internal static (LyricLine? Line, LyricCue? Cue) ResolveDisplay(LyricLine[] lines, TimeSpan position)
     {
         var index = IndexAt(lines, position);

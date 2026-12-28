@@ -257,6 +257,10 @@ public static class Loc
         public static string HoverAutoExpandCardHint => Pick(
             "Immediately expands the detail card when you hover over the island and collapses right away when you move away.",
             "鼠标移入岛体立即展开详情卡，移开后立即平滑收起（仍可点击切换）。");
+        public static string ReducedMotionLabel => Pick("Reduce motion", "减弱动态效果");
+        public static string ReducedMotionCardHint => Pick(
+            "Turns off decorative motion including the intro liquid wave, interlude rose window, and spring overshoots (also follows Windows Reduce Motion).",
+            "全局关闭前奏水波、间奏玫瑰彩窗与装饰性弹簧动效，保持静谧直切（并自动跟随系统设置）。");
         public static string ChristmasHatLabel => Pick("Christmas hat", "圣诞帽装饰");
         public static string ChristmasHatCardHint => Pick(
             "Wear a tiny festive wool hat on the corner of the island (available Dec 24–25 only).",

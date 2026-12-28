@@ -6113,6 +6113,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         double? titleHoldRemainingMs = null;
         LyricCue? cue = null;
         bool isInstrumental = false;
+        TimeSpan? introVocalEnd = null;
 
         if (usingNetEaseFallback)
         {
@@ -6215,6 +6216,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 effectiveLyricOffsetMs, outputLatencyMs, pipelineCalDeltaMs,
                 isPlaying, playbackRate, publishPosTickMs, explicitSeekForLyric,
                 out lyricQueryPosition, out titleHoldRemainingMs, out var resolvedLyricSource, out cue, out isInstrumental,
+                out introVocalEnd,
                 suppressNewFetch: lyricFetchSuspended);
 
             LyricSourceKind? lyricSourceToNotify = null;
@@ -6309,7 +6311,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 usingNetEaseFallback ? 1.0 : playbackRate,
                 album, activityTrackDuration, trackPosForActivity,
                 lyricPhonetic, lyricOriginal,
-                resolvedAppId, resolvedAppName, resolvedAppIcon));
+                resolvedAppId, resolvedAppName, resolvedAppIcon,
+                usingNetEaseFallback ? null : introVocalEnd));
         }
 
         if (freshPlaybackStarted && !IsDisposed)
@@ -6382,7 +6385,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         string? lyricOriginal = null,
         string? sourceAppId = null,
         string? sourceAppName = null,
-        ImageSource? sourceAppIcon = null) => new()
+        ImageSource? sourceAppIcon = null,
+        TimeSpan? introVocalEnd = null) => new()
     {
         Id = "media:current",
         ProviderId = ProviderId,
@@ -6398,6 +6402,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         LyricOriginal = lyricOriginal,
         Cue = cue,
         LyricPosition = lyricPosition,
+        IntroVocalEnd = introVocalEnd,
         TrackPosition = trackPosition,
         TrackDuration = trackDuration,
         AlbumTitle = string.IsNullOrWhiteSpace(albumTitle) ? null : albumTitle,
@@ -6467,10 +6472,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         out LyricSourceKind? resolvedLyricSource,
         out LyricCue? cue,
         out bool isInstrumental,
+        out TimeSpan? introVocalEnd,
         bool suppressNewFetch = false)
     {
         cue = null;
         isInstrumental = false;
+        introVocalEnd = null;
         queryPosition = null;
         titleHoldRemainingMs = null;
         resolvedLyricSource = null;
@@ -6564,6 +6571,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         queryPosition = position;
         cue = resolvedCue;
         isInstrumental = line is { Text: var rawText } && Lyrics.IsInstrumentalNotice(rawText);
+        if (!isInstrumental && line is null && resolvedCue is null
+            && Lyrics.ResolveIntroVocalTime(lines, duration) is { } firstVocal
+            && position < firstVocal)
+        {
+            introVocalEnd = firstVocal;
+        }
         var (main, sub) = Lyrics.Present(line, TranslationMode);
         var phonetic = !isInstrumental && line is { Text: var t, Phonetic: var ph }
             && !string.IsNullOrWhiteSpace(t) && !string.IsNullOrWhiteSpace(ph)

@@ -1323,6 +1323,14 @@
                             <TranslateTransform x:Name="CompactTransform"/>
                         </Grid.RenderTransform>
 
+                        <!-- 长前奏（≥12s）I-02B 潋滟水纹潮：6 频段实时音乐律动三重斜向叠浪 + 教堂焦散 + V7-A 退潮托字（零 BlurEffect、空闲 0% CPU） -->
+                        <r:IntroLiquidTideView x:Name="IntroLiquidTide"
+                                               HorizontalAlignment="Stretch"
+                                               VerticalAlignment="Stretch"
+                                               Opacity="0"
+                                               Visibility="Collapsed"
+                                               IsHitTestVisible="False"/>
+
                         <!-- V1 光虹展幕退场光棱：仅在彩窗结束回到歌词那 0.74s 内铺于歌词层后方，完播即摘除 0% CPU -->
                         <r:RoseExitPrismView x:Name="RoseExitPrism"
                                              HorizontalAlignment="Stretch"

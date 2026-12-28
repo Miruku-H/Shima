@@ -344,6 +344,7 @@ public partial class App : Application
 
         var config = AppConfig.Load();
         _config = config;
+        MotionPreferences.UserReducedMotion = config.ReducedMotion;
 
         // AGY 账号键改用带本机盐的 HMAC：必须在 AgyQuotaProvider 开始解析之前设置
         AgyQuotaParser.SetAccountKeySalt(config.GetAgyAccountKeySaltBytes());
@@ -865,6 +866,18 @@ public partial class App : Application
                 if (_config is not null)
                 {
                     _config.HoverAutoExpand = enabled;
+                    _config.Save();
+                }
+                _bridge?.NotifyChanged();
+            },
+
+            SetReducedMotion = enabled =>
+            {
+                MotionPreferences.UserReducedMotion = enabled;
+                _island?.OnReducedMotionChanged();
+                if (_config is not null)
+                {
+                    _config.ReducedMotion = enabled;
                     _config.Save();
                 }
                 _bridge?.NotifyChanged();
@@ -2276,6 +2289,8 @@ public partial class App : Application
         island?.SetDotMode(config.DotMode);
         island?.SetDotClickOnly(config.DotClickOnly);
         island?.SetHoverAutoExpand(config.HoverAutoExpand);
+        MotionPreferences.UserReducedMotion = config.ReducedMotion;
+        island?.OnReducedMotionChanged();
         island?.SetChristmasHatPreference(config.ChristmasHatEnabled);
         island?.SetMonitorTarget(config.MonitorTarget, config.TargetMonitorDeviceName);
         island?.SetIslandScalePreset(config.IslandScale);

@@ -3,20 +3,32 @@ using System.Windows;
 namespace Shima.Core;
 
 /// <summary>
-/// 系统“减少动画”偏好查询入口。
-/// 读取 WPF <see cref="SystemParameters.ClientAreaAnimation"/> 与 <see cref="SystemParameters.UIEffects"/>：
-/// 任意一项被系统关闭，即视为用户偏好减弱动态效果，动效层应跳过逐笔书写/过冲回弹并直接呈现稳定终态。
+/// 全局“减弱动态效果”偏好查询入口。
+/// 支持应用内独立开关（<see cref="UserReducedMotion"/>）与 Windows 系统“减少动画”偏好
+/// （<see cref="SystemParameters.ClientAreaAnimation"/> 与 <see cref="SystemParameters.UIEffects"/>）：
+/// 任一开启即视为减弱动态模式，前奏水波潮汐、间奏玫瑰彩窗与装饰性弹簧动效将全局取消。
 /// </summary>
 public static class MotionPreferences
 {
+    private static volatile bool _userReducedMotion;
+
     /// <summary>
-    /// 供自动化测试注入确定性的减少动画状态（null 表示读取真实系统设置），
+    /// 供自动化测试注入确定性的减少动画状态（null 表示读取用户与系统设置），
     /// 避免在自检期间修改用户系统辅助功能开关或注册表。
     /// </summary>
     internal static bool? ReducedMotionOverrideForTest { get; set; }
 
     /// <summary>
-    /// 当前是否处于系统“减少动画”模式。
+    /// Shima 设置页中的全局“减弱动态效果”开关；开启后全局强制生效，关闭时仍自动跟随系统设置。
+    /// </summary>
+    public static bool UserReducedMotion
+    {
+        get => _userReducedMotion;
+        set => _userReducedMotion = value;
+    }
+
+    /// <summary>
+    /// 当前是否处于全局“减弱动态效果”模式。
     /// </summary>
     public static bool IsReducedMotion
     {
@@ -24,6 +36,9 @@ public static class MotionPreferences
         {
             if (ReducedMotionOverrideForTest is { } forced)
                 return forced;
+
+            if (_userReducedMotion)
+                return true;
 
             try
             {

@@ -205,15 +205,133 @@ public partial class IslandWindow
         || IsArtistIntroActive
         || IsRrharilShowAnimating
         || _roseExitActive
+        || IsIntroTideAnimating
         || IsExpandedInstrumentalSheenAnimating
         || (_instrumentalMix.Target > .5 && _activity?.IsPlaying == true && !MotionPreferences.IsReducedMotion && IsCompactLyricViewActive);
 
     // 稳态间奏玫瑰窗只需 120fps PulseTargetFps（进出场形变由 _roseMix 弹簧触发 240fps，退场由 _roseExitActive 触发 240fps）；
-    // 暂停/静音时保持挂帧直到律动刻度平滑回落至 0，随后自动摘帧回归 0% CPU。
-    private bool IsRoseAnimating => _roseMix.Target > .5
+    // 暂停/静音时保持挂帧直到律动刻度平滑回落至 0，随后自动摘帧回归 0% CPU；全局减弱动态下彻底取消。
+    private bool IsRoseAnimating => !MotionPreferences.IsReducedMotion
+        && _roseMix.Target > .5
         && (_activity?.IsPlaying == true || (InterludeRose.Opacity > 0.01 && InterludeRose.IsSpectrumSmoothing));
 
     private bool LyricFxMoving => HighFpsLyricFxMoving || IsRoseAnimating;
+
+    private readonly IntroClockTracker _introClock = new();
+    private string? _introLatchedTrackKey;
+    private bool _introTideActive;
+    private bool _introEbbActive;
+    private double _introEbbAge;
+    private double _introAlpha;
+    private double _introImpactFlash;
+    private double _introProgressLinear;
+    private bool _introTitleGleamApplied;
+    private LinearGradientBrush? _introTitleGleamBrush;
+    private SolidColorBrush? _introArtRimBrush;
+    private float[]? _introSpectrumOverrideForTest;
+
+    internal bool IsIntroTideActiveForTest => _introTideActive;
+    internal bool IsIntroEbbActiveForTest => _introEbbActive;
+    internal double IntroTideProgressForTest => _introProgressLinear;
+    internal double IntroTideAlphaForTest => _introAlpha;
+
+    private bool IsIntroTideAnimating => !MotionPreferences.IsReducedMotion
+        && ((_introTideActive && (_activity?.IsPlaying == true || IntroLiquidTide.IsAnimating))
+            || _introEbbActive
+            || IntroLiquidTide.IsAnimating);
+
+    private bool IsIntroTideVisible => !MotionPreferences.IsReducedMotion
+        && (_introTideActive || _introEbbActive || IntroLiquidTide.HasVisibleContent);
+
+    internal void SetIntroSpectrumForTest(float[]? spectrum) => _introSpectrumOverrideForTest = spectrum;
+
+    /// <summary>
+    /// 长前奏 120/240fps 展示时钟追踪器（与 <see cref="RoseClockTracker"/> 同源）：
+    /// 常规播放下严格单调平滑推进（±1.5s 内 PLL 阻尼收敛），暂停精确冻结，真实 seek / 切歌立即对齐。
+    /// </summary>
+    private sealed class IntroClockTracker
+    {
+        private const double SeekSnapThresholdMs = 1500.0;
+        private const double JitterBlendFactor = 0.25;
+        private const double MaxForwardNudgeMs = 120.0;
+        private const long MaxExtrapolateMs = 400L;
+
+        private string? _key;
+        private TimeSpan _basePos;
+        private TimeSpan _lastSamplePos;
+        private TimeSpan _displayedPos;
+        private long _baseMs;
+        private double _rateScale = 1.0;
+
+        public void Reset()
+        {
+            _key = null;
+            _rateScale = 1.0;
+        }
+
+        public TimeSpan Evaluate(
+            string key,
+            TimeSpan end,
+            TimeSpan samplePos,
+            bool isPlaying,
+            double playbackRate,
+            long nowMs)
+        {
+            var rate = double.IsFinite(playbackRate) ? Math.Clamp(playbackRate, 0.25, 4.0) : 1.0;
+
+            if (!string.Equals(_key, key, StringComparison.Ordinal) || !isPlaying)
+            {
+                _key = isPlaying ? key : null;
+                var clamped = Clamp(samplePos, TimeSpan.Zero, end);
+                _basePos = clamped;
+                _lastSamplePos = samplePos;
+                _displayedPos = clamped;
+                _baseMs = nowMs;
+                _rateScale = 1.0;
+                return clamped;
+            }
+
+            if (_lastSamplePos != samplePos)
+            {
+                var elapsedMs = nowMs >= _baseMs ? Math.Min(nowMs - _baseMs, MaxExtrapolateMs) : 0L;
+                var predicted = Clamp(_basePos + TimeSpan.FromMilliseconds(elapsedMs * rate * _rateScale), TimeSpan.Zero, end);
+                var driftMs = (samplePos - predicted).TotalMilliseconds;
+
+                if (samplePos < _lastSamplePos || Math.Abs(driftMs) >= SeekSnapThresholdMs)
+                {
+                    var snapped = Clamp(samplePos, TimeSpan.Zero, end);
+                    _basePos = snapped;
+                    _displayedPos = snapped;
+                    _rateScale = 1.0;
+                }
+                else
+                {
+                    var stepMs = driftMs * JitterBlendFactor;
+                    if (stepMs > MaxForwardNudgeMs) stepMs = MaxForwardNudgeMs;
+                    var blended = Clamp(predicted + TimeSpan.FromMilliseconds(stepMs), TimeSpan.Zero, end);
+                    if (blended < _displayedPos) blended = _displayedPos;
+
+                    var lagMs = (blended - samplePos).TotalMilliseconds;
+                    _rateScale = lagMs > 80.0
+                        ? 1.0 - (0.65 * Math.Clamp((lagMs - 80.0) / 720.0, 0.0, 1.0))
+                        : 1.0;
+                    _basePos = blended;
+                }
+
+                _lastSamplePos = samplePos;
+                _baseMs = nowMs;
+            }
+
+            var extraMs = nowMs >= _baseMs ? Math.Min(nowMs - _baseMs, MaxExtrapolateMs) * rate * _rateScale : 0.0;
+            var smoothPos = Clamp(_basePos + TimeSpan.FromMilliseconds(extraMs), TimeSpan.Zero, end);
+            if (smoothPos < _displayedPos) smoothPos = _displayedPos;
+            _displayedPos = smoothPos;
+            return smoothPos;
+        }
+
+        private static TimeSpan Clamp(TimeSpan pos, TimeSpan min, TimeSpan max)
+            => pos < min ? min : (pos > max ? max : pos);
+    }
 
     internal bool IsKineticTitleToLyricActiveForTest => _kineticActive;
     internal bool IsKineticLyricToTitleActiveForTest => _kineticActive && _kineticReverse;
@@ -1359,6 +1477,12 @@ public partial class IslandWindow
         KineticTitleLyric.SetProgress(0);
         TitleGroup.Opacity = 0;
         LyricGroup.Opacity = 0;
+
+        // 若前奏 I-02B 潋滟水纹潮正在活跃推进，无缝转入 0.92s「退潮托字」与 V7-A 同频协作
+        if (_introTideActive && _introAlpha > 0.10)
+        {
+            StartIntroEbbHandoff();
+        }
         return true;
     }
 
@@ -1400,6 +1524,9 @@ public partial class IslandWindow
         KineticTitleLyric.SetProgress(0);
         TitleGroup.Opacity = 0;
         LyricGroup.Opacity = 0;
+
+        if (_introTideActive || _introEbbActive)
+            FinishIntroLiquidTide(restoreVisuals: true);
         return true;
     }
 
@@ -1872,7 +1999,7 @@ public partial class IslandWindow
                 InstrumentalPrism.Opacity = 0;
                 InstrumentalPrism.UpdateState(0, 0, _compactTextSlotWidth, _lightSurface.Current, Loc.Current == UiLanguage.Zh, _activity?.AccentColor, MotionPreferences.IsReducedMotion, GetPixelsPerDip());
             }
-            if (!_roseExitActive && !IsArtistIntroExitActive && CompactArtGoldRim.Opacity > 0)
+            if (!_roseExitActive && !IsArtistIntroExitActive && !IsIntroTideVisible && CompactArtGoldRim.Opacity > 0)
                 CompactArtGoldRim.Opacity = 0;
             // 从纯音乐退回标题或歌词态时，还原 TitleGroup 与 LyricGroup 不透明度（V7-A 磁吸重组进行中时由其接管）
             if (!_kineticActive)
@@ -1924,5 +2051,407 @@ public partial class IslandWindow
             MotionPreferences.IsReducedMotion,
             GetPixelsPerDip(),
             seed);
+    }
+
+    // ===== 长前奏（≥12s）I-02B 潋滟水纹潮 + V7-A 退潮托字协同 =====
+
+    private static string BuildIntroTrackKey(Contracts.IslandActivity activity, TimeSpan vocalEnd)
+        => $"{activity.Title}\u001F{activity.Subtitle}\u001F{vocalEnd.Ticks}";
+
+    private void UpdateIntroLiquidTideEligibility(
+        IslandVisualState state,
+        bool specialBanner,
+        bool showPluginPeek,
+        bool rrharilOverride,
+        bool inInterlude,
+        bool instrumental)
+    {
+        if (MotionPreferences.IsReducedMotion
+            || _isClosed
+            || specialBanner
+            || showPluginPeek
+            || PluginCardOpen
+            || IsArtistIntroActive
+            || rrharilOverride
+            || inInterlude
+            || instrumental
+            || _roseExitActive
+            || _shelfMode is not null
+            || _airpodsActive
+            || IsAgyQuotaCardVisible
+            || IsRecentMediaCardVisible
+            || state != IslandVisualState.Pill
+            || _activity is null
+            || !string.Equals(_activity.ProviderId, MediaViewId, StringComparison.Ordinal))
+        {
+            if (_introTideActive || _introEbbActive || IntroLiquidTide.HasVisibleContent)
+                FinishIntroLiquidTide(restoreVisuals: true);
+            return;
+        }
+
+        // V7-A 退潮托字阶段交由 StepIntroLiquidTide 与 KineticTitleLyric 同步跑完 0.92s
+        if (_introEbbActive)
+        {
+            if (!_kineticActive && _introEbbAge >= KineticTitleLyricView.DurationSeconds)
+                FinishIntroLiquidTide(restoreVisuals: true);
+            return;
+        }
+
+        if (_activity.IsInstrumental
+            || _activity.Lyric is not null
+            || _activity.Cue is not null
+            || _titleHold.Target > 0.5
+            || _activity.IntroVocalEnd is not { } vocalEnd)
+        {
+            if (_introTideActive)
+                FinishIntroLiquidTide(restoreVisuals: true);
+            return;
+        }
+
+        var sample = _scheduler?.Peek() ?? _activity;
+        var pos = sample.LyricPosition;
+        var emergeDelay = TimeSpan.FromMilliseconds(Contracts.IslandActivity.IntroWaveEmergeDelayMs);
+        var trackKey = BuildIntroTrackKey(_activity, vocalEnd);
+
+        if (pos < emergeDelay || pos >= vocalEnd)
+        {
+            // 用户回拖到 2.2s 驻留期内或越过首句：解除锁存并静默收起
+            if (pos < emergeDelay && string.Equals(_introLatchedTrackKey, trackKey, StringComparison.Ordinal))
+                _introLatchedTrackKey = null;
+            if (_introTideActive)
+                FinishIntroLiquidTide(restoreVisuals: true);
+            return;
+        }
+
+        var alreadyLatched = string.Equals(_introLatchedTrackKey, trackKey, StringComparison.Ordinal);
+        if (!alreadyLatched)
+        {
+            var remaining = vocalEnd - pos;
+            if (remaining < TimeSpan.FromMilliseconds(Contracts.IslandActivity.IntroWaveMinRemainingMs))
+            {
+                if (_introTideActive)
+                    FinishIntroLiquidTide(restoreVisuals: true);
+                return;
+            }
+            _introLatchedTrackKey = trackKey;
+        }
+
+        if (!_introTideActive)
+        {
+            _introTideActive = true;
+            _introClock.Reset();
+            if (IntroLiquidTide.Visibility != Visibility.Visible)
+                IntroLiquidTide.Visibility = Visibility.Visible;
+        }
+    }
+
+    private void StartIntroEbbHandoff()
+    {
+        if (MotionPreferences.IsReducedMotion)
+        {
+            FinishIntroLiquidTide(restoreVisuals: true);
+            return;
+        }
+
+        _introTideActive = false;
+        _introEbbActive = true;
+        _introEbbAge = 0.0;
+        _introProgressLinear = 1.0;
+        _introClock.Reset();
+        RestoreIntroTitleGleamIfNeeded();
+        if (IntroLiquidTide.Visibility != Visibility.Visible)
+            IntroLiquidTide.Visibility = Visibility.Visible;
+        HookRender();
+    }
+
+    private void FinishIntroLiquidTide(bool restoreVisuals)
+    {
+        var wasVisible = _introTideActive
+            || _introEbbActive
+            || IntroLiquidTide.Visibility == Visibility.Visible
+            || IntroLiquidTide.Opacity > 0
+            || _introTitleGleamApplied;
+
+        _introTideActive = false;
+        _introEbbActive = false;
+        _introEbbAge = 0.0;
+        _introAlpha = 0.0;
+        _introImpactFlash = 0.0;
+        _introProgressLinear = 0.0;
+        _introClock.Reset();
+
+        if (!wasVisible) return;
+
+        IntroLiquidTide.Opacity = 0.0;
+        IntroLiquidTide.Visibility = Visibility.Collapsed;
+        IntroLiquidTide.Reset();
+
+        if (restoreVisuals)
+        {
+            RestoreIntroTitleGleamIfNeeded();
+            if (!_roseExitActive && !IsArtistIntroExitActive && _instrumentalMix.Current <= 0.001 && CompactArtGoldRim.Opacity > 0)
+                CompactArtGoldRim.Opacity = 0;
+        }
+    }
+
+    private void StepIntroLiquidTide(double dt)
+    {
+        if (MotionPreferences.IsReducedMotion)
+        {
+            if (_introTideActive || _introEbbActive || IntroLiquidTide.HasVisibleContent)
+                FinishIntroLiquidTide(restoreVisuals: true);
+            return;
+        }
+
+        if (_introEbbActive)
+        {
+            if (_isClosed
+                || _expanded
+                || _welcomeActive
+                || _updateBannerActive
+                || _bootGreetingActive
+                || _shelfMode is not null
+                || _airpodsActive
+                || IsAgyQuotaCardVisible
+                || IsRecentMediaCardVisible
+                || IsArtistIntroActive
+                || ComputeState() != IslandVisualState.Pill)
+            {
+                FinishIntroLiquidTide(restoreVisuals: true);
+                return;
+            }
+
+            _introEbbAge += dt;
+            if (_introEbbAge >= KineticTitleLyricView.DurationSeconds)
+            {
+                FinishIntroLiquidTide(restoreVisuals: true);
+            }
+        }
+    }
+
+    private void ApplyIntroLiquidTide(double width, double height, double compact, double frameDt)
+    {
+        if (MotionPreferences.IsReducedMotion || compact <= 0.002)
+        {
+            if (_introTideActive || _introEbbActive || IntroLiquidTide.HasVisibleContent)
+                FinishIntroLiquidTide(restoreVisuals: true);
+            return;
+        }
+
+        if (!_introTideActive && !_introEbbActive)
+        {
+            if (IntroLiquidTide.Visibility == Visibility.Visible || IntroLiquidTide.Opacity > 0)
+                FinishIntroLiquidTide(restoreVisuals: true);
+            return;
+        }
+
+        var sample = _scheduler?.Peek() ?? _activity;
+        var isPlaying = sample?.IsPlaying == true;
+        var artistKind = ResolveActiveLyricArtistKind();
+        var light = Math.Clamp(_lightSurface.Current, 0.0, 1.0);
+        ReadOnlySpan<float> spec = _introSpectrumOverrideForTest is { Length: >= AudioPulse.BandCount } testSpec
+            ? testSpec
+            : (_audio is { IsAvailable: true, IsActive: true } ? _audio.Spectrum : default);
+
+        double introAlpha;
+        double impactFlash;
+        double ebbProgress;
+        double ebbMistAlpha;
+
+        if (_introEbbActive)
+        {
+            var kp = Math.Clamp(_introEbbAge / KineticTitleLyricView.DurationSeconds, 0.0, 1.0);
+            _introProgressLinear = 1.0;
+            impactFlash = Math.Max(0.0, 1.0 - EaseOutCubic01(InvLerp01(0.0, 0.28, _introEbbAge))) * 0.65;
+            ebbProgress = EaseOutCubic01(InvLerp01(0.0, 0.84, kp));
+            ebbMistAlpha = (1.0 - SmoothStep01(0.18, 0.90, kp)) * 0.74;
+            introAlpha = (1.0 - SmoothStep01(0.0, 0.44, kp)) * 0.62;
+        }
+        else if (_activity?.IntroVocalEnd is { } vocalEnd)
+        {
+            var key = BuildIntroTrackKey(_activity, vocalEnd);
+            var smoothPos = _introClock.Evaluate(
+                key,
+                vocalEnd,
+                sample?.LyricPosition ?? _activity.LyricPosition,
+                isPlaying,
+                sample?.PlaybackRate ?? _activity.PlaybackRate,
+                NowMs());
+
+            var emergeSec = Contracts.IslandActivity.IntroWaveEmergeDelayMs / 1000.0;
+            var shoreLeadSec = Contracts.IslandActivity.IntroWaveShoreLeadMs / 1000.0;
+            var endSec = vocalEnd.TotalSeconds;
+            var impactSec = Math.Max(emergeSec + 1.0, endSec - shoreLeadSec);
+            var posSec = smoothPos.TotalSeconds;
+
+            introAlpha = SmoothStep01(emergeSec, emergeSec + 0.68, posSec);
+            _introProgressLinear = InvLerp01(emergeSec, impactSec, posSec);
+            impactFlash = posSec >= impactSec - 0.14
+                ? Math.Sin(InvLerp01(impactSec - 0.14, endSec + 0.18, posSec) * Math.PI)
+                : 0.0;
+            var preRecede = SmoothStep01(impactSec, endSec, posSec);
+            introAlpha *= 1.0 - (0.18 * preRecede);
+            ebbProgress = 0.0;
+            ebbMistAlpha = 0.0;
+        }
+        else
+        {
+            FinishIntroLiquidTide(restoreVisuals: true);
+            return;
+        }
+
+        _introAlpha = introAlpha;
+        _introImpactFlash = impactFlash;
+
+        if (IntroLiquidTide.Visibility != Visibility.Visible)
+            IntroLiquidTide.Visibility = Visibility.Visible;
+        SetOpacityIfChanged(IntroLiquidTide, compact);
+
+        IntroLiquidTide.StepAndUpdate(
+            dt: frameDt,
+            spectrum6: spec,
+            pillWidth: width,
+            pillHeight: height,
+            lightAmount: light,
+            artistKind: artistKind,
+            accentColor: _activity?.AccentColor,
+            progressLinear: _introProgressLinear,
+            introAlpha: introAlpha,
+            impactFlash: impactFlash,
+            ebbProgress: ebbProgress,
+            ebbMistAlpha: ebbMistAlpha,
+            isPlaying: isPlaying,
+            inEbbHandoff: _introEbbActive);
+
+        // 同步左侧 28×28 封面温润湿边（不覆盖纯音乐、彩窗退场或艺人谢幕的边框）
+        if (!_roseExitActive && !IsArtistIntroExitActive && _instrumentalMix.Current <= 0.001)
+        {
+            var rimStrength = Math.Max(introAlpha, ebbMistAlpha * 0.55);
+            if (rimStrength > 0.01)
+            {
+                var pal = IntroLiquidTideView.ResolvePalette(artistKind, _activity?.AccentColor, light);
+                var rimColor = Color.FromArgb(0xD8, pal.Gold.R, pal.Gold.G, pal.Gold.B);
+                var rimBrush = GetInstrumentalBrush(ref _introArtRimBrush, rimColor);
+                if (!ReferenceEquals(CompactArtGoldRim.BorderBrush, rimBrush))
+                    CompactArtGoldRim.BorderBrush = rimBrush;
+                SetOpacityIfChanged(CompactArtGoldRim, (0.28 + (0.30 * IntroLiquidTide.TotalEnergyForTest)) * rimStrength * compact);
+            }
+            else if (CompactArtGoldRim.Opacity > 0)
+            {
+                CompactArtGoldRim.Opacity = 0;
+            }
+        }
+    }
+
+    private void ApplyIntroTitleGleam(double lightSurface)
+    {
+        var wantGleam = _introTideActive
+            && !_introEbbActive
+            && !MotionPreferences.IsReducedMotion
+            && _introAlpha > 0.04
+            && _titleHold.Current < 0.35
+            && _activity is not null
+            && string.Equals(_activity.ProviderId, MediaViewId, StringComparison.Ordinal)
+            && !_activity.IsInstrumental;
+
+        if (!wantGleam)
+        {
+            RestoreIntroTitleGleamIfNeeded();
+            return;
+        }
+
+        var t = double.IsFinite(lightSurface) ? Math.Clamp(lightSurface, 0.0, 1.0) : 0.0;
+        var artistKind = ResolveActiveLyricArtistKind();
+        var baseColor = artistKind != ArtistIntroKind.None
+            ? ResolveLyricPaletteColors(artistKind, t).Main
+            : LerpColor(Color.FromArgb(0xF7, 0xFF, 0xFF, 0xFF), Color.FromArgb(0xF2, 0x1D, 0x1D, 0x1F), t);
+
+        var paintMarquee = CompactAgyMarquee.Visibility == Visibility.Visible;
+        var span = paintMarquee ? ResolveCompactTitleSheenSpan().Width : (CompactTitle.ActualWidth > 4.0 ? CompactTitle.ActualWidth : 150.0);
+        // 将胶囊坐标下的主波前横坐标换算到标题文本局部坐标
+        var pillW = Math.Max(120.0, _width.Current);
+        var titleLeftInPill = Math.Max(38.0, (pillW - span) * 0.5);
+        var waveLocalX = IntroLiquidTide.MainWaveCenterX - titleLeftInPill;
+
+        var gleam = IntroLiquidTideView.UpdateTitleGleamBrush(
+            ref _introTitleGleamBrush,
+            baseColor,
+            artistKind,
+            _activity!.AccentColor,
+            t,
+            waveLocalX,
+            span,
+            _introAlpha,
+            _introImpactFlash,
+            IntroLiquidTide.TotalEnergyForTest);
+
+        if (!ReferenceEquals(CompactTitle.Foreground, gleam)) CompactTitle.Foreground = gleam;
+        if (paintMarquee)
+        {
+            if (!ReferenceEquals(CompactAgyMarquee.Foreground, gleam)) CompactAgyMarquee.Foreground = gleam;
+            else CompactAgyMarquee.InvalidateVisual();
+        }
+        _introTitleGleamApplied = true;
+    }
+
+    private void RestoreIntroTitleGleamIfNeeded()
+    {
+        if (!_introTitleGleamApplied) return;
+        _introTitleGleamApplied = false;
+        ApplyMediaCardSpecialTheme(_lightSurface.Current, force: true);
+    }
+
+    /// <summary>
+    /// 全局「减弱动态效果」开关变更时立即生效：
+    /// 开启后瞬间取消前奏水波潮汐、间奏玫瑰彩窗与退场光棱、艺人开场、V7-A 磁吸与 R1 回声，
+    /// 恢复清晰标题并立刻释放渲染循环保持 0% 空闲 CPU。
+    /// </summary>
+    public void OnReducedMotionChanged()
+    {
+        if (_isClosed) return;
+
+        if (MotionPreferences.IsReducedMotion)
+        {
+            FinishArtistIntro(reapplyState: false);
+            FinishEcho();
+            FinishKineticTitleToLyric();
+            FinishRoseExit(restoreCompactVisuals: true);
+            FinishIntroLiquidTide(restoreVisuals: true);
+
+            _roseMix.SnapTo(0);
+            _roseClock.Reset();
+            InterludeRose.SetSpectrum(default);
+            SetOpacityIfChanged(InterludeRose, 0.0);
+            SetOpacityIfChanged(RoseWings, 0.0);
+            SetOpacityIfChanged(CompactArt, 1.0);
+            SetOpacityIfChanged(CompactTextSlot, 1.0);
+            SetOpacityIfChanged(Spectrum, 1.0);
+
+            if (_activity is { Lyric: null, Cue.End: not null })
+            {
+                _titleHold.SnapTo(0);
+                _lyricDirty = true;
+                ApplyLyricVisuals();
+            }
+        }
+
+        ApplyState(animate: false);
+        ApplyVisuals(0.0);
+        if (!AnyAnimationActive()) UnhookRender();
+    }
+
+    private static double InvLerp01(double a, double b, double v)
+        => Math.Abs(b - a) < 1e-9 ? 0.0 : Math.Clamp((v - a) / (b - a), 0.0, 1.0);
+
+    private static double SmoothStep01(double a, double b, double x)
+    {
+        var t = InvLerp01(a, b, x);
+        return t * t * (3.0 - (2.0 * t));
+    }
+
+    private static double EaseOutCubic01(double t)
+    {
+        var inv = 1.0 - Math.Clamp(t, 0.0, 1.0);
+        return 1.0 - (inv * inv * inv);
     }
 }
