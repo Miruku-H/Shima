@@ -30,7 +30,8 @@ internal sealed partial class CodexUsageReader : IDisposable
     private const int MaxTrackedFiles = 256;
     private const int MaxTopModels = 6;
     private const int MaxLineBytes = 512 * 1024;
-    private const int MaxBytesPerFilePerPass = 8 * 1024 * 1024;
+    private const int ReadChunkBytes = 1024 * 1024;
+    private const long MaxBytesPerFilePerPass = 256L * 1024 * 1024;
     private const int MaxUsageRecordsPerFile = 2048;
 
     private const int MaxContextSamplesPerSession = 16;
@@ -78,6 +79,7 @@ internal sealed partial class CodexUsageReader : IDisposable
         public required string OpaqueSessionKey { get; set; }
         public required string TaskKey { get; set; }
         public long ByteOffset { get; set; }
+        public bool SkippingOversizedLine { get; set; }
         public long LastFileLength { get; set; }
         public long LastWriteUtcTicks { get; set; }
         public string? RawAccountKeyHash { get; set; }
@@ -105,6 +107,7 @@ internal sealed partial class CodexUsageReader : IDisposable
         public void ResetParsedState()
         {
             ByteOffset = 0;
+            SkippingOversizedLine = false;
             RawAccountKeyHash = null;
             LegacyWorkspaceKeyHash = null;
             IsSubagent = false;
@@ -715,62 +718,131 @@ internal sealed partial class CodexUsageReader : IDisposable
             var remaining = fileLen - state.ByteOffset;
             if (remaining <= 0) return;
 
-            var toRead = (int)Math.Min(remaining, MaxBytesPerFilePerPass);
             fs.Seek(state.ByteOffset, SeekOrigin.Begin);
 
-            var rented = ArrayPool<byte>.Shared.Rent(toRead);
+            var bufSize = (int)Math.Clamp(remaining, 16 * 1024, ReadChunkBytes);
+            var rented = ArrayPool<byte>.Shared.Rent(bufSize);
             try
             {
-                var totalRead = 0;
-                while (totalRead < toRead)
+                var committedOffset = state.ByteOffset;
+                var buffered = 0;
+                long totalBytesRead = 0;
+
+                while (true)
                 {
-                    var n = fs.Read(rented, totalRead, toRead - totalRead);
-                    if (n <= 0) break;
-                    totalRead += n;
-                }
-
-                if (totalRead <= 0) return;
-
-                var startOffset = state.ByteOffset;
-                var span = rented.AsSpan(0, totalRead);
-                var pos = 0;
-                var consumed = 0;
-
-                while (pos < span.Length)
-                {
-                    var nl = span[pos..].IndexOf((byte)'\n');
-                    if (nl >= 0)
+                    // Grow to ReadChunkBytes (> MaxLineBytes) if a normal under-limit line exceeds the initial small buffer.
+                    if (buffered == rented.Length && rented.Length < ReadChunkBytes)
                     {
-                        var line = TrimLineBytes(span.Slice(pos, nl));
-                        pos += nl + 1;
-                        consumed = pos;
-                        if (line.Length > 0 && line.Length <= MaxLineBytes)
+                        var grown = ArrayPool<byte>.Shared.Rent(ReadChunkBytes);
+                        Buffer.BlockCopy(rented, 0, grown, 0, buffered);
+                        ArrayPool<byte>.Shared.Return(rented);
+                        rented = grown;
+                    }
+
+                    var budget = MaxBytesPerFilePerPass - totalBytesRead;
+                    var hitPassCap = budget <= 0;
+                    var readNow = 0;
+                    if (!hitPassCap)
+                    {
+                        var space = rented.Length - buffered;
+                        var toRead = (int)Math.Min(space, budget);
+                        if (toRead > 0)
                         {
-                            ParseJsonlLine(state, line, fallbackEventMs, nowMs, suppressMilestones, milestones, passiveObservations);
+                            readNow = fs.Read(rented, buffered, toRead);
+                            if (readNow > 0)
+                            {
+                                buffered += readNow;
+                                totalBytesRead += readNow;
+                            }
                         }
+                    }
+
+                    if (buffered == 0 || hitPassCap)
+                        break;
+
+                    var reachedEof = readNow == 0;
+                    var span = rented.AsSpan(0, buffered);
+                    var pos = 0;
+
+                    while (pos < buffered)
+                    {
+                        if (state.SkippingOversizedLine)
+                        {
+                            var nlSkip = span[pos..].IndexOf((byte)'\n');
+                            if (nlSkip >= 0)
+                            {
+                                var advance = nlSkip + 1;
+                                pos += advance;
+                                committedOffset += advance;
+                                state.SkippingOversizedLine = false;
+                                continue;
+                            }
+
+                            committedOffset += buffered - pos;
+                            pos = buffered;
+                            break;
+                        }
+
+                        var nl = span[pos..].IndexOf((byte)'\n');
+                        if (nl >= 0)
+                        {
+                            var line = TrimLineBytes(span.Slice(pos, nl));
+                            var advance = nl + 1;
+                            pos += advance;
+                            committedOffset += advance;
+                            if (line.Length > 0 && line.Length <= MaxLineBytes)
+                            {
+                                ParseJsonlLine(state, line, fallbackEventMs, nowMs, suppressMilestones, milestones, passiveObservations);
+                            }
+                        }
+                        else
+                        {
+                            var rem = buffered - pos;
+                            if (rem > MaxLineBytes)
+                            {
+                                committedOffset += rem;
+                                pos = buffered;
+                                state.SkippingOversizedLine = true;
+                                break;
+                            }
+
+                            if (!reachedEof)
+                                break;
+
+                            // Trailing line without '\n' at EOF: could be complete (no trailing newline) or mid-write.
+                            var tail = TrimLineBytes(span[pos..]);
+                            if (tail.Length == 0)
+                            {
+                                committedOffset += rem;
+                                pos = buffered;
+                            }
+                            else if (ParseJsonlLine(state, tail, fallbackEventMs, nowMs, suppressMilestones, milestones, passiveObservations))
+                            {
+                                committedOffset += rem;
+                                pos = buffered;
+                            }
+                            // Else leave committedOffset at start of incomplete line so next event finishes it.
+                            break;
+                        }
+                    }
+
+                    if (pos < buffered)
+                    {
+                        var carry = buffered - pos;
+                        if (pos > 0)
+                            Buffer.BlockCopy(rented, pos, rented, 0, carry);
+                        buffered = carry;
                     }
                     else
                     {
-                        // Trailing line without '\n': could be complete (no trailing newline) or mid-write.
-                        var tail = TrimLineBytes(span[pos..]);
-                        if (tail.Length == 0)
-                        {
-                            consumed = span.Length;
-                        }
-                        else if (tail.Length > MaxLineBytes)
-                        {
-                            consumed = span.Length;
-                        }
-                        else if (ParseJsonlLine(state, tail, fallbackEventMs, nowMs, suppressMilestones, milestones, passiveObservations))
-                        {
-                            consumed = span.Length;
-                        }
-                        // Else leave consumed at start of incomplete line so next event finishes it.
-                        break;
+                        buffered = 0;
                     }
+
+                    if (reachedEof)
+                        break;
                 }
 
-                state.ByteOffset = startOffset + consumed;
+                state.ByteOffset = committedOffset;
             }
             finally
             {
@@ -1244,17 +1316,15 @@ internal sealed partial class CodexUsageReader : IDisposable
 
     private static long ExtractUsageRecordTokens(JsonElement payload)
     {
-        if (payload.TryGetProperty("turn_token_usage", out var turnUsage) && turnUsage.ValueKind == JsonValueKind.Object)
-        {
-            var t = ExtractUsageObjectTotal(turnUsage);
-            if (t > 0) return t;
-        }
-
+        // Each token_usage_record corresponds to a single model response:
+        // - payload.usage is the per-request token count (authoritative for summing).
+        // - payload.turn_token_usage / thread_token_usage are running cumulative totals across
+        //   all steps in the turn/thread; summing turn_token_usage on every step causes O(N^2) inflation.
         if (payload.TryGetProperty("usage", out var usage) && usage.ValueKind == JsonValueKind.Object)
-        {
-            var t = ExtractUsageObjectTotal(usage);
-            if (t > 0) return t;
-        }
+            return ExtractUsageObjectTotal(usage);
+
+        if (payload.TryGetProperty("turn_token_usage", out var turnUsage) && turnUsage.ValueKind == JsonValueKind.Object)
+            return ExtractUsageObjectTotal(turnUsage);
 
         return ExtractUsageObjectTotal(payload);
     }
