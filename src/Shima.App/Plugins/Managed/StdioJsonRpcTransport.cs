@@ -75,8 +75,11 @@ internal sealed class StdioJsonRpcTransport : IDisposable
             if (timedOut) End(RpcFault.Timeout);
         }, null, 5000, Timeout.Infinite);
         _action = new Timer(ExpireAction);
-        Send("initialize", new { protocolMajors = new[] { 1 }, slots = allowed.Slots, blocks = Blocks,
-            actions = allowed.Actions, sessionId = SessionId, suspended, active = foreground, language = english ? "en" : "zh" }, "h1");
+        if (!TryEnqueueControl("initialize", new { protocolMajors = new[] { 1 }, slots = allowed.Slots, blocks = Blocks,
+            actions = allowed.Actions, sessionId = SessionId, suspended, active = foreground, language = english ? "en" : "zh" }, "h1"))
+        {
+            End(RpcFault.Overflow);
+        }
         // Anonymous Windows pipe handles are synchronous. Keep both readers off the UI and thread pool.
         Worker(() => _child.Error.CopyTo(Stream.Null, 4096));
         Worker(Read);
@@ -117,45 +120,53 @@ internal sealed class StdioJsonRpcTransport : IDisposable
         }
     }
 
-    private bool Send(string method, object parameters, string? id = null)
+    private bool TryEnqueueControl(string method, object parameters, string? id = null)
     {
         object message = id == null ? new { jsonrpc = "2.0", method, @params = parameters } :
             new { jsonrpc = "2.0", method, @params = parameters, id };
-        if (_controls.Writer.TryWrite(message)) return true;
-        End(RpcFault.Overflow);
-        return false;
+        return _controls.Writer.TryWrite(message);
     }
 
     internal void Suspend(bool value)
     {
+        var overflowed = false;
         lock (_gate)
         {
             if (_suspended == value || _disposed || _ended) return;
             _suspended = value;
             if (_latest != null) _latest = _latest with { Notice = null, NoticeDetail = null };
-            if (_negotiated != null) Send(value ? "lifecycle.suspend" : "lifecycle.resume", new { });
-            if (!value && _latest != null) Post();
+            if (_negotiated != null && !TryEnqueueControl(value ? "lifecycle.suspend" : "lifecycle.resume", new { }))
+                overflowed = true;
+            if (!overflowed && !value && _latest != null) Post();
         }
+        if (overflowed) End(RpcFault.Overflow);
     }
 
     internal void SetActiveVisibility(bool active)
     {
+        var overflowed = false;
         lock (_gate)
         {
             if (_foreground == active || _disposed || _ended) return;
             _foreground = active;
-            if (_negotiated != null)
-                Send("lifecycle.cadence", new { active });
+            if (_negotiated != null && !TryEnqueueControl("lifecycle.cadence", new { active }))
+                overflowed = true;
         }
+        if (overflowed) End(RpcFault.Overflow);
     }
 
     internal void SetLanguage(bool english)
     {
+        var overflowed = false;
         lock (_gate)
         {
-            if (!_disposed && !_ended && _negotiated != null)
-                Send("lifecycle.language", new { language = english ? "en" : "zh" });
+            if (!_disposed && !_ended && _negotiated != null
+                && !TryEnqueueControl("lifecycle.language", new { language = english ? "en" : "zh" }))
+            {
+                overflowed = true;
+            }
         }
+        if (overflowed) End(RpcFault.Overflow);
     }
 
     private void ExpireAction(object? state)
@@ -171,6 +182,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
 
     internal bool Refresh()
     {
+        var overflowed = false;
         lock (_gate)
         {
             if (_suspended || _disposed || _ended || _pendingId != null ||
@@ -178,8 +190,14 @@ internal sealed class StdioJsonRpcTransport : IDisposable
             _pendingId = "a" + ++_request;
             _actionDeadline = Environment.TickCount64 + 5000;
             _action.Change(5000, Timeout.Infinite);
-            return Send("action.invoke", new { actionId = "refresh" }, _pendingId);
+            overflowed = !TryEnqueueControl("action.invoke", new { actionId = "refresh" }, _pendingId);
         }
+        if (overflowed)
+        {
+            End(RpcFault.Overflow);
+            return false;
+        }
+        return true;
     }
 
     private void Read()
@@ -227,6 +245,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
             var success = root.TryGetProperty("result", out var result);
             Require(success != root.TryGetProperty("error", out var error));
             if (!success) { _ = error.GetProperty("code").GetInt32(); Text(error, "message"); }
+            var overflowed = false;
             lock (_gate)
             {
                 if (_ended || _disposed) return false;
@@ -244,8 +263,13 @@ internal sealed class StdioJsonRpcTransport : IDisposable
                         Slots = [.. slots],
                         Actions = [.. Intersect("actions", _allowed.Actions)]
                     };
-                    if (_suspended) Send("lifecycle.suspend", new { });
-                    if (_foreground != _initialForeground) Send("lifecycle.cadence", new { active = _foreground });
+                    if (_suspended && !TryEnqueueControl("lifecycle.suspend", new { }))
+                        overflowed = true;
+                    if (!overflowed && _foreground != _initialForeground
+                        && !TryEnqueueControl("lifecycle.cadence", new { active = _foreground }))
+                    {
+                        overflowed = true;
+                    }
                     _handshake.Change(Timeout.Infinite, Timeout.Infinite);
                 }
                 else
@@ -254,6 +278,11 @@ internal sealed class StdioJsonRpcTransport : IDisposable
                     _pendingId = null;
                     _action.Change(Timeout.Infinite, Timeout.Infinite);
                 }
+            }
+            if (overflowed)
+            {
+                End(RpcFault.Overflow);
+                return false;
             }
             return true;
         }
@@ -338,14 +367,15 @@ internal sealed class StdioJsonRpcTransport : IDisposable
         });
     }
 
-    private void DisposeChild(bool offloadPipeTeardown)
+    private void DisposeChild()
     {
         // 先立刻关闭 Job Object 并 CancelIoEx（瞬时终止子进程树），确保不残留孤儿进程；
-        // 同步匿名管道的 CloseHandle/Process.Dispose 在 UI 线程上调用时转交线程池收尾，避免阻塞消息泵。
+        // 无论来自 Dispose 还是 End，只要落在 UI 线程就把同步匿名管道 CloseHandle / Process.Dispose
+        // 转交线程池收尾，绝不阻塞消息泵或持锁等待管道。
         _child.TerminateJob();
         if (Interlocked.Exchange(ref _childDisposed, 1) != 0) return;
 
-        if (offloadPipeTeardown && _dispatcher.CheckAccess())
+        if (_dispatcher.CheckAccess())
         {
             ThreadPool.QueueUserWorkItem(static state => ((JobBoundProcess)state!).Dispose(), _child);
             return;
@@ -363,7 +393,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
             _latest = new(Fault: fault);
             Post();
         }
-        DisposeChild(offloadPipeTeardown: false);
+        DisposeChild();
     }
 
     public void Dispose()
@@ -378,6 +408,6 @@ internal sealed class StdioJsonRpcTransport : IDisposable
             _action.Dispose();
             _controls.Writer.TryComplete();
         }
-        DisposeChild(offloadPipeTeardown: true);
+        DisposeChild();
     }
 }

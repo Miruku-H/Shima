@@ -57,12 +57,25 @@ internal sealed class PluginHost : IDisposable
         CodexVisibilityChanged?.Invoke(visible);
     }
 
-    public PluginHost(Dispatcher dispatcher, string? root = null, IMemoryCleanerBackend? memoryBackend = null)
+    public PluginHost(
+        Dispatcher dispatcher,
+        string? root = null,
+        IMemoryCleanerBackend? memoryBackend = null,
+        string? codexSessionsDir = null,
+        string? codexAuthDir = null,
+        TimeSpan? codexAuthDebounceInterval = null)
     {
         _dispatcher = dispatcher;
         root ??= Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Shima");
-        Monitor = new(dispatcher, Store, root, () => Updated?.Invoke());
+        Monitor = new(
+            dispatcher,
+            Store,
+            root,
+            () => Updated?.Invoke(),
+            codexSessionsDir: codexSessionsDir,
+            codexAuthDir: codexAuthDir,
+            authDebounceInterval: codexAuthDebounceInterval);
         Monitor.CodexTelemetryChanged += () => CodexTelemetryChanged?.Invoke();
         Monitor.CodexMilestoneTriggered += ev => CodexMilestoneTriggered?.Invoke(ev);
         Community = new(root, dispatcher, Store);

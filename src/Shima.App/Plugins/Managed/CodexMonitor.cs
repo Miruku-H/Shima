@@ -422,8 +422,18 @@ internal sealed class CodexMonitor : IDisposable
     {
         _authDebounce.Stop();
         if (_disposed || !Enabled || _suspended) return;
-        _lastObservedAuthWriteUtc = TryGetAuthLastWriteUtc();
+        var currentAuthWrite = TryGetAuthLastWriteUtc();
+        _lastObservedAuthWriteUtc = currentAuthWrite;
         _authWriteTracked = true;
+        // auth.json 删除且健康伴生进程已回报 login 未登录态时，不再重复杀进程重拉，
+        // 避免登出瞬间的二次震荡；用户重新登录重建 auth.json 后会立即触发重连。
+        if (currentAuthWrite == DateTime.MinValue
+            && _status == "login"
+            && _transport is { Failed: false })
+        {
+            Diag.Log("[plugins] codex auth removed while already in login state; skipping redundant recycle");
+            return;
+        }
         ReconnectForAuthChange();
     }
 
@@ -569,7 +579,8 @@ internal sealed class CodexMonitor : IDisposable
         if (_suspended || _disposed || !Enabled) return;
         var generation = Interlocked.Increment(ref _generation);
         _status = "starting";
-        _updated();
+        if (_last is null && _store.Find(CodexPackage.Id) is not null) Publish();
+        else _updated();
         JobBoundProcess? unattachedProcess = null;
         try
         {
@@ -596,7 +607,7 @@ internal sealed class CodexMonitor : IDisposable
                 if (prep.Client == null)
                 {
                     DisposeProcessOffUiThread(ownedProcess);
-                    Clear();
+                    ResetSnapshotState();
                     _status = "missing";
                     Publish();
                     return;
@@ -627,7 +638,7 @@ internal sealed class CodexMonitor : IDisposable
                 Publish();
             });
         }
-        catch (Exception e) when (Expected(e) || e is TaskCanceledException)
+        catch (Exception e) when (Expected(e) || e is OperationCanceledException)
         {
             DisposeProcessOffUiThread(Interlocked.Exchange(ref unattachedProcess, null));
             if (!_dispatcher.HasShutdownStarted) _ = _dispatcher.BeginInvoke(() =>
@@ -661,7 +672,7 @@ internal sealed class CodexMonitor : IDisposable
         if (update.Fault is { } fault) { Failed(fault); return; }
         if (update.Clear)
         {
-            Clear();
+            ResetSnapshotState();
             _status = "starting";
         }
         List<AgyMilestoneEvent>? accountMilestones = null;
@@ -775,7 +786,7 @@ internal sealed class CodexMonitor : IDisposable
     {
         Diag.Log($"[plugins] {fault} {++_failures}");
         var previous = LastSuccess;
-        Disconnect();
+        Disconnect(preserveView: false, removeFromStore: false);
         LastSuccess = previous;
         if (_circuit.Record(fault))
         {
@@ -786,7 +797,7 @@ internal sealed class CodexMonitor : IDisposable
         {
             _status = "retry";
             if (!_suspended) _restart.Start();
-            _updated();
+            Publish();
         }
     }
 
@@ -942,17 +953,19 @@ internal sealed class CodexMonitor : IDisposable
         _updated();
     }
 
-    private void Clear()
+    // 仅重置内存中的实时快照与新鲜度状态，绝不在 Enabled 期间调用 _store.Remove：
+    // 否则登出/重连/点击打开卡片的瞬间会把 codex-quota 临时踢出 PluginStateStore，
+    // 导致工具栏反复重建、已打开的卡片被强拆，以及未登录时点击底栏图标立刻自闭（点不开）。
+    private void ResetSnapshotState()
     {
         _expiry.Stop();
         _resetTrackerOnNextSnapshot = false;
         _tracker = new(_clock);
         _last = null;
         LastSuccess = null;
-        _store.Remove(CodexPackage.Id);
     }
 
-    private void Disconnect(bool preserveView = false)
+    private void Disconnect(bool preserveView = false, bool removeFromStore = false)
     {
         Interlocked.Increment(ref _generation);
         Volatile.Write(ref _companionPid, 0);
@@ -966,8 +979,8 @@ internal sealed class CodexMonitor : IDisposable
         }
         else
         {
-            _resetTrackerOnNextSnapshot = false;
-            Clear();
+            ResetSnapshotState();
+            if (removeFromStore) _store.Remove(CodexPackage.Id);
         }
         transport?.Dispose();
     }
@@ -979,7 +992,7 @@ internal sealed class CodexMonitor : IDisposable
         DisarmAuthWatcher();
         _authWriteTracked = false;
         _usageReader.Stop();
-        Disconnect();
+        Disconnect(preserveView: false, removeFromStore: true);
         _grantWatcher?.Dispose();
         _packageWatcher?.Dispose();
         _grantWatcher = _packageWatcher = null;
