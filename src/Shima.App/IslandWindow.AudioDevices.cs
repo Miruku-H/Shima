@@ -73,7 +73,7 @@ public partial class IslandWindow
     private DispatcherTimer? _powerPeekTimer;
 
     private ClockProvider? _clockProvider;
-    private Action<DateTime>? _clockTopOfHourHandler;
+    private Action<ClockChimeAlert>? _clockChimeHandler;
 
     private Color? _splitAccentCache;
     private Brush? _splitAccentBrushCache;
@@ -565,26 +565,26 @@ public partial class IslandWindow
 
     // ================= 时钟整点里程碑绑定 =================
 
-    /// <summary>由 App 注入时钟 Provider，订阅整点报时事件驱动右侧轻提示横幅。</summary>
+    /// <summary>由 App 注入时钟 Provider，订阅报时事件（整点/周期/自定义时刻）驱动右侧轻提示横幅。</summary>
     public void BindClock(ClockProvider provider)
     {
         UnbindClock();
 
         _clockProvider = provider;
-        _clockTopOfHourHandler = hour =>
+        _clockChimeHandler = alert =>
         {
             if (_isClosed) return;
-            Dispatcher.BeginInvoke(() => OnClockTopOfHour(hour));
+            Dispatcher.BeginInvoke(() => OnClockChimeAlert(alert));
         };
-        provider.TopOfHourReached += _clockTopOfHourHandler;
+        provider.ChimeTriggered += _clockChimeHandler;
     }
 
     private void UnbindClock()
     {
-        if (_clockProvider is not null && _clockTopOfHourHandler is not null)
-            _clockProvider.TopOfHourReached -= _clockTopOfHourHandler;
+        if (_clockProvider is not null && _clockChimeHandler is not null)
+            _clockProvider.ChimeTriggered -= _clockChimeHandler;
 
-        _clockTopOfHourHandler = null;
+        _clockChimeHandler = null;
         _clockProvider = null;
     }
 

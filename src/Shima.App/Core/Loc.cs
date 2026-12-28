@@ -50,6 +50,7 @@ public static class Loc
         "network" => Pick("Network", "网络状态"),
         "clipboard" => Pick("Clipboard & Screenshots", "剪贴板 / 截图"),
         "side-alerts" => Pick("Quick Status Popups", "快捷状态轻提示"),
+        "clock-chime" => Pick("Hourly Chime", "整点报时"),
         "agy-quota" => Pick("AGY Quota", "AGY 额度"),
         "weather" => Pick("Weather", "天气"),
         "media" => Pick("Music", "音乐"),
@@ -383,6 +384,47 @@ public static class Loc
             "Local clipboard history and temporary file stash panel",
             "本地剪贴板历史与临时文件暂存面板");
         public static string SectionSystemEvents => Pick("System Notifications", "系统状态提醒");
+        public static string ClockChimeTitle => Pick("Chime & Custom Times", "报时与自定义时刻");
+        public static string ClockChimeHint => Pick(
+            "Configure frequency, active hours, or custom reminder times.",
+            "设置报时频率、生效时段或固定时刻提醒。");
+        public static string ClockChimeIntervalLabel => Pick("Frequency", "报时频率");
+        public static string ClockChimeIntervalOptionLabel(ClockChimeIntervalMode mode) => mode switch
+        {
+            ClockChimeIntervalMode.HalfHourly => Pick("30 min", "半点"),
+            ClockChimeIntervalMode.QuarterHourly => Pick("15 min", "15分"),
+            ClockChimeIntervalMode.CustomOnly => Pick("Custom", "仅自定义"),
+            _ => Pick("Hourly", "整点"),
+        };
+        public static string ClockChimeActiveWindowLabel => Pick("Active hours", "生效时段");
+        public static string ClockChimeActiveWindowAllDay => Pick("All day · periodic chimes", "全天生效 · 仅周期报时");
+        public static string ClockChimeActiveWindowRangeHint => Pick("Periodic chimes only", "仅限周期报时");
+        public static string ClockChimeActiveWindowOvernightHint => Pick("Periodic · overnight", "仅周期 · 跨午夜");
+        public static string ClockChimeCustomTimesLabel => Pick("Custom times", "自定义时刻");
+        public static string ClockChimeCustomTimesHint => Pick("Pops even on clock · up to 24", "时钟视图也弹出 · 最多 24 项");
+        public static string ClockChimeCustomTimesCount(int count, int max) => Pick($"{count} / {max}", $"{count} / {max} 项");
+        public static string ClockChimeTimePlaceholder => "09:30";
+        public static string ClockChimeLabelPlaceholder => Pick("Note (optional, e.g. Water)", "备注（可选，如 喝水）");
+        public static string ClockChimeAddButton => Pick("+ Add", "+ 添加");
+        public static string ClockChimePreviewButton => Pick("Preview", "试弹");
+        public static string ClockChimePreviewTooltip => Pick(
+            "Preview the right-side chime banner on the island",
+            "在灵动岛右侧即时预览报时胶囊");
+        public static string ClockChimeEmptyCustomOnlyHint => Pick(
+            "No custom times yet — add one above to receive alerts.",
+            "尚未添加自定义时刻，添加后将在到点时弹出提醒。");
+        public static string ClockChimeInvalidTimeError => Pick(
+            "Enter a valid 24h time, e.g. 09:30 or 22:00.",
+            "请输入有效的 24 小时时间，如 09:30 或 22:00。");
+        public static string ClockChimeLimitReachedError(int max) => Pick(
+            $"Up to {max} custom times can be saved.",
+            $"最多可保存 {max} 个自定义时刻。");
+        public static string ClockChimeToggleChipTooltip => Pick(
+            "Click to pause or resume this reminder",
+            "点击暂停或启用该时刻提醒");
+        public static string ClockChimeRemoveChipTooltip => Pick("Remove custom time", "移除该自定义时刻");
+        public static string ClockChimeStartTimeName => Pick("Active hours start time", "生效时段开始时间");
+        public static string ClockChimeEndTimeName => Pick("Active hours end time", "生效时段结束时间");
         public static string BadgeLocationNetwork => Pick("Location + Network", "定位 + 联网");
         public static string BadgeNetwork => Pick("Network", "需联网");
 

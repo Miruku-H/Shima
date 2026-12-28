@@ -13,6 +13,9 @@ namespace Shima.Providers;
 /// </summary>
 public sealed class ClockProvider : IIslandProvider, IDisposable
 {
+    /// <summary>在「系统弹窗」中控制报时开关的虚拟标识（时钟兜底本体本身不随此开关停机）。</summary>
+    public const string ChimeToggleId = ClockChimeHelper.ChimeProviderId;
+
     private static readonly CultureInfo English = new("en-US");
     private static readonly CultureInfo Chinese = new("zh-CN");
     private readonly Lock _gate = new();
@@ -20,6 +23,8 @@ public sealed class ClockProvider : IIslandProvider, IDisposable
     private ITimer? _timer;
     private bool _languageSubscribed;
     private DateTime? _lastHourBucket;
+    private DateTime? _lastObservedMinute;
+    private ClockChimeSchedule _chimeSchedule = ClockChimeSchedule.Default;
 
     public ClockProvider() : this(TimeProvider.System) { }
 
@@ -31,6 +36,19 @@ public sealed class ClockProvider : IIslandProvider, IDisposable
 
     /// <summary>本地时间自然跨入整点（:00，非启动瞬间）时每个整点触发一次。</summary>
     public event Action<DateTime>? TopOfHourReached;
+
+    /// <summary>本地时间自然跨入符合当前报时策略（周期或自定义时刻）的分钟时触发。</summary>
+    public event Action<ClockChimeAlert>? ChimeTriggered;
+
+    /// <summary>实时更新报时策略（开关、频率、生效时段与自定义时刻），下次分界立即生效。</summary>
+    public void SetChimeSchedule(ClockChimeSchedule schedule)
+    {
+        ArgumentNullException.ThrowIfNull(schedule);
+        lock (_gate)
+        {
+            _chimeSchedule = schedule;
+        }
+    }
 
     public Task StartAsync()
     {
@@ -59,6 +77,7 @@ public sealed class ClockProvider : IIslandProvider, IDisposable
         lock (_gate)
         {
             _lastHourBucket = null;
+            _lastObservedMinute = null;
             if (_languageSubscribed)
             {
                 Loc.Changed -= OnLanguageChanged;
@@ -131,6 +150,32 @@ public sealed class ClockProvider : IIslandProvider, IDisposable
         return now.Minute == 0 && now.Second <= 20;
     }
 
+    internal static ClockChimeAlert? EvaluateMinuteChime(
+        DateTime? lastObservedMinute,
+        DateTime now,
+        ClockChimeSchedule schedule,
+        out DateTime nextObservedMinute)
+    {
+        var minuteBucket = new DateTime(now.Year, now.Month, now.Day, now.Hour, now.Minute, 0, now.Kind);
+        nextObservedMinute = minuteBucket;
+
+        if (lastObservedMinute is not { } prev)
+            return null;
+
+        var prevBucket = new DateTime(prev.Year, prev.Month, prev.Day, prev.Hour, prev.Minute, 0, now.Kind);
+        if (minuteBucket <= prevBucket)
+        {
+            // 保留已观察到的最晚分钟，系统时间回拨后不会重复报时
+            nextObservedMinute = prevBucket;
+            return null;
+        }
+
+        if (now.Second > 20)
+            return null;
+
+        return ClockChimeHelper.EvaluateAlert(schedule, now);
+    }
+
     internal void RefreshSystemTime() => Publish();
 
     private void OnLanguageChanged(UiLanguage _) => Publish();
@@ -142,6 +187,7 @@ public sealed class ClockProvider : IIslandProvider, IDisposable
     {
         DateTime now;
         DateTime? topOfHour = null;
+        ClockChimeAlert? chimeAlert = null;
 
         lock (_gate)
         {
@@ -155,6 +201,8 @@ public sealed class ClockProvider : IIslandProvider, IDisposable
             if (ShouldFireTopOfHour(_lastHourBucket, now, out var bucket))
                 topOfHour = bucket;
             _lastHourBucket = bucket;
+            chimeAlert = EvaluateMinuteChime(_lastObservedMinute, now, _chimeSchedule, out var nextMin);
+            _lastObservedMinute = nextMin;
         }
 
         ActivityChanged?.Invoke(new IslandActivity
@@ -171,6 +219,9 @@ public sealed class ClockProvider : IIslandProvider, IDisposable
 
         if (topOfHour is { } hour)
             SafeInvokeTopOfHour(hour);
+
+        if (chimeAlert is { } alert)
+            SafeInvokeChimeTriggered(alert);
     }
 
     private void SafeInvokeTopOfHour(DateTime hour)
@@ -187,6 +238,24 @@ public sealed class ClockProvider : IIslandProvider, IDisposable
             catch (Exception ex)
             {
                 Diag.Log($"[Clock] TopOfHourReached 订阅者异常: {ex.GetType().Name}");
+            }
+        }
+    }
+
+    private void SafeInvokeChimeTriggered(ClockChimeAlert alert)
+    {
+        var handler = ChimeTriggered;
+        if (handler is null) return;
+
+        foreach (Action<ClockChimeAlert> subscriber in handler.GetInvocationList())
+        {
+            try
+            {
+                subscriber(alert);
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[Clock] ChimeTriggered 订阅者异常: {ex.GetType().Name}");
             }
         }
     }

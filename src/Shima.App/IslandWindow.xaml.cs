@@ -7990,17 +7990,38 @@ public partial class IslandWindow : Window
         => new DateTime(hour.Year, hour.Month, hour.Day, hour.Hour, 0, 0, hour.Kind)
             .ToString("h:00 tt", CultureInfo.InvariantCulture);
 
+    /// <summary>格式化周期/自定义时刻报时横幅文案（英文 12 小时制，含可选备注）。</summary>
+    internal static string FormatClockChimeBannerText(ClockChimeAlert alert)
+        => ClockChimeHelper.FormatBannerText(alert);
+
     private void OnClockTopOfHour(DateTime hour)
+        => OnClockChimeAlert(new ClockChimeAlert(
+            new DateTime(hour.Year, hour.Month, hour.Day, hour.Hour, 0, 0, hour.Kind),
+            IsCustom: false,
+            CustomLabel: null));
+
+    private void OnClockChimeAlert(ClockChimeAlert alert, bool forceShow = false)
     {
+        var hasCustomLabel = alert.IsCustom && !string.IsNullOrWhiteSpace(alert.CustomLabel);
         var item = new SideBannerItem(
             Kind: SideBannerKind.ClockTopOfHour,
-            OwnerProviderId: "clock",
-            Text: FormatTopOfHourBannerText(hour),
+            // 周期报时在时钟视图下保持免打扰；用户显式设定的自定义时刻与设置页预览在时钟视图下也照常弹出
+            OwnerProviderId: (alert.IsCustom || forceShow) ? string.Empty : "clock",
+            Text: FormatClockChimeBannerText(alert),
             Glyph: null,
-            UseDot: false,
+            UseDot: hasCustomLabel,
             DarkAccent: Color.FromArgb(0xFF, 0x60, 0xA5, 0xFA),
-            LightAccent: Color.FromArgb(0xFF, 0x00, 0x66, 0xCC));
+            LightAccent: Color.FromArgb(0xFF, 0x00, 0x66, 0xCC),
+            DwellMs: hasCustomLabel ? 3400 : MilestoneBannerDurationMs,
+            ReplaceActiveSameKind: forceShow);
         TryEnqueueMilestoneBanner(item);
+    }
+
+    /// <summary>由设置页触发一次即时报时横幅预览（不受时钟视图免打扰抑制）。</summary>
+    public void PreviewClockChime(ClockChimeAlert alert)
+    {
+        if (_isClosed) return;
+        OnClockChimeAlert(alert, forceShow: true);
     }
 
     private void OnBatteryDropMilestone(int percent)
@@ -8569,6 +8590,8 @@ public partial class IslandWindow : Window
     internal bool IsMilestoneBannerDotVisible => MilestoneSplitBannerDot.Visibility == Visibility.Visible;
 
     internal void TriggerClockTopOfHourForTest(DateTime hour) => OnClockTopOfHour(hour);
+    internal void TriggerClockChimeForTest(ClockChimeAlert alert, bool forceShow = false)
+        => OnClockChimeAlert(alert, forceShow);
     internal void SetActivitySetForTest(ActivitySet set) => SetActivitySet(set);
     internal bool IsTransientSplitPillVisibleForTest => TransientSplitPillHost.Opacity > 0.5;
     internal string TransientSplitPillTextForTest => TransientSplitPillText.Text;

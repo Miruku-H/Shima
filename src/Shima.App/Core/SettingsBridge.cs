@@ -180,6 +180,50 @@ public sealed class SettingsBridge
     public Func<string, bool> IsProviderEnabled { get; init; } = _ => true;
     public Action<string, bool> SetProviderEnabled { get; init; } = (_, _) => { };
 
+    // ===== 整点与自定义时刻报时 =====
+
+    public Action<ClockChimeIntervalMode>? SetClockChimeInterval { get; set; }
+    public Action<bool, int, int>? SetClockChimeActiveWindow { get; set; }
+    public Action<IReadOnlyList<CustomChimeEntry>>? SetClockChimeCustomTimes { get; set; }
+    public Action? PreviewClockChime { get; set; }
+
+    public ClockChimeIntervalMode ClockChimeInterval => Config.ClockChimeInterval;
+    public bool ClockChimeActiveWindowEnabled => Config.ClockChimeActiveWindowEnabled;
+    public int ClockChimeStartMinutes => ClockChimeHelper.ClampMinutesOfDay(Config.ClockChimeStartMinutes);
+    public int ClockChimeEndMinutes => ClockChimeHelper.ClampMinutesOfDay(Config.ClockChimeEndMinutes);
+    public IReadOnlyList<CustomChimeEntry> ClockChimeCustomTimes => Config.GetClockChimeScheduleSnapshot().CustomTimes;
+
+    public void ApplyClockChimeInterval(ClockChimeIntervalMode mode)
+    {
+        if (SetClockChimeInterval is { } custom) { custom(mode); return; }
+        Config.ClockChimeInterval = mode;
+        _ = TrySaveConfig(nameof(ApplyClockChimeInterval));
+        NotifyChanged();
+    }
+
+    public void ApplyClockChimeActiveWindow(bool enabled, int startMinutes, int endMinutes)
+    {
+        var start = ClockChimeHelper.ClampMinutesOfDay(startMinutes);
+        var end = ClockChimeHelper.ClampMinutesOfDay(endMinutes);
+        if (SetClockChimeActiveWindow is { } custom) { custom(enabled, start, end); return; }
+        Config.ClockChimeActiveWindowEnabled = enabled;
+        Config.ClockChimeStartMinutes = start;
+        Config.ClockChimeEndMinutes = end;
+        _ = TrySaveConfig(nameof(ApplyClockChimeActiveWindow));
+        NotifyChanged();
+    }
+
+    public void ApplyClockChimeCustomTimes(IReadOnlyList<CustomChimeEntry> entries)
+    {
+        var clean = ClockChimeHelper.SanitizeCustomEntries(entries);
+        if (SetClockChimeCustomTimes is { } custom) { custom(clean); return; }
+        Config.SetClockChimeCustomTimes(clean);
+        _ = TrySaveConfig(nameof(ApplyClockChimeCustomTimes));
+        NotifyChanged();
+    }
+
+    public void ApplyPreviewClockChime() => PreviewClockChime?.Invoke();
+
     public required Action<bool> SetPulse { get; init; }
     public required Action<bool> SetAirPodsEarDetection { get; init; }
     public required Action<bool> SetLyrics { get; init; }

@@ -201,6 +201,59 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     public TimeSpan? EffectiveFilesRetentionTtl =>
         GetFilesRetentionTtl(FilesRetention, FilesCustomRetentionMinutes);
 
+    // ===== 整点与自定义时刻报时 =====
+
+    /// <summary>周期报时频率。默认每小时整点报时。</summary>
+    public ClockChimeIntervalMode ClockChimeInterval { get; set; } = ClockChimeIntervalMode.Hourly;
+
+    /// <summary>是否限制周期报时的起止生效时段（防深夜打扰）。默认关闭（全天生效）。</summary>
+    public bool ClockChimeActiveWindowEnabled { get; set; }
+
+    /// <summary>周期报时生效时段起点（距午夜分钟数，0..1439，默认 08:00）。</summary>
+    public int ClockChimeStartMinutes { get; set; } = ClockChimeHelper.DefaultStartMinutes;
+
+    /// <summary>周期报时生效时段终点（距午夜分钟数，0..1439，默认 23:00）。</summary>
+    public int ClockChimeEndMinutes { get; set; } = ClockChimeHelper.DefaultEndMinutes;
+
+    private List<CustomChimeEntry> _clockChimeCustomTimes = [];
+
+    /// <summary>用户自定义的固定报时时刻列表（最多 24 项，按时间升序排列）。</summary>
+    public List<CustomChimeEntry> ClockChimeCustomTimes
+    {
+        get => _clockChimeCustomTimes;
+        set => _clockChimeCustomTimes = ClockChimeHelper.SanitizeCustomEntries(value);
+    }
+
+    /// <summary>线程安全获取报时策略的不可变快照。</summary>
+    public ClockChimeSchedule GetClockChimeScheduleSnapshot()
+    {
+        lock (_gate)
+        {
+            var enabled = Providers is null
+                || !Providers.TryGetValue(ClockChimeHelper.ChimeProviderId, out var on)
+                || on;
+            var interval = Enum.IsDefined(ClockChimeInterval)
+                ? ClockChimeInterval
+                : ClockChimeIntervalMode.Hourly;
+            var start = ClockChimeHelper.ClampMinutesOfDay(ClockChimeStartMinutes);
+            var end = ClockChimeHelper.ClampMinutesOfDay(ClockChimeEndMinutes);
+            var custom = _clockChimeCustomTimes.Count == 0
+                ? (IReadOnlyList<CustomChimeEntry>)[]
+                : [.. _clockChimeCustomTimes];
+            return new ClockChimeSchedule(enabled, interval, ClockChimeActiveWindowEnabled, start, end, custom);
+        }
+    }
+
+    /// <summary>线程安全替换自定义报时列表（自动校验、去重并排序）。</summary>
+    public void SetClockChimeCustomTimes(IEnumerable<CustomChimeEntry>? entries)
+    {
+        var clean = ClockChimeHelper.SanitizeCustomEntries(entries);
+        lock (_gate)
+        {
+            _clockChimeCustomTimes = clean;
+        }
+    }
+
     /// <summary>频谱随音乐律动。</summary>
     public bool PulseEnabled { get; set; } = true;
 
@@ -1231,6 +1284,12 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         ClipboardCustomRetentionMinutes = ClampCustomRetentionMinutes(ClipboardCustomRetentionMinutes);
         FilesCustomRetentionMinutes = ClampCustomRetentionMinutes(FilesCustomRetentionMinutes);
 
+        if (!Enum.IsDefined(ClockChimeInterval))
+            ClockChimeInterval = ClockChimeIntervalMode.Hourly;
+        ClockChimeStartMinutes = ClockChimeHelper.ClampMinutesOfDay(ClockChimeStartMinutes);
+        ClockChimeEndMinutes = ClockChimeHelper.ClampMinutesOfDay(ClockChimeEndMinutes);
+        _clockChimeCustomTimes = ClockChimeHelper.SanitizeCustomEntries(_clockChimeCustomTimes);
+
         var latValid = Latitude is { } lat && double.IsFinite(lat) && lat is >= -90 and <= 90;
         var lonValid = Longitude is { } lon && double.IsFinite(lon) && lon is >= -180 and <= 180;
         if (!latValid || !lonValid)
@@ -1368,10 +1427,15 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         FilesRetention = FilesRetentionMode.FiveHours;
         ClipboardCustomRetentionMinutes = DefaultCustomRetentionMinutes;
         FilesCustomRetentionMinutes = DefaultCustomRetentionMinutes;
+        ClockChimeInterval = ClockChimeIntervalMode.Hourly;
+        ClockChimeActiveWindowEnabled = false;
+        ClockChimeStartMinutes = ClockChimeHelper.DefaultStartMinutes;
+        ClockChimeEndMinutes = ClockChimeHelper.DefaultEndMinutes;
         AutoCheckUpdates = true;
         SkippedVersion = null;
         lock (_gate)
         {
+            _clockChimeCustomTimes.Clear();
             AgyAccountAliases.Clear();
             RefreshAgyAliasSnapshot();
             _hiddenAgyAccountKeys.Clear();
@@ -1786,7 +1850,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 foreach (var key in new[] { nameof(Latitude), nameof(Longitude), nameof(WeatherRegion),
                     nameof(TargetMonitorDeviceName), nameof(MonitorTarget), nameof(AgyAccountAliases),
                     nameof(HiddenAgyAccountKeys), nameof(AgyAccountKeySalt), nameof(Providers),
-                    nameof(TrackLyricOffsetsMs) })
+                    nameof(TrackLyricOffsetsMs), nameof(ClockChimeCustomTimes) })
                     settings.Remove(key);
                 foreach (var key in new[] { nameof(ToolbarOrder), nameof(ToolbarHiddenItems) })
                 {
@@ -1957,6 +2021,11 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             FilesRetention = FilesRetention,
             ClipboardCustomRetentionMinutes = ClipboardCustomRetentionMinutes,
             FilesCustomRetentionMinutes = FilesCustomRetentionMinutes,
+            ClockChimeInterval = ClockChimeInterval,
+            ClockChimeActiveWindowEnabled = ClockChimeActiveWindowEnabled,
+            ClockChimeStartMinutes = ClockChimeStartMinutes,
+            ClockChimeEndMinutes = ClockChimeEndMinutes,
+            ClockChimeCustomTimes = [.. _clockChimeCustomTimes],
             PulseEnabled = PulseEnabled,
             IgnoreBrowserMedia = IgnoreBrowserMedia,
             BackgroundMusicOrbEnabled = BackgroundMusicOrbEnabled,
@@ -2034,6 +2103,12 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         if (ShouldCopy(nameof(FilesRetention))) FilesRetention = source.FilesRetention;
         if (ShouldCopy(nameof(ClipboardCustomRetentionMinutes))) ClipboardCustomRetentionMinutes = source.ClipboardCustomRetentionMinutes;
         if (ShouldCopy(nameof(FilesCustomRetentionMinutes))) FilesCustomRetentionMinutes = source.FilesCustomRetentionMinutes;
+        if (ShouldCopy(nameof(ClockChimeInterval))) ClockChimeInterval = source.ClockChimeInterval;
+        if (ShouldCopy(nameof(ClockChimeActiveWindowEnabled))) ClockChimeActiveWindowEnabled = source.ClockChimeActiveWindowEnabled;
+        if (ShouldCopy(nameof(ClockChimeStartMinutes))) ClockChimeStartMinutes = source.ClockChimeStartMinutes;
+        if (ShouldCopy(nameof(ClockChimeEndMinutes))) ClockChimeEndMinutes = source.ClockChimeEndMinutes;
+        if (ShouldCopy(nameof(ClockChimeCustomTimes)))
+            _clockChimeCustomTimes = ClockChimeHelper.SanitizeCustomEntries(source._clockChimeCustomTimes);
         if (ShouldCopy(nameof(PulseEnabled))) PulseEnabled = source.PulseEnabled;
         if (ShouldCopy(nameof(IgnoreBrowserMedia))) IgnoreBrowserMedia = source.IgnoreBrowserMedia;
         if (ShouldCopy(nameof(BackgroundMusicOrbEnabled))) BackgroundMusicOrbEnabled = source.BackgroundMusicOrbEnabled;

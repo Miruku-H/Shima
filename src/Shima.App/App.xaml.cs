@@ -381,6 +381,7 @@ public partial class App : Application
 
         var scheduler = new ActivityScheduler();
         var clock = new ClockProvider();
+        clock.SetChimeSchedule(config.GetClockChimeScheduleSnapshot());
         _scheduler = scheduler;
         _clock = clock;
         scheduler.Register(clock);
@@ -837,6 +838,21 @@ public partial class App : Application
             SetLanguage = SetLanguage,
             IsProviderEnabled = IsEffectiveProviderEnabled,
             SetProviderEnabled = SetProviderEnabled,
+
+            SetClockChimeInterval = mode => UpdateClockChimeConfig(c => c.ClockChimeInterval = mode),
+            SetClockChimeActiveWindow = (enabled, startMin, endMin) => UpdateClockChimeConfig(c =>
+            {
+                c.ClockChimeActiveWindowEnabled = enabled;
+                c.ClockChimeStartMinutes = ClockChimeHelper.ClampMinutesOfDay(startMin);
+                c.ClockChimeEndMinutes = ClockChimeHelper.ClampMinutesOfDay(endMin);
+            }),
+            SetClockChimeCustomTimes = entries => UpdateClockChimeConfig(c => c.SetClockChimeCustomTimes(entries)),
+            PreviewClockChime = () =>
+            {
+                if (_config is not { } cfg || _island is not { } isl) return;
+                var preview = ClockChimeHelper.BuildPreviewAlert(cfg.GetClockChimeScheduleSnapshot(), DateTime.Now);
+                isl.PreviewClockChime(preview);
+            },
 
             SetDotMode = enabled =>
             {
@@ -2095,12 +2111,47 @@ public partial class App : Application
                 enabled => SetProviderEnabled(provider, enabled)));
         }
 
+        // 整点与自定义时刻报时挂在常驻 ClockProvider 上，不随开关关闭时钟本体，单独作为系统弹窗开关暴露
+        list.Add(new ProviderToggle(
+            ClockProvider.ChimeToggleId,
+            Loc.ProviderLabel(ClockProvider.ChimeToggleId, "Hourly Chime"),
+            SetClockChimeEnabled));
+
         return list;
+    }
+
+    private void SyncClockChimeSchedule()
+    {
+        if (_config is { } config)
+            _clock?.SetChimeSchedule(config.GetClockChimeScheduleSnapshot());
+    }
+
+    private void SetClockChimeEnabled(bool enabled)
+    {
+        if (_config is null) return;
+        _config.SetProviderEnabled(ClockProvider.ChimeToggleId, enabled);
+        SyncClockChimeSchedule();
+        _bridge?.NotifyChanged();
+    }
+
+    private void UpdateClockChimeConfig(Action<AppConfig> edit)
+    {
+        if (_config is not { } config) return;
+        edit(config);
+        config.Save();
+        SyncClockChimeSchedule();
+        _bridge?.NotifyChanged();
     }
 
     private void SetProviderEnabled(string id, bool enabled)
     {
         if (string.IsNullOrWhiteSpace(id)) return;
+
+        if (string.Equals(id, ClockProvider.ChimeToggleId, StringComparison.Ordinal))
+        {
+            SetClockChimeEnabled(enabled);
+            return;
+        }
 
         if (_weather is { } wx && string.Equals(id, wx.Id, StringComparison.Ordinal))
         {
@@ -2313,6 +2364,7 @@ public partial class App : Application
                 ApplyShelfEnabledLive(config.ShelfEnabled);
                 ApplyWeatherEnabledLive(config.WeatherEnabled);
                 ApplyToggleableProvidersLive();
+                SyncClockChimeSchedule();
                 _shelf?.SetRetention(
                     config.EffectiveClipboardRetentionTtl,
                     config.EffectiveFilesRetentionTtl);
