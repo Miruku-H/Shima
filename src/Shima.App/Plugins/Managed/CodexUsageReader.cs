@@ -982,18 +982,34 @@ internal sealed partial class CodexUsageReader : IDisposable
         }
     }
 
-    private static void ParseTurnContext(SessionFileState state, JsonElement payload, long eventMs)
+    private static string? TryExtractEffort(JsonElement payload)
     {
-        var model = TryReadSafeModelSlug(payload, "model");
         var effort = TryReadSafeEffort(payload, "effort")
-            ?? TryReadSafeEffort(payload, "reasoning_effort");
+            ?? TryReadSafeEffort(payload, "reasoning_effort")
+            ?? TryReadSafeEffort(payload, "model_reasoning_effort");
+
+        if (effort is null
+            && payload.TryGetProperty("reasoning", out var reasoning) && reasoning.ValueKind == JsonValueKind.Object)
+        {
+            effort = TryReadSafeEffort(reasoning, "effort") ?? TryReadSafeEffort(reasoning, "reasoning_effort");
+        }
 
         if (effort is null
             && payload.TryGetProperty("collaboration_mode", out var cm) && cm.ValueKind == JsonValueKind.Object
             && cm.TryGetProperty("settings", out var settings) && settings.ValueKind == JsonValueKind.Object)
         {
-            effort = TryReadSafeEffort(settings, "reasoning_effort") ?? TryReadSafeEffort(settings, "effort");
+            effort = TryReadSafeEffort(settings, "reasoning_effort")
+                ?? TryReadSafeEffort(settings, "effort")
+                ?? TryReadSafeEffort(settings, "model_reasoning_effort");
         }
+
+        return effort;
+    }
+
+    private static void ParseTurnContext(SessionFileState state, JsonElement payload, long eventMs)
+    {
+        var model = TryReadSafeModelSlug(payload, "model");
+        var effort = TryExtractEffort(payload);
 
         if (!string.IsNullOrEmpty(model))
         {
@@ -1287,9 +1303,7 @@ internal sealed partial class CodexUsageReader : IDisposable
         if (string.IsNullOrEmpty(rawModel))
             return;
 
-        var effort = TryReadSafeEffort(payload, "effort")
-            ?? TryReadSafeEffort(payload, "reasoning_effort")
-            ?? state.CurrentEffort;
+        var effort = TryExtractEffort(payload) ?? state.CurrentEffort;
 
         var tokens = ExtractUsageRecordTokens(payload);
         if (tokens < 0) tokens = 0;
@@ -1747,18 +1761,49 @@ internal sealed partial class CodexUsageReader : IDisposable
     private static (string Full, string Short) FormatEffortTag(string? effort)
     {
         if (string.IsNullOrWhiteSpace(effort)) return (string.Empty, string.Empty);
-        return effort.Trim().ToLowerInvariant() switch
+        var normalized = effort.Trim().ToLowerInvariant();
+        return normalized switch
         {
-            "xhigh" or "extra_high" or "extra-high" => ("XHigh", "XHigh"),
+            "ultra" => ("Ultra", "Ultra"),
+            "xhigh" or "extra_high" or "extra-high" or "extra high" => ("XHigh", "XHigh"),
             "high" => ("High", "High"),
             "medium" or "med" => ("Medium", "Med"),
             "low" => ("Low", "Low"),
             "minimal" or "min" => ("Minimal", "Min"),
             "persistent" => ("Persistent", "Persist"),
             "max" => ("Max", "Max"),
-            "none" => (string.Empty, string.Empty),
-            _ => (string.Empty, string.Empty),
+            "none" or "off" or "disabled" or "default" => (string.Empty, string.Empty),
+            _ => FormatFallbackEffortTag(normalized),
         };
+    }
+
+    private static (string Full, string Short) FormatFallbackEffortTag(string normalized)
+    {
+        if (normalized.Length is 0 or > 24)
+            return (string.Empty, string.Empty);
+
+        for (var i = 0; i < normalized.Length; i++)
+        {
+            var c = normalized[i];
+            var ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c is '-' or '_' or ' ';
+            if (!ok) return (string.Empty, string.Empty);
+        }
+
+        var parts = normalized.Split(['-', '_', ' '], StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0 || parts.Length > 3)
+            return (string.Empty, string.Empty);
+
+        var sb = new StringBuilder(normalized.Length);
+        for (var i = 0; i < parts.Length; i++)
+        {
+            if (i > 0) sb.Append(' ');
+            var p = parts[i];
+            sb.Append(char.ToUpperInvariant(p[0]));
+            if (p.Length > 1) sb.Append(p[1..]);
+        }
+
+        var label = sb.ToString();
+        return (label, label);
     }
 
     private void TryAttachWatcher()

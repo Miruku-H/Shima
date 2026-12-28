@@ -523,6 +523,8 @@ public static class AgyQuotaFormat
         if (trimmed.Equals("Thinking", StringComparison.OrdinalIgnoreCase)) return "Think";
         if (trimmed.Equals("Extra High", StringComparison.OrdinalIgnoreCase)) return "XHigh";
         if (trimmed.Equals("Minimal", StringComparison.OrdinalIgnoreCase)) return "Min";
+        if (trimmed.Equals("Persistent", StringComparison.OrdinalIgnoreCase)) return "Persist";
+        if (trimmed.Equals("Ultra", StringComparison.OrdinalIgnoreCase)) return "Ultra";
         if (trimmed.Equals("XHigh", StringComparison.OrdinalIgnoreCase)) return "XHigh";
         if (trimmed.Equals("High", StringComparison.OrdinalIgnoreCase)) return "High";
         if (trimmed.Equals("Low", StringComparison.OrdinalIgnoreCase)) return "Low";
@@ -537,6 +539,9 @@ public static class AgyQuotaFormat
         || token.Equals("medium", StringComparison.OrdinalIgnoreCase)
         || token.Equals("low", StringComparison.OrdinalIgnoreCase)
         || token.Equals("xhigh", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("ultra", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("max", StringComparison.OrdinalIgnoreCase)
+        || token.Equals("persistent", StringComparison.OrdinalIgnoreCase)
         || token.Equals("minimal", StringComparison.OrdinalIgnoreCase);
 
     private static string TitleWord(string token)
