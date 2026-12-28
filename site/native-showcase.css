@@ -27,7 +27,8 @@
   touch-action: manipulation;
   line-height: 0;
 }
-.capture img {
+.capture :is(img, canvas, video) {
+  width: var(--recording-width);
   display: block;
   max-width: 100%;
   height: auto;
@@ -43,6 +44,8 @@
   height: var(--m-h);
   overflow: hidden;
   isolation: isolate;
+  contain: strict;
+  will-change: transform;
   border-radius: calc(var(--m-cap) - 1px);
 }
 .capture.morphing::before {
@@ -55,7 +58,7 @@
   opacity: var(--m-plate);
   pointer-events: none;
 }
-.capture.morphing img,
+.capture.morphing :is(img, canvas, video),
 .capture .capture-out {
   position: absolute;
   top: 50%;
@@ -66,7 +69,8 @@
   max-width: none;
   object-fit: contain;
 }
-.capture.morphing img:first-child {
+.capture.morphing :is(img, canvas, video):first-child {
+  will-change: clip-path, opacity;
   opacity: var(--m-ink);
   clip-path: var(--m-mask, none);
 }
@@ -93,36 +97,96 @@
 #split-div {
   z-index: 3;
 }
-.x-desk[data-demo='agy'] .capture img {
+.x-desk[data-demo='agy'] .capture :is(img, canvas, video) {
   max-height: 390px;
 }
 .x-desk[data-demo='agy'] {
   height: 420px !important;
 }
+/* Match the optical center and scale of the rose, the prism and the lyric pill. */
 #native-rose {
   position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  isolation: isolate;
+  aspect-ratio: 600 / 236;
+  height: auto;
+  min-height: 164px;
+  border-radius: 16px;
+  background: radial-gradient(ellipse at center, #273342 0%, #131b26 60%, #101620 100%);
 }
-#native-rose img {
+#native-rose video, #native-rose img {
+  position: absolute;
   width: 100%;
-  max-height: 95%;
+  max-height: 100%;
   object-fit: contain;
+  pointer-events: none;
 }
+#native-rose img { width: 85.333%; }
+#native-rose .leaving { z-index: 1; }
+#native-rose .rose-index {
+  position: absolute;
+  top: 14px;
+  left: 17px;
+  z-index: 2;
+  color: #ebd8b5;
+  font: 500 11px var(--mono);
+  letter-spacing: .08em;
+  white-space: pre;
+}
+#native-rose[aria-busy="true"] .rose-index { animation: x-ld-pulse 1s ease-in-out infinite; }
+#rose-showcase .x-rose-tabs {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0,1fr));
+  max-width: 640px;
+  margin: 16px auto 0;
+  gap: 6px;
+}
+#rose-showcase .x-rose-tab {
+  flex-direction: column;
+  padding: 10px 2px;
+  gap: 8px;
+  border-radius: 12px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+#rose-showcase .x-rose-tab img {
+  width: 36px;
+  height: 36px;
+  object-fit: cover;
+  border-radius: 50%;
+}
+#rose-showcase .x-rose-ctl { gap: 8px; }
+#rose-showcase .x-rose-ctl button { min-height: 38px; }
+#rose-showcase .x-rose-ctl button[hidden] { display: none; }
+#rose-showcase .x-rose-desc { min-height: 3.3em; }
+#rose-showcase .x-cathedral-row { min-height: 46px; }
+#rose-auto-btn[aria-pressed="true"] { background: var(--ink); color: var(--cream); }
+@media (max-width: 670px) {
+  #rose-showcase .x-rose-stage { padding: 10px 10px 16px; }
+  #rose-showcase .x-rose-tabs { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  #rose-showcase .x-rose-tab { font-size: 11.5px; gap: 5px; padding-block: 7px; }
+  #rose-showcase .x-rose-ctl button { padding: 7px 10px; font-size: 12px; }
+  #native-rose .rose-index { top: 9px; left: 12px; font-size: 10px; }
+}
+
+
 #native-spring {
   width: 100%;
+  min-width: 0;
   height: auto;
   max-width: 420px;
   aspect-ratio: 840/352;
   object-fit: contain;
 }
-.x-spring-vis {
-  grid-template-columns: 1fr;
+.x-craft, .x-spring-vis {
+  grid-template-columns: minmax(0, 1fr);
 }
 .x-spring-vis .x-shot {
   display: none;
 }
+.x-craft > *, .x-spring-vis .x-demo { min-width: 0; }
 .x-spring-vis .x-demo {
   padding: 16px;
 }

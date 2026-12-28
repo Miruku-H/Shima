@@ -4,14 +4,22 @@ The README and website share the files in `site/native/`. The island itself come
 
 ## Sources
 
-- The capture baseline is Shima 2.0.1, commit `3c2a454`. Both public surfaces use the same client build.
+- The base artwork and stills come from Shima 2.0.1. The high-refresh recordings use the WPF views from `fd02d60` and synthetic inputs.
 - [ShowcaseShotsExporter](../tools/WeatherProbe/ShowcaseShotsExporter.cs) sets up a real WPF `IslandWindow` with demo providers and a temporary shelf. The gallery uses additional samples from the same setup. The standard `--showcase-shots` command exports the contact sheets and still images, not the entire set of animations.
 - [PluginProbe](../tools/PluginProbe/IslandTests.cs) supplies the Codex card and compact view via `--shots`. Only the structured demo account is used.
 - The cover's landscape is artwork. Its three island states are embedded PNGs from the same capture set.
 
 ## Handwritten greetings
 
-Run `dotnet run --project tools/WeatherProbe -c Release -- --greeting-shots <output-directory>` on Windows. For the hero, package each surface's 150 numbered `intro-` frames into a one-play APNG at 30 fps. Use frame 140 for its still. This plays the client's hello and 你好 phases in five seconds before the existing tour starts. The numbered `boot-` frames sample the sign-in pen clock at 30 fps. The unnumbered files show the finished greetings.
+Run `dotnet run --project tools/WeatherProbe -c Release -- --greeting-shots <output-directory>` on Windows. For a static reference use frame 140. For high-refresh playback, sample the same welcome path at 600 evenly spaced positions, starting at 1.15 s with a 0.0125 s step. This plays the client's hello and 你好 phases in five seconds before the existing tour starts. The numbered `boot-` frames sample the sign-in pen clock at 30 fps. The unnumbered files show the finished greetings.
+
+## High-refresh previews
+
+The site loads the 120 Hz recordings in `site/native/flow/` only for visible demos. Each small WebP strip holds the changed area of consecutive WPF frames. The matching base sets the final dimensions. Sample by elapsed time and copy pixels without stretching. Keep the 6-band, 6-second spectrum loop and the 36-band stained-glass inputs separate. The silent transparent WebM clips use one continuous take per design, with the lyric return starting at 4.5 seconds. Verify the end frame of every design and the static fallback.
+
+The two READMEs use looping APNGs with 60 Hz motion samples, longer holds for readability, and separate reduced-motion posters. Transition frames between recorded states are composited from those captures. The SVG cover uses the same spectrum samples. Test actual motion, dimensions and alpha after encoding. Check both language pages at desktop and phone widths and ensure the rose buttons stay inside the viewport.
+
+The local WOFF2 files include Latin fonts and Chinese subsets. Refresh the Noto Serif SC and Noto Sans SC subsets when new characters appear. Keep the matching license notices under `site/fonts/`.
 
 ## Checking size transitions
 

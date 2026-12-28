@@ -168,18 +168,17 @@
     <link rel="icon" href="/favicon.ico?v=130" sizes="any" />
     <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32x32.png?v=130" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png?v=130" />
-    <link rel="preconnect" href="https://fonts.loli.net" />
-    <link rel="preconnect" href="https://gstatic.loli.net" crossorigin />
-    <!-- web fonts never block first paint: China-reachable mirror of the Google Fonts CSS API, applied once loaded -->
-    <link
-      id="x-fonts"
-      rel="stylesheet"
-      href="https://fonts.loli.net/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,300;0,8..60,400;1,8..60,300&family=Noto+Serif+SC:wght@300;400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
-      media="print"
-      onload="this.media='all';this.dataset.loaded='1'"
-    />
+    <link rel="preload" as="font" type="font/woff2" href="/fonts/source-serif-4-normal.woff2" crossorigin />
+    <link rel="preload" as="font" type="font/woff2" href="/fonts/inter-normal.woff2" crossorigin />
+    <style>
+      @font-face { font-family:"Source Serif 4"; src:url("/fonts/source-serif-4-normal.woff2") format("woff2"); font-weight:200 900; font-display:swap; }
+      @font-face { font-family:"Source Serif 4"; src:url("/fonts/source-serif-4-italic.woff2") format("woff2"); font-style:italic; font-weight:200 900; font-display:swap; }
+      @font-face { font-family:Inter; src:url("/fonts/inter-normal.woff2") format("woff2"); font-weight:100 900; font-display:swap; }
+      @font-face { font-family:"JetBrains Mono"; src:url("/fonts/jetbrains-mono-normal.woff2") format("woff2"); font-weight:100 800; font-display:swap; }
+      @font-face { font-family:"Shima Song"; src:url("/fonts/noto-serif-sc.woff2") format("woff2"); font-weight:200 900; font-display:swap; unicode-range:U+3000-9FFF,U+FF01-FFEF; }
+      @font-face { font-family:"Shima Hei"; src:url("/fonts/noto-sans-sc.woff2") format("woff2"); font-weight:100 900; font-display:swap; unicode-range:U+3000-9FFF,U+FF01-FFEF; }
+    </style>
     <noscript>
-      <link rel="stylesheet" href="https://fonts.loli.net/css2?family=Source+Serif+4:ital,opsz,wght@0,8..60,300;0,8..60,400;1,8..60,300&family=Noto+Serif+SC:wght@300;400&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" />
       <style>#x-loader { display: none !important; } .page { opacity: 1 !important; pointer-events: auto !important; } .x-rev, .x-word { opacity: 1 !important; transform: none !important; }</style>
     </noscript>
     <style>
@@ -201,9 +200,9 @@
         --ink: #141413;
         --gray: #5e5d59;
         --hair: #e8e6dc;
-        --serif: "Source Serif 4", Georgia, "Noto Serif SC", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "PingFang SC", "Microsoft YaHei", serif;
-        --ui: Inter, -apple-system, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
-        --mono: "JetBrains Mono", ui-monospace, "SF Mono", Consolas, Menlo, "PingFang SC", "Microsoft YaHei", monospace;
+        --serif: "Source Serif 4", "Shima Song", Georgia, "Noto Serif SC", "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "PingFang SC", "Microsoft YaHei", serif;
+        --ui: Inter, "Shima Hei", -apple-system, "Segoe UI", system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+        --mono: "JetBrains Mono", "Shima Hei", ui-monospace, "SF Mono", Consolas, Menlo, "PingFang SC", "Microsoft YaHei", monospace;
         --spring: cubic-bezier(0.22, 1.2, 0.36, 1);
         --x-max: 1120px;
       }
@@ -732,7 +731,7 @@
       .x-hero__fine { margin: 16px 0 0; }
       .x-scr-wrap { max-width: 1168px; margin: 56px auto 0; padding: 0 24px; }
       .x-scr { position: relative; max-width: 1120px; margin: 0 auto; padding: 7px; border-radius: 26px; background: #161615; box-shadow: 0 1px 0 rgba(255,255,255,.06) inset, 0 40px 80px -36px rgba(20,20,19,.38), 0 0 0 1px rgba(20,20,19,.12); }
-      .x-scr__in { position: relative; aspect-ratio: 16 / 10; border-radius: 19px; overflow: hidden; background: #9ec3d6; background: color-mix(in oklab, #0b0c1e calc(var(--x-vm) * 100%), #9ec3d6); isolation: isolate; -webkit-mask-image: -webkit-radial-gradient(white, black); }
+      .x-scr__in { position: relative; aspect-ratio: 16 / 10; border-radius: 19px; overflow: hidden; background: #9ec3d6; background: color-mix(in oklab, #0b0c1e calc(var(--x-vm) * 100%), #9ec3d6); isolation: isolate; contain: layout paint; }
       @supports not (aspect-ratio: 1 / 1) { .x-scr__in { height: 0; padding-top: 62.5%; } }
       /* wallpaper: a box with the photo's own shape, height-filling and centred, so sparkles and the glow stay pinned to the scene at any frame ratio */
       .x-wall { position: absolute; top: 0; bottom: 0; left: 50%; z-index: 0; height: 100%; width: 100%; min-width: 100%; aspect-ratio: 1584 / 672; transform: translate3d(-50%, 0, 0) scale(1.04); transform-origin: 50% 30%; pointer-events: none; }
@@ -758,7 +757,7 @@
       }
       @media (prefers-reduced-motion: reduce) { .x-wall__sps { display: none !important; } .x-wall__glow::before { opacity: .7; } }
       /* taskbar */
-      .x-tbar { position: absolute; left: 0; right: 0; bottom: 0; height: 36px; z-index: 3; display: flex; align-items: center; justify-content: center; background: rgba(238,236,232,.82); -webkit-backdrop-filter: saturate(160%) blur(18px); backdrop-filter: saturate(160%) blur(18px); border-top: 1px solid rgba(255,255,255,.5); color: #1f1f1e; }
+      .x-tbar { position: absolute; left: 0; right: 0; bottom: 0; height: 36px; z-index: 3; display: flex; align-items: center; justify-content: center; background: rgba(238,236,232,.94); border-top: 1px solid rgba(255,255,255,.5); color: #1f1f1e; }
       .x-tbar__apps { display: flex; align-items: center; gap: 4px; }
       .x-tbar__ic { position: relative; width: 26px; height: 24px; border-radius: 5px; display: inline-flex; align-items: center; justify-content: center; }
       .x-tbar__ic.is-run::after { content: ""; position: absolute; bottom: 1px; left: 50%; width: 6px; height: 2px; margin-left: -3px; border-radius: 1px; background: rgba(31,31,30,.45); }
@@ -1141,7 +1140,7 @@
     </style>
     <link rel="preload" as="image" href="/native/surface-dark.png" />
     <link rel="preload" as="image" href="/native/surface-light.png" />
-    <link rel="stylesheet" href="/native-showcase.css?v=3" />
+    <link rel="stylesheet" href="/native-showcase.css?v=4" />
     <script>
       (function (d) {
         if (d.getMonth() !== 11 || d.getDate() < 15) return;
@@ -1150,7 +1149,7 @@
         style.href = "/winter.css?v=20261225";
         document.head.appendChild(style);
         var winter = document.createElement("script");
-        winter.src = "/winter.js?v=20261225";
+        winter.src = "/winter.js?v=20261228";
         document.head.appendChild(winter);
       })(new Date());
     </script>
@@ -1499,7 +1498,7 @@
               <!-- rose stained-glass windows -->
               <div class="x-rev x-rose-box" id="rose-showcase">
                 <h3 class="x-h3" data-i="ngT">用彩窗显示间奏进度</h3>
-                <p class="x-lead" style="margin: 0 auto" data-i="ngP">遇到较长的间奏，Shima 会随机显示六款彩窗中的一款。12 片花瓣和 72 道刻度依次点亮，提示距离下一句还有多久。点亮的刻度随音乐向内伸缩。人声响起前，彩窗展开，歌词重新出现。</p>
+                <p class="x-lead" style="margin: 0 auto" data-i="ngP">遇到较长的间奏，Shima 会随机显示六款彩窗中的一款。花瓣和外圈的刻度依次点亮，提示距离下一句还有多久。点亮的刻度随音乐向内伸缩。人声响起前，彩窗展开，歌词重新出现。</p>
                 <div class="x-rose-stage">
                 <div class="x-rose-canvas" id="native-rose" role="group" aria-label="六款间奏彩窗动画"></div>
                   <div class="x-rose-tabs" role="group" aria-label="Rose stained-glass designs" id="rose-tabs">
@@ -1681,7 +1680,7 @@
       <i style="left:97%;top:30%;--d:.8;--tw:5.7s;--dl:-1.2s"></i>
     </div>
     <dialog class="x-lb" id="lb" aria-label="Real screenshot"><button type="button" class="x-lb__x" id="lb-x" aria-label="Close"><span><svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true"><path d="M2.5 2.5l9 9M11.5 2.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"/></svg></span></button><div id="lb-fig"></div></dialog>
-    <script src="/shima-fx.js?v=20261207a" defer></script>
+    <script src="/shima-fx.js?v=20261228" defer></script>
     <script>
       /* reload always starts at the top, so the hero intro replays */
       (function () {
@@ -1811,7 +1810,7 @@
           spP: "Click once and the island widens to reveal playback controls. Click again and it folds away. When the island is still, Shima stops drawing frames to save processing power.",
           replay: "Replay",
           ngT: "Stained glass between verses",
-          ngP: "During a long instrumental break, Shima picks one of six stained-glass designs at random. Twelve panes and 72 ticks light up as the next line approaches. Only lit ticks pulse inward with the music. The lyrics return just before the vocals do.",
+          ngP: "During a long instrumental break, Shima picks one of six stained-glass designs at random. The panes and outer ticks light up as the next line approaches. Only lit ticks pulse inward with the music. The lyrics return just before the vocals do.",
           rw0: "Vesper",
           rw1: "Polaris",
           rw2: "Solstice",
@@ -2048,7 +2047,7 @@
         function onScroll(forcedY) {
           ticking = false;
           var y = typeof forcedY === "number" ? forcedY : (window.scrollY || 0);
-          if (typeof forcedY !== "number" && Math.abs(y - lastHandledY) < 0.05) return;
+          if (typeof forcedY !== "number" && Math.abs(y - lastHandledY) < 0.6) return;
           lastHandledY = y;
           var vh = SM.vh;
           var stuck = y > 8;
@@ -2123,7 +2122,7 @@
         function syncQuotaPreview() {
           var img = $("#quota-preview"), button = $("#quota-tone");
           if (!img || !button) return;
-          img.src = "/codex-" + (quotaLight ? "light-" : "dark-") + lang + ".png?v=200";
+          switchShot(img, "/codex-" + (quotaLight ? "light-" : "dark-") + lang + ".png?v=200");
           img.alt = lang === "en" ? "Codex quota and reset times" : "Codex 额度与重置时间";
           button.textContent = lang === "en" ? (quotaLight ? "Show dark card" : "Show light card") : (quotaLight ? "查看深色卡片" : "查看浅色卡片");
         }
@@ -2131,13 +2130,30 @@
           quotaLight = !quotaLight;
           syncQuotaPreview();
         });
+        function switchShot(img, src) {
+          if (img.dataset.pending === src) return;
+          img.dataset.pending = src;
+          if (img.getAttribute('src') === src) return;
+          if (!img.complete || !img.naturalWidth || RM || !img.getClientRects().length) {
+            img.src = src;
+            return;
+          }
+          var next = new Image();
+          next.src = src;
+          next.decode().then(function () {
+            if (img.dataset.pending !== src) return;
+            img.src = src;
+            img.animate([{opacity:.5, transform:'translateY(4px)'}, {opacity:1, transform:'none'}],
+              { duration:220, easing:'cubic-bezier(.2,.65,.3,1)' });
+          }).catch(function () { if (img.dataset.pending === src) delete img.dataset.pending; });
+        }
         function syncSettingsShowcase() {
           syncQuotaPreview();
           var img = $("#settings-img"), stage = $("#settings-stage");
           if (!img || !stage) return;
           var v = SET_VIEWS[curSetTab] || SET_VIEWS.general;
           var targetSrc = lang === "en" ? v.en : v.zh;
-          if (img.getAttribute("src") !== targetSrc) img.src = targetSrc;
+          switchShot(img, targetSrc);
           img.alt = lang === "en" ? v.altEn : v.altZh;
           stage.classList.toggle("is-tray", !!v.tray);
           $$("#settings-tabs [data-settab]").forEach(function (b) {
@@ -2309,7 +2325,8 @@
         });
       })();
     </script>
-    <script src="/native-showcase.js?v=3" defer></script>
+    <script src="/native-showcase.js?v=4" defer></script>
+    <script src="/hero-birds.js?v=1" defer></script>
     <script>
       /* current-release labels & download URLs always revalidate /update.json, falling back to raw GitHub manifest and Releases API */
       (function () {
@@ -2585,9 +2602,9 @@
         var loader = document.getElementById("x-loader");
         var RM = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
         var t0 = window.__shimaBootT0 || performance.now();
-        var MIN_MS = RM ? 120 : 480;
-        var MAX_MS = 1800;
-        var FONT_CAP_MS = 680;
+        var MIN_MS = RM ? 0 : 180;
+        var MAX_MS = 1250;
+        var FONT_CAP_MS = 350;
         var prog = 0.28, revealed = false;
 
         function setP(v) {
@@ -2628,18 +2645,14 @@
               Promise.all([
                 document.fonts.load('300 40px "Source Serif 4"').catch(function () {}),
                 document.fonts.load('400 16px "Inter"').catch(function () {}),
+                root.lang.startsWith('zh') && document.fonts.load('300 48px "Shima Song"', '灵动岛').catch(function () {}),
+                root.lang.startsWith('zh') && document.fonts.load('400 16px "Shima Hei"', '开源').catch(function () {}),
                 document.fonts.ready
               ]),
               new Promise(function (r) { setTimeout(r, FONT_CAP_MS); })
             ]).then(ok, ok);
           };
-          var fl = document.getElementById("x-fonts");
-          if (fl && fl.media === "print" && fl.dataset.loaded !== "1") {
-            fl.addEventListener("load", waitFonts, { once: true });
-            fl.addEventListener("error", ok, { once: true });
-          } else {
-            waitFonts();
-          }
+          waitFonts();
         }).then(function () { setP(0.96); });
 
         function doReveal() {
@@ -2706,6 +2719,7 @@
         refreshMaxScroll();
         window.addEventListener("resize", refreshMaxScroll, { passive: true });
         window.addEventListener("load", refreshMaxScroll, { passive: true });
+        if (window.ResizeObserver) new ResizeObserver(refreshMaxScroll).observe(document.body);
         function clampY(y) {
           var m = maxScroll();
           return y < 0 ? 0 : y > m ? m : y;
@@ -2824,29 +2838,24 @@
           var dy = e.deltaY;
           if (e.deltaMode === 1) dy *= 38;
           else if (e.deltaMode === 2) dy *= window.innerHeight * 0.88;
-          if (!dy) return;
+          // Precision touchpads already deliver inertial, display-paced deltas.
+          if (!dy || (e.deltaMode === 0 && (Math.abs(dy) < 48 || !Number.isInteger(dy)))) {
+            if (raf) sync();
+            return;
+          }
           if (hasNestedScroller(e.target, dy)) return;
 
           e.preventDefault();
           var now = performance.now();
           var dir = dy > 0 ? 1 : -1;
-          var discrete = e.deltaMode === 1 || Math.abs(dy) >= 48;
-
-          if (discrete) {
-            if (dir === lastDir && (now - lastWheelT) < 185) {
-              streak = Math.min(1.48, streak + 0.12);
-            } else {
-              streak = 1;
-            }
-            lastWheelT = now;
-            lastDir = dir;
-            impulse(dy * 1.08 * streak, 6.8);
+          if (dir === lastDir && (now - lastWheelT) < 185) {
+            streak = Math.min(1.48, streak + 0.12);
           } else {
             streak = 1;
-            lastWheelT = now;
-            lastDir = dir;
-            impulse(dy * 1.12, 9.6);
           }
+          lastWheelT = now;
+          lastDir = dir;
+          impulse(dy * 1.08 * streak, 8.8);
         }, { passive: false });
 
         /* Smooth keyboard navigation when focus is not inside an interactive control */

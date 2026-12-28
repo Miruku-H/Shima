@@ -1,4 +1,4 @@
-/* Shima · six crossfades. The owner's Cathedral of Light v189 engine (cathedral-v189-engine.js), verbatim,
+/* Shima · six crossfades. The owner's Cathedral of Light v189 engine (cathedral-v189-engine.js),
    with only these adaptations, each marked "Shima:" where it sits:
      - the plate is the day / night photo (shima-hero-day.jpg / shima-hero-night.jpg, cover-fit under the page's
        paper veil) in place of the plate's gradient; the plate's stars and rings are drawn over it as before
@@ -6,8 +6,7 @@
      - the switch is Shima's header toggle (#dn, via window.ShimaFX.go); theme state is html.x-night and the page
        tokens, written through window.ShimaTheme.apply (index.html), which also keeps "shima-theme" storage
      - the wipe surfaces and the scene CSS use Shima's day and night colours
-     - UI.register marks the whole page with the cathedral's split / mark / faces (CJK-aware split, .chipu for chips,
-       a re-split on every language switch); without WebGL nothing is marked and the page keeps its plain fade
+     - split text near the viewport, cache static WebGL layers, use browser snapshots on software renderers
    Wrapped in one function so U, UI and SCENE stay out of the page's globals. */
 (function () {
 "use strict";
@@ -102,7 +101,7 @@ function runScene(SCENE) {
    fonts) in page coordinates, so scrolling costs nothing: no layout reads, no texture rebuilds. */
 const UI = (() => {
   const TAU = Math.PI * 2;
-  let units = [], wipes = [], table = null, knob = null, built = false, leaf = 0.02, sx0 = 0, sy0 = 0;
+  let units = [], allUnits = [], wipes = [], table = null, knob = null, built = false, leaf = 0.02, sx0 = 0, sy0 = 0;
   /* Shima: Chinese and Japanese have no spaces, so in "word" mode each CJK character is its own word (a whole
      paragraph as one inline-block would not wrap); in "char" mode a Latin word's letters sit in one .x-uw group,
      so an English heading never wraps mid-word. Otherwise the cathedral's split. */
@@ -143,6 +142,12 @@ const UI = (() => {
     for (const c of [...el.children]) if (!c.matches(LEAF)) deep(c, mode, cls);
   }
   function regText(root) {
+    // Batch geometry reads before touching the DOM. Never split the whole page to
+    // animate one screen. Existing spans are retained for later direction changes.
+    const near = RULES.map(([s]) => within(root, s).filter((el) => {
+      const r = el.getBoundingClientRect();
+      return r.width && r.bottom >= -120 && r.top <= innerHeight + 120 && !el.closest("[inert]");
+    }));
     /* controls first: a marked control turns whole, its label is not split */
     within(root, ".x-pill-btn:not(.x-pill-btn--ghost)").forEach((e) => mark(e, "coin"));
     within(root, ".x-pill-btn--ghost, .x-mini, .x-case, .x-sw, .x-thumb").forEach((e) => mark(e, "t1"));
@@ -153,7 +158,7 @@ const UI = (() => {
     /* text a script rewrites (count-up figures, the release tag, the statement's scroll words) turns whole */
     within(root, ".x-fig__n, .x-word").forEach((e) => mark(e, "t1"));
     within(root, "[data-ver]").forEach((e) => { if (!e.closest(".coin")) mark(e, "fl t2"); });
-    for (const [s, m, c] of RULES) within(root, s).forEach((e) => deep(e, m, c));
+    RULES.forEach(([, m, c], i) => near[i].forEach((e) => deep(e, m, c)));
   }
   /* headings and short labels by letter, paragraphs, captions, cells and the footer by word (in this order) */
   const RULES = [
@@ -166,19 +171,12 @@ const UI = (() => {
   let lastField = null, lastPV = null;
   function relang() {
     if (!built) return;
-    document.querySelectorAll("[data-i]").forEach((el) => {
-      if (el.closest(SKIP) || (el.parentElement && el.parentElement.closest(".u"))) return;
-      regText(el);
-      if (el.classList.contains("u")) return;
-      for (const [s, m, c] of RULES) if (el.closest(s)) { deep(el, m, c); break; }
-    });
-    const st = document.getElementById("statement-text"); if (st) regText(st);
-    build(); measure();
+    measure();
     if (lastField) apply(lastField);
     if (lastPV) update(lastPV[0], lastPV[1]);
   }
   function register(q, qa) {
-    regText(document.body);
+
     ["#cap-a", "#cap-b"].forEach((s) => mark(q(s), "t2")); /* the tour caption: rewritten as it plays, so it turns whole */
     /* surfaces the shader draws day / night with the field */
     [".x-nav", ".x-shot", ".x-demo", ".x-foot"] /* #privacy stays the page's always-dark band (owner, 2026-12-06: readability) */.forEach((s) => qa(s).forEach((e) => { if (!e.closest(SKIP)) faces(e, "mat"); }));
@@ -186,22 +184,26 @@ const UI = (() => {
   }
   function build() {
     const q = (s) => document.querySelector(s), qa = (s) => document.querySelectorAll(s);
-    if (!built) register(q, qa); /* Shima: a rebuild (language switch) re-registers only the rewritten text, in relang */
+    regText(document.body);
+    if (!built) register(q, qa);
     const kEl = q(".knobu"); /* Shima: no knob until one is registered */
     knob = kEl ? { el: kEl, s: kEl.querySelector(".s"), m: kEl.querySelector(".m"), key: "" } : null;
-    units = [...qa(".u")].map((el) => {
+    allUnits = [...qa(".u")].map((el) => {
       const c = el.classList;
       /* Shima: the fixed header (.x-nav) stands where the cathedral's fixed .tag stood */
-      return { el, f: 0, n: false, s: 1, kind: c.contains("coin") || c.contains("knobu") ? "Y" : "X", isKnob: c.contains("knobu"), rng: c.contains("rng"), fixed: !!el.closest(".tag, .x-nav") };
+      return { el, f: 0, n: c.contains("nt"), s: 1, kind: c.contains("coin") || c.contains("knobu") ? "Y" : "X", isKnob: c.contains("knobu"), rng: c.contains("rng"), fixed: !!el.closest(".tag, .x-nav") };
     });
     built = true;
   }
   /* one layout read, at load / resize / font swap only */
   function measure() {
-    if (!built) build();
+    build();
     sx0 = scrollX; sy0 = scrollY;
-    for (const u of units) {
+    units = [];
+    for (const u of allUnits) {
       const r = u.el.getBoundingClientRect();
+      if (!r.width || r.bottom < -120 || r.top > innerHeight + 120) continue;
+      units.push(u);
       u.x = r.left + r.width / 2 + (u.fixed ? 0 : sx0); u.y = r.top + r.height / 2 + (u.fixed ? 0 : sy0);
     }
     for (const w of wipes) { w.rect = w.el.getBoundingClientRect(); w.radius = parseFloat(getComputedStyle(w.el).borderTopLeftRadius) || 0; }
@@ -211,7 +213,7 @@ const UI = (() => {
     lastField = field; /* Shima: kept for relang */
     const lo = 0.001, hi = 1 - leaf - 0.001;
     for (const u of units) {
-      const x = u.fixed ? u.x : u.x - scrollX, y = u.fixed ? u.y : u.y - scrollY;
+      const x = u.fixed ? u.x : u.x - sx0, y = u.fixed ? u.y : u.y - sy0;
       u.f = Math.min(hi, Math.max(lo, field(x, y)));
       u.s = NaN;
     }
@@ -259,7 +261,14 @@ const UI = (() => {
       }
     }
   }
-  function wipesNight(n) { for (const w of wipes) w.el.classList.toggle("nt", n); }
+  function wipesNight(n) {
+    for (const w of wipes) w.el.classList.toggle("nt", n);
+    // Off-screen elements follow the final palette without participating in the loop.
+    for (const u of allUnits) {
+      if (u.n !== n) { u.n = n; u.el.classList.toggle("nt", n); }
+      if (u.s !== 1) { u.s = 1; u.el.style.transform = ""; }
+    }
+  }
   const center = (role) => { const w = wipes.find((q) => q.role === role); if (!w) return null; return { x: w.rect.left + w.rect.width / 2 + sx0 - scrollX, y: w.rect.top + w.rect.height / 2 + sy0 - scrollY }; };
   return { measure, relang, apply, warp, wipe, update, wipesNight, center, setLeaf: (x) => (leaf = x), surfaces: () => wipes, shift: () => [sx0 - scrollX, sy0 - scrollY] };
 })();
@@ -305,6 +314,8 @@ const SCENE = (() => {
   let gl, fgl, cvB, cvF, PB, PS, PF, PP, quadB, quadF, ptsBuf, T = {}, maxTex = 4096;
   let wantAdapt = false, parts = [], meteors = [], lastF = 0, lastNow = 0, omega = 0, dirty = true, fxDirty = true, lastFxDrawn = false;
   let FB = [], CP = {}, SC = {}, dts = [];
+  let platesDirty = true;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)");
   let imgD = null, imgN = null, ready = false, fxReady = false, rafId = 0; /* Shima: the two photos, base plate ready, full crossfade shaders ready, on-demand rAF */
   /* the music lives in the picture's own pieces (user, 2026-11-15: no separate visualiser layer): while it plays the
      gears turn with the mid band, the pendulum swings once per beat, the 24-hour ring and the motto drift, the zodiac
@@ -734,21 +745,29 @@ const SCENE = (() => {
 
   /* ------------------------------------------------------------------ sizes and render scale */
   function sizeBase() {
-    cvB.width = Math.max(1, Math.round(W * RS)); cvB.height = Math.max(1, Math.round(H * RS));
+    const w = Math.max(1, Math.round(W * RS)), h = Math.max(1, Math.round(H * RS));
+    if (cvB.width !== w) cvB.width = w;
+    if (cvB.height !== h) cvB.height = h;
     dirty = true;
   }
   function sizeCanvases() {
     sizeBase();
     if (!fxReady) return;
-    cvF.width = Math.max(1, Math.round(W * RSF)); cvF.height = Math.max(1, Math.round(H * RSF));
+    if (F.scene === 3) {
+      cvF.width = Math.max(1, Math.round(W * RSF));
+      cvF.height = Math.max(1, Math.round(H * RSF));
+      fxDirty = true;
+      return;
+    }
+    platesDirty = true;
     for (const b of FB) { gl.deleteFramebuffer(b.fb); gl.deleteTexture(b.t); }
     FB = [fbo(cvB.width, cvB.height), fbo(cvB.width, cvB.height)];
     dirty = fxDirty = true;
   }
   function initMetrics() {
     W = innerWidth; H = innerHeight; DPR = window.devicePixelRatio || 1;
-    RSMAX = Math.min(2, DPR);
-    if (!RS || RS > RSMAX || !initMetrics.done) RS = Math.min(RSMAX, 1.5);
+    RSMAX = Math.min(2, DPR, Math.sqrt(2600000 / (W * H)));
+    if (!RS || RS > RSMAX || !initMetrics.done) RS = Math.min(RSMAX, 1.5, Math.sqrt(1750000 / (W * H)));
     RSF = Math.min(RS, 1.25);
     TD = Math.min(RSMAX, maxTex / Math.max(W, H));
     const r = rng(41), R = Math.min(W * 0.23, H * 0.37);
@@ -793,7 +812,7 @@ const SCENE = (() => {
     freeTextures();
     const { R, cx, cy } = S;
     T.dayPlate = texture(plate(false)); T.nightPlate = texture(plate(true));
-    T.con = texture(constellations());
+    if (F.scene === 3) T.con = texture(constellations());
     { const [c] = mk(1, 1); T.empty = texture(c); }
     if (SHOW_CLOCK) {
     T.gears = S.gears.map((gg) => { const sz = 2 * (gg.r * 1.14 + 2); const mkG = (nt) => { const [c, x] = mk(sz, sz); gear(x, sz / 2, sz / 2, gg.r, gg.n, nt ? GOLD : hex("#b89a62"), nt ? 0.55 : 0.28); return texture(c); }; return [mkG(false), mkG(true)]; });
@@ -857,6 +876,7 @@ const SCENE = (() => {
   }
 
   function buildSurfaces() {
+    platesDirty = true;
     if (T.sDay) { gl.deleteTexture(T.sDay); gl.deleteTexture(T.sNight); T.sDay = T.sNight = null; }
     const d = surfaces(false), n = surfaces(true);
     if (d) { T.sDay = texture(d); T.sNight = texture(n); T.sDay.ox = d.ox; T.sDay.oy = d.oy; }
@@ -866,7 +886,7 @@ const SCENE = (() => {
   function sceneData() {
     const r = rng(1234);
     /* VITRUM: jittered grid of pane centres; byte-exact copy kept for the interface field */
-    { const CS = Math.round(clamp(Math.min(W, H) / 6, 110, 170)), gx = Math.ceil(W / CS) + 1, gy = Math.ceil(H / CS) + 1;
+    if (F.scene === 2 || F.scene === 5) { const CS = Math.round(clamp(Math.min(W, H) / 6, 110, 170)), gx = Math.ceil(W / CS) + 1, gy = Math.ceil(H / CS) + 1;
       const b = new Uint8Array(gx * gy * 4); for (let i = 0; i < b.length; i++) b[i] = Math.floor(r() * 256);
       if (SC.vitTex) gl.deleteTexture(SC.vitTex);
       SC.vit = { CS, gx, gy, b, w: 0.3 }; SC.vitTex = dataTex(gx, gy, gl.RGBA, b, gl.NEAREST); }
@@ -874,7 +894,7 @@ const SCENE = (() => {
     { const cols = Math.round(clamp(W / 200, 5, 12)), CW = W / cols, HW = 0.64, hw = HW * CW * 0.5, YA = H * 0.07, AH = hw * 1.7;
       SC.nav = { cols, CW, HW, YA, AH, YO: YA + AH * 1.0, RO: hw * 0.55 }; }
     /* INCENSUM: the smoke field, rising from the floor, with plumes running ahead */
-    { const gw = Math.ceil(W / 8), gh = Math.ceil(H / 8), m = new Float32Array(gw * gh);
+    if (F.scene === 5) { const gw = Math.ceil(W / 8), gh = Math.ceil(H / 8), m = new Float32Array(gw * gh);
       const hs = (x, y) => { const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return s - Math.floor(s); };
       const vn = (x, y) => { const ix = Math.floor(x), iy = Math.floor(y); let fx = x - ix, fy = y - iy; fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
         const a = hs(ix, iy), b2 = hs(ix + 1, iy), c = hs(ix, iy + 1), d = hs(ix + 1, iy + 1); return a + (b2 - a) * fx + (c - a) * fy + (a - b2 - c + d) * fx * fy; };
@@ -1029,7 +1049,16 @@ const SCENE = (() => {
   function drawHoro(v, f, now) { toScreen(); drawSprites(v, f, now, 2); }
   function drawSingle(v, mode) { toScreen(); drawSprites(v, v, 0, mode); }
   function drawComposite(v, now) {
-    for (const k of [0, 1]) { gl.bindFramebuffer(gl.FRAMEBUFFER, FB[k].fb); gl.viewport(0, 0, cvB.width, cvB.height); drawSprites(v, v, now, k); }
+    // The photographs and mapped surfaces do not move during these five
+    // transitions. Only the composite shader needs to run at display cadence.
+    if (platesDirty || SHOW_CLOCK) {
+      for (const k of [0, 1]) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, FB[k].fb);
+        gl.viewport(0, 0, cvB.width, cvB.height);
+        drawSprites(v, v, now, k);
+      }
+      platesDirty = false;
+    }
     toScreen(); gl.disable(gl.BLEND);
     const sc = F.scene, p = CP[sc];
     gl.useProgram(p); attrib(p, gl, quadB);
@@ -1113,11 +1142,34 @@ const SCENE = (() => {
   const root = document.documentElement;
   const TH = () => window.ShimaTheme || null; /* Shima: the page's theme (index.html) */
   let mixEl, mixD = -1;
+  const mixTargets = new Set();
+  function observeMixTargets() {
+    const candidates = document.querySelectorAll("#dn, #hero-wall, .x-tbar, .x-desk");
+    if (!window.IntersectionObserver) {
+      candidates.forEach((el) => mixTargets.add(el));
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      for (const { target, isIntersecting } of entries) {
+        if (isIntersecting) mixTargets.add(target);
+        else { mixTargets.delete(target); target.style.removeProperty("--x-vm"); }
+      }
+    }, { rootMargin: "160px" });
+    candidates.forEach((el) => observer.observe(el));
+  }
   function setV(v, p) {
     UI.update(p, v);
     const d = Math.round(Math.pow(Math.cos(v * Math.PI / 2), 2) * 100);
     if (d !== mixD && mixEl) { mixD = d; mixEl.textContent = `Day ${d}% / Night ${100 - d}%`; }
-    const th = TH(); if (th) th.apply(v); /* Shima: page tokens and html.x-night follow the fade */
+    // Inherited root tokens invalidate every descendant. Advance the wall and
+    // toggle locally every frame, changing the global palette only at handoff.
+    const th = TH();
+    if (th && (F.frozen || !F.active || root.classList.contains("x-night") !== (v >= .5)))
+      th.apply(F.frozen || !F.active ? v : Number(v >= .5));
+    for (const el of mixTargets) {
+      if (F.active || F.frozen) el.style.setProperty("--x-vm", v.toFixed(4));
+      else el.style.removeProperty("--x-vm");
+    }
   }
   /* render scale follows this machine: a fade that dropped frames makes the next one lighter */
   function adapt() {
@@ -1125,8 +1177,9 @@ const SCENE = (() => {
     const s = dts.slice().sort((a, b) => a - b), p90 = s[Math.floor(s.length * 0.9)];
     dts = [];
     let n = RS;
-    if (p90 > 21 && RS > 1) n = Math.max(1, RS - 0.25);
-    else if (p90 < 12.5 && RS < RSMAX) n = Math.min(RSMAX, RS + 0.25);
+    const floor = Math.min(.72, RSMAX);
+    if (p90 > 19 && RS > floor) n = Math.max(floor, RS - 0.25);
+    else if (p90 < 10 && RS < RSMAX) n = Math.min(RSMAX, RS + 0.125);
     if (n !== RS) { RS = n; RSF = Math.min(RS, 1.25); sizeCanvases(); }
   }
   function kick() {
@@ -1184,7 +1237,7 @@ const SCENE = (() => {
     } else if (dirty) { drawSingle(v, v >= 0.5 ? 1 : 0); dirty = false; }
     S.wasRing = ringOn;
     const fxOn = fxReady && horo && ((f > 0.0005 && f < 0.9995 && F.active) || ringOn || parts.length > 0 || (F.frozen && f > 0 && f < 1));
-    if (fxReady && (fxOn || lastFxDrawn || fxDirty)) { drawFx(f, now, fxOn); lastFxDrawn = fxOn; fxDirty = false; }
+    if (horo && fxReady && (fxOn || lastFxDrawn || fxDirty)) { drawFx(f, now, fxOn); lastFxDrawn = fxOn; fxDirty = false; }
     if (ended && !ringOn) wantAdapt = true; else if (ended) setTimeout(() => { wantAdapt = true; kick(); }, 1800);
     if (F.active || ringOn || dirty || fxOn || meteorOn || AU.live > 0.002 || parts.length > 0 || wantAdapt) kick();
   }
@@ -1206,11 +1259,15 @@ const SCENE = (() => {
       return false;
     }
     try {
-      fgl = cvF.getContext("webgl", { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true });
-      if (!fgl) return false;
-      PS = program(gl, VS, FS_SKY); PF = program(fgl, VS, FS_FX); PP = program(fgl, VS_P, FS_P);
-      CP = { 1: program(gl, VS, FS_CAMPANA), 2: program(gl, VS, FS_VITRUM), 4: program(gl, VS, FS_NAVIS), 5: program(gl, VS, FS_INCENSUM), 6: program(gl, VS, FS_ECLIPSIS) };
-      quadF = quad(fgl); ptsBuf = fgl.createBuffer();
+      if (F.scene === 3) {
+        fgl = cvF.getContext("webgl", { alpha: true, antialias: false, depth: false, stencil: false, premultipliedAlpha: true });
+        if (!fgl) return false;
+        PS = program(gl, VS, FS_SKY); PF = program(fgl, VS, FS_FX); PP = program(fgl, VS_P, FS_P);
+        quadF = quad(fgl); ptsBuf = fgl.createBuffer();
+      } else {
+        const fragments = { 1: FS_CAMPANA, 2: FS_VITRUM, 4: FS_NAVIS, 5: FS_INCENSUM, 6: FS_ECLIPSIS };
+        CP[F.scene] = program(gl, VS, fragments[F.scene]);
+      }
       fxReady = true;
       init();
       setupScene(F.scene);
@@ -1220,12 +1277,61 @@ const SCENE = (() => {
       return false;
     }
   }
+  // Software WebGL can spend an entire frame on one full-screen pass. Keep
+  // the photographic plate and use composited browser snapshots for the reveal.
+  let simple = false, transition = null, revision = 0;
+  function simpleTheme(night) {
+    const th = TH(), v = Number(night), ticket = ++revision;
+    transition?.skipTransition();
+    const apply = () => {
+      if (ticket !== revision) return;
+      F.v = v;
+      const img = night ? imgN : imgD;
+      img.loading = "eager";
+      const veil = night ? "rgba(20,18,15,.62)" : "rgba(246,244,236,.8)";
+      const backdrop = document.querySelector(".x-nightbg");
+      if (backdrop) backdrop.style.background = "linear-gradient(" + veil + "," + veil + "), url(" + JSON.stringify(img.currentSrc || img.src) + ") center / cover";
+      root.classList.remove("x-fx");
+      if (th) { th.apply(v); th.sync(v); }
+    };
+    if (!th || !document.startViewTransition || reduced.matches || document.hidden || !ready) apply();
+    else {
+      const vt = transition = document.startViewTransition(apply);
+      vt.ready.then(() => {
+        if (ticket !== revision) return;
+        const origin = document.getElementById("dn")?.getBoundingClientRect();
+        const x = origin ? origin.left + origin.width / 2 : innerWidth;
+        const y = origin ? origin.top + origin.height / 2 : 0;
+        const radius = Math.ceil(Math.hypot(innerWidth, innerHeight));
+        const reveal = [
+          null,
+          ["circle(0px at " + x + "px " + y + "px)", "circle(" + radius + "px at " + x + "px " + y + "px)"],
+          ["inset(50% 50% round 24px)", "inset(0% 0% round 0px)"],
+          ["ellipse(0% 0% at 80% 37%)", "ellipse(140% 140% at 80% 37%)"],
+          ["inset(0% 0% 100% round 40%)", "inset(0% 0% 0% round 0%)"],
+          ["inset(100% 0% 0%)", "inset(0% 0% 0%)"],
+          ["circle(0% at 65% 35%)", "circle(130% at 65% 35%)"],
+        ][F.scene];
+        // Overlay the old page until the new snapshot covers the viewport.
+        const timing = { duration: 710, easing: "cubic-bezier(.25,.72,.32,1)", fill: "both" };
+        root.animate({ opacity: [1, 1] }, { ...timing, pseudoElement: "::view-transition-old(root)" });
+        root.animate({ clipPath: reveal, opacity: [1, 1], transform: ["none", "none"] },
+          { ...timing, pseudoElement: "::view-transition-new(root)" });
+      }).catch(() => { /* Interrupted snapshots still run the update callback. */ });
+      vt.finished.finally(() => { if (transition === vt) transition = null; });
+    }
+    return true;
+  }
   function toggle(night) {
-    if (!ready || !ensureFx()) { root.classList.remove("x-fx"); return false; } /* Shima: tells the header toggle to keep its plain fade */
+    if (simple) return simpleTheme(night);
+    if (reduced.matches && !fxReady) { F.v = Number(night); root.classList.remove("x-fx"); return false; }
+    const prepared = fxReady;
+    if (!ready || !ensureFx()) { F.v = Number(night); root.classList.remove("x-fx"); return false; } /* Shima: tells the header toggle to keep its plain fade */
     const to = night ? 1 : 0;
-    if (!F.active) { UI.measure(); buildSurfaces(); setupScene(F.scene); } /* Shima: measured where the page stands now (sticky stage, scroll, language) */
+    root.classList.add("x-fx");
+    if (prepared && !F.active) { UI.measure(); buildSurfaces(); setupScene(F.scene); } /* Shima: measured where the page stands now (sticky stage, scroll, language) */
     // reduced motion: a cut, and the panels' surfaces follow the text's ink at once (the night text on day panels was unreadable)
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) { F.v = to; F.active = false; UI.wipesNight(to >= 0.5); dirty = true; const th = TH(); if (th) { th.apply(to); if (th.sync) th.sync(to); } kick(); return true; }
+    if (reduced.matches) { F.v = to; F.active = false; UI.wipesNight(to >= 0.5); dirty = true; const th = TH(); if (th) { th.apply(to); if (th.sync) th.sync(to); } kick(); return true; }
     const now = performance.now();
     F.from = F.v; F.to = to; F.dir = to > F.from ? 1 : -1; F.level = 6;
     F.dur = secs() * 1000 * Math.max(0.3, Math.abs(to - F.from)); F.t0 = now; F.active = true; F.ring = -1e9;
@@ -1247,22 +1353,32 @@ const SCENE = (() => {
     /* Shima: the two photos are the page's own hero images */
     imgD = document.getElementById("hero-img"); imgN = document.getElementById("hero-img-night");
     if (!cvB || !cvF || !imgD || !imgN) { signalReady(); return; }
-    /* Shima: compile only the lightweight base plate shader on boot; transition shaders + DOM split initialize lazily on theme switch */
+    F.scene = pickScene();
+    const qs = new URLSearchParams(location.search);
+    const freezeStill = qs.has("fx") && qs.has("p");
+    const startSimple = () => {
+      simple = true;
+      simpleTheme(root.classList.contains("x-night"));
+      ready = true;
+      signalReady();
+    };
+    /* The still-frame test path always exercises the actual shader when available. */
     try {
       gl = cvB.getContext("webgl", { alpha: false, antialias: false, depth: false, stencil: false, premultipliedAlpha: true, powerPreference: "high-performance" });
-      if (!gl) { signalReady(); return; }
+      if (!gl) return startSimple();
+      const debug = gl.getExtension("WEBGL_debug_renderer_info");
+      if (!freezeStill && debug && /swiftshader|llvmpipe|software rasterizer|basic render driver/i.test(gl.getParameter(debug.UNMASKED_RENDERER_WEBGL)))
+        return startSimple();
       maxTex = Math.min(8192, gl.getParameter(gl.MAX_TEXTURE_SIZE));
       PB = program(gl, VS, FS_Q);
       quadB = quad(gl);
-    } catch (e) { signalReady(); return; }
+    } catch (e) { return startSimple(); }
     mixEl = document.getElementById("mixText");
-    F.scene = pickScene();
+    observeMixTargets();
     const th0 = TH();
     const initNight = (th0 && th0.mix ? clamp(th0.mix()) : (root.classList.contains("x-night") ? 1 : 0)) >= 0.5;
     const activeImg = initNight ? imgN : imgD;
     if (initNight) imgN.loading = "eager";
-    const qs = new URLSearchParams(location.search);
-    const freezeStill = qs.has("fx") && qs.has("p");
     if (freezeStill) imgN.loading = "eager";
     const bootImgs = freezeStill ? [imgD, imgN] : [activeImg];
     Promise.all(bootImgs.map(loaded)).then(() => {
@@ -1297,7 +1413,10 @@ const SCENE = (() => {
           kick();
         }, 150);
       });
-      addEventListener("scroll", () => { if (F.xf) { dirty = true; kick(); } }, { passive: true });
+      addEventListener("scroll", () => { if (F.xf) { platesDirty = dirty = true; kick(); } }, { passive: true });
+      document.addEventListener("visibilitychange", () => {
+        if (!document.hidden && (F.active || F.xf)) { lastNow = 0; kick(); }
+      });
       if (document.fonts && document.fonts.ready) {
         document.fonts.ready.then(() => {
           if (!fxReady) return;

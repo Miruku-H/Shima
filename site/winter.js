@@ -458,14 +458,14 @@
           if (entry.isIntersecting) visible.add(entry.target);
           else visible.delete(entry.target);
         }
-        schedule();
+        remeasure();
       },
       { rootMargin: "40px" },
     );
 
     function register(selector, max, radius = 15) {
       for (const el of document.querySelectorAll(selector)) {
-        banks.set(el, { el, max, radius, depth: [], limit: [] });
+        banks.set(el, { el, max, radius, depth: [], limit: [], stage: el.closest(".x-stage-item") });
         ledges.observe(el);
       }
     }
@@ -478,8 +478,7 @@
     function prep(bank, w) {
       const old = bank.depth;
       const n = Math.ceil(w / 3);
-      const depth = [],
-        limit = [];
+      const depth = [], limit = [], edgeDrop = [], lipShape = [];
       const hero = bank.el.id === "scr";
       for (let i = 0; i <= n; i++) {
         const t = i / n,
@@ -494,6 +493,9 @@
         const coverage = soft
           ? clamp((0.22 + Math.sin(x / 65) * 0.83 + Math.cos(x / 26) * 0.37) * Math.min(1, edge * 18), 0, 1)
           : 1;
+        // These curves only depend on ledge geometry, not the current snow depth.
+        edgeDrop.push(bank.radius ? .52 * bank.radius * Math.exp(-edge * w / (.43 * bank.radius)) : 0);
+        lipShape.push(2.5 + Math.cos(x / 16) + 2.8 * Math.pow(Math.max(0, Math.sin(x / 23)), 12));
         const size = cap * ridge * coverage;
         limit.push(size);
         depth.push(old.length ? Math.min(size, old[Math.round(t * (old.length - 1))]) : size * 0.48);
@@ -501,64 +503,62 @@
       bank.depth = depth;
       bank.limit = limit;
       bank.width = w;
+      bank.lip = lipShape;
+      bank.drop = edgeDrop;
+      bank.shape = null;
     }
-    function inView() {
-      const list = [];
+    function inView(list) {
+      list.length = 0;
       for (const el of visible) {
+        const bank = banks.get(el);
+        if (bank.stage?.inert) continue;
         const b = el.getBoundingClientRect();
         if (b.top < -12 || b.top > height + 26 || b.width < 12) continue;
-        const parent = el.closest(".x-stage-item");
-        if (parent && !parent.classList.contains("is-on") && !parent.closest(".x-step__vis")) continue;
-        const bank = banks.get(el);
+
         if (Math.abs((bank.width || 0) - b.width) > 1) prep(bank, b.width);
         bank.x = b.left;
         bank.y = b.top;
         list.push(bank);
       }
-      return list;
     }
     function ridge(b) {
-      const { x, y, width: w, depth, limit } = b;
-      const n = depth.length - 1;
-      const cap = reduce.matches ? limit : depth;
-      const r = b.radius;
-      const shade = ctx.createLinearGradient(0, y - 6, 0, y + 4);
-      shade.addColorStop(0, "#ffffff");
-      shade.addColorStop(0.6, "#f1faff");
-      shade.addColorStop(1, "#aec9db");
-      ctx.fillStyle = shade;
-      ctx.strokeStyle = "#7693ae50";
-      ctx.lineWidth = 0.8;
-      // Split the silhouette into islands wherever a finger has cleared the rim.
-      let start = 0;
-      while (start <= n) {
-        if (cap[start] < 0.12) {
-          start++;
-          continue;
+      // Geometry changes only when snow lands, is swept away, or the ledge
+      // resizes. Draw the same local path on smooth and sticky scroll frames.
+      if (!b.shape || b.reduced !== reduce.matches) {
+        const { width: w, depth, limit } = b;
+        const n = depth.length - 1, cap = reduce.matches ? limit : depth;
+        const path = new Path2D();
+        let start = 0;
+        while (start <= n) {
+          if (cap[start] < .12) { start++; continue; }
+          let end = start;
+          while (end < n && cap[end + 1] >= .12) end++;
+          path.moveTo(w * start / n, b.drop[start] - cap[start]);
+          for (let i = start + 1; i <= end; i++)
+            path.lineTo(w * i / n, b.drop[i] - cap[i]);
+          for (let i = end; i >= start; i--) {
+            const lip = b.lip[i] * Math.min(1, cap[i] / 4);
+            path.lineTo(w * i / n, b.drop[i] + lip);
+          }
+          path.closePath();
+          start = end + 1;
         }
-        let end = start;
-        while (end < n && cap[end + 1] >= 0.12) end++;
-        ctx.beginPath();
-        for (let i = start; i <= end; i++) {
-          const u = (w * i) / n,
-            edge = Math.min(u, w - u);
-          const drop = r ? 0.52 * r * Math.exp(-edge / (0.43 * r)) : 0;
-          ctx.lineTo(x + u, y + drop - cap[i]);
-        }
-        for (let i = end; i >= start; i--) {
-          const u = (w * i) / n,
-            edge = Math.min(u, w - u);
-          const drop = r ? 0.52 * r * Math.exp(-edge / (0.43 * r)) : 0;
-          const lip =
-            (2.5 + Math.cos(u / 16) + 2.8 * Math.pow(Math.max(0, Math.sin(u / 23)), 12)) * Math.min(1, cap[i] / 4);
-          ctx.lineTo(x + u, y + drop + lip);
-        }
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        start = end + 1;
+        b.shape = path;
+        b.reduced = reduce.matches;
       }
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.fillStyle = snowShade;
+      ctx.strokeStyle = "#7693ae50";
+      ctx.lineWidth = .8;
+      ctx.fill(b.shape);
+      ctx.stroke(b.shape);
+      ctx.restore();
     }
+    const snowShade = ctx.createLinearGradient(0, -6, 0, 4);
+    snowShade.addColorStop(0, "#ffffff");
+    snowShade.addColorStop(.6, "#f1faff");
+    snowShade.addColorStop(1, "#aec9db");
 
     function scatter(x, y, count, gold) {
       if (!moving()) return;
@@ -602,6 +602,7 @@
           b.depth[i] -= cleared;
           amount += cleared;
         }
+        if (amount > 0) b.shape = null;
         if (amount > 1) scatter(x, b.y - 3, Math.min(24, Math.ceil(amount / 5)), false);
       }
     }
@@ -624,6 +625,7 @@
         if (u < 0 || u > 1 || f.y < b.y - 23 || oldY > b.y + 3) continue;
         const i = Math.round(u * (b.depth.length - 1));
         if (b.limit[i] < 0.12 || f.y < b.y - b.depth[i]) continue;
+        b.shape = null;
         for (let j = Math.max(0, i - 10); j <= Math.min(b.depth.length - 1, i + 10); j++) {
           const dist = (j - i) / 5;
           b.depth[j] = Math.min(b.limit[j], b.depth[j] + f.r * 1.15 * Math.exp(-dist * dist));
@@ -653,10 +655,20 @@
       ctx.fill();
       ctx.restore();
     }
+    // Rasterize the two tiny snow textures once. Reuse the same backing store
+    // for the whole spray rather than tessellating hundreds of circles per frame.
+    const snow = document.createElement("canvas");
+    snow.width = 48;
+    snow.height = 16;
+    const snowCtx = snow.getContext("2d");
+    circle(snowCtx, 8, 8, 6, "#fff");
+    circle(snowCtx, 24, 9.4, 7.4, "#92adc566");
+    circle(snowCtx, 24, 8, 6, "#fff");
+    circle(snowCtx, 40, 8, 6, "#f4fbff");
     function snowfall(t, dt) {
       const dark = night(),
         recent = t - pointer.time < 320;
-      const tint = dark ? "#f4fbff" : "#ffffff";
+      const drag = Math.exp(-dt * 3.8);
       for (const f of flakes) {
         const last = f.y,
           dx = f.x - pointer.x,
@@ -666,7 +678,6 @@
           f.vx += dx * force;
           f.vy += dy * force;
         }
-        const drag = Math.exp(-dt * 3.8);
         f.vx *= drag;
         f.vy *= drag;
         f.x += dt * (f.vx + Math.sin(t * 0.00088 + f.phase) * 16 + wind * (0.4 + f.z));
@@ -691,8 +702,8 @@
           ctx.stroke(crystal);
           ctx.restore();
         } else {
-          if (!dark && f.z > 0.5) circle(ctx, f.x, f.y + 0.65, f.r + 0.7, "#92adc566");
-          circle(ctx, f.x, f.y, f.r, tint);
+          const r = f.r * 4 / 3;
+          ctx.drawImage(snow, dark ? 32 : f.z > .5 ? 16 : 0, 0, 16, 16, f.x - r, f.y - r, r * 2, r * 2);
         }
       }
       ctx.globalAlpha = 1;
@@ -767,26 +778,48 @@
       ctx.globalAlpha = 1;
     }
 
-    let surfaces = [],
+    const surfaces = [];
+    let pixelBudget = 1500000, frames = 0, cost = 0;
+    function fitCanvas() {
+      const ratio = Math.min(devicePixelRatio || 1, 1.5,
+        Math.max(.55, Math.sqrt(pixelBudget / (width * height))));
+      const w = Math.round(width * ratio), h = Math.round(height * ratio);
+      if (sky.width !== w) sky.width = w;
+      if (sky.height !== h) sky.height = h;
+      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+    }
+    function adaptSnow(elapsed) {
+      // Reduce particle fill cost before sacrificing refresh rate. A long tab
+      // suspension or a single slow paint must not bias the next sample.
+      if (elapsed <= 0 || elapsed > 100) return;
+      cost += elapsed;
+      if (++frames < 48) return;
+      const avg = cost / frames;
+      const next = avg > 18 ? Math.max(490000, pixelBudget * .65)
+        : avg < 10 ? Math.min(1500000, pixelBudget * 1.1) : pixelBudget;
+      frames = cost = 0;
+      if (next !== pixelBudget) { pixelBudget = next; fitCanvas(); }
+    }
+    let geometryDirty = true,
       task = 0,
       previous = 0;
     function frame(t) {
       task = 0;
       if (document.hidden || !enabled) return;
-      const elapsed = t - previous;
-      // Sync to the page during scrolling. Settle at 30 fps while idle.
+      // Follow the display cadence. Background time never advances the physics.
+      const elapsed = previous ? Math.max(0, t - previous) : 0;
       const delta = scrollY - lastY;
-      if (moving() && !delta && !sparks.length && elapsed < 31) {
-        schedule();
-        return;
-      }
       const dt = Math.min(0.055, elapsed / 1000);
+      if (moving()) adaptSnow(elapsed);
       previous = t;
       lastY = scrollY;
-      const speed = clamp(delta / Math.max(0.016, dt), -1600, 1600);
+      const speed = clamp(delta / Math.max(0.004, dt), -1600, 1600);
       wind += (speed * 0.09 - wind) * Math.min(1, dt * 4);
       lift += (speed - lift) * Math.min(1, dt * 7);
-      surfaces = inView();
+      if (geometryDirty || delta) {
+        geometryDirty = false;
+        inView(surfaces);
+      }
       ctx.clearRect(0, 0, width, height);
       for (const b of surfaces) {
         if (b.el.id === "privacy") garland(b, t);
@@ -805,22 +838,35 @@
         schedule();
       }
     }
+    function remeasure() {
+      geometryDirty = true;
+      schedule();
+    }
     function schedule() {
       if (enabled && !document.hidden && !task) task = requestAnimationFrame(frame);
     }
     function resize() {
       width = document.documentElement.clientWidth;
       height = innerHeight;
-      const ratio = Math.min(devicePixelRatio || 1, 1.5, Math.sqrt(3200000 / (width * height)));
-      sky.width = Math.round(width * ratio);
-      sky.height = Math.round(height * ratio);
-      ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+      frames = cost = 0;
+      fitCanvas();
       flakes.length = 0;
-      for (let i = 0; i < clamp((width * height) / 6500, 70, 300); i++) flakes.push(flake(true));
-      village.draw();
-      schedule();
+      for (let i = 0; i < clamp((width * height) / 7700, 70, 240); i++) flakes.push(flake(true));
+      invalidateVillage();
+      remeasure();
+    }
+    const villageObserver = new IntersectionObserver(([entry]) => {
+      villageVisible = entry.isIntersecting;
+      if (enabled && villageVisible && villageDirty) invalidateVillage();
+    }, { rootMargin: "180px" });
+    let villageDirty = true, villageVisible = false;
+    villageObserver.observe(village.host);
+    function invalidateVillage() {
+      villageDirty = !enabled || !villageVisible;
+      if (!villageDirty) village.draw();
     }
     function refresh() {
+      previous = 0;
       root.classList.toggle("winter-active", enabled);
       for (const el of [sky, left, right, village.host]) el.hidden = !enabled;
       toggle.setAttribute("aria-pressed", String(enabled));
@@ -843,19 +889,30 @@
       if (e.detail && !window.getSelection()?.toString()) scatter(e.clientX, e.clientY, 14, true);
     });
     window.addEventListener("resize", resize);
-    window.addEventListener("scroll", schedule, { passive: true });
-    document.addEventListener("visibilitychange", schedule);
+    window.addEventListener("scroll", remeasure, { passive: true });
+    document.addEventListener("transitionend", remeasure, true);
+    document.addEventListener("shima:lang", remeasure);
+    const stages = new MutationObserver(remeasure);
+    for (const bank of banks.values()) if (bank.stage) stages.observe(bank.stage, { attributes: true, attributeFilter: ["inert"] });
+    document.addEventListener("visibilitychange", () => {
+      previous = 0;
+      if (document.hidden) {
+        cancelAnimationFrame(task);
+        task = 0;
+      } else schedule();
+    });
     if (reduce.addEventListener) reduce.addEventListener("change", refresh);
     new MutationObserver(localized).observe(root, { attributes: true, attributeFilter: ["lang"] });
     let dark = night();
     new MutationObserver(() => {
       if (dark !== night()) {
         dark = night();
-        village.draw();
+        invalidateVillage();
+        schedule();
       }
     }).observe(root, { attributes: true, attributeFilter: ["class"] });
     if (window.ResizeObserver) {
-      const observer = new ResizeObserver(schedule);
+      const observer = new ResizeObserver(remeasure);
       observer.observe(document.body);
       for (const el of banks.keys()) observer.observe(el);
     }
