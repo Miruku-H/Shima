@@ -101,6 +101,11 @@ internal static partial class ManagedProbe
             Write(6);
         }
         else Write(++seq);
+        if (mode == "stall-stdin")
+        {
+            Console.Out.Flush();
+            Thread.Sleep(Timeout.Infinite);
+        }
         while (Console.ReadLine() is { } line)
         {
             using var doc = JsonDocument.Parse(line);

@@ -6,7 +6,9 @@ using System.Text.Json;
 using System.Windows.Threading;
 using System.Xml;
 using System.Xml.Linq;
+using Shima;
 using Shima.CodexQuota;
+using Shima.Contracts;
 using Shima.Core;
 using Shima.Plugins;
 using static PluginProbe.Program;
@@ -43,6 +45,7 @@ internal static class CodexAccountSwitchTests
             BuiltinPackageUpgradeMigrationTests(Path.Combine(baseDir, "pkg-upgrade"));
             MonitorAuthSwitchAndSuspendTests(Path.Combine(baseDir, "monitor-auth"));
             MonitorRetryRecycleTests(Path.Combine(baseDir, "monitor-retry"));
+            MonitorLogoutKeepsOpenCardAndToolbarClickTests(Path.Combine(baseDir, "monitor-logout-ui"));
             RealCompanionAppServerRecycleTests(Path.Combine(baseDir, "real-companion"));
         }
 
@@ -121,6 +124,14 @@ internal static class CodexAccountSwitchTests
             Console.Out.Flush();
         }
 
+        void EmitClear()
+        {
+            Console.WriteLine("""{"jsonrpc":"2.0","method":"state.clear","params":{}}""");
+            Console.Out.Flush();
+        }
+
+        var loggedOut = false;
+
         if (scenario == "auth-switch")
         {
             switch (launchIndex)
@@ -160,6 +171,23 @@ internal static class CodexAccountSwitchTests
                     break;
             }
         }
+        else if (scenario == "logout-with-open-card")
+        {
+            if (launchIndex == 1)
+            {
+                EmitSnapshot("aaaa1111aaaa1111", "team", 42, 75, 7200);
+            }
+            else
+            {
+                EmitSnapshot("bbbb2222bbbb2222", "plus", 88, 92, 10800);
+            }
+        }
+        else if (scenario == "logged-out-open-from-toolbar")
+        {
+            loggedOut = true;
+            EmitClear();
+            EmitStatus("login");
+        }
 
         while (Console.ReadLine() is { } line)
         {
@@ -169,7 +197,25 @@ internal static class CodexAccountSwitchTests
                 Console.WriteLine(JsonSerializer.Serialize(new { jsonrpc = "2.0", id, result = new { } }));
                 if (scenario == "retry-recycle" && launchIndex >= 4)
                     EmitSnapshot("dddd4444dddd4444", "pro", 76, 87);
+                else if (scenario == "logout-with-open-card" && launchIndex == 1)
+                {
+                    loggedOut = true;
+                    EmitClear();
+                    EmitStatus("login");
+                }
                 Console.Out.Flush();
+            }
+            else if (doc.RootElement.TryGetProperty("method", out var methodEl)
+                && methodEl.ValueEquals("lifecycle.cadence")
+                && doc.RootElement.TryGetProperty("params", out var p)
+                && p.TryGetProperty("active", out var activeEl)
+                && activeEl.GetBoolean()
+                && loggedOut)
+            {
+                // Mirrors real Shima.CodexQuota Bridge.SetForeground(true) when _lastSuccess == null:
+                // immediately polls account/read -> returns account:null -> emits state.clear + state.status("login").
+                EmitClear();
+                EmitStatus("login");
             }
         }
         return 0;
@@ -779,6 +825,263 @@ internal static class CodexAccountSwitchTests
             "Healthy in-place Retry() preserves launch generation without unnecessary restart");
 
         monitor.Disable(uninstall: true);
+    }
+
+    private sealed class ClockStubProvider : IIslandProvider
+    {
+        public string Id => "clock";
+        public event Action<IslandActivity?>? ActivityChanged;
+        public Task StartAsync() => Task.CompletedTask;
+        public void Stop() { }
+        public void Emit(IslandActivity? activity) => ActivityChanged?.Invoke(activity);
+    }
+
+    private static void MonitorLogoutKeepsOpenCardAndToolbarClickTests(string root)
+    {
+        var dispatcher = Dispatcher.CurrentDispatcher;
+
+        // Part A: Logging out of Codex while Codex card is open must NOT remove codex-quota from PluginStateStore,
+        // must NOT rebuild the toolbar, must NOT close the open Codex card, and must NOT redundantly recycle the
+        // healthy companion when auth.json is deleted after status=="login" is already reported.
+        var partARoot = Path.Combine(root, "logout-open-card");
+        var authDirA = Path.Combine(partARoot, "dot-codex");
+        var sessionsDirA = Path.Combine(partARoot, "sessions");
+        var stateFileA = Path.Combine(partARoot, "worker-count.txt");
+        Directory.CreateDirectory(authDirA);
+        Directory.CreateDirectory(sessionsDirA);
+        var authPathA = Path.Combine(authDirA, "auth.json");
+        File.WriteAllText(authPathA, """{"synthetic":"acctA"}""");
+        File.SetLastWriteTimeUtc(authPathA, DateTime.UtcNow.AddMinutes(-5));
+
+        using (var scheduler = new ActivityScheduler())
+        using (var host = new PluginHost(
+            dispatcher,
+            partARoot,
+            codexSessionsDir: sessionsDirA,
+            codexAuthDir: authDirA,
+            codexAuthDebounceInterval: TimeSpan.FromMilliseconds(160)))
+        {
+            var clock = new ClockStubProvider();
+            scheduler.Register(clock);
+            var cfg = new AppConfig { PersistencePathOverride = Path.Combine(partARoot, "config.json") };
+            var island = new IslandWindow { ShowActivated = false, Opacity = 0 };
+
+            try
+            {
+                island.BindScheduler(scheduler);
+                island.BindPluginGroupingPredicate(cfg.IsPluginGroupedInToolbar);
+                island.AttachPlugins(host);
+                island.Show();
+                island.SetAgyRunningForTest(false);
+                island.SetDotMode(false);
+                clock.Emit(new IslandActivity { Id = "clock:now", ProviderId = "clock", Title = "12:00", MainSlotWeight = IslandSlotWeights.ClockFallback });
+
+                string ComputeSig()
+                {
+                    var dedicated = App.ToolbarCatalog.BuildDedicatedDescriptors(cfg, host.Store);
+                    var hasGrouped = host.Store.Enabled.Any(v => cfg.IsPluginGroupedInToolbar(v.Id));
+                    return (hasGrouped ? "G1" : "G0") + "|" + string.Join(",", dedicated.Select(d => d.PluginId));
+                }
+
+                var toolbarRebuilds = 0;
+                var lastSig = string.Empty;
+                void RebindToolbar()
+                {
+                    var dedicated = App.ToolbarCatalog.BuildDedicatedDescriptors(cfg, host.Store);
+                    var hasGrouped = host.Store.Enabled.Any(v => cfg.IsPluginGroupedInToolbar(v.Id));
+                    lastSig = ComputeSig();
+                    var ids = App.ResolveToolbarViewIds(cfg, hasLocalAgyInstall: false, hasActiveStandalonePlugins: hasGrouped, dedicatedPlugins: dedicated);
+                    var views = new List<IslandView>();
+                    foreach (var id in ids)
+                    {
+                        if (App.ToolbarCatalog.TryExtractPluginId(id, out var pid))
+                            views.Add(App.ToolbarCatalog.CreateDedicatedView(dedicated.Single(d => d.PluginId == pid)));
+                        else
+                            views.Add(new IslandView("\uE823", id, id, () => null));
+                    }
+                    island.BindViews(views);
+                    toolbarRebuilds++;
+                }
+
+                host.Monitor.FindClientForTest = () => "synthetic-codex";
+                host.Monitor.SpawnCompanionForTest = _ => new TestCompanionProcess($"--codex-switch-worker logout-with-open-card \"{stateFileA}\"");
+                host.Monitor.Start(confirmed: true);
+
+                Until(() => host.Store.Find(CodexPackage.Id)?.Snapshot?.Quota?.Windows[0].RemainingPercent == 42.0,
+                    "Logout UI test: Launch #1 published live Account A (42%)");
+
+                RebindToolbar();
+                toolbarRebuilds = 0;
+
+                var storeRemovals = 0;
+                host.Store.Changed += id =>
+                {
+                    if (id == CodexPackage.Id && host.Store.Find(CodexPackage.Id) is null)
+                        storeRemovals++;
+                    var nextSig = ComputeSig();
+                    if (!string.Equals(nextSig, lastSig, StringComparison.Ordinal))
+                        RebindToolbar();
+                };
+
+                // Open Codex compact peek from dedicated toolbar tile, then expand full Codex card
+                Check(island.ClickToolbarViewForTest("plugin:codex-quota") && island.PluginPeekActive,
+                    "Logout UI test: dedicated toolbar tile opens Codex peek");
+                island.ToggleExpanded();
+                Drain();
+                Check(island.PluginCardOpen && island.SelectedPluginIdForTest == CodexPackage.Id,
+                    "Logout UI test: Codex expanded card is open before logout");
+
+                var genBeforeLogout = host.Monitor.LaunchGenerationForTest;
+
+                // Simulate real Codex logout: companion emits state.clear + state.status("login") AND auth.json is deleted
+                host.Monitor.Retry();
+                File.Delete(authPathA);
+
+                Until(() => host.Monitor.Status == Loc.Pick("Sign in to the Codex client", "尚未登录，请回到 Codex 客户端登录")
+                    && host.Store.Find(CodexPackage.Id)?.Snapshot is null,
+                    "Logout UI test: monitor transitioned to LoginRequired status");
+
+                // Wait well past authDebounceInterval (160ms) to ensure auth.json deletion does not tear down card or respawn companion
+                var settle = Stopwatch.StartNew();
+                while (settle.ElapsedMilliseconds < 420)
+                {
+                    Drain();
+                    Thread.Sleep(15);
+                }
+
+                Check(storeRemovals == 0
+                    && toolbarRebuilds == 0
+                    && island.PluginCardOpen
+                    && island.SelectedPluginIdForTest == CodexPackage.Id
+                    && island.ActiveCodexCardForTest?.CurrentModel?.State == CodexQuotaStateKind.LoginRequired
+                    && host.Monitor.LaunchGenerationForTest == genBeforeLogout,
+                    $"Logout UI test: open Codex card stays open in LoginRequired with 0 store removals ({storeRemovals}), 0 toolbar rebuilds ({toolbarRebuilds}), and no redundant companion recycle");
+
+                // Now simulate signing back into Codex (recreating auth.json) -> automatic reconnect restores live Account B (88%)
+                File.WriteAllText(authPathA, """{"synthetic":"acctB"}""");
+                File.SetLastWriteTimeUtc(authPathA, DateTime.UtcNow);
+
+                Until(() => host.Monitor.LaunchGenerationForTest > genBeforeLogout
+                    && host.Store.Find(CodexPackage.Id)?.Snapshot?.Quota?.Windows[0].RemainingPercent == 88.0,
+                    "Logout UI test: re-login creating auth.json recycles companion and restores Account B (88%)");
+                Drain();
+                Check(storeRemovals == 0
+                    && toolbarRebuilds == 0
+                    && island.PluginCardOpen
+                    && island.SelectedPluginIdForTest == CodexPackage.Id
+                    && host.Monitor.AccountStoreForTest.TotalCount == 2,
+                    "Logout UI test: re-login keeps Codex card open smoothly with 0 store removals and 0 toolbar rebuilds");
+
+                // Part C: Transient transport failure while enabled keeps codex-quota in store with retry status
+                host.Monitor.SimulateFailureForTest(RpcFault.Exit);
+                Drain();
+                Check(storeRemovals == 0
+                    && toolbarRebuilds == 0
+                    && host.Store.Find(CodexPackage.Id) is not null
+                    && host.Monitor.DerivedStatus == QuotaStatus.Failed
+                    && island.PluginCardOpen,
+                    "Logout UI test: transient RpcFault.Exit preserves store entry and open Codex card in retry state");
+
+                // Explicit Disable() MUST remove codex-quota from store and close the card cleanly
+                host.Monitor.Disable(uninstall: true);
+                Drain();
+                Check(host.Store.Find(CodexPackage.Id) is null && !island.PluginCardOpen,
+                    "Logout UI test: explicit Disable() removes codex-quota from store and closes card");
+            }
+            finally
+            {
+                island.Close();
+            }
+        }
+
+        // Part B: Clicking the dedicated Codex toolbar button while logged out must stay open even when
+        // NotifyCodexVisibility(true) -> lifecycle.cadence(active:true) causes the companion to re-emit
+        // state.clear + state.status("login") (fixes "codex额度点不开了").
+        var partBRoot = Path.Combine(root, "logged-out-toolbar-click");
+        var authDirB = Path.Combine(partBRoot, "dot-codex");
+        var sessionsDirB = Path.Combine(partBRoot, "sessions");
+        var stateFileB = Path.Combine(partBRoot, "worker-count.txt");
+        Directory.CreateDirectory(authDirB);
+        Directory.CreateDirectory(sessionsDirB);
+
+        using (var scheduler = new ActivityScheduler())
+        using (var host = new PluginHost(
+            dispatcher,
+            partBRoot,
+            codexSessionsDir: sessionsDirB,
+            codexAuthDir: authDirB,
+            codexAuthDebounceInterval: TimeSpan.FromMilliseconds(160)))
+        {
+            var clock = new ClockStubProvider();
+            scheduler.Register(clock);
+            var cfg = new AppConfig { PersistencePathOverride = Path.Combine(partBRoot, "config.json") };
+            var island = new IslandWindow { ShowActivated = false, Opacity = 0 };
+
+            try
+            {
+                island.BindScheduler(scheduler);
+                island.BindPluginGroupingPredicate(cfg.IsPluginGroupedInToolbar);
+                island.AttachPlugins(host);
+                island.Show();
+                island.SetAgyRunningForTest(false);
+                island.SetDotMode(false);
+                clock.Emit(new IslandActivity { Id = "clock:now", ProviderId = "clock", Title = "12:00", MainSlotWeight = IslandSlotWeights.ClockFallback });
+
+                host.Monitor.FindClientForTest = () => "synthetic-codex";
+                host.Monitor.SpawnCompanionForTest = _ => new TestCompanionProcess($"--codex-switch-worker logged-out-open-from-toolbar \"{stateFileB}\"");
+                host.Monitor.Start(confirmed: true);
+
+                Until(() => host.Monitor.Status == Loc.Pick("Sign in to the Codex client", "尚未登录，请回到 Codex 客户端登录")
+                    && host.Store.Find(CodexPackage.Id) is not null,
+                    "Logged-out click test: companion booted in LoginRequired state");
+
+                var dedicated = App.ToolbarCatalog.BuildDedicatedDescriptors(cfg, host.Store);
+                var ids = App.ResolveToolbarViewIds(cfg, hasLocalAgyInstall: false, hasActiveStandalonePlugins: false, dedicatedPlugins: dedicated);
+                var views = ids.Select(id => App.ToolbarCatalog.TryExtractPluginId(id, out var pid)
+                    ? App.ToolbarCatalog.CreateDedicatedView(dedicated.Single(d => d.PluginId == pid))
+                    : new IslandView("\uE823", id, id, () => null)).ToList();
+                island.BindViews(views);
+
+                var storeRemovals = 0;
+                host.Store.Changed += id =>
+                {
+                    if (id == CodexPackage.Id && host.Store.Find(CodexPackage.Id) is null)
+                        storeRemovals++;
+                };
+
+                // Click dedicated Codex toolbar tile while logged out
+                Check(island.ClickToolbarViewForTest("plugin:codex-quota"),
+                    "Logged-out click test: clicking plugin:codex-quota succeeds");
+
+                // Pump dispatcher while companion handles lifecycle.cadence(active:true) and replies state.clear + state.status("login")
+                var settle = Stopwatch.StartNew();
+                while (settle.ElapsedMilliseconds < 400)
+                {
+                    Drain();
+                    Thread.Sleep(15);
+                }
+
+                Check(storeRemovals == 0
+                    && island.PluginPeekActive
+                    && island.PluginPeekIdForTest == CodexPackage.Id
+                    && island.LockedViewIdForTest == "plugin:codex-quota",
+                    $"Logged-out click test: Codex peek stays open after cadence login reply (removals={storeRemovals}, peek={island.PluginPeekActive})");
+
+                // Click peek pill -> full Codex card opens and stays open in LoginRequired state
+                island.ToggleExpanded();
+                Drain();
+                Check(island.PluginCardOpen
+                    && island.SelectedPluginIdForTest == CodexPackage.Id
+                    && island.ActiveCodexCardForTest?.CurrentModel?.State == CodexQuotaStateKind.LoginRequired,
+                    "Logged-out click test: clicking Codex peek expands card cleanly in LoginRequired state");
+
+                host.Monitor.Disable(uninstall: true);
+            }
+            finally
+            {
+                island.Close();
+            }
+        }
     }
 
     private static void RealCompanionAppServerRecycleTests(string root)

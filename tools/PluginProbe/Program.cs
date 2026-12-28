@@ -41,6 +41,7 @@ internal static class Program
             if (args is ["--bench", var seconds]) return ManagedProbe.Benchmark(int.Parse(seconds));
             if (args is ["--live"]) { ManagedProbe.Live(root); return 0; }
             if (args is ["--managed"]) { ManagedProbe.Tests(root); return 0; }
+            if (args is ["--codex-switch"]) { CodexAccountSwitchTests.Run(root); return 0; }
             if (args is ["--community"]) { CommunityTests.Run(root); return 0; }
             if (args is ["--catalog", ..]) { CommunityTests.Live(root); SettingsTests.Run(root, explorer:true); return 0; }
             SepTests.Run();

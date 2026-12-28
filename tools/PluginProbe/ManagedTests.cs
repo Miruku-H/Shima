@@ -1762,6 +1762,24 @@ internal static partial class ManagedProbe
         disposeWatch.Stop();
         Check(disposeWatch.ElapsedMilliseconds < 500 && fastHandle.WaitForExit(1000),
             "UI-thread Dispose returns immediately and kills sidecar job cleanly");
+
+        // UI-thread control channel overflow (e.g. SetLanguage while child stdin stalls) must never deadlock or block UI thread
+        updates.Clear();
+        var stallChild = Child("stall-stdin");
+        using var stallHandle = Process.GetProcessById(stallChild.Process.Id);
+        using (var stallSession = new StdioJsonRpcTransport(stallChild, dispatcher, Allowed, Deliver))
+        {
+            Until(() => stallSession.Ready && updates.Count >= 1, "stall-stdin session ready");
+            var overflowWatch = Stopwatch.StartNew();
+            for (var i = 0; i < 4000 && !stallSession.Failed; i++)
+            {
+                stallSession.SetLanguage((i & 1) == 0);
+            }
+            overflowWatch.Stop();
+            Until(() => updates.Any(u => u.Fault == RpcFault.Overflow), "UI-thread control overflow delivered RpcFault.Overflow", 3000);
+            Check(stallSession.Failed && overflowWatch.ElapsedMilliseconds < 500 && stallHandle.WaitForExit(1000),
+                $"UI-thread control overflow non-blocking ({overflowWatch.ElapsedMilliseconds}ms) and sidecar killed cleanly");
+        }
     }
 
     internal static void Live(string root)
