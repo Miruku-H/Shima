@@ -293,7 +293,10 @@ public partial class IslandWindow : Window
     private int _backdropStableTicks;
     private int _backdropFailureStreak;
     private int _backdropGeneration;
+    private int _backdropSampleInFlight;
     private IntPtr _lastBackdropForegroundHwnd;
+    internal Func<int, int, int, int, (bool Success, double Luminance)>? AsyncBackdropSampleOverrideForTest { get; set; }
+    internal bool IsBackdropSampleInFlightForTest => Volatile.Read(ref _backdropSampleInFlight) != 0;
 
     private static readonly Color DarkShellFillColor = Color.FromArgb(0xFA, 0x00, 0x00, 0x00);
     private static readonly Color LightShellFillColor = Color.FromArgb(0xF7, 0xF5, 0xF5, 0xF7);
@@ -7470,7 +7473,9 @@ public partial class IslandWindow : Window
     private bool CanSampleBackdrop => !_isClosed && !_renderingSuspended && !_startupEntranceActive
         && _surfaceThemeMode == SurfaceThemeMode.Auto && _adaptiveLightSurfaceEnabled
         && !_lightSurfaceTestOverride && WindowState != WindowState.Minimized
-        && ((_hwnd != IntPtr.Zero && IsVisible) || _backdropSampler.ReadForTest is not null);
+        && ((_hwnd != IntPtr.Zero && IsVisible)
+            || _backdropSampler.ReadForTest is not null
+            || AsyncBackdropSampleOverrideForTest is not null);
 
     private void SyncBackdropSamplingTimer()
     {
@@ -7547,31 +7552,112 @@ public partial class IslandWindow : Window
 
         var generation = _backdropGeneration;
         var started = Stopwatch.GetTimestamp();
-        var success = false;
-        var luma = 0.0;
-        var fg = IntPtr.Zero;
+        var asyncOverride = AsyncBackdropSampleOverrideForTest;
+        var syncTestPath = _backdropSampler.ReadForTest is not null && asyncOverride is null;
+
+        if (syncTestPath)
+        {
+            var success = false;
+            var luma = 0.0;
+            try
+            {
+                var dpi = VisualTreeHelper.GetDpi(this);
+                var sampleRect = ComputeBackdropSampleRectWindowDip();
+                var widthPx = Math.Max(1, (int)Math.Round(sampleRect.Width * dpi.DpiScaleX));
+                var heightPx = Math.Max(1, (int)Math.Round(sampleRect.Height * dpi.DpiScaleY));
+                success = _backdropSampler.TrySampleDarkBackdrop(
+                    (int)Math.Round(sampleRect.Left),
+                    (int)Math.Round(sampleRect.Top),
+                    widthPx,
+                    heightPx,
+                    out luma);
+            }
+            catch
+            {
+                _backdropSampler.RecordCoordinateFailure(started);
+            }
+
+            ApplyBackdropSampleResult(generation, success, luma, IntPtr.Zero);
+            return;
+        }
+
+        // 单飞保护：真实桌面 GDI BitBlt / GetDIBits 全部离 UI 线程执行，
+        // 即使 DWM 或显卡驱动短暂卡顿，也绝不阻塞 WPF 消息泵，也不会堆叠线程池任务。
+        if (Interlocked.CompareExchange(ref _backdropSampleInFlight, 1, 0) != 0)
+            return;
+
+        int leftPx;
+        int topPx;
+        int widthPxAsync;
+        int heightPxAsync;
+        IntPtr fg = IntPtr.Zero;
         try
         {
             var dpi = VisualTreeHelper.GetDpi(this);
             var sampleRect = ComputeBackdropSampleRectWindowDip();
-            var synthetic = _backdropSampler.ReadForTest is not null;
-            var topLeftPx = synthetic ? sampleRect.TopLeft : PointToScreen(sampleRect.TopLeft);
-            var widthPx = Math.Max(1, (int)Math.Round(sampleRect.Width * dpi.DpiScaleX));
-            var heightPx = Math.Max(1, (int)Math.Round(sampleRect.Height * dpi.DpiScaleY));
-            if (!synthetic) fg = NativeMethods.GetForegroundWindow();
-            success = _backdropSampler.TrySampleDarkBackdrop(
-                (int)Math.Round(topLeftPx.X),
-                (int)Math.Round(topLeftPx.Y),
-                widthPx,
-                heightPx,
-                out luma);
+            var topLeftPx = asyncOverride is not null ? sampleRect.TopLeft : PointToScreen(sampleRect.TopLeft);
+            leftPx = (int)Math.Round(topLeftPx.X);
+            topPx = (int)Math.Round(topLeftPx.Y);
+            widthPxAsync = Math.Max(1, (int)Math.Round(sampleRect.Width * dpi.DpiScaleX));
+            heightPxAsync = Math.Max(1, (int)Math.Round(sampleRect.Height * dpi.DpiScaleY));
+            if (asyncOverride is null)
+                fg = NativeMethods.GetForegroundWindow();
         }
         catch
         {
-            // 句柄重建期间 PointToScreen 也可能失败，采用同一退避策略。
             _backdropSampler.RecordCoordinateFailure(started);
+            Volatile.Write(ref _backdropSampleInFlight, 0);
+            ApplyBackdropSampleResult(generation, success: false, luma: 0.0, fg);
+            return;
         }
 
+        _ = Task.Run(() =>
+        {
+            var success = false;
+            var luma = 0.0;
+            try
+            {
+                if (asyncOverride is not null)
+                {
+                    (success, luma) = asyncOverride(leftPx, topPx, widthPxAsync, heightPxAsync);
+                }
+                else
+                {
+                    success = _backdropSampler.TrySampleDarkBackdrop(leftPx, topPx, widthPxAsync, heightPxAsync, out luma);
+                }
+            }
+            catch
+            {
+                success = false;
+                luma = 0.0;
+            }
+            finally
+            {
+                if (_isClosed || Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished)
+                {
+                    Volatile.Write(ref _backdropSampleInFlight, 0);
+                }
+                else
+                {
+                    try
+                    {
+                        _ = Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
+                        {
+                            Volatile.Write(ref _backdropSampleInFlight, 0);
+                            ApplyBackdropSampleResult(generation, success, luma, fg);
+                        });
+                    }
+                    catch
+                    {
+                        Volatile.Write(ref _backdropSampleInFlight, 0);
+                    }
+                }
+            }
+        });
+    }
+
+    private void ApplyBackdropSampleResult(int generation, bool success, double luma, IntPtr fg)
+    {
         // 采样期间若关闭、挂起或换屏，不让旧结果改变主题或覆盖刚安排的快采。
         if (generation != _backdropGeneration || !CanSampleBackdrop || !_backdropSampleTimer.IsEnabled) return;
         if (!success)

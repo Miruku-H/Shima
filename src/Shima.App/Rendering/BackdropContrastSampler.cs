@@ -124,7 +124,7 @@ internal sealed partial class BackdropContrastSampler : IDisposable
     private IntPtr _memDc;
     private IntPtr _hStripBmp;
     private IntPtr _vStripBmp;
-    private bool _disposed;
+    private volatile bool _disposed;
 
     internal enum SampleFailure { None, EmptyRegion, ScreenDc, ResourceCreation, Read, Exception, Disposed }
 
@@ -294,7 +294,7 @@ internal sealed partial class BackdropContrastSampler : IDisposable
             }
             finally
             {
-                if (failure is SampleFailure.Read or SampleFailure.ResourceCreation or SampleFailure.Exception)
+                if (_disposed || failure is SampleFailure.Read or SampleFailure.ResourceCreation or SampleFailure.Exception)
                     ReleaseGdiResourcesLocked();
                 if (screenDc != IntPtr.Zero)
                 {
@@ -327,11 +327,18 @@ internal sealed partial class BackdropContrastSampler : IDisposable
 
     public void Dispose()
     {
-        lock (_gate)
+        _disposed = true;
+        // 绝不在 UI 关闭路径上死等可能被 GDI/DWM 卡住的后台采样线程：
+        // 若拿得到锁（含同线程重入）则立刻释放 GDI 资源；若后台采样正在持锁，
+        // 其 finally 看到 _disposed == true 会立刻在退出前清理全部 GDI 句柄。
+        if (!_gate.TryEnter()) return;
+        try
         {
-            if (_disposed) return;
-            _disposed = true;
             ReleaseGdiResourcesLocked();
+        }
+        finally
+        {
+            _gate.Exit();
         }
     }
 

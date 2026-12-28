@@ -128,6 +128,12 @@ public partial class IslandWindow
 
         // 2) 不可见态完成动画热路径全链路 JIT 预热、目标内容 DirectWrite 字体缓存与单次桌面亮暗对齐
         //    （同时保留真实胶囊轮廓与文本于不可见态供随后 MIL/D3D 提交预热，彻底消灭首帧着色器/字形卡顿）
+        await TrySampleInitialStartupBackdropAndSnapAsync(ct);
+        if (_isClosed || ct.IsCancellationRequested)
+        {
+            RestoreVisibleAfterStartupAborted();
+            return;
+        }
         WarmupStartupRenderPipeline(prewarmWelcomeCalligraphy, prewarmUpdateCalligraphy, prewarmBootGreeting);
 
         // 3) 不可见态等待连续流畅帧（吸收冷启 JIT/GC/D3D 首提交与开机风暴抖动，并预填充 _dtWindow vsync 估计）
@@ -300,8 +306,7 @@ public partial class IslandWindow
         if (prewarmUpdateCalligraphy)
             ShimaUpdateView.PrewarmAssetsAsync(Loc.Current);
 
-        // 2) Auto 主题下在揭幕前做一次轻量背景亮暗采样并直接对齐初始色，避免展开中途才 BitBlt 并在动画中逐帧换色
-        TrySampleInitialStartupBackdropAndSnap();
+        // 2) Auto 主题的初始背景采样已在进入 WarmupStartupRenderPipeline 前离 UI 线程完成（带 120ms 超时兜底）
 
         // 3) 开机自启路径提前准备问候文本与字形，让后续不可见态 UpdateLayout + MIL 提交一次性完成 DirectWrite 字体上传
         var previewWidth = Math.Clamp(_pillWidth, PillMinWidth, 260.0);
@@ -362,43 +367,97 @@ public partial class IslandWindow
         try { IslandScaleRoot.UpdateLayout(); } catch { }
     }
 
-    private void TrySampleInitialStartupBackdropAndSnap()
+    private async Task TrySampleInitialStartupBackdropAndSnapAsync(CancellationToken ct)
     {
-        if (_isClosed || _powerState.DesktopPaused || _renderingSuspended || !IsVisible)
+        if (_isClosed || ct.IsCancellationRequested || _powerState.DesktopPaused || _renderingSuspended || !IsVisible)
             return;
         if (_surfaceThemeMode != SurfaceThemeMode.Auto || !_adaptiveLightSurfaceEnabled || _lightSurfaceTestOverride)
             return;
-        if (_hwnd == IntPtr.Zero && _backdropSampler.ReadForTest is null)
+        if (_hwnd == IntPtr.Zero && _backdropSampler.ReadForTest is null && AsyncBackdropSampleOverrideForTest is null)
             return;
 
+        var generation = _backdropGeneration;
+        var asyncOverride = AsyncBackdropSampleOverrideForTest;
+        var syncTestPath = _backdropSampler.ReadForTest is not null && asyncOverride is null;
+
+        int leftPx;
+        int topPx;
+        int widthPx;
+        int heightPx;
         try
         {
             var dpi = VisualTreeHelper.GetDpi(this);
             var sampleRect = ComputeBackdropSampleRectWindowDip();
-            var synthetic = _backdropSampler.ReadForTest is not null;
-            var topLeftPx = synthetic ? sampleRect.TopLeft : PointToScreen(sampleRect.TopLeft);
-            var widthPx = Math.Max(1, (int)Math.Round(sampleRect.Width * dpi.DpiScaleX));
-            var heightPx = Math.Max(1, (int)Math.Round(sampleRect.Height * dpi.DpiScaleY));
-            if (_backdropSampler.TrySampleLightSurface(
-                (int)Math.Round(topLeftPx.X),
-                (int)Math.Round(topLeftPx.Y),
-                widthPx,
-                heightPx,
-                out var isLight,
-                out var luma))
-            {
-                _lastBackdropLuminance = luma;
-                _backdropStableTicks = 1;
-                _backdropFailureStreak = 0;
-                var target = isLight ? 1.0 : 0.0;
-                _lightSurface.SnapTo(target);
-                ApplySurfaceTheme(target, force: true);
-            }
+            var topLeftPx = (syncTestPath || asyncOverride is not null) ? sampleRect.TopLeft : PointToScreen(sampleRect.TopLeft);
+            leftPx = (int)Math.Round(topLeftPx.X);
+            topPx = (int)Math.Round(topLeftPx.Y);
+            widthPx = Math.Max(1, (int)Math.Round(sampleRect.Width * dpi.DpiScaleX));
+            heightPx = Math.Max(1, (int)Math.Round(sampleRect.Height * dpi.DpiScaleY));
         }
         catch
         {
-            // 启动阶段采样失败时保持默认深色外观，Phase 2 恢复定时采样后自动补齐
+            return;
         }
+
+        bool ok;
+        double luma;
+        if (syncTestPath)
+        {
+            try
+            {
+                ok = _backdropSampler.TrySampleDarkBackdrop(leftPx, topPx, widthPx, heightPx, out luma);
+            }
+            catch
+            {
+                return;
+            }
+        }
+        else
+        {
+            // 真实启动路径在后台线程采样桌面像素并设 120ms 上限，绝不因 DWM/驱动抖动卡死启动 UI 线程
+            var sampleTask = Task.Run(() =>
+            {
+                try
+                {
+                    if (asyncOverride is not null)
+                        return asyncOverride(leftPx, topPx, widthPx, heightPx);
+                    return _backdropSampler.TrySampleDarkBackdrop(leftPx, topPx, widthPx, heightPx, out var sampleLuma)
+                        ? (true, sampleLuma)
+                        : (false, 0.0);
+                }
+                catch
+                {
+                    return (false, 0.0);
+                }
+            });
+
+            var delayTask = Task.Delay(120, ct);
+            try
+            {
+                var finished = await Task.WhenAny(sampleTask, delayTask);
+                if (!ReferenceEquals(finished, sampleTask))
+                    return;
+                (ok, luma) = await sampleTask;
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+
+        if (!ok || _isClosed || ct.IsCancellationRequested || generation != _backdropGeneration
+            || _surfaceThemeMode != SurfaceThemeMode.Auto || !_adaptiveLightSurfaceEnabled || _lightSurfaceTestOverride)
+        {
+            return;
+        }
+
+        var isLight = _backdropSampler.Hysteresis.Update(luma);
+        _lastBackdropLuminance = luma;
+        _backdropStableTicks = 1;
+        _backdropFailureStreak = 0;
+        var target = isLight ? 1.0 : 0.0;
+        _lightSurface.SnapTo(target);
+        ApplySurfaceTheme(target, force: true);
     }
 
     private async Task WaitForSmoothCadenceGateAsync(CancellationToken ct)

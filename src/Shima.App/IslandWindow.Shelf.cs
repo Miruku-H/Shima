@@ -527,7 +527,8 @@ public partial class IslandWindow
     }
 
     /// <summary>
-    /// 合并调度延后的窗口高度同步（Background 优先级，严格晚于 Render 布局与提交）。
+    /// 合并调度延后的窗口高度同步（Loaded 优先级：严格晚于 Render 布局与提交以防收起末帧闪烁，
+    /// 又高于 Input/Background，避免 120fps 右侧运行球持续渲染时饿死缩窗回调导致大分层窗口长期驻留）。
     /// 执行时按最新 _canvasHeight 与 _toolbarOpen 动态重算，防收起后立即重展开的竞态。
     /// </summary>
     private void ScheduleDeferredWindowHeightUpdate()
@@ -535,7 +536,7 @@ public partial class IslandWindow
         if (_isClosed) return;
         if (Interlocked.Exchange(ref _windowHeightUpdateScheduled, 1) != 0) return;
 
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () =>
         {
             Interlocked.Exchange(ref _windowHeightUpdateScheduled, 0);
             if (_isClosed) return;
