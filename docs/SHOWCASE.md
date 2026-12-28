@@ -13,6 +13,12 @@ The README and website share the files in `site/native/`. The island itself come
 
 Run `dotnet run --project tools/WeatherProbe -c Release -- --greeting-shots <output-directory>` on Windows. For the hero, package each surface's 150 numbered `intro-` frames into a one-play APNG at 30 fps. Use frame 140 for its still. This plays the client's hello and 你好 phases in five seconds before the existing tour starts. The numbered `boot-` frames sample the sign-in pen clock at 30 fps. The unnumbered files show the finished greetings.
 
+## Checking size transitions
+
+The two `surface-*.png` files are unmodified frame 000 of the dark and light welcome captures. The site slices this blank surface behind the recordings during a size change. Keep the transparent margin and the 572 × 132 canvas when refreshing these files. At rest only the destination capture remains.
+
+Check the hero clock → player and the compact clock → weather → compact clock in the system demo. Sample the capture button's width and height on animation frames. Expect intermediate sizes in both directions, a small overshoot when space permits, then a stable size and a single image. Test fast reversals, mobile width, transparent gaps around detached controls and reduced motion. With reduced motion the destination should appear directly. Check the handwriting and automatic tour after a fresh load.
+
 ## Updating an island
 
 Render the relevant client view at 192 DPI with synthetic data. For motion, step the client's rendering loop and save the frames, including both light and dark surfaces when supported. Keep individual frames at their captured aspect ratio. When packaging an APNG, pad to a common transparent canvas and retain the original pixels. Use the matching static PNG for reduced motion. Compare the decoded frames with the source captures.

@@ -1139,7 +1139,9 @@
         .x-faq__a { font-size:15px; }
       }
     </style>
-    <link rel="stylesheet" href="/native-showcase.css?v=1" />
+    <link rel="preload" as="image" href="/native/surface-dark.png" />
+    <link rel="preload" as="image" href="/native/surface-light.png" />
+    <link rel="stylesheet" href="/native-showcase.css?v=3" />
     <script>
       (function (d) {
         if (d.getMonth() !== 11 || d.getDate() < 15) return;
@@ -2307,7 +2309,7 @@
         });
       })();
     </script>
-    <script src="/native-showcase.js?v=2" defer></script>
+    <script src="/native-showcase.js?v=3" defer></script>
     <script>
       /* current-release labels & download URLs always revalidate /update.json, falling back to raw GitHub manifest and Releases API */
       (function () {

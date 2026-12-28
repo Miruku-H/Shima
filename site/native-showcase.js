@@ -1,4 +1,4 @@
-/* Only select, position and play captures from Shima. No DOM or canvas implementation of the island. */
+/* Native WPF captures. The page animates their presentation, never redraws their contents. */
 (() => {
   'use strict';
   const $ = (q, root = document) => root.querySelector(q);
@@ -97,10 +97,145 @@
     var nightImg = document.getElementById('hero-img-night');
     if (nightImg) feed(nightImg, '--x-wp-n');
   })();
+  // Keep the capture at its original aspect ratio. Only the empty WPF surface
+  // behind the two recordings changes shape. Split islands keep their transparent gaps.
+  const separate = (id) => /^(dock|context|privacy|running|orb|rose|exit)-/.test(id);
+  function captureMotion(button) {
+    let frame = 0, previous, current, goal, outgoing, elapsed, lastTick, departureOpacity;
+    const velocity = [0, 0, 0];
+    const prop = (name, value) => button.style.setProperty('--m-' + name, value);
+    const clamp = (v) => Math.max(0, Math.min(1, v));
+    const ease = (v) => {
+      const x = clamp(v);
+      return x * x * (3 - 2 * x);
+    };
+    function stop() {
+      if (!frame && !previous) return;
+      cancelAnimationFrame(frame);
+      frame = 0;
+      previous?.remove();
+      previous = null;
+      button.classList.remove('morphing');
+      for (const key of ['w', 'h', 'cap', 'plate', 'ink', 'mask', 'shell', 'base'])
+        button.style.removeProperty('--m-' + key);
+    }
+    function measure(img, id) {
+      const width = img.offsetWidth, height = img.offsetHeight;
+      const scale = width / img.naturalWidth * 2;
+      const radius = height <= 66 * scale ? height / 2 : 26 * scale;
+      return { size: [width, height, radius], split: separate(id), intro: id.startsWith('intro-'), light: id.endsWith('-light') };
+    }
+    function draw() {
+      const [w, h, r] = current;
+      const radius = Math.min(h / 2, r);
+      prop('w', w + 'px');
+      prop('h', h + 'px');
+      prop('cap', (radius + 1) + 'px');
+      // Hide the embedded rim until the spring settles. Do not stretch glyphs,
+      // album covers or controls when going between compact and expanded views.
+      const split = outgoing.split || goal.split;
+      const fade = split ? ease(elapsed / .19) : ease((elapsed - .08) / .125);
+      const settle = ease((elapsed - .26) / .13);
+      const plate = outgoing.split ? (goal.split ? 0 : fade) : (goal.split ? 1 - fade : 1);
+      prop('plate', plate * (1 - settle));
+      prop('ink', fade);
+      if (!goal.split) {
+        const [tw, th, tr] = goal.size;
+        const fit = Math.min(w / tw, h / th);
+        const inset = (1 - settle) * (goal.intro ? 3 : 1.8);
+        const y = (h - th * fit) / 2 + inset, x = (w - tw * fit) / 2 + inset;
+        prop('mask', 'inset(' + y + 'px ' + x + 'px round ' + tr * fit + 'px)');
+      }
+      if (previous) {
+        const leave = split ? .19 : .115;
+        previous.style.opacity = departureOpacity * (1 - ease(elapsed / leave));
+        if (elapsed >= leave) {
+          previous.remove();
+          previous = null;
+        }
+      }
+    }
+    function tick(now) {
+      if (rm.matches || document.hidden) return stop();
+      const dt = Math.max(0, Math.min(.05, (now - lastTick) / 1000));
+      lastTick = now;
+      elapsed += dt;
+      if (elapsed >= .52) return stop();
+      // Integrate the width, height and corner springs in small steps, retaining
+      // their velocity when a second click reverses a running transition.
+      const steps = Math.max(1, Math.ceil(dt * 180));
+      const step = dt / steps;
+      for (let n = 0; n < steps; ++n) {
+        for (let i = 0; i < 3; ++i) {
+          const k = i === 0 ? 300 : i === 1 ? 250 : 270;
+          velocity[i] += (k * (goal.size[i] - current[i]) - 21 * velocity[i]) * step;
+          current[i] += velocity[i] * step;
+        }
+      }
+      draw();
+      frame = requestAnimationFrame(tick);
+    }
+    function swap(image, incoming, id, animate) {
+      const from = button.dataset.frame;
+      const opening = !from && id.startsWith('intro-');
+      const play = animate && (opening || from) && from !== id && !rm.matches && !document.hidden;
+      const start = play && !opening && measure(image, from);
+      const moving = !!frame;
+      // A rapid reversal must not flash the unfinished destination at full opacity.
+      departureOpacity = moving ? Number(button.style.getPropertyValue('--m-ink')) : 1;
+      stop();
+      image.replaceWith(incoming);
+      button.dataset.frame = id;
+      if (!play) return;
+      const end = measure(incoming, id);
+      if (!end.size[0] || (!opening && !start.size[0])) return;
+      if (!moving) velocity.fill(0);
+      outgoing = opening ? { ...end, size: [54, 8, 4] } : start;
+      current = outgoing.size.slice();
+      goal = end;
+      const sameSize = current[0] === end.size[0] && current[1] === end.size[1];
+      // Leave seeking and volume scrubbing immediate.
+      const scrub = /^(audio\/|seek-)/;
+      if (sameSize && (scrub.test(id) || scrub.test(from))) return;
+      if (!opening) {
+        previous = image;
+        previous.className = 'capture-out';
+        previous.setAttribute('aria-hidden', 'true');
+        button.append(previous);
+        if (sameSize) {
+          const fade = image.animate([{ opacity: departureOpacity }, { opacity: 0 }], {
+            duration: 155, fill: 'forwards',
+          });
+          fade.onfinish = () => {
+            image.remove();
+            if (previous === image) previous = null;
+          };
+          return;
+        }
+        if (!outgoing.split) {
+          const [w, h, r] = outgoing.size;
+          previous.style.width = w + 'px';
+          previous.style.height = h + 'px';
+          previous.style.clipPath = 'inset(' + (outgoing.intro ? 3 : 1.8) + 'px round ' + r + 'px)';
+        }
+      }
+      button.classList.add('morphing');
+      const light = (goal.split ? outgoing : goal).light;
+      prop('base', light ? '#f4f4f6' : '#000');
+      prop('shell', 'url("/native/surface-' + (light ? 'light' : 'dark') + '.png")');
+      elapsed = 0;
+      lastTick = performance.now();
+      draw();
+      frame = requestAnimationFrame(tick);
+    }
+    return { swap, stop };
+  }
+
   const screens = [];
   function screen(container, interact) {
-    const button = document.createElement('button'),
-      image = new Image();
+    const button = document.createElement('button');
+    const motion = captureMotion(button);
+    let image = new Image();
     button.type = 'button';
     button.className = 'capture';
     button.append(image);
@@ -112,6 +247,7 @@
       request = 0;
     function update() {
       if (!last) return;
+      if (rm.matches || !visible) motion.stop();
       const [id, label, animate, scale] = last;
       // A one-shot greeting must start on its first frame, even below the fold on phones.
       if (id.startsWith('intro-') && !visible) {
@@ -128,9 +264,13 @@
       const incoming = new Image();
       incoming.onload = () => {
         if (version !== request) return;
-        image.width = Math.round((incoming.naturalWidth / 2) * scale);
-        image.src = target;
-        button.dataset.frame = id;
+        incoming.onload = incoming.onerror = null;
+        incoming.alt = '';
+        incoming.draggable = false;
+        incoming.width = Math.round((incoming.naturalWidth / 2) * scale);
+        motion.swap(image, incoming, id, visible);
+        image = incoming;
+        api.onFrame?.();
       };
       incoming.onerror = () => {
         if (version !== request) return;
@@ -147,7 +287,7 @@
     }
     const api = {
       button,
-      image,
+      get image() { return image; },
       container,
       show(id, label, animate = false, scale = 1) {
         last = [id, label, animate, scale];
@@ -171,6 +311,7 @@
         ([entry]) => {
           if (visible === entry.isIntersecting) return;
           visible = entry.isIntersecting;
+          if (!visible) motion.stop();
           if (last?.[2]) update();
         },
         { rootMargin: '80px' },
@@ -419,9 +560,9 @@
         draw();
         auto();
       };
-      clip.image.addEventListener('load', () => {
+      clip.onFrame = () => {
         if (mode === 'intro') auto();
-      });
+      };
       document.addEventListener('visibilitychange', () => {
         if (mode !== 'intro') auto();
       });

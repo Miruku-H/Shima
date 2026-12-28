@@ -36,6 +36,43 @@
   pointer-events: none;
   user-select: none;
 }
+/* The temporary surface is the client's blank welcome frame, sliced at its
+   straight edges. Never scale the printed content independently on either axis. */
+.capture.morphing {
+  width: var(--m-w);
+  height: var(--m-h);
+  overflow: hidden;
+  isolation: isolate;
+  border-radius: calc(var(--m-cap) - 1px);
+}
+.capture.morphing::before {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  background: var(--m-base);
+  border-radius: var(--m-cap);
+  border-image: var(--m-shell) 64 68 fill / var(--m-cap) stretch;
+  opacity: var(--m-plate);
+  pointer-events: none;
+}
+.capture.morphing img,
+.capture .capture-out {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  object-fit: contain;
+}
+.capture.morphing img:first-child {
+  opacity: var(--m-ink);
+  clip-path: var(--m-mask, none);
+}
+.capture.morphing .capture-out {
+  z-index: 1;
+}
 .capture:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: 5px;
