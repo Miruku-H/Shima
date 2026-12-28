@@ -398,6 +398,7 @@ public partial class SettingsWindow : Window
         {
             _clipRetSeg?.ApplyCurrent(animate: false);
             _filesRetSeg?.ApplyCurrent(animate: false);
+            _clockChimeIntervalSeg?.ApplyCurrent(animate: false);
             if (!IsLoaded)
             {
                 var size = new Size(Width, Height);
@@ -514,6 +515,7 @@ public partial class SettingsWindow : Window
                 {
                     _clipRetSeg?.ApplyCurrent(animate: false);
                     _filesRetSeg?.ApplyCurrent(animate: false);
+                    _clockChimeIntervalSeg?.ApplyCurrent(animate: false);
                 }
                 else if (_activeTab == TabMusic)
                 {
@@ -554,6 +556,7 @@ public partial class SettingsWindow : Window
         else if (LatBox.IsKeyboardFocusWithin || LonBox.IsKeyboardFocusWithin || RegionBox.IsKeyboardFocusWithin) CommitLocation();
         else if (ClipCustomRetentionBox.IsKeyboardFocusWithin) CommitCustomRetention(isClipboard: true);
         else if (FilesCustomRetentionBox.IsKeyboardFocusWithin) CommitCustomRetention(isClipboard: false);
+        else if (ClockChimeStartBox.IsKeyboardFocusWithin || ClockChimeEndBox.IsKeyboardFocusWithin) CommitPendingClockChimeInput();
         else CommitFocusedAliasBox();
     }
 
@@ -841,6 +844,7 @@ public partial class SettingsWindow : Window
         {
             _clipRetSeg?.Select(_bridge.Config.ClipboardRetention, animate: false, Dispatcher, () => _isClosed);
             _filesRetSeg?.Select(_bridge.Config.FilesRetention, animate: false, Dispatcher, () => _isClosed);
+            SyncClockChimeControls(forceFields: false);
             SyncToolbarLayout();
         }
         else if (index == TabMusic)
@@ -1108,6 +1112,7 @@ public partial class SettingsWindow : Window
         SyncAgySyncRow();
         SyncUpdateCard(_bridge.UpdateSnapshot);
         BuildProviderList();
+        SyncClockChimeControls(forceFields: true);
         SyncToolbarLayout(forceRebuild: true);
         SyncLyricActiveSource();
         SyncLyricAutoLatency();
@@ -1259,6 +1264,7 @@ public partial class SettingsWindow : Window
             SyncLyricAutoLatency();
             UpdateDependentStates();
             SyncCustomRetentionControls(forceText: forceFields);
+            SyncClockChimeControls(forceFields: forceFields);
         }
         finally
         {
@@ -1401,6 +1407,7 @@ public partial class SettingsWindow : Window
             AutomationProperties.SetName(box, localizedLabel);
             AutomationProperties.SetHelpText(box, Loc.Settings.EventsHint);
         }
+        LocalizeClockChimeControls();
         ToolbarResetOrderButton.Content = Loc.Settings.ToolbarResetOrderButton;
         ToolbarLayoutHintText.Text = Loc.Settings.ToolbarLayoutHint;
         ToolbarAllHiddenNoticeText.Text = Loc.Settings.ToolbarAllHiddenNotice;
@@ -1617,6 +1624,7 @@ public partial class SettingsWindow : Window
         AutomationProperties.SetHelpText(FilesCustomRetentionBox, Loc.Settings.CustomRetentionHint);
         AutomationProperties.SetName(ToolbarResetOrderButton, Loc.Settings.ToolbarResetOrderButton);
         AutomationProperties.SetHelpText(ToolbarResetOrderButton, Loc.Settings.ToolbarLayoutHint);
+        SyncClockChimeAccessibility();
 
         // Page 3: 音乐与歌词
         AutomationProperties.SetName(EnableMediaQuickButton, Loc.Settings.EnableNowButton);
@@ -1763,6 +1771,7 @@ public partial class SettingsWindow : Window
         "volume" => "\uE995",
         "usb" => "\uE88E",
         "network" => "\uE701",
+        "clock-chime" => "\uE823",
         _ => "\uE946",
     };
 
@@ -1816,8 +1825,27 @@ public partial class SettingsWindow : Window
             AutomationProperties.SetHelpText(box, Loc.Settings.EventsHint);
 
             var set = provider.Set;
-            box.Checked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: true); set(true); SyncToolbarLayout(); } };
-            box.Unchecked += (_, _) => { if (!_loading) { AnimateSwitchKnob(box, turnedOn: false); set(false); SyncToolbarLayout(); } };
+            var isChime = string.Equals(provider.Id, ClockChimeHelper.ChimeProviderId, StringComparison.OrdinalIgnoreCase);
+            box.Checked += (_, _) =>
+            {
+                if (_loading) return;
+                AnimateSwitchKnob(box, turnedOn: true);
+                set(true);
+                SyncToolbarLayout();
+                if (isChime)
+                {
+                    SyncClockChimeControls(forceFields: false);
+                    RefreshSegmentLabelsAndPosition(animate: false);
+                }
+            };
+            box.Unchecked += (_, _) =>
+            {
+                if (_loading) return;
+                AnimateSwitchKnob(box, turnedOn: false);
+                set(false);
+                SyncToolbarLayout();
+                if (isChime) SyncClockChimeControls(forceFields: false);
+            };
 
             var cell = new Border
             {
@@ -2934,6 +2962,7 @@ public partial class SettingsWindow : Window
         TimingDrawer.Expanded += (_, _) =>
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(ScrollToLyricTimingSection));
         RetentionDrawer.Expanded += (_, _) => RefreshSegmentLabelsAndPosition(animate: false);
+        WireClockChimeEvents();
         ClearWeatherButton.Click += (_, _) =>
         {
             _locationGeneration++;
@@ -3965,6 +3994,8 @@ public partial class SettingsWindow : Window
             6.5,
             cellStyle);
 
+        BuildClockChimeSegmentStrip(uiFont, cellStyle);
+
         _lyricSeg ??= new SlidingSegmentStrip<LyricTranslationMode>(
             SegRoot,
             SegmentModes,
@@ -3992,6 +4023,9 @@ public partial class SettingsWindow : Window
     {
         var generalVisible = PageGeneral.Visibility == Visibility.Visible;
         var modulesVisible = PageModules.Visibility == Visibility.Visible && ShelfRetentionPanel.Visibility == Visibility.Visible;
+        var chimeVisible = PageModules.Visibility == Visibility.Visible
+            && SystemDrawer.IsExpanded
+            && ClockChimeSection.Visibility == Visibility.Visible;
         var musicVisible = PageMusic.Visibility == Visibility.Visible;
         var aboutVisible = PageAbout.Visibility == Visibility.Visible;
 
@@ -4002,6 +4036,7 @@ public partial class SettingsWindow : Window
         _fullscreenSeg?.SyncCurrentSilently(_bridge.FullscreenBehavior);
         _clipRetSeg?.SyncCurrentSilently(_bridge.Config.ClipboardRetention);
         _filesRetSeg?.SyncCurrentSilently(_bridge.Config.FilesRetention);
+        _clockChimeIntervalSeg?.SyncCurrentSilently(_bridge.ClockChimeInterval);
         _feedbackCategorySeg?.SyncCurrentSilently(_feedbackCategory);
 
         _langSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
@@ -4011,6 +4046,7 @@ public partial class SettingsWindow : Window
         _fullscreenSeg?.RefreshLabelsAndLayout(generalVisible, animate, Dispatcher, () => _isClosed, () => PageGeneral.Visibility == Visibility.Visible);
         _clipRetSeg?.RefreshLabelsAndLayout(modulesVisible, animate: false, Dispatcher, () => _isClosed, () => PageModules.Visibility == Visibility.Visible && ShelfRetentionPanel.Visibility == Visibility.Visible);
         _filesRetSeg?.RefreshLabelsAndLayout(modulesVisible, animate: false, Dispatcher, () => _isClosed, () => PageModules.Visibility == Visibility.Visible && ShelfRetentionPanel.Visibility == Visibility.Visible);
+        _clockChimeIntervalSeg?.RefreshLabelsAndLayout(chimeVisible, animate: false, Dispatcher, () => _isClosed, () => PageModules.Visibility == Visibility.Visible && SystemDrawer.IsExpanded && ClockChimeSection.Visibility == Visibility.Visible);
         _lyricSeg?.RefreshLabelsAndLayout(musicVisible, animate: false, Dispatcher, () => _isClosed, () => PageMusic.Visibility == Visibility.Visible);
         _feedbackCategorySeg?.RefreshLabelsAndLayout(aboutVisible, animate: false, Dispatcher, () => _isClosed, () => PageAbout.Visibility == Visibility.Visible);
     }

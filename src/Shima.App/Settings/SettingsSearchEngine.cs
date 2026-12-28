@@ -453,8 +453,25 @@ internal static class SettingsSearchEngine
             [
                 "系统状态提醒", "系统弹窗", "系统事件", "电源", "电量", "充电", "音量", "静音", "u盘",
                 "插拔", "网络状态", "断网", "大写锁定", "麦克风", "亮度", "下载完成", "省电模式", "轻提示",
+                "整点报时", "报时",
                 "system notifications", "alerts", "events", "power", "battery", "volume", "usb",
-                "network", "wifi", "caps lock", "mic", "brightness", "toast", "popups",
+                "network", "wifi", "caps lock", "mic", "brightness", "toast", "popups", "hourly chime",
+            ]),
+        new(
+            Id: "modules.clock_chime",
+            TabIndex: TabModules,
+            TargetName: "ClockChimeSection",
+            DrawerName: "SystemDrawer",
+            IsPluginPanelTarget: false,
+            GetTitle: () => Loc.Settings.ClockChimeTitle,
+            GetDescription: () => Loc.Settings.ClockChimeHint,
+            GetPathLabel: () => PathModules("System alerts › Hourly Chime", "系统弹窗 › 整点报时"),
+            Keywords:
+            [
+                "整点报时", "报时", "半点报时", "自定义报时", "自定义时间", "自定义时刻", "定时提醒",
+                "报时频率", "生效时段", "免打扰", "夜间静音", "固定时刻", "试弹", "闹钟",
+                "hourly chime", "time chime", "chime", "custom time", "custom times", "schedule",
+                "frequency", "active hours", "quiet hours", "reminder", "half hour", "quarter hour",
             ]),
         new(
             Id: "modules.toolbar",

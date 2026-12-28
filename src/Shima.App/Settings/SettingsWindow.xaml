@@ -2422,7 +2422,230 @@
                                     <Border x:Name="SystemEventsCard"
                                             Style="{StaticResource Card}"
                                             Padding="10,7">
-                                        <UniformGrid x:Name="ProviderList" Columns="2"/>
+                                        <StackPanel>
+                                            <UniformGrid x:Name="ProviderList" Columns="2"/>
+
+                                            <!-- 整点报时与自定义时刻配置区（开启「整点报时」后展开） -->
+                                            <StackPanel x:Name="ClockChimeSection"
+                                                        Margin="3,6,3,3"
+                                                        Visibility="Collapsed">
+                                                <Border Height="1" Background="#FFEAE7DC" Margin="0,2,0,9"/>
+
+                                                <!-- 标题行 + 即时试弹预览 -->
+                                                <Grid Margin="0,0,0,7">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                                        <TextBlock x:Name="ClockChimeTitleText"
+                                                                   Text="Chime &amp; Custom Times"
+                                                                   FontFamily="{StaticResource UiFont}"
+                                                                   FontSize="12"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="#FF141413"/>
+                                                        <TextBlock x:Name="ClockChimeHintText"
+                                                                   Text="Configure frequency, active hours, or custom reminder times."
+                                                                   FontFamily="{StaticResource UiFont}"
+                                                                   FontSize="11"
+                                                                   Foreground="#FF69675F"
+                                                                   TextWrapping="Wrap"
+                                                                   Margin="0,1,0,0"/>
+                                                    </StackPanel>
+                                                    <Button x:Name="ClockChimePreviewButton"
+                                                            Grid.Column="1"
+                                                            Style="{StaticResource CompactPillButton}"
+                                                            Padding="10,3"
+                                                            FontSize="11"
+                                                            VerticalAlignment="Center"
+                                                            Content="Preview"/>
+                                                </Grid>
+
+                                                <!-- 报时频率分段条 -->
+                                                <Grid Margin="0,0,0,7">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <TextBlock x:Name="ClockChimeIntervalLabelText"
+                                                               Text="Frequency"
+                                                               FontFamily="{StaticResource UiFont}"
+                                                               FontSize="11.5"
+                                                               FontWeight="Medium"
+                                                               Foreground="#FF3E3D39"
+                                                               VerticalAlignment="Center"
+                                                               Margin="0,0,8,0"/>
+                                                    <Border Grid.Column="1"
+                                                            Background="#FFECE9DF"
+                                                            BorderBrush="#FFDCD8C9"
+                                                            BorderThickness="1"
+                                                            CornerRadius="8.5"
+                                                            Padding="2">
+                                                        <Grid x:Name="ClockChimeIntervalSegRoot"/>
+                                                    </Border>
+                                                </Grid>
+
+                                                <!-- 生效时段行（周期报时生效；仅自定义模式下自动隐藏） -->
+                                                <Grid x:Name="ClockChimeActiveWindowRow" Margin="0,0,0,8">
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel VerticalAlignment="Center" Margin="0,0,8,0">
+                                                        <TextBlock x:Name="ClockChimeActiveWindowLabelText"
+                                                                   Text="Active hours"
+                                                                   FontFamily="{StaticResource UiFont}"
+                                                                   FontSize="11.5"
+                                                                   FontWeight="Medium"
+                                                                   Foreground="#FF3E3D39"/>
+                                                        <TextBlock x:Name="ClockChimeActiveWindowHintText"
+                                                                   Text="All day · periodic chimes"
+                                                                   FontFamily="{StaticResource UiFont}"
+                                                                   FontSize="10.5"
+                                                                   Foreground="#FF69675F"
+                                                                   Margin="0,1,0,0"/>
+                                                    </StackPanel>
+                                                    <StackPanel x:Name="ClockChimeRangeInputsPanel"
+                                                                Grid.Column="1"
+                                                                Orientation="Horizontal"
+                                                                VerticalAlignment="Center"
+                                                                Margin="0"
+                                                                Visibility="Collapsed">
+                                                        <TextBox x:Name="ClockChimeStartBox"
+                                                                 Style="{StaticResource CompactAliasTextBox}"
+                                                                 Width="54" Height="23"
+                                                                 MaxLength="5"
+                                                                 TextAlignment="Center"
+                                                                 VerticalContentAlignment="Center"
+                                                                 InputMethod.IsInputMethodEnabled="False"
+                                                                 Text="08:00"/>
+                                                        <TextBlock Text="–"
+                                                                   FontFamily="{StaticResource UiFont}"
+                                                                   FontSize="11.5"
+                                                                   Foreground="#FF69675F"
+                                                                   VerticalAlignment="Center"
+                                                                   Margin="5,0"/>
+                                                        <TextBox x:Name="ClockChimeEndBox"
+                                                                 Style="{StaticResource CompactAliasTextBox}"
+                                                                 Width="54" Height="23"
+                                                                 MaxLength="5"
+                                                                 TextAlignment="Center"
+                                                                 VerticalContentAlignment="Center"
+                                                                 InputMethod.IsInputMethodEnabled="False"
+                                                                 Text="23:00"/>
+                                                    </StackPanel>
+                                                    <CheckBox x:Name="ClockChimeWindowBox"
+                                                              Grid.Column="2"
+                                                              VerticalAlignment="Center"/>
+                                                </Grid>
+
+                                                <!-- 自定义时刻列表 -->
+                                                <StackPanel x:Name="ClockChimeCustomTimesPanel">
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock x:Name="ClockChimeCustomTimesLabelText"
+                                                                   Text="Custom times"
+                                                                   FontFamily="{StaticResource UiFont}"
+                                                                   FontSize="11.5"
+                                                                   FontWeight="Medium"
+                                                                   Foreground="#FF3E3D39"
+                                                                   VerticalAlignment="Center"/>
+                                                        <TextBlock x:Name="ClockChimeCustomTimesHintText"
+                                                                   Grid.Column="1"
+                                                                   Text="Pops even on clock · up to 24"
+                                                                   FontFamily="{StaticResource UiFont}"
+                                                                   FontSize="10.5"
+                                                                   Foreground="#FF69675F"
+                                                                   HorizontalAlignment="Right"
+                                                                   VerticalAlignment="Center"
+                                                                   Margin="8,0,0,0"
+                                                                   TextTrimming="CharacterEllipsis"/>
+                                                    </Grid>
+
+                                                    <Grid Margin="0,5,0,0">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="66"/>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Grid>
+                                                            <TextBox x:Name="ClockChimeTimeInput"
+                                                                     Style="{StaticResource CompactAliasTextBox}"
+                                                                     Height="25"
+                                                                     MaxLength="5"
+                                                                     TextAlignment="Center"
+                                                                     VerticalContentAlignment="Center"
+                                                                     InputMethod.IsInputMethodEnabled="False"/>
+                                                            <TextBlock x:Name="ClockChimeTimePlaceholder"
+                                                                       Text="09:30"
+                                                                       FontFamily="{StaticResource UiFont}"
+                                                                       FontSize="11.5"
+                                                                       Foreground="#FF959288"
+                                                                       HorizontalAlignment="Center"
+                                                                       VerticalAlignment="Center"
+                                                                       IsHitTestVisible="False"/>
+                                                        </Grid>
+                                                        <Grid Grid.Column="1" Margin="6,0">
+                                                            <TextBox x:Name="ClockChimeLabelInput"
+                                                                     Style="{StaticResource CompactAliasTextBox}"
+                                                                     Height="25"
+                                                                     MaxLength="16"
+                                                                     VerticalContentAlignment="Center"/>
+                                                            <TextBlock x:Name="ClockChimeLabelPlaceholder"
+                                                                       Text="Note (optional, e.g. Water)"
+                                                                       FontFamily="{StaticResource UiFont}"
+                                                                       FontSize="11.5"
+                                                                       Foreground="#FF959288"
+                                                                       VerticalAlignment="Center"
+                                                                       Margin="9,0,8,0"
+                                                                       TextTrimming="CharacterEllipsis"
+                                                                       IsHitTestVisible="False"/>
+                                                        </Grid>
+                                                        <Button x:Name="ClockChimeAddButton"
+                                                                Grid.Column="2"
+                                                                Style="{StaticResource CompactPillButton}"
+                                                                Padding="11,3.5"
+                                                                FontSize="11.5"
+                                                                VerticalAlignment="Center"
+                                                                Content="+ Add"/>
+                                                    </Grid>
+
+                                                    <TextBlock x:Name="ClockChimeErrorText"
+                                                               FontFamily="{StaticResource UiFont}"
+                                                               FontSize="11"
+                                                               Foreground="#FFB83227"
+                                                               Margin="2,4,0,0"
+                                                               TextWrapping="Wrap"
+                                                               Visibility="Collapsed"
+                                                               AutomationProperties.LiveSetting="Polite"/>
+
+                                                    <Border x:Name="ClockChimeEmptyHintBorder"
+                                                            CornerRadius="8"
+                                                            Background="#FFFAF9F5"
+                                                            BorderBrush="#FFE2DFD2"
+                                                            BorderThickness="1"
+                                                            Padding="9,6"
+                                                            Margin="0,6,0,0"
+                                                            Visibility="Collapsed">
+                                                        <TextBlock x:Name="ClockChimeEmptyHintText"
+                                                                   Text="No custom times yet — add one above to receive alerts."
+                                                                   FontFamily="{StaticResource UiFont}"
+                                                                   FontSize="11"
+                                                                   Foreground="#FF69675F"
+                                                                   TextWrapping="Wrap"/>
+                                                    </Border>
+
+                                                    <WrapPanel x:Name="ClockChimeChipsPanel"
+                                                               Orientation="Horizontal"
+                                                               Margin="0,6,0,0"
+                                                               Visibility="Collapsed"/>
+                                                </StackPanel>
+                                            </StackPanel>
+                                        </StackPanel>
                                     </Border>
                                 </StackPanel>
                             </Expander>

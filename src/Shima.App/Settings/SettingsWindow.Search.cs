@@ -646,6 +646,11 @@ public partial class SettingsWindow
             {
                 target = MonitorTargetSegRoot;
             }
+            else if (string.Equals(entry.TargetName, nameof(ClockChimeSection), StringComparison.Ordinal)
+                && ClockChimeSection.Visibility != Visibility.Visible)
+            {
+                target = ProviderList;
+            }
             else if (!string.IsNullOrEmpty(entry.TargetName))
             {
                 target = FindName(entry.TargetName) as FrameworkElement;
