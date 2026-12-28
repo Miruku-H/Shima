@@ -1314,6 +1314,134 @@ internal static partial class ManagedProbe
         clock.Advance(3);
         Check(!reader.EvaluateStopDebounceNowForTest(), "Stop debounce clears IsRunning=false after 4s");
 
+        // Multi-step turn usage regression: token_usage_record carries BOTH per-request `usage` and
+        // running cumulative `turn_token_usage` / `thread_token_usage`. Summing `turn_token_usage`
+        // causes O(N^2) inflation; reader must sum per-request `usage` (including zero-token steps).
+        var multiStepFile = Path.Combine(dayDir, "rollout-2026-12-24-multistep.jsonl");
+        File.WriteAllText(multiStepFile, string.Join("\n",
+        [
+            JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(40).ToString("O"), type = "turn_context", payload = new { model = "gpt-6.3-astra", effort = "xhigh" } }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.AddSeconds(41).ToString("O"),
+                type = "token_usage_record",
+                payload = new
+                {
+                    model = "gpt-6.3-astra",
+                    usage = new { input_tokens = 20_831L, cached_input_tokens = 0L, output_tokens = 170L, total_tokens = 21_001L },
+                    turn_token_usage = new { total_tokens = 21_001L },
+                    thread_token_usage = new { total_tokens = 21_001L }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.AddSeconds(42).ToString("O"),
+                type = "token_usage_record",
+                payload = new
+                {
+                    model = "gpt-6.3-astra",
+                    usage = new { input_tokens = 23_605L, cached_input_tokens = 20_828L, output_tokens = 185L, total_tokens = 23_790L },
+                    turn_token_usage = new { total_tokens = 44_791L },
+                    thread_token_usage = new { total_tokens = 44_791L }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.AddSeconds(43).ToString("O"),
+                type = "token_usage_record",
+                payload = new
+                {
+                    model = "gpt-6.3-astra",
+                    usage = new { input_tokens = 25_603L, cached_input_tokens = 23_602L, output_tokens = 169L, total_tokens = 25_772L },
+                    turn_token_usage = new { total_tokens = 70_563L },
+                    thread_token_usage = new { total_tokens = 70_563L }
+                }
+            }),
+            JsonSerializer.Serialize(new
+            {
+                timestamp = t0.AddSeconds(44).ToString("O"),
+                type = "token_usage_record",
+                payload = new
+                {
+                    model = "gpt-6.3-astra",
+                    usage = new { input_tokens = 0L, output_tokens = 0L, total_tokens = 0L },
+                    turn_token_usage = new { total_tokens = 70_563L },
+                    thread_token_usage = new { total_tokens = 70_563L }
+                }
+            }),
+        ]) + "\n", new System.Text.UTF8Encoding(false));
+        File.SetLastWriteTimeUtc(multiStepFile, t0.AddSeconds(44).UtcDateTime);
+        var snapMulti = reader.RefreshNowForTest();
+        var astraModel = snapMulti.TopModels.FirstOrDefault(m => m.ModelName == "GPT-6.3 Astra (XHigh)");
+        Check(astraModel is { Requests: 4, TotalTokens: 70_563L },
+            $"CodexUsageReader sums per-request usage instead of cumulative turn_token_usage (got reqs={astraModel?.Requests}, tokens={astraModel?.TotalTokens})");
+
+        // Large >8 MB session file + >1 MB oversized line skip + mid-write oversized line resume regression
+        var largeFile = Path.Combine(dayDir, "rollout-2026-12-24-large.jsonl");
+        try
+        {
+            using (var sw = new StreamWriter(largeFile, append: false, new System.Text.UTF8Encoding(false)))
+            {
+                sw.WriteLine(JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(50).ToString("O"), type = "turn_context", payload = new { model = "gpt-6.3-astra", effort = "low" } }));
+                var fillerLine = JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(51).ToString("O"), type = "response_item", payload = new { content = new string('a', 4000) } });
+                for (var i = 0; i < 1150; i++) sw.WriteLine(fillerLine); // ~4.6 MB
+                // Single oversized >1.2 MB line (exceeds both 512 KB MaxLineBytes and 1 MB ReadChunkBytes)
+                sw.Write("{\"type\":\"response_item\",\"payload\":{\"blob\":\"");
+                sw.Write(new string('b', 1_250_000));
+                sw.WriteLine("\"}}");
+                for (var i = 0; i < 1050; i++) sw.WriteLine(fillerLine); // another ~4.2 MB -> total > 10 MB
+                sw.WriteLine(JsonSerializer.Serialize(new
+                {
+                    timestamp = t0.AddSeconds(55).ToString("O"),
+                    type = "token_usage_record",
+                    payload = new
+                    {
+                        model = "gpt-6.3-astra",
+                        usage = new { input_tokens = 12_000L, output_tokens = 345L, total_tokens = 12_345L },
+                        turn_token_usage = new { total_tokens = 999_999L }
+                    }
+                }));
+            }
+            File.SetLastWriteTimeUtc(largeFile, t0.AddSeconds(55).UtcDateTime);
+            var largeLen1 = new FileInfo(largeFile).Length;
+            var snapLarge1 = reader.RefreshNowForTest();
+            var lowModel1 = snapLarge1.TopModels.FirstOrDefault(m => m.ModelName == "GPT-6.3 Astra (Low)");
+            Check(largeLen1 > 9 * 1024 * 1024
+                && reader.GetFileByteOffsetForTest(largeFile) == largeLen1
+                && lowModel1 is { Requests: 1, TotalTokens: 12_345L },
+                $"CodexUsageReader streams past 8 MB and >1 MB oversized lines without truncation (len={largeLen1}, offset={reader.GetFileByteOffsetForTest(largeFile)}, tokens={lowModel1?.TotalTokens})");
+
+            // Mid-write oversized line (>512 KB without trailing '\n'), then completed + valid record appended
+            File.AppendAllText(largeFile, "{\"type\":\"response_item\",\"payload\":{\"blob\":\"" + new string('c', 600_000), new System.Text.UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(largeFile, t0.AddSeconds(56).UtcDateTime);
+            _ = reader.RefreshNowForTest();
+            var midOversizedOffset = reader.GetFileByteOffsetForTest(largeFile);
+            File.AppendAllText(largeFile,
+                new string('c', 100_000) + "\"}}\n"
+                + JsonSerializer.Serialize(new
+                {
+                    timestamp = t0.AddSeconds(57).ToString("O"),
+                    type = "token_usage_record",
+                    payload = new
+                    {
+                        model = "gpt-6.3-astra",
+                        usage = new { input_tokens = 2_000L, output_tokens = 100L, total_tokens = 2_100L },
+                        turn_token_usage = new { total_tokens = 888_888L }
+                    }
+                }) + "\n",
+                new System.Text.UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(largeFile, t0.AddSeconds(57).UtcDateTime);
+            var snapLarge2 = reader.RefreshNowForTest();
+            var lowModel2 = snapLarge2.TopModels.FirstOrDefault(m => m.ModelName == "GPT-6.3 Astra (Low)");
+            Check(midOversizedOffset > largeLen1
+                && lowModel2 is { Requests: 2, TotalTokens: 14_445L },
+                $"CodexUsageReader cleanly resumes after a mid-write oversized line (reqs={lowModel2?.Requests}, tokens={lowModel2?.TotalTokens})");
+        }
+        finally
+        {
+            try { File.Delete(largeFile); } catch { }
+        }
+
         // Model formatting checks (o3, gpt-5.3-codex, gpt-5.4)
         Check(CodexUsageReader.FormatCodexModelDisplay("o3", null) == ("o3", "o3")
             && CodexUsageReader.FormatCodexModelDisplay("gpt-5.4", "xhigh") == ("GPT-5.4 (XHigh)", "GPT-5.4 · XHigh")
