@@ -13,7 +13,7 @@
   <sub><a href="https://github.com/Miruku-H/Shima/releases/tag/v2.0.1">v2.0.1</a> · Windows 10 / 11 x64 · <a href="LICENSE">MIT</a></sub>
 </p>
 
-<p align="center"><sub>下方动图取自 Shima Windows 客户端，使用示例数据。点击图片进入官网演示。</sub></p>
+<p align="center"><sub>下方动图使用 Windows 客户端实录和示例数据。点击图片可在官网交互，体验高帧率律动和六款彩窗。</sub></p>
 
 ## 听歌
 

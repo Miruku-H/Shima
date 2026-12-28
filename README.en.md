@@ -13,7 +13,7 @@
   <sub><a href="https://github.com/Miruku-H/Shima/releases/tag/v2.0.1">v2.0.1</a> · Windows 10 / 11 x64 · <a href="LICENSE">MIT</a></sub>
 </p>
 
-<p align="center"><sub>Captured from the Shima Windows app with sample data. Select a clip to open the demo.</sub></p>
+<p align="center"><sub>Recorded in the Windows app with sample data. Select a clip to try the interactive demo, smooth visualizer and six stained-glass designs.</sub></p>
 
 ## Music
 
