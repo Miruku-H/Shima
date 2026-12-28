@@ -414,6 +414,19 @@ if (args.Contains("--lyric-fx-shots"))
     return WeatherProbe.LyricEffectsTests.Run(shotDir) ? 0 : 2;
 }
 
+if (args.Contains("--intro-tide") || args.Contains("--intro-tide-shots"))
+{
+    string? shotDir = null;
+    var dirIdx = Array.IndexOf(args, "--intro-tide-shots");
+    if (dirIdx >= 0)
+    {
+        shotDir = dirIdx + 1 < args.Length && !args[dirIdx + 1].StartsWith("--", StringComparison.Ordinal)
+            ? args[dirIdx + 1]
+            : Path.Combine(Environment.CurrentDirectory, "intro-tide-shots");
+    }
+    return WeatherProbe.IntroLiquidTideTests.Run(shotDir) ? 0 : 2;
+}
+
 if (args.Contains("--dot-viz-shots"))
 {
     var dirIdx = Array.IndexOf(args, "--dot-viz-shots");
@@ -509,6 +522,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("YrcLyricsTests", () => WeatherProbe.YrcLyricsTests.Run()),
         ("MultiSourceLyricsTests", () => WeatherProbe.MultiSourceLyricsTests.Run()),
         ("LyricEffectsTests", () => WeatherProbe.LyricEffectsTests.Run()),
+        ("IntroLiquidTideTests", () => WeatherProbe.IntroLiquidTideTests.Run()),
         ("RrharilShowTests", () => WeatherProbe.RrharilShowTests.Run()),
         ("HoverAndGuideTests", () => WeatherProbe.HoverAndGuideTests.Run()),
         ("PlaybackAuditFixesTests", () => WeatherProbe.PlaybackAuditFixesTests.Run()),

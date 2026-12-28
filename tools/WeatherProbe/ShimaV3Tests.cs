@@ -365,6 +365,116 @@ internal static class ShimaV3Tests
                 $"attempts={sampler.Attempts}, resources={sampler.HasResourcesForTest}");
         });
 
+        RunCase("Backdrop: 真实异步采样路径不阻塞 UI 线程、单飞防堆叠、丢弃过期代次且关窗不死等", () =>
+        {
+            using var entered = new ManualResetEventSlim(false);
+            using var release = new ManualResetEventSlim(false);
+            var calls = 0;
+            var nextLuma = 0.05;
+            var win = new IslandWindow();
+            try
+            {
+                win.AsyncBackdropSampleOverrideForTest = (_, _, _, _) =>
+                {
+                    Interlocked.Increment(ref calls);
+                    entered.Set();
+                    release.Wait(5000);
+                    return (true, nextLuma);
+                };
+                win.SetSurfaceThemeMode(SurfaceThemeMode.Auto);
+
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                win.TickBackdropForTest();
+                sw.Stop();
+                if (sw.ElapsedMilliseconds >= 250 || !win.IsBackdropSampleInFlightForTest)
+                    return (false, $"异步采样阻塞或未置在途标志: elapsed={sw.ElapsedMilliseconds}ms, inFlight={win.IsBackdropSampleInFlightForTest}");
+                if (!entered.Wait(2000))
+                    return (false, "后台采样任务未按预期进入执行");
+
+                for (var i = 0; i < 5; i++)
+                    win.TickBackdropForTest();
+                if (Volatile.Read(ref calls) != 1)
+                    return (false, $"单飞保护失效: calls={calls}");
+
+                // 采样在途期间切到固定 Dark，放行后过期代次结果不得把主题翻成 Light
+                win.SetSurfaceThemeMode(SurfaceThemeMode.Dark);
+                release.Set();
+                var deadline = Environment.TickCount64 + 2500;
+                while (win.IsBackdropSampleInFlightForTest && Environment.TickCount64 < deadline)
+                {
+                    FlushUi(DispatcherPriority.Background);
+                    Thread.Sleep(10);
+                }
+                if (win.IsBackdropSampleInFlightForTest || win.IsLightSurfaceForTest)
+                    return (false, $"过期代次未丢弃或未清在途标志: inFlight={win.IsBackdropSampleInFlightForTest}, light={win.IsLightSurfaceForTest}");
+
+                // 切回 Auto 正常完成一次暗背景采样 -> 翻成 Light
+                entered.Reset();
+                release.Reset();
+                win.SetSurfaceThemeMode(SurfaceThemeMode.Auto);
+                win.TickBackdropForTest();
+                if (!entered.Wait(2000))
+                    return (false, "二次异步采样未进入");
+                release.Set();
+                deadline = Environment.TickCount64 + 2500;
+                while ((win.IsBackdropSampleInFlightForTest || !win.IsLightSurfaceForTest) && Environment.TickCount64 < deadline)
+                {
+                    FlushUi(DispatcherPriority.Background);
+                    Thread.Sleep(10);
+                }
+                if (!win.IsLightSurfaceForTest)
+                    return (false, "正常异步暗背景采样未切到浅色岛体");
+
+                // 采样卡住期间关闭窗口，Close() 必须立即返回不死等后台线程
+                entered.Reset();
+                release.Reset();
+                win.TickBackdropForTest();
+                if (!entered.Wait(2000))
+                    return (false, "关窗前异步采样未进入");
+                sw.Restart();
+                win.Close();
+                sw.Stop();
+                release.Set();
+                if (sw.ElapsedMilliseconds >= 250)
+                    return (false, $"在途采样期间 Close() 耗时过长: {sw.ElapsedMilliseconds}ms");
+            }
+            finally
+            {
+                release.Set();
+                try { win.Close(); } catch { }
+            }
+
+            // 直接验证 BackdropContrastSampler.Dispose() 在跨线程阻塞采样时不死等，且后台退出后自动释放 GDI 资源
+            using var rawSampler = new BackdropContrastSampler();
+            using var samplerEntered = new ManualResetEventSlim(false);
+            using var samplerRelease = new ManualResetEventSlim(false);
+            rawSampler.ReadForTest = () =>
+            {
+                samplerEntered.Set();
+                samplerRelease.Wait(5000);
+                return 0.1;
+            };
+            var worker = Task.Run(() => rawSampler.TrySampleDarkBackdrop(100, 10, 200, 40, out _));
+            if (!samplerEntered.Wait(2000))
+            {
+                samplerRelease.Set();
+                return (false, "跨线程采样未进入 ReadForTest");
+            }
+            var disposeSw = System.Diagnostics.Stopwatch.StartNew();
+            rawSampler.Dispose();
+            disposeSw.Stop();
+            samplerRelease.Set();
+            if (!worker.Wait(2500))
+                return (false, "后台采样线程未退出");
+            if (disposeSw.ElapsedMilliseconds >= 250
+                || rawSampler.HasResourcesForTest
+                || rawSampler.FailureCount(BackdropContrastSampler.SampleFailure.Disposed) != 1)
+            {
+                return (false, $"Dispose 阻塞或 GDI 滞留: elapsed={disposeSw.ElapsedMilliseconds}ms, resources={rawSampler.HasResourcesForTest}, disposedCount={rawSampler.FailureCount(BackdropContrastSampler.SampleFailure.Disposed)}");
+            }
+            return (true, "");
+        });
+
         // 4. SwitchToMusicOnFreshPlayback respects manually locked views (showing right MediaBanner in Pill),
         //    clears unlocked overlays, and ClickMediaPulseOrbForTest unlocks & switches to music
         RunCase("FreshPlayback: 手动锁定时保锁并在胶囊态右侧弹歌名，未锁定时清覆盖层切回音乐，点击音乐小球显式解锁切回", () =>

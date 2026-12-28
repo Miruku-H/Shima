@@ -933,6 +933,94 @@ internal static partial class ManagedProbe
             && standbyAfter.Windows[0].RemainingPercent == 1.0
             && standbyAfter.Windows[0].ResetsAt == standbyReset5h,
             "Standby preserves alias and true 1% quota immune to active seat's resumed-thread turns");
+
+        // Non-blocking async persistence: UI writes return immediately, reads never block on disk I/O,
+        // rapid bursts coalesce, and DeletePersistedFiles leaves zero zombie files behind.
+        var asyncDir = Path.Combine(dataDir, "async-persist");
+        var asyncStore = new CodexAccountStore(asyncDir);
+        using var writeEntered = new ManualResetEventSlim(false);
+        using var writeRelease = new ManualResetEventSlim(false);
+        asyncStore.BeforeDiskWriteHookForTest = () =>
+        {
+            writeEntered.Set();
+            writeRelease.Wait(5000);
+        };
+        try
+        {
+            var asyncSw = Stopwatch.StartNew();
+            var asyncKey = asyncStore.RecordLiveSnapshot(
+                "1010101010101010",
+                "plus",
+                [new("primary", 300, 90.0, t0.AddHours(3))],
+                t0,
+                out _,
+                activeModelShortName: null,
+                legacyRawAccountKey: null,
+                out _,
+                persistAsync: true);
+            asyncSw.Stop();
+            Check(asyncSw.ElapsedMilliseconds < 250 && writeEntered.Wait(2000),
+                "persistAsync returns immediately without waiting for WriteThrough disk I/O");
+
+            // Reads must not block on _ioGate while disk write is stalled
+            var readSw = Stopwatch.StartNew();
+            var inFlightSnap = asyncStore.GetSnapshot(CodexTelemetrySnapshot.Empty, t0.AddSeconds(1));
+            var inFlightSettings = asyncStore.GetSettingsAccountItems(t0.AddSeconds(1));
+            var hiddenCount = asyncStore.HiddenCount;
+            readSw.Stop();
+            Check(readSw.ElapsedMilliseconds < 250
+                && hiddenCount == 0
+                && inFlightSnap.VisibleAccounts.Single().AccountKey == asyncKey
+                && inFlightSettings.Count == 1,
+                "In-memory reads stay responsive while background disk write is blocked");
+
+            // Enqueue 5 rapid updates while blocked -> coalesces so disk writes < 6 and latest value persists
+            for (var step = 1; step <= 5; step++)
+            {
+                asyncStore.RecordLiveSnapshot(
+                    "1010101010101010",
+                    "plus",
+                    [new("primary", 300, 90.0 - (step * 5.0), t0.AddHours(3))],
+                    t0.AddSeconds(step + 1),
+                    out _,
+                    activeModelShortName: null,
+                    legacyRawAccountKey: null,
+                    out _,
+                    persistAsync: true);
+            }
+            writeRelease.Set();
+            asyncStore.FlushPendingWrites();
+            var coalescedReload = new CodexAccountStore(asyncDir);
+            Check(asyncStore.DiskWriteCountForTest is >= 1 and < 6
+                && coalescedReload.GetSnapshot(CodexTelemetrySnapshot.Empty, t0.AddSeconds(10))
+                    .VisibleAccounts.Single().Windows[0].RemainingPercent == 65.0,
+                "Background writer coalesces burst updates and persists the latest snapshot accurately");
+
+            // DeletePersistedFiles racing an in-flight background write leaves zero files behind
+            writeEntered.Reset();
+            writeRelease.Reset();
+            asyncStore.RecordLiveSnapshot(
+                "1010101010101010",
+                "plus",
+                [new("primary", 300, 50.0, t0.AddHours(3))],
+                t0.AddSeconds(20),
+                out _,
+                activeModelShortName: null,
+                legacyRawAccountKey: null,
+                out _,
+                persistAsync: true);
+            Check(writeEntered.Wait(2000), "in-flight write entered before DeletePersistedFiles");
+            var deleteTask = Task.Run(() => asyncStore.DeletePersistedFiles());
+            writeRelease.Set();
+            Check(deleteTask.Wait(3000), "DeletePersistedFiles completes cleanly after in-flight write releases");
+            asyncStore.FlushPendingWrites();
+            Check(!File.Exists(asyncStore.AccountsFilePath) && !File.Exists(asyncStore.SaltFilePath),
+                "DeletePersistedFiles prevents stale async write from leaving zombie accounts.json or salt");
+        }
+        finally
+        {
+            writeRelease.Set();
+        }
     }
 
     private static void CodexUsageReaderTests(string sessionsDir)
@@ -1535,6 +1623,17 @@ internal static partial class ManagedProbe
         Until(() => updates.Count != 0, "fresh session");
         Check(next.SessionId != old && updates.Count == 1 && updates[0].Snapshot?.Seq == 1,
             "queued old callback cannot revive snapshot");
+
+        // Fast non-blocking UI-thread Dispose terminates job immediately without waiting on pipe teardown
+        var fastChild = Child("silent");
+        using var fastHandle = Process.GetProcessById(fastChild.Process.Id);
+        var fastSession = new StdioJsonRpcTransport(fastChild, dispatcher, Allowed, Deliver);
+        Until(() => fastSession.Ready, "fast-dispose session ready");
+        var disposeWatch = Stopwatch.StartNew();
+        fastSession.Dispose();
+        disposeWatch.Stop();
+        Check(disposeWatch.ElapsedMilliseconds < 500 && fastHandle.WaitForExit(1000),
+            "UI-thread Dispose returns immediately and kills sidecar job cleanly");
     }
 
     internal static void Live(string root)
