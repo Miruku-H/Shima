@@ -203,6 +203,21 @@
                     <Path x:Name="RoseWingLights" Fill="#FFDB91"/>
                 </Grid>
 
+                <!-- Split 态右侧悬浮气泡内的音乐律动融合层（琉璃光球 + 环轨共振丝弦，位于 BodyShape 上方、全部右侧前景下方并裁切于气泡内腔）。 -->
+                <r:AgyOrbMusicAura x:Name="AgyOrbMusicAura"
+                                   Width="260" Height="32"
+                                   HorizontalAlignment="Left"
+                                   VerticalAlignment="Top"
+                                   Opacity="0"
+                                   IsHitTestVisible="False">
+                    <r:AgyOrbMusicAura.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="AgyOrbMusicAuraScale"/>
+                            <TranslateTransform x:Name="AgyOrbMusicAuraShift"/>
+                        </TransformGroup>
+                    </r:AgyOrbMusicAura.RenderTransform>
+                </r:AgyOrbMusicAura>
+
                 <!-- Split 态右侧的瞬时事件圆。只放一个字形 —— 瞬时事件的信息量小，
                      塞文字会把岛体撑得很长，而真机上这里也就是一个图标。
                      位置由 SplitShift 每帧推到桥的右端，不走布局。 -->
@@ -333,21 +348,6 @@
                         </Ellipse.RenderTransform>
                     </Ellipse>
                 </Grid>
-
-                <!-- Split 态右侧 AGY 运行球内的背景音乐融合层（琉璃光球 + 环轨共振丝弦，位于旋转弧下方并裁切于气泡内腔）。 -->
-                <r:AgyOrbMusicAura x:Name="AgyOrbMusicAura"
-                                   Width="92" Height="32"
-                                   HorizontalAlignment="Left"
-                                   VerticalAlignment="Top"
-                                   Opacity="0"
-                                   IsHitTestVisible="False">
-                    <r:AgyOrbMusicAura.RenderTransform>
-                        <TransformGroup>
-                            <ScaleTransform x:Name="AgyOrbMusicAuraScale"/>
-                            <TranslateTransform x:Name="AgyOrbMusicAuraShift"/>
-                        </TransformGroup>
-                    </r:AgyOrbMusicAura.RenderTransform>
-                </r:AgyOrbMusicAura>
 
                 <!-- Split 态右侧 AGY 运行中白色旋转指示器（24×24 高清渐变环，并发 ≥ 2 时圆心显示静止矢量数字；上下文 ≥80% 自动染预警/临界色）。 -->
                 <r:AgySplitSpinner x:Name="AgySplitSpinner"

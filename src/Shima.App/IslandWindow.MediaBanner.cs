@@ -268,6 +268,18 @@ public partial class IslandWindow
         return _backgroundMediaPlaying;
     }
 
+    /// <summary>检测当前是否正在播歌（含主岛体正在展示歌词/音乐页与后台听歌两种情形），专供右侧悬浮气泡音乐融合层使用。</summary>
+    private bool ResolveActiveOrBackgroundMediaPlaying()
+    {
+        if (_mediaPulseOverrideForTest is { } forced) return forced;
+        if (_mediaDetached || !_mediaPulseEnabled) return false;
+        if (_activity is not null && string.Equals(_activity.ProviderId, MediaViewId, StringComparison.Ordinal))
+            return _activity.IsPlaying;
+        if (_scheduler?.CurrentOf(MediaViewId) is { } current)
+            return current.IsPlaying;
+        return _backgroundMediaPlaying;
+    }
+
     /// <summary>独立于频谱脉冲开关的后台播放检测，专供艺人开场去重判断使用。</summary>
     private bool ResolveActualBackgroundMediaPlaying()
     {
@@ -280,6 +292,12 @@ public partial class IslandWindow
     private Color? ResolveBackgroundMediaAccent()
     {
         if (_mediaPulseAccentOverrideForTest is { } forced) return forced;
+        if (_activity is not null
+            && string.Equals(_activity.ProviderId, MediaViewId, StringComparison.Ordinal)
+            && _activity.AccentColor is { } activeAccent)
+        {
+            return activeAccent;
+        }
         if (_scheduler?.CurrentOf(MediaViewId) is { } current && current.AccentColor is { } c)
             return c;
         return _backgroundMediaAccent;
@@ -372,38 +390,106 @@ public partial class IslandWindow
             ApplyAgyOrbMusicAuraPalette();
 
         var wantPulse = ShouldWantMediaPulseNow();
-        var wantAgyAura = ShouldWantAgyOrbMusicAuraNow();
+        var (wantSplitAura, wantAuraMode, _) = EvaluateSplitMusicAuraNow();
         var synced = wantPulse == (_mediaPulseDisplayed && _mediaPulseOpacity.Target > 0.5 && _split.Target > 0.5)
-            && wantAgyAura == _agyOrbMusicAuraActive;
+            && wantSplitAura == _agyOrbMusicAuraActive
+            && (!wantSplitAura || wantAuraMode == AgyOrbMusicAura.Mode);
         if (!synced)
         {
             ApplyState(animate: true);
         }
         else if ((wantPulse && !_renderHooked && IsMediaSplitPulsing)
-            || (wantAgyAura && !_renderHooked && IsAgyAnimating))
+            || (wantSplitAura && !_renderHooked && (IsAgyAnimating || IsSplitMusicAuraAnimating)))
         {
             HookRender();
         }
     }
 
-    private bool ShouldWantAgyOrbMusicAuraNow()
+    /// <summary>
+    /// 统一裁决右侧悬浮气泡是否叠加音乐融合层（始终启用，含歌词/音乐页，但仅在右侧确有悬浮元素时生效）：
+    /// - Agent 运行圆球/预警胶囊 → FullOrb（完整琉璃光球 + 环轨共振丝弦）；
+    /// - 其他右侧悬浮气泡（后台 6 条频谱球、隐私点、通知横幅、瞬时事件、插件微胶囊）→ GlassCavity（柔和琉璃光潮、平滑收起丝弦）；
+    /// - Wi-Fi 专属液态波纹胶囊自动礼让，右侧无悬浮元素时绝不凭空生成气泡。
+    /// </summary>
+    private (bool Active, Rendering.AgyOrbMusicAuraMode Mode, double IntensityScale) ResolveSplitMusicAuraSpec(
+        IslandVisualState state,
+        bool specialBanner,
+        bool wantTransient,
+        bool wantHintGlyph,
+        bool wantPrivacy,
+        bool wantMilestoneBanner,
+        bool wantMediaBanner,
+        bool wantAgyBanner,
+        bool wantAgySpinner,
+        bool wantMediaPulse,
+        bool showPluginSplit)
     {
-        if (!_backgroundMusicOrbEnabled || MotionPreferences.IsReducedMotion || IsOnMediaView || !ResolveBackgroundMediaPlaying())
-            return false;
+        if (!_backgroundMusicOrbEnabled
+            || MotionPreferences.IsReducedMotion
+            || state != IslandVisualState.Pill
+            || specialBanner
+            || !ResolveActiveOrBackgroundMediaPlaying())
+        {
+            return (false, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0);
+        }
 
+        if (wantTransient && _transientVisualKind == TransientVisualKind.WifiLiquidPill)
+            return (false, Rendering.AgyOrbMusicAuraMode.GlassCavity, 1.0);
+
+        if (wantAgySpinner)
+            return (true, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0);
+
+        if (wantMediaPulse)
+            return (true, Rendering.AgyOrbMusicAuraMode.GlassCavity, 0.86);
+
+        if (wantPrivacy)
+            return (true, Rendering.AgyOrbMusicAuraMode.GlassCavity, 0.48);
+
+        if (wantTransient || wantHintGlyph)
+        {
+            var isTextPill = wantTransient && !_hintGlyphDisplayed && _transientVisualKind == TransientVisualKind.TextPill;
+            return (true, Rendering.AgyOrbMusicAuraMode.GlassCavity, isTextPill ? 0.62 : 0.82);
+        }
+
+        if (wantMilestoneBanner || wantMediaBanner || wantAgyBanner || showPluginSplit)
+            return (true, Rendering.AgyOrbMusicAuraMode.GlassCavity, 0.62);
+
+        return (false, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0);
+    }
+
+    private (bool Active, Rendering.AgyOrbMusicAuraMode Mode, double IntensityScale) EvaluateSplitMusicAuraNow()
+    {
         var state = ComputeState();
-        if (state != IslandVisualState.Pill) return false;
         var specialBanner = _welcomeActive || _updateBannerActive || _bootGreetingActive;
-        if (specialBanner) return false;
         var effectivePrivacy = EffectivePrivacyStatus;
         var effectiveAgyRunning = ResolveAgyRunning();
-        var wantTransient = _hasTransient;
-        var muteHintActive = !wantTransient && IsMuteHintActive;
-        var wantPrivacy = !wantTransient && !muteHintActive && effectivePrivacy.AnyActive;
-        var wantMilestone = !wantTransient && !wantPrivacy && _milestoneBannerActive && !IsViewingMilestoneOwner;
-        var wantMediaBanner = !wantTransient && !wantPrivacy && !wantMilestone && _mediaBannerActive;
-        var wantAgyBanner = !wantTransient && !wantPrivacy && !wantMilestone && !wantMediaBanner && effectiveAgyRunning && _agyBannerActive;
-        return !wantTransient && !wantPrivacy && !wantMilestone && !wantMediaBanner && effectiveAgyRunning && !wantAgyBanner;
+        var wantTransient = !specialBanner && _hasTransient
+            && (state == IslandVisualState.Pill || IsPrivacyTransient(_transient));
+        var muteHintActive = !specialBanner && !wantTransient && IsMuteHintActive;
+        var wantHintGlyph = muteHintActive && state != IslandVisualState.Pill;
+        var wantPrivacy = !specialBanner && !wantTransient && !muteHintActive && effectivePrivacy.AnyActive;
+        var wantMilestone = !specialBanner && !wantTransient && !wantPrivacy && _milestoneBannerActive && !IsViewingMilestoneOwner && state == IslandVisualState.Pill;
+        var wantMediaBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestone && _mediaBannerActive && !IsOnMediaView && state == IslandVisualState.Pill;
+        var wantAgyBanner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestone && !wantMediaBanner && effectiveAgyRunning && _agyBannerActive && state == IslandVisualState.Pill;
+        var wantAgySpinner = !specialBanner && !wantTransient && !wantPrivacy && !wantMilestone && !wantMediaBanner && effectiveAgyRunning && !wantAgyBanner && state == IslandVisualState.Pill;
+        var wantMediaPulse = _backgroundMusicOrbEnabled && !specialBanner && !wantTransient && !wantPrivacy && !wantMilestone && !wantMediaBanner && !wantAgyBanner && !wantAgySpinner && !IsOnMediaView && state == IslandVisualState.Pill && ResolveBackgroundMediaPlaying();
+        var wantSplit = wantTransient || wantHintGlyph || wantPrivacy || wantMilestone || wantMediaBanner || wantAgyBanner || wantAgySpinner || wantMediaPulse;
+        var showPluginPeek = !specialBanner && _pluginPeekActive && !PluginCardOpen && state == IslandVisualState.Pill;
+        var redundantPluginSplit = showPluginPeek && string.Equals(_plugins?.RightId, _pluginPeekId, StringComparison.Ordinal);
+        var showPluginSplit = !wantSplit && !specialBanner && !redundantPluginSplit && state == IslandVisualState.Pill && _pluginSplitValue != null;
+
+        return ResolveSplitMusicAuraSpec(
+            state,
+            specialBanner,
+            wantTransient,
+            wantHintGlyph,
+            wantPrivacy,
+            wantMilestone,
+            wantMediaBanner,
+            wantAgyBanner,
+            wantAgySpinner,
+            wantMediaPulse,
+            showPluginSplit);
     }
 
     private bool ShouldWantMediaPulseNow()
@@ -450,16 +536,18 @@ public partial class IslandWindow
             AgyOrbMusicAura.SnapForTest(true, spectrum, presence: 1.0, phaseTime: 1.35);
     }
 
-    /// <summary>STA 测试入口：确定性注入运行球内音乐融合层（琉璃光球 + 共振丝弦）的动画帧，供 2× 离屏渲染验收。</summary>
+    /// <summary>STA 测试入口：确定性注入右侧悬浮气泡内音乐融合层（琉璃光球 + 共振丝弦）的动画帧，供 2× 离屏渲染验收。</summary>
     internal void SetAgyOrbMusicAuraFrameForTest(
         bool active,
         float[]? spectrum,
         double presence = 1.0,
-        double phaseTime = 1.35)
+        double phaseTime = 1.35,
+        Rendering.AgyOrbMusicAuraMode? mode = null,
+        double? intensityScale = null)
     {
         _agyOrbAuraSnapshotLockedForTest = active;
         ApplyAgyOrbMusicAuraPalette(force: true);
-        AgyOrbMusicAura.SnapForTest(active, spectrum ?? [], presence, phaseTime);
+        AgyOrbMusicAura.SnapForTest(active, spectrum ?? [], presence, phaseTime, mode, intensityScale);
         ApplyVisuals();
     }
 

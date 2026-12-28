@@ -5070,27 +5070,40 @@ public partial class IslandWindow : Window
         }
         var bgMusicEligible = _backgroundMusicOrbEnabled && !specialBanner && !wantTransient && !wantPrivacy && !wantMilestoneBanner && !wantMediaBanner && !wantAgyBanner && !IsOnMediaView && state == IslandVisualState.Pill && ResolveBackgroundMediaPlaying();
         var wantMediaPulse = bgMusicEligible && !wantAgySpinner;
-        var wantAgyMusicAura = bgMusicEligible && wantAgySpinner && !MotionPreferences.IsReducedMotion;
-        _agyOrbMusicAuraActive = wantAgyMusicAura;
-        AgyOrbMusicAura.SetActive(wantAgyMusicAura);
-        if (wantAgyMusicAura)
-        {
-            AgyOrbMusicAura.SetAlertTone(_agyContextAlertActive ? _agyContextAlertTone : AgyContextTone.Unknown);
+        var wantSplit = wantTransient || wantHintGlyph || wantPrivacy || wantMilestoneBanner || wantMediaBanner || wantAgyBanner || wantAgySpinner || wantMediaPulse;
+        var redundantPluginSplit = showPluginPeek && string.Equals(_plugins?.RightId, _pluginPeekId, StringComparison.Ordinal);
+        _showPluginSplit = !wantSplit && !specialBanner && !redundantPluginSplit && state == IslandVisualState.Pill && _pluginSplitValue != null;
+        wantSplit |= _showPluginSplit;
+
+        var (wantSplitAura, splitAuraMode, splitAuraIntensity) = ResolveSplitMusicAuraSpec(
+            state,
+            specialBanner,
+            wantTransient,
+            wantHintGlyph,
+            wantPrivacy,
+            wantMilestoneBanner,
+            wantMediaBanner,
+            wantAgyBanner,
+            wantAgySpinner,
+            wantMediaPulse,
+            _showPluginSplit);
+        _agyOrbMusicAuraActive = wantSplitAura;
+        AgyOrbMusicAura.SetMode(splitAuraMode);
+        AgyOrbMusicAura.SetIntensityScale(splitAuraIntensity);
+        AgyOrbMusicAura.SetActive(wantSplitAura);
+        AgyOrbMusicAura.SetAlertTone(wantAgySpinner && _agyContextAlertActive ? _agyContextAlertTone : AgyContextTone.Unknown);
+        if (wantSplitAura)
             ApplyAgyOrbMusicAuraPalette();
-        }
+
         // Demand cannot depend on AudioPulse.IsAvailable: the capture thread may still be stopped.
         var wantMain = !specialBanner && !showPluginPeek && !PluginCardOpen && state == IslandVisualState.Pill && _activity is { HasTransportControls: true };
-        var wantBgAudio = wantMediaPulse || wantAgyMusicAura;
+        var wantBgAudio = wantMediaPulse || wantSplitAura;
         if (NeedsMainSpectrum != wantMain || NeedsBackgroundSpectrum != wantBgAudio)
         {
             NeedsMainSpectrum = wantMain;
             NeedsBackgroundSpectrum = wantBgAudio;
             AudioDemandChanged?.Invoke();
         }
-        var wantSplit = wantTransient || wantHintGlyph || wantPrivacy || wantMilestoneBanner || wantMediaBanner || wantAgyBanner || wantAgySpinner || wantMediaPulse;
-        var redundantPluginSplit = showPluginPeek && string.Equals(_plugins?.RightId, _pluginPeekId, StringComparison.Ordinal);
-        _showPluginSplit = !wantSplit && !specialBanner && !redundantPluginSplit && state == IslandVisualState.Pill && _pluginSplitValue != null;
-        wantSplit |= _showPluginSplit;
         var targetBubbleW = _showPluginSplit ? PluginSplit.Width : wantSplit
             ? ResolveSplitBubbleWidth(wantTransient, wantHintGlyph, wantPrivacy, wantMilestoneBanner, wantMediaBanner, wantAgyBanner, wantAgySpinner, effectivePrivacy)
             : SplitDotSize;
@@ -5860,20 +5873,21 @@ public partial class IslandWindow : Window
             && state == IslandVisualState.Pill
             && ResolveBackgroundMediaPlaying();
         var wantMediaPulse = bgMusicEligible && !wantSpinner;
-        var wantAgyMusicAura = bgMusicEligible && wantSpinner && !MotionPreferences.IsReducedMotion;
+        var (wantSplitAura, splitAuraMode, _) = EvaluateSplitMusicAuraNow();
 
         var bannerSynced = wantBanner == (_agyBannerDisplayed && _agyBannerOpacity.Target > 0.5 && _split.Target > 0.5);
         var spinnerSynced = wantSpinner == (_agySpinnerDisplayed && _agySpinnerOpacity.Target > 0.5 && _split.Target > 0.5);
         var targetSpinnerWidth = wantSpinner && _agyContextAlertActive ? Math.Max(SplitDotSize, _agyContextAlertBubbleWidth) : SplitDotSize;
         var spinnerWidthSynced = !wantSpinner || Math.Abs(_splitWidth.Target - targetSpinnerWidth) <= 0.5;
         var mediaPulseSynced = wantMediaPulse == (_mediaPulseDisplayed && _mediaPulseOpacity.Target > 0.5 && _split.Target > 0.5);
-        var agyAuraSynced = wantAgyMusicAura == _agyOrbMusicAuraActive;
+        var agyAuraSynced = wantSplitAura == _agyOrbMusicAuraActive
+            && (!wantSplitAura || splitAuraMode == AgyOrbMusicAura.Mode);
 
         if (!bannerSynced || !spinnerSynced || !spinnerWidthSynced || !mediaPulseSynced || !agyAuraSynced || alertChanged)
         {
             ApplyState(animate: true);
         }
-        else if ((wantSpinner && IsAgyAnimating) || (wantMediaPulse && IsMediaSplitPulsing))
+        else if ((wantSpinner && IsAgyAnimating) || (wantMediaPulse && IsMediaSplitPulsing) || (wantSplitAura && IsSplitMusicAuraAnimating))
         {
             if (!_renderHooked) HookRender();
         }
@@ -6431,13 +6445,21 @@ public partial class IslandWindow : Window
         && _mediaPulseOpacity.Current > 0.005
         && (_audio is { IsAvailable: true, IsActive: true } || MediaSplitSpectrum.IsSmoothing);
 
-    /// <summary>主胶囊频谱或右侧律动小球任一激活即持续渲染。灵动点独立于音乐播放状态。</summary>
+    /// <summary>右侧任意悬浮气泡内的音乐融合层（琉璃光球 / 环轨共振丝弦）是否需要持续渲染（仅在实声流入或自身淡入/淡出过渡期挂接，静音稳态 0% CPU）。</summary>
+    private bool IsSplitMusicAuraAnimating =>
+        _split.Current > 0.01
+        && AgyOrbMusicAura.IsVisualActive
+        && ((_agyOrbMusicAuraActive && _audio is { IsAvailable: true, IsActive: true })
+            || AgyOrbMusicAura.IsTransitioning);
+
+    /// <summary>主胶囊频谱、右侧律动小球或右侧悬浮气泡音乐融合层任一激活即持续渲染。灵动点独立于音乐播放状态。</summary>
     private bool IsPulsing =>
         (Spectrum.Visibility == Visibility.Visible
             && _compactOpacity.Current > 0.01
             && Spectrum.Opacity > 0.01
             && (_audio is { IsAvailable: true, IsActive: true } || Spectrum.IsSmoothing))
-        || IsMediaSplitPulsing;
+        || IsMediaSplitPulsing
+        || IsSplitMusicAuraAnimating;
 
     /// <summary>右侧 Split 气泡内的 AGY 白色旋转指示器是否正在运行并可见（需要持续渲染）。</summary>
     internal bool IsAgyAnimating =>
@@ -6945,6 +6967,40 @@ public partial class IslandWindow : Window
             WifiLiquidPill.Opacity = 0;
         }
 
+        // 右侧悬浮气泡统一音乐融合层（始终生效，含歌词页；位于 BodyShape 上方、全部右侧前景下方，Wi-Fi 液态波纹胶囊自动礼让）
+        var auraReveal = showWifiLiquid ? 0.0 : splitReveal;
+        if (split > 0.01 && AgyOrbMusicAura.IsVisualActive && auraReveal > 0.001)
+        {
+            var auraW = Math.Clamp(bubbleW, SplitDotSize, Rendering.AgyOrbMusicAura.CanvasWidth);
+            var effAuraScale = Math.Abs(split - 1.0) < 0.001 ? 1.0 : split;
+            AgyOrbMusicAura.SetBubbleWidth(auraW);
+            SetUniformScaleIfChanged(AgyOrbMusicAuraScale, auraW / 2.0, SplitDotSize / 2.0, effAuraScale);
+            var auraX = bubbleCenter.X - (auraW / 2.0);
+            var auraY = bubbleCenter.Y - (SplitDotSize / 2.0);
+            if (effAuraScale == 1.0)
+            {
+                var ppdAura = GetPixelsPerDip();
+                auraX = Math.Round(auraX * ppdAura) / ppdAura;
+                auraY = Math.Round(auraY * ppdAura) / ppdAura;
+            }
+            SetTranslateIfChanged(AgyOrbMusicAuraShift, auraX, auraY);
+            SetOpacityIfChanged(AgyOrbMusicAura, auraReveal);
+            if (frameDt > 0.0 && !_agyOrbAuraSnapshotLockedForTest)
+            {
+                ReadOnlySpan<float> auraTargets = _agyOrbMusicAuraActive && _audio is { IsAvailable: true, IsActive: true }
+                    ? _audio.Spectrum
+                    : default;
+                AgyOrbMusicAura.Step(auraTargets, frameDt);
+            }
+        }
+        else
+        {
+            if (AgyOrbMusicAura.Opacity != 0)
+                AgyOrbMusicAura.Opacity = 0;
+            if (showWifiLiquid && !_agyOrbMusicAuraActive && AgyOrbMusicAura.IsVisualActive)
+                AgyOrbMusicAura.Reset();
+        }
+
         if (split > 0.01 && _displayedPrivacy.AnyActive && privacyOp > 0.001)
         {
             if (_privacyDotsDirty || IsPrivacyDotAnimating || shapeChanged)
@@ -7066,32 +7122,6 @@ public partial class IslandWindow : Window
             SetTranslateIfChanged(AgySplitShift, rawX, rawY);
             SetOpacityIfChanged(AgySplitSpinner, agySpinnerOp);
 
-            if (AgyOrbMusicAura.IsVisualActive)
-            {
-                AgyOrbMusicAura.SetBubbleWidth(liveSplitW);
-                SetUniformScaleIfChanged(AgyOrbMusicAuraScale, liveSplitW / 2.0, SplitDotSize / 2.0, effScale);
-                var auraX = bubbleLeft;
-                var auraY = bubbleCenter.Y - (SplitDotSize / 2.0);
-                if (effScale == 1.0)
-                {
-                    auraX = Math.Round(auraX * ppd) / ppd;
-                    auraY = Math.Round(auraY * ppd) / ppd;
-                }
-                SetTranslateIfChanged(AgyOrbMusicAuraShift, auraX, auraY);
-                SetOpacityIfChanged(AgyOrbMusicAura, agySpinnerOp);
-                if (frameDt > 0.0 && !_agyOrbAuraSnapshotLockedForTest)
-                {
-                    ReadOnlySpan<float> auraTargets = _agyOrbMusicAuraActive && _audio is { IsAvailable: true, IsActive: true }
-                        ? _audio.Spectrum
-                        : default;
-                    AgyOrbMusicAura.Step(auraTargets, frameDt);
-                }
-            }
-            else if (AgyOrbMusicAura.Opacity != 0)
-            {
-                AgyOrbMusicAura.Opacity = 0;
-            }
-
             var pctTextWidthGate = _agyContextAlertActive && liveSplitW > SplitDotSize + 2.0
                 ? Math.Clamp((liveSplitW - SplitDotSize - 4.0) / Math.Max(14.0, (bubbleW - SplitDotSize) * 0.55), 0.0, 1.0)
                 : 0.0;
@@ -7139,8 +7169,6 @@ public partial class IslandWindow : Window
         {
             if (AgySplitSpinner.Opacity != 0)
                 AgySplitSpinner.Opacity = 0;
-            if (AgyOrbMusicAura.Opacity != 0)
-                AgyOrbMusicAura.Opacity = 0;
             if (AgySplitContextPctText.Opacity != 0)
                 AgySplitContextPctText.Opacity = 0;
             SetSenseHitTargetActive(AgySplitSpinnerHitTarget, false);
@@ -7321,10 +7349,7 @@ public partial class IslandWindow : Window
                 AgySplitSpinner.SetSpinning(false);
                 AgySplitSpinner.SetRunningCount(0);
                 AgySplitSpinner.SetAlertTone(AgyContextTone.Unknown);
-                _agyOrbMusicAuraActive = false;
                 AgyOrbMusicAura.SetAlertTone(AgyContextTone.Unknown);
-                AgyOrbMusicAura.Reset();
-                AgyOrbMusicAura.Opacity = 0;
                 AgySplitContextPctText.Opacity = 0;
                 SetSenseHitTargetActive(AgySplitSpinnerHitTarget, false);
                 if (_agyTasksPopoverOpen) CloseAgyTasksPopover(animate: true);
@@ -7351,6 +7376,14 @@ public partial class IslandWindow : Window
                 MediaSplitSpectrum.Opacity = 0;
                 SetSenseHitTargetActive(MediaSplitPulseHitTarget, false);
             }
+        }
+
+        if (_split.IsAtRest && split <= 0.01 && (!_agyOrbMusicAuraActive || !AgyOrbMusicAura.IsVisualActive))
+        {
+            _agyOrbMusicAuraActive = false;
+            AgyOrbMusicAura.SetAlertTone(AgyContextTone.Unknown);
+            if (AgyOrbMusicAura.IsVisualActive) AgyOrbMusicAura.Reset();
+            if (AgyOrbMusicAura.Opacity != 0) AgyOrbMusicAura.Opacity = 0;
         }
     }
 
