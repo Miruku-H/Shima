@@ -5,18 +5,32 @@ using Shima.Core;
 namespace Shima.Rendering;
 
 /// <summary>
-/// 右侧 Agent 运行圆球（32×32 或上下文预警微胶囊）内的音乐律动融合层（方案 2 琉璃光球 + 方案 4 环轨共振丝弦）：
+/// 右侧悬浮气泡内音乐融合层的呈现模式：
 /// <list type="bullet">
-///   <item>底层（琉璃光球）：裁切于气泡内腔的深景双色液态光潮（双径向色云对旋呼吸 + 顶缘表镜微反光 + 琉璃内缘细光边）；</item>
-///   <item>中层（共振丝弦）：紧贴 <see cref="AgySplitSpinner"/> <c>r=8.6</c> 轨道的两根极细声波丝弦与柔光丝带，
-///   振幅严格钳位在 <c>[5.6, 12.6]</c>，永不遮挡圆心数字、永不撞边，音乐暂停时顺滑收束归零并完全隐去；</item>
-///   <item>顶层留给原版 <see cref="AgySplitSpinner"/>，旋转白弧保持 100% 几何正圆与预警色主权。</item>
+///   <item><see cref="FullOrb"/>：完整「琉璃光球 + 环轨共振丝弦」，用于 Agent 运行旋转圆球与上下文预警微胶囊；</item>
+///   <item><see cref="GlassCavity"/>：纯「琉璃光潮内腔」（平滑收起丝弦），用于右侧其他悬浮圆球/胶囊（独立频谱小球、隐私点、通知横幅与插件胶囊）。</item>
+/// </list>
+/// </summary>
+public enum AgyOrbMusicAuraMode
+{
+    FullOrb = 0,
+    GlassCavity = 1,
+}
+
+/// <summary>
+/// 右侧悬浮气泡（32×32 圆球至 250×32 胶囊）内的音乐律动融合层（方案 2 琉璃光球 + 方案 4 环轨共振丝弦）：
+/// <list type="bullet">
+///   <item>底层（琉璃光球）：裁切于气泡内腔的深景双色液态光潮（双径向色云对旋呼吸 + 顶缘表镜微反光 + 琉璃内缘细光边），
+///   宽胶囊自动展开双云分置左右，预警胶囊则保持色云聚焦左侧旋转球后方、绝不遮挡百分比；</item>
+///   <item>中层（共振丝弦）：<see cref="AgyOrbMusicAuraMode.FullOrb"/> 模式下紧贴 <see cref="AgySplitSpinner"/> <c>r=8.6</c> 轨道绘制两根极细声波丝弦与柔光丝带，
+///   振幅严格钳位在 <c>[5.6, 12.6]</c>，切往其他右侧悬浮气泡或音乐暂停时平滑收束归零；</item>
+///   <item>位于 <c>BodyShape</c> 上方、全部右侧前景控件下方，无论主岛体在歌词页还是其他栏，只要播歌且右侧有悬浮元素即始终在线。</item>
 /// </list>
 /// 全程零 <c>BlurEffect</c>、预计算 48 点单位三角表与原地复用的径向画刷，支持 120fps 丝滑渲染与静音/减动效 0% 额外开销。
 /// </summary>
 public sealed class AgyOrbMusicAura : FrameworkElement
 {
-    public const double CanvasWidth = 92.0;
+    public const double CanvasWidth = 260.0;
     public const double CanvasHeight = 32.0;
     private const double OrbSize = 32.0;
     private const double Center = OrbSize * 0.5;
@@ -29,6 +43,9 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     private const double BandDecayRate = 13.0;
     private const double PresenceAttackRate = 7.5;
     private const double PresenceReleaseRate = 5.5;
+    private const double SilkAttackRate = 7.5;
+    private const double SilkReleaseRate = 8.5;
+    private const double IntensityFollowRate = 9.0;
     private const double SettleEpsilon = 0.002;
 
     // 预计算 48 点极坐标与 2/4/6 倍谐波单位值，消除渲染热路径里的逐点三角函数调用
@@ -103,11 +120,15 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     private bool _paletteDirty = true;
     private bool _lightSurface;
     private AgyContextTone _alertTone = AgyContextTone.Unknown;
+    private AgyOrbMusicAuraMode _mode = AgyOrbMusicAuraMode.FullOrb;
     private double _bubbleWidth = OrbSize;
     private double _lastClipWidth = -1.0;
 
     private bool _active;
     private double _presence;
+    private double _silkPresence;
+    private double _intensityScale = 1.0;
+    private double _targetIntensityScale = 1.0;
     private double _phaseTime;
     private double _bass;
     private double _mid;
@@ -129,8 +150,36 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     /// <summary>当前音乐融合层是否仍在活跃显示或平滑淡出收敛中。</summary>
     public bool IsVisualActive => _active || _presence > SettleEpsilon || !_isSettled;
 
+    /// <summary>当前是否存在尚未收敛到稳态的淡入/淡出、模式切换、亮度过渡或频谱回落（静止无声时为 false 以确保 0% 空闲 CPU）。</summary>
+    public bool IsTransitioning
+    {
+        get
+        {
+            if (MotionPreferences.IsReducedMotion) return false;
+            var targetPresence = _active ? 1.0 : 0.0;
+            if (Math.Abs(targetPresence - _presence) > SettleEpsilon) return true;
+            var targetSilk = _active && _mode == AgyOrbMusicAuraMode.FullOrb ? 1.0 : 0.0;
+            if (Math.Abs(targetSilk - _silkPresence) > SettleEpsilon) return true;
+            if (_presence > SettleEpsilon && Math.Abs(_targetIntensityScale - _intensityScale) > SettleEpsilon) return true;
+            for (var i = 0; i < _bands.Length; i++)
+            {
+                if (_bands[i] > SettleEpsilon) return true;
+            }
+            return false;
+        }
+    }
+
     /// <summary>当前平滑存在度（0–1），供单元测试验证淡入/淡出与归零。</summary>
     public double Presence => _presence;
+
+    /// <summary>当前环轨共振丝弦存在度（0–1，FullOrb 趋近 1，GlassCavity 平滑归 0）。</summary>
+    public double SilkPresence => _silkPresence;
+
+    /// <summary>当前呈现模式（FullOrb 完整琉璃+丝弦 / GlassCavity 纯琉璃内腔）。</summary>
+    public AgyOrbMusicAuraMode Mode => _mode;
+
+    /// <summary>当前目标亮度系数（0.15–1.0）。</summary>
+    public double IntensityScale => _targetIntensityScale;
 
     /// <summary>当前融合层平滑总能量（0–1），供单元测试验证频谱响应与衰减。</summary>
     public double Energy => _energy;
@@ -138,7 +187,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     /// <summary>当前主色与伴生色，供单元测试验证艺人主题色与封面派生双色。</summary>
     public (Color Primary, Color Secondary) ActiveColors => (_primaryColor, _secondaryColor);
 
-    /// <summary>当前内部气泡裁切宽度（DIP，32 为正圆，预警态可展宽至 86）。</summary>
+    /// <summary>当前内部气泡裁切宽度（DIP，32 为正圆，横幅态最高支持 260）。</summary>
     public double BubbleWidth => _bubbleWidth;
 
     public void SetActive(bool active)
@@ -148,6 +197,28 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         _active = effective;
         if (effective) _isSettled = false;
         InvalidateVisual();
+    }
+
+    public void SetMode(AgyOrbMusicAuraMode mode)
+    {
+        if (_mode == mode) return;
+        _mode = mode;
+        if (_presence > SettleEpsilon || _active)
+        {
+            _isSettled = false;
+            InvalidateVisual();
+        }
+    }
+
+    public void SetIntensityScale(double scale)
+    {
+        var clamped = double.IsFinite(scale) ? Math.Clamp(scale, 0.15, 1.0) : 1.0;
+        if (Math.Abs(_targetIntensityScale - clamped) < 0.005) return;
+        _targetIntensityScale = clamped;
+        if (_presence <= SettleEpsilon)
+            _intensityScale = clamped;
+        else
+            InvalidateVisual();
     }
 
     public void SetLightSurface(bool light)
@@ -201,10 +272,24 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         bool active,
         ReadOnlySpan<float> spectrum,
         double presence = 1.0,
-        double phaseTime = 1.25)
+        double phaseTime = 1.25,
+        AgyOrbMusicAuraMode? mode = null,
+        double? intensityScale = null)
     {
+        if (mode is { } m) _mode = m;
+        if (intensityScale is { } s && double.IsFinite(s))
+        {
+            _targetIntensityScale = Math.Clamp(s, 0.15, 1.0);
+            _intensityScale = _targetIntensityScale;
+        }
+        else
+        {
+            _intensityScale = _targetIntensityScale;
+        }
+
         _active = active && !MotionPreferences.IsReducedMotion;
         _presence = _active ? Math.Clamp(presence, 0.0, 1.0) : 0.0;
+        _silkPresence = _active && _mode == AgyOrbMusicAuraMode.FullOrb ? _presence : 0.0;
         _phaseTime = double.IsFinite(phaseTime) ? phaseTime : 0.0;
         for (var i = 0; i < _bands.Length; i++)
         {
@@ -223,6 +308,8 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     {
         _active = false;
         _presence = 0.0;
+        _silkPresence = 0.0;
+        _intensityScale = _targetIntensityScale;
         _phaseTime = 0.0;
         _bass = 0.0;
         _mid = 0.0;
@@ -233,7 +320,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         InvalidateVisual();
     }
 
-    /// <summary>120fps 逐帧推进：更新频谱包络、存在度平滑淡入/淡出与轨道相位。</summary>
+    /// <summary>120fps 逐帧推进：更新频谱包络、存在度与丝弦淡入/淡出及轨道相位。</summary>
     public void Step(ReadOnlySpan<float> spectrumTargets, double dtSeconds)
     {
         if (MotionPreferences.IsReducedMotion)
@@ -252,16 +339,58 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         }
 
         var dt = Math.Clamp(dtSeconds, 0.0, 0.05);
+        var anyStateMoved = false;
+
         var targetPresence = _active ? 1.0 : 0.0;
-        var presenceRate = targetPresence > _presence ? PresenceAttackRate : PresenceReleaseRate;
-        var pAlpha = 1.0 - Math.Exp(-presenceRate * dt);
-        _presence += (targetPresence - _presence) * pAlpha;
-        if (Math.Abs(targetPresence - _presence) <= SettleEpsilon)
+        if (Math.Abs(targetPresence - _presence) > SettleEpsilon)
+        {
+            var presenceRate = targetPresence > _presence ? PresenceAttackRate : PresenceReleaseRate;
+            var pAlpha = 1.0 - Math.Exp(-presenceRate * dt);
+            _presence += (targetPresence - _presence) * pAlpha;
+            if (Math.Abs(targetPresence - _presence) <= SettleEpsilon)
+                _presence = targetPresence;
+            anyStateMoved = true;
+        }
+        else if (_presence != targetPresence)
+        {
             _presence = targetPresence;
+            anyStateMoved = true;
+        }
+
+        var targetSilk = _active && _mode == AgyOrbMusicAuraMode.FullOrb ? 1.0 : 0.0;
+        if (Math.Abs(targetSilk - _silkPresence) > SettleEpsilon)
+        {
+            var silkRate = targetSilk > _silkPresence ? SilkAttackRate : SilkReleaseRate;
+            var sAlpha = 1.0 - Math.Exp(-silkRate * dt);
+            _silkPresence += (targetSilk - _silkPresence) * sAlpha;
+            if (Math.Abs(targetSilk - _silkPresence) <= SettleEpsilon)
+                _silkPresence = targetSilk;
+            anyStateMoved = true;
+        }
+        else if (_silkPresence != targetSilk)
+        {
+            _silkPresence = targetSilk;
+            anyStateMoved = true;
+        }
+
+        if (Math.Abs(_targetIntensityScale - _intensityScale) > SettleEpsilon)
+        {
+            var iAlpha = 1.0 - Math.Exp(-IntensityFollowRate * dt);
+            _intensityScale += (_targetIntensityScale - _intensityScale) * iAlpha;
+            if (Math.Abs(_targetIntensityScale - _intensityScale) <= SettleEpsilon)
+                _intensityScale = _targetIntensityScale;
+            anyStateMoved = true;
+        }
+        else if (_intensityScale != _targetIntensityScale)
+        {
+            _intensityScale = _targetIntensityScale;
+            anyStateMoved = true;
+        }
 
         var riseAlpha = (float)(1.0 - Math.Exp(-BandAttackRate * dt));
         var fallAlpha = (float)(1.0 - Math.Exp(-BandDecayRate * dt));
 
+        var hasLiveTargets = _active && !spectrumTargets.IsEmpty;
         var anyBandAboveFloor = false;
         for (var i = 0; i < _bands.Length; i++)
         {
@@ -272,19 +401,24 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             var diff = target - cur;
             if (MathF.Abs(diff) <= SettleEpsilon)
             {
-                _bands[i] = target;
+                if (cur != target)
+                {
+                    _bands[i] = target;
+                    anyStateMoved = true;
+                }
             }
             else
             {
                 var updated = cur + (diff * (diff > 0.0f ? riseAlpha : fallAlpha));
                 _bands[i] = MathF.Abs(target - updated) <= SettleEpsilon ? target : updated;
+                anyStateMoved = true;
             }
             if (_bands[i] > SettleEpsilon) anyBandAboveFloor = true;
         }
 
         RecomputeEnergyMetrics();
 
-        if (_presence > SettleEpsilon)
+        if (_presence > SettleEpsilon && (hasLiveTargets || anyBandAboveFloor || anyStateMoved))
         {
             _phaseTime = (_phaseTime + dt) % (Math.Tau * 100.0);
         }
@@ -295,8 +429,9 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             return;
         }
 
-        _isSettled = false;
-        InvalidateVisual();
+        _isSettled = !_active && _presence <= SettleEpsilon && !anyBandAboveFloor;
+        if (hasLiveTargets || anyBandAboveFloor || anyStateMoved)
+            InvalidateVisual();
     }
 
     /// <summary>
@@ -412,24 +547,40 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             AgyContextTone.Warning => 0.52,
             _ => 1.0,
         };
-        var baseVis = _presence * alertDamp;
+        var baseVis = _presence * alertDamp * _intensityScale;
 
-        // ===== 1. 方案 2 · HomePod 式琉璃光球（严格裁切在气泡内腔） =====
+        // ===== 1. 方案 2 · HomePod 式琉璃光球 / 内腔光潮（严格裁切在气泡内腔） =====
         dc.PushClip(_cavityClip);
 
         var cavityRect = _cavityClip.Rect;
+        var wideGlassPill = _mode == AgyOrbMusicAuraMode.GlassCavity && _bubbleWidth > OrbSize + 4.0;
 
-        // 1a. 低频主色云：顺时针缓旋，聚焦左侧球心，绝不淹没预警态右侧百分比文字
+        // 1a. 低频主色云：圆球态居中 (16,16)；宽胶囊态柔展在左中段，营造均匀流光纵深
         var driftA = _phaseTime * 1.45;
-        var radiusLimit = _bubbleWidth > OrbSize + 1.0 ? 14.5 : 19.5;
-        var g1x = Center + (Math.Cos(driftA) * (3.6 + (_bass * 3.1)));
-        var g1y = Center + (Math.Sin(driftA) * (3.4 + (_bass * 2.8)));
-        var g1r = Math.Min(radiusLimit, 11.5 + (_bass * 6.2));
+        double g1x, g1y, g1rx, g1ry;
+        if (wideGlassPill)
+        {
+            var cxA = _bubbleWidth * 0.34;
+            var spreadX = Math.Clamp(_bubbleWidth * 0.34, 15.0, 72.0);
+            g1x = cxA + (Math.Cos(driftA) * (4.0 + (_bass * 4.5)));
+            g1y = Center + (Math.Sin(driftA) * (3.2 + (_bass * 2.5)));
+            g1rx = spreadX + (_bass * 9.0);
+            g1ry = 17.0 + (_bass * 5.0);
+        }
+        else
+        {
+            var radiusLimit = _bubbleWidth > OrbSize + 1.0 ? 14.5 : 19.5;
+            g1x = Center + (Math.Cos(driftA) * (3.6 + (_bass * 3.1)));
+            g1y = Center + (Math.Sin(driftA) * (3.4 + (_bass * 2.8)));
+            var r1 = Math.Min(radiusLimit, 11.5 + (_bass * 6.2));
+            g1rx = r1;
+            g1ry = r1;
+        }
         var g1Center = new Point(g1x, g1y);
         _cloudABrush.Center = g1Center;
         _cloudABrush.GradientOrigin = g1Center;
-        _cloudABrush.RadiusX = g1r;
-        _cloudABrush.RadiusY = g1r;
+        _cloudABrush.RadiusX = g1rx;
+        _cloudABrush.RadiusY = g1ry;
 
         var cloudAOpacity = Math.Clamp((0.34 + (_bass * 0.66)) * baseVis, 0.0, 1.0);
         if (cloudAOpacity > 0.005)
@@ -439,16 +590,32 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             dc.Pop();
         }
 
-        // 1b. 中频伴生色云：逆向错峰缓旋，营造双色琉璃液态纵深
+        // 1b. 中频伴生色云：逆向错峰缓旋，宽胶囊态分布在右中段平衡双色流光
         var driftB = (-_phaseTime * 1.15) + 1.8;
-        var g2x = Center + (Math.Cos(driftB) * (4.4 + (_mid * 2.6)));
-        var g2y = Center + (Math.Sin(driftB) * (4.0 + (_mid * 2.3)));
-        var g2r = Math.Min(radiusLimit, 10.8 + (_mid * 5.8));
+        double g2x, g2y, g2rx, g2ry;
+        if (wideGlassPill)
+        {
+            var cxB = _bubbleWidth * 0.66;
+            var spreadX = Math.Clamp(_bubbleWidth * 0.34, 15.0, 72.0);
+            g2x = cxB + (Math.Cos(driftB) * (4.5 + (_mid * 4.0)));
+            g2y = Center + (Math.Sin(driftB) * (3.6 + (_mid * 2.2)));
+            g2rx = spreadX + (_mid * 8.0);
+            g2ry = 16.0 + (_mid * 4.5);
+        }
+        else
+        {
+            var radiusLimit = _bubbleWidth > OrbSize + 1.0 ? 14.5 : 19.5;
+            g2x = Center + (Math.Cos(driftB) * (4.4 + (_mid * 2.6)));
+            g2y = Center + (Math.Sin(driftB) * (4.0 + (_mid * 2.3)));
+            var r2 = Math.Min(radiusLimit, 10.8 + (_mid * 5.8));
+            g2rx = r2;
+            g2ry = r2;
+        }
         var g2Center = new Point(g2x, g2y);
         _cloudBBrush.Center = g2Center;
         _cloudBBrush.GradientOrigin = g2Center;
-        _cloudBBrush.RadiusX = g2r;
-        _cloudBBrush.RadiusY = g2r;
+        _cloudBBrush.RadiusX = g2rx;
+        _cloudBBrush.RadiusY = g2ry;
 
         var cloudBOpacity = Math.Clamp((0.28 + (_mid * 0.72)) * baseVis, 0.0, 1.0);
         if (cloudBOpacity > 0.005)
@@ -458,8 +625,8 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             dc.Pop();
         }
 
-        // 1c. 表镜顶缘微弧高光（让黑/白球体显出通透玻璃穹顶感）
-        var domeOpacity = Math.Clamp(_presence * (_alertTone == AgyContextTone.Unknown ? 1.0 : 0.75), 0.0, 1.0);
+        // 1c. 表镜顶缘微弧高光（让黑/白球体与微胶囊显出通透玻璃穹顶感）
+        var domeOpacity = Math.Clamp(_presence * _intensityScale * (_alertTone == AgyContextTone.Unknown ? 1.0 : 0.75), 0.0, 1.0);
         if (domeOpacity > 0.005)
         {
             dc.PushOpacity(domeOpacity);
@@ -467,17 +634,17 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             dc.Pop();
         }
 
-        // ===== 2. 方案 4 · 环轨共振丝弦（沿 r=8.6 轨道轻颤，振幅收敛于 [5.6, 12.6]） =====
-        var silkVis = Math.Clamp((0.28 + (_energy * 0.72)) * baseVis, 0.0, 1.0);
-        if (silkVis > 0.01 && (_energy > 0.004 || _presence > 0.02))
+        // ===== 2. 方案 4 · 环轨共振丝弦（仅 FullOrb 激活，切往其他气泡时随 _silkPresence 平滑收束隐去） =====
+        var silkBase = baseVis * _silkPresence;
+        var silkVis = Math.Clamp((0.28 + (_energy * 0.72)) * silkBase, 0.0, 1.0);
+        if (_silkPresence > SettleEpsilon && silkVis > 0.01 && (_energy > 0.004 || _presence > 0.02))
         {
-            // 丝弦振幅按 presence × 频谱共同调制：暂停/静音时优雅归回 r=8.6 正圆后隐去
-            var env = _presence * (_alertTone == AgyContextTone.Unknown ? 1.0 : 0.72);
+            var env = _presence * _silkPresence * (_alertTone == AgyContextTone.Unknown ? 1.0 : 0.72);
             BuildSilkPoints(_silk1Points, phaseOffset: 0.0, freqScale: 1.0, ampScale: 1.06 * env);
             BuildSilkPoints(_silk2Points, phaseOffset: 1.85, freqScale: 1.14, ampScale: 0.94 * env);
 
             // 2a. 两弦之间的柔光丝带（EvenOdd 填充，极低透明提升层次）
-            var ribbonAlpha = Math.Clamp((0.06 + (_energy * 0.14)) * baseVis, 0.0, 0.24);
+            var ribbonAlpha = Math.Clamp((0.06 + (_energy * 0.14)) * silkBase, 0.0, 0.24);
             if (ribbonAlpha > 0.005 && _ribbonFillBrush is not null)
             {
                 var ribbonGeo = BuildClosedPairGeometry(_silk1Points, _silk2Points);
@@ -489,7 +656,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             // 2b. 主/副共振声波细丝
             if (_silk1Pen is not null)
             {
-                var s1Alpha = Math.Clamp((0.34 + (_energy * 0.54)) * baseVis, 0.0, 0.92);
+                var s1Alpha = Math.Clamp((0.34 + (_energy * 0.54)) * silkBase, 0.0, 0.92);
                 dc.PushOpacity(s1Alpha);
                 dc.DrawGeometry(null, _silk1Pen, BuildClosedCurveGeometry(_silk1Points));
                 dc.Pop();
@@ -497,7 +664,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
 
             if (_silk2Pen is not null)
             {
-                var s2Alpha = Math.Clamp((0.28 + (_energy * 0.48)) * baseVis, 0.0, 0.84);
+                var s2Alpha = Math.Clamp((0.28 + (_energy * 0.48)) * silkBase, 0.0, 0.84);
                 dc.PushOpacity(s2Alpha);
                 dc.DrawGeometry(null, _silk2Pen, BuildClosedCurveGeometry(_silk2Points));
                 dc.Pop();
@@ -506,7 +673,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
 
         dc.Pop(); // 结束气泡内腔裁切
 
-        // 3. 极微琉璃内缘捕光边（无外溢光晕，仅给黑/白球体添一圈贴壁色彩光泽）
+        // 3. 极微琉璃内缘捕光边（无外溢光晕，仅给黑/白气泡添一圈贴壁色彩光泽）
         if (_rimPen is not null)
         {
             var rimAlpha = Math.Clamp((0.14 + (_energy * 0.22)) * baseVis, 0.0, 0.40);
