@@ -312,13 +312,32 @@
     return { view, play: schedule };
   }
 
-  function film(name) {
+  const filmBlobs = new Map();
+  function filmSrc(name, signal) {
+    const cached = filmBlobs.get(name);
+    if (cached) return Promise.resolve(cached);
+    const raw = flow + name + '.webm';
+    return fetch(raw, { signal })
+      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('HTTP ' + r.status))))
+      .then((blob) => {
+        const existing = filmBlobs.get(name);
+        if (existing) return existing;
+        const objectUrl = URL.createObjectURL(blob);
+        filmBlobs.set(name, objectUrl);
+        return objectUrl;
+      })
+      .catch((err) => {
+        if (signal?.aborted) throw err;
+        return raw;
+      });
+  }
+  function film(name, src) {
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
     video.disablePictureInPicture = true;
     video.preload = 'auto';
-    video.src = flow + name + '.webm';
+    video.src = src || flow + name + '.webm';
     video.setAttribute('aria-hidden', 'true');
     return video;
   }
@@ -393,14 +412,20 @@
       if (animated && /^(player|clock|intro|lyrics|orb|jp)-/.test(id)) {
         recording(id, signal).then(({ view, play }) => present(view, play)).catch(fallback);
       } else if (animated && id.startsWith('rose-')) {
-        const video = film(id);
-        signal.addEventListener('abort', () => video.pause(), { once: true });
-        video.onerror = fallback;
-        video.onloadeddata = () => {
-          video.onloadeddata = null;
-          video.loop = true;
-          present(video, () => video.play().catch(fallback));
-        };
+        filmSrc(id, signal)
+          .then((src) => {
+            if (signal.aborted) return;
+            const video = film(id, src);
+            signal.addEventListener('abort', () => video.pause(), { once: true });
+            video.onerror = fallback;
+            video.onloadeddata = () => {
+              if (signal.aborted) return;
+              video.onloadeddata = null;
+              video.loop = true;
+              present(video, () => video.play().catch(fallback));
+            };
+          })
+          .catch(() => {});
       } else {
         bitmap(url(id)).then((still) => present(still)).catch(() => {
           if (!signal.aborted) pending = null;
@@ -624,6 +649,7 @@
       if (next === 'lyrics' && from === 'rose' && !rm.matches && clip.image instanceof HTMLVideoElement) {
         clip.image.currentTime = 4.5;
         clip.image.loop = false;
+        clip.image.play().catch(() => {});
         hold = setTimeout(draw, 800);
         return;
       }
@@ -1026,7 +1052,7 @@
       tab.firstElementChild.replaceWith(thumb);
     }
     let variant = 5, auto = !rm.matches, paused = false, visible = !('IntersectionObserver' in window);
-    let current, loading, timer, due = 0, remainder = 0, generation = 0, fallback = false;
+    let current, loading, loadingAbort, timer, due = 0, remainder = 0, generation = 0, fallback = false;
     const canPlay = () => visible && !document.hidden && !paused && !rm.matches;
     function caption() {
       $('#rose-desc').textContent = text(...descriptions[variant]);
@@ -1070,7 +1096,7 @@
           timer = 0;
           remainder = Math.max(1, due - performance.now());
         }
-      } else if (loading) return;
+      } else if (loading || loadingAbort) return;
       else if (remainder) schedule(remainder);
       else if (current instanceof HTMLVideoElement && !current.ended) {
         const clip = current;
@@ -1097,6 +1123,8 @@
     }
     function still(lyrics) {
       const token = ++generation;
+      loadingAbort?.abort();
+      loadingAbort = null;
       dispose(loading);
       loading = null;
       fallback = true;
@@ -1114,6 +1142,8 @@
       clearTimeout(timer);
       timer = remainder = 0;
       const token = ++generation;
+      loadingAbort?.abort();
+      loadingAbort = null;
       dispose(loading);
       loading = null;
       caption();
@@ -1122,23 +1152,36 @@
       if (current instanceof HTMLVideoElement && current.dataset.id === String(variant) && !current.error) {
         slot.removeAttribute('aria-busy');
         current.currentTime = jump ? 4.5 : 0;
-        sync();
+        if (canPlay()) {
+          const clip = current;
+          clip.play().catch((e) => {
+            if (current === clip && e.name !== 'AbortError') still(false);
+          });
+        } else sync();
         return;
       }
       current?.pause?.();
       slot.setAttribute('aria-busy', 'true');
-      const clip = loading = film('rose-' + variant);
-      clip.dataset.id = variant;
-      clip.onerror = () => { if (token === generation) still(jump); };
-      clip.onloadeddata = () => {
-        if (token !== generation) return;
-        clip.onloadeddata = null;
-        fallback = false;
-        if (jump) clip.currentTime = 4.5;
-        reveal(clip);
-        clip.onended = () => { if (current === clip && !loading) schedule(1150); };
-        sync();
-      };
+      const ctrl = loadingAbort = new AbortController();
+      const targetVariant = variant;
+      filmSrc('rose-' + targetVariant, ctrl.signal)
+        .then((src) => {
+          if (token !== generation || ctrl.signal.aborted) return;
+          const clip = loading = film('rose-' + targetVariant, src);
+          clip.dataset.id = targetVariant;
+          clip.onerror = () => { if (token === generation) still(jump); };
+          clip.onloadeddata = () => {
+            if (token !== generation) return;
+            clip.onloadeddata = null;
+            loadingAbort = null;
+            fallback = false;
+            if (jump) clip.currentTime = 4.5;
+            reveal(clip);
+            clip.onended = () => { if (current === clip && !loading) schedule(1150); };
+            sync();
+          };
+        })
+        .catch(() => {});
     }
     for (const b of tabs) b.onclick = () => {
       auto = paused = false;
@@ -1161,7 +1204,7 @@
       show(true);
     };
     function resume() {
-      if (visible && !document.hidden && !loading && (!current || current.dataset.id !== String(variant))) show();
+      if (visible && !document.hidden && !loading && !loadingAbort && (!current || current.dataset.id !== String(variant))) show();
       else sync();
     }
     document.addEventListener('visibilitychange', resume);
@@ -1177,7 +1220,7 @@
       new IntersectionObserver(([entry]) => {
         visible = entry.isIntersecting;
         resume();
-      }, { rootMargin: '80px' }).observe(slot);
+      }, { rootMargin: '240px' }).observe(slot);
     caption();
     resume();
   }
@@ -1193,9 +1236,12 @@
         image.alt = btn.textContent;
       }),
   );
+  let replayAbort = null;
   $('#replay').onclick = () => {
     const el = $('#native-spring');
     if (rm.matches) {
+      replayAbort?.abort();
+      replayAbort = null;
       if (el instanceof HTMLVideoElement) {
         el.pause();
         const still = new Image();
@@ -1211,16 +1257,24 @@
       el.play().catch(() => {});
       return;
     }
-    const clip = film('spring');
-    clip.id = el.id;
-    clip.removeAttribute('aria-hidden');
-    clip.setAttribute('aria-label', el.alt);
-    clip.onloadeddata = () => {
-      if (!el.isConnected || rm.matches) return;
-      el.replaceWith(clip);
-      clip.play().catch(() => clip.replaceWith(el));
-    };
-    clip.onerror = () => { el.src = url('open-spring', true); };
+    replayAbort?.abort();
+    const ctrl = replayAbort = new AbortController();
+    filmSrc('spring', ctrl.signal)
+      .then((src) => {
+        if (ctrl.signal.aborted || !el.isConnected || rm.matches) return;
+        const clip = film('spring', src);
+        clip.id = el.id;
+        clip.removeAttribute('aria-hidden');
+        clip.setAttribute('aria-label', el.alt);
+        clip.onloadeddata = () => {
+          if (ctrl.signal.aborted || !el.isConnected || rm.matches) return;
+          replayAbort = null;
+          el.replaceWith(clip);
+          clip.play().catch(() => clip.replaceWith(el));
+        };
+        clip.onerror = () => { el.src = url('open-spring', true); };
+      })
+      .catch(() => {});
   };
   function refresh() {
     screens.forEach((s) => s.render());
