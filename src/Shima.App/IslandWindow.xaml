@@ -2057,29 +2057,7 @@
                         <Grid.RenderTransform>
                             <TranslateTransform x:Name="BootGreetingShift"/>
                         </Grid.RenderTransform>
-                        <StackPanel Orientation="Horizontal"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center">
-                            <Border x:Name="BootGreetingIconBadge"
-                                    Width="26" Height="26"
-                                    CornerRadius="13"
-                                    Background="#24FFD60A"
-                                    VerticalAlignment="Center">
-                                <TextBlock x:Name="BootGreetingGlyph"
-                                           FontFamily="{StaticResource IconFont}"
-                                           FontSize="13.5"
-                                           Foreground="#FFFFD60A"
-                                           HorizontalAlignment="Center"
-                                           VerticalAlignment="Center"/>
-                            </Border>
-                            <TextBlock x:Name="BootGreetingText"
-                                       FontFamily="{StaticResource UiFont}"
-                                       FontSize="14.5"
-                                       FontWeight="Medium"
-                                       Foreground="#F7FFFFFF"
-                                       Margin="9,0,0,0"
-                                       VerticalAlignment="Center"/>
-                        </StackPanel>
+                        <r:BootGreetingView x:Name="BootInk" Height="40"/>
                     </Grid>
 
                     <!-- ===== 首次启动欢迎胶囊视图（284 × 64，居中嵌入 IslandBody 并随 G3 轮廓裁切）===== -->

@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Media;
+using static Shima.Rendering.Calligraphy;
 
 namespace Shima.Rendering;
 
@@ -45,7 +46,7 @@ public sealed partial class ShimaUpdateView
             245,10,255,17,249,18, 245,12,236,24,239,29, 244,33,250,21,252,16,
             246,33,254,34,266,15, 263,20,273,29,262,30, 256,30,257,25,261,28,
             265,31,272,27,276,22);
-        return CompileCalligraphySet(strokes, .94, CandleInk.Value, 36);
+        return CompileCalligraphySet(strokes, .94, CandleInk.Value, TargetPillWidth / 2, 36);
     }
 
     private static readonly Lazy<Geometry> ChristmasStar = new(() =>

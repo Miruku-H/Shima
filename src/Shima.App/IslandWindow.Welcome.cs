@@ -22,32 +22,30 @@ public partial class IslandWindow
 
     private bool _bootGreetingActive;
     private double _bootGreetingWidth = 200.0;
-    private Color _bootGreetingAccent = Color.FromRgb(0xFF, 0xD6, 0x0A);
     private DispatcherTimer? _bootGreetingTimer;
 
     internal bool IsWelcomeActiveForTest => _welcomeActive;
     internal bool IsBootGreetingActiveForTest => _bootGreetingActive;
-    internal string BootGreetingTextForTest => BootGreetingText.Text;
-    internal string BootGreetingGlyphForTest => BootGreetingGlyph.Text;
+    internal string BootGreetingTextForTest => BootInk.Greeting;
 
     /// <summary>
-    /// 按本地小时段构建开机自启专属轻问候文案、图标与点缀色。
+    /// 按本地小时段构建开机自启专属轻问候文案。
     /// 05..11 早晨，12..17 下午，18..21 傍晚，22..04 深夜。
     /// </summary>
-    internal static (string Glyph, string Text, Color Accent) BuildBootGreeting(DateTime localNow)
+    internal static string BuildBootGreeting(DateTime localNow)
     {
         return localNow.Hour switch
         {
-            >= 5 and <= 11 => ("\uE706", Loc.Island.BootGreetingMorning, Color.FromRgb(0xFF, 0xD6, 0x0A)),
-            >= 12 and <= 17 => ("\uE706", Loc.Island.BootGreetingAfternoon, Color.FromRgb(0xFF, 0x9F, 0x0A)),
-            >= 18 and <= 21 => ("\uE708", Loc.Island.BootGreetingEvening, Color.FromRgb(0x8E, 0x9B, 0xFF)),
-            _ => ("\uE708", Loc.Island.BootGreetingNight, Color.FromRgb(0xA7, 0x8B, 0xFA)),
+            >= 5 and <= 11 => Loc.Island.BootGreetingMorning,
+            >= 12 and <= 17 => Loc.Island.BootGreetingAfternoon,
+            >= 18 and <= 21 => Loc.Island.BootGreetingEvening,
+            _ => Loc.Island.BootGreetingNight,
         };
     }
 
     /// <summary>
     /// 播放首次启动欢迎动画：岛体从顶部细条平滑舒展为 284 × 64 胶囊，
-    /// 依次呈现「你好」→ 手写草书「hello」→「Shima」与版权信息，
+    /// 依次呈现手写草书「hello」→「你好」→「Shima」与版权信息，
     /// 结束后平滑回弹至常规时钟胶囊并彻底摘除渲染循环（0% 空闲 CPU）。
     /// </summary>
     public void PlayFirstLaunchWelcome(Action? onDone = null)
@@ -167,19 +165,9 @@ public partial class IslandWindow
         _collapseTimer.Stop();
         _dotLeaveTimer.Stop();
 
-        var (glyph, text, accent) = BuildBootGreeting(localNow);
         _bootGreetingActive = true;
-        _bootGreetingAccent = accent;
-
-        BootGreetingGlyph.Text = glyph;
-        BootGreetingText.Text = text;
-
-        var ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
-        if (!double.IsFinite(ppd) || ppd <= 0.0) ppd = 1.0;
-        var textW = MeasureText(text, 14.5, FontWeights.Medium, ppd);
-        _bootGreetingWidth = Math.Clamp(Math.Ceiling(20.0 + 26.0 + 9.0 + textW + 22.0), 176.0, 320.0);
-
-        ApplyBootGreetingTheme();
+        PrepareBootGreeting(localNow);
+        BootInk.Play();
         BootGreetingContent.Visibility = Visibility.Visible;
 
         _bootGreetingTimer ??= CreateBootGreetingTimer();
@@ -206,6 +194,7 @@ public partial class IslandWindow
         _bootGreetingTimer?.Stop();
         if (!_bootGreetingActive) return;
 
+        BootInk.Stop();
         _bootGreetingActive = false;
         if (applyState && !_isClosed)
             ApplyMotionAwareState();
@@ -220,22 +209,19 @@ public partial class IslandWindow
             BootGreetingContent.Visibility = Visibility.Collapsed;
     }
 
-    private void ApplyBootGreetingTheme()
+    private void PrepareBootGreeting(DateTime localNow)
     {
-        var isLight = _lightSurface.Current > 0.5;
-        var themedAccent = isLight ? AdjustAccentForLightSurface(_bootGreetingAccent) : _bootGreetingAccent;
-        BootGreetingGlyph.Foreground = CreateFrozenBrush(0xFF, themedAccent.R, themedAccent.G, themedAccent.B);
-        BootGreetingIconBadge.Background = CreateFrozenBrush(
-            isLight ? (byte)0x20 : (byte)0x24,
-            themedAccent.R,
-            themedAccent.G,
-            themedAccent.B);
-        BootGreetingText.Foreground = ThemeCompactPrimaryBrush;
+        BootInk.Prepare(BuildBootGreeting(localNow));
+        _bootGreetingWidth = BootInk.Width;
+        ApplyBootGreetingTheme();
     }
+
+    private void ApplyBootGreetingTheme() => BootInk.SetInk(ThemeCompactPrimaryBrush);
 
     private void DisposeWelcomeAndBootGreetingTimers()
     {
         _bootGreetingTimer?.Stop();
+        BootInk.Stop();
         _bootGreetingActive = false;
         StopFirstLaunchWelcome();
     }
@@ -274,6 +260,7 @@ public partial class IslandWindow
         StopFirstLaunchWelcome();
         SetLightSurfaceForTest(lightSurface, immediate: true);
         PlayBootGreeting(localNow);
+        BootInk.Stop();
         _bootGreetingTimer?.Stop();
         ApplyState(animate: false);
         ApplyVisuals();

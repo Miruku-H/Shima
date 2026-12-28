@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
 using Shima;
 using Shima.Contracts;
@@ -115,8 +116,68 @@ internal static class ShimaV3Tests
             }
         });
 
+        RunCase("BootGreeting: 8 greetings draw progressively at 2x, centered, with a static reduced-motion fallback", () =>
+        {
+            var previous = MotionPreferences.ReducedMotionOverrideForTest;
+            var lang = Loc.Current;
+            try
+            {
+                var view = new BootGreetingView { Height = 40 };
+                view.SetInk(Brushes.Black);
+                int CountInk(double progress)
+                {
+                    view.SetValue(BootGreetingView.ProgressProperty, progress);
+                    var size = new Size(view.Width, view.Height);
+                    view.Measure(size);
+                    view.Arrange(new Rect(size));
+                    view.UpdateLayout();
+                    var bitmap = new RenderTargetBitmap((int)size.Width * 2, 80, 192, 192, PixelFormats.Pbgra32);
+                    bitmap.Render(view);
+                    var pixels = new int[bitmap.PixelWidth * bitmap.PixelHeight];
+                    bitmap.CopyPixels(pixels, bitmap.PixelWidth * 4, 0);
+                    return pixels.Count(p => p != 0);
+                }
+
+                foreach (var language in new[] { UiLanguage.En, UiLanguage.Zh })
+                {
+                    Loc.SetLanguage(language, notify: false);
+                    foreach (var hour in new[] { 5, 12, 18, 22 })
+                    {
+                        view.Prepare(IslandWindow.BuildBootGreeting(new DateTime(2026, 1, 1, hour, 0, 0)));
+                        var bounds = view.InkBounds;
+                        if (bounds.IsEmpty || bounds.Top < 3 || bounds.Bottom > 37 || bounds.Left < 12
+                            || Math.Abs(bounds.Left + bounds.Right - view.Width) > 1)
+                            return (false, $"{view.Greeting}: {bounds}");
+                        var start = CountInk(0);
+                        var mid = CountInk(.5);
+                        var full = CountInk(1);
+                        if (start != 0 || mid < 100 || mid >= full)
+                            return (false, $"{view.Greeting}: {start}/{mid}/{full}");
+                    }
+                }
+
+                MotionPreferences.ReducedMotionOverrideForTest = false;
+                var clock = view.Play();
+                if (clock?.Controller is not { } controller || view.Progress != 0)
+                    return (false, $"animation did not start at zero: {view.Progress}");
+                controller.SeekAlignedToLastTick(TimeSpan.FromSeconds(1.3), TimeSeekOrigin.BeginTime);
+                if (view.Progress is < .35 or > .65) return (false, $"midpoint: {view.Progress}");
+                controller.SeekAlignedToLastTick(TimeSpan.FromSeconds(2.5), TimeSeekOrigin.BeginTime);
+                if (view.Progress != 1) return (false, $"end: {view.Progress}");
+                view.Stop();
+                MotionPreferences.ReducedMotionOverrideForTest = true;
+                view.Play();
+                return (!view.HasAnimatedProperties && view.Progress == 1, "reduced motion");
+            }
+            finally
+            {
+                MotionPreferences.ReducedMotionOverrideForTest = previous;
+                Loc.SetLanguage(lang, notify: false);
+            }
+        });
+
         // 2. BuildBootGreeting all 4 time-of-day buckets (En & Zh) + PlayBootGreeting transient pill
-        RunCase("BootGreeting: 四时段 En/Zh 图标文案配色准确 + 瞬时问候胶囊平滑退回时钟 0 CPU", () =>
+        RunCase("BootGreeting: 四时段 En/Zh 手写问候 + 瞬时问候胶囊平滑退回时钟 0 CPU", () =>
         {
             var prev = Loc.Current;
             var win = new IslandWindow();
@@ -135,13 +196,13 @@ internal static class ShimaV3Tests
                 var enN2 = IslandWindow.BuildBootGreeting(d.AddHours(0));
                 var enN3 = IslandWindow.BuildBootGreeting(d.AddHours(4));
 
-                var enOk = enM1 == ("\uE706", "Good morning", Color.FromRgb(0xFF, 0xD6, 0x0A))
+                var enOk = enM1 == "Good morning"
                     && enM2 == enM1
-                    && enA1 == ("\uE706", "Good afternoon", Color.FromRgb(0xFF, 0x9F, 0x0A))
+                    && enA1 == "Good afternoon"
                     && enA2 == enA1
-                    && enE1 == ("\uE708", "Good evening", Color.FromRgb(0x8E, 0x9B, 0xFF))
+                    && enE1 == "Good evening"
                     && enE2 == enE1
-                    && enN1 == ("\uE708", "Good night", Color.FromRgb(0xA7, 0x8B, 0xFA))
+                    && enN1 == "Good night"
                     && enN2 == enN1
                     && enN3 == enN1;
 
@@ -150,10 +211,10 @@ internal static class ShimaV3Tests
                 var zhA = IslandWindow.BuildBootGreeting(d.AddHours(14));
                 var zhE = IslandWindow.BuildBootGreeting(d.AddHours(19));
                 var zhN = IslandWindow.BuildBootGreeting(d.AddHours(23));
-                var zhOk = zhM.Text == "早上好" && zhM.Glyph == "\uE706"
-                    && zhA.Text == "下午好" && zhA.Glyph == "\uE706"
-                    && zhE.Text == "晚上好" && zhE.Glyph == "\uE708"
-                    && zhN.Text == "夜深了" && zhN.Glyph == "\uE708";
+                var zhOk = zhM == "早上好"
+                    && zhA == "下午好"
+                    && zhE == "晚上好"
+                    && zhN == "夜深了";
 
                 // 岛内瞬时问候 → 退场回时钟
                 win.SetActivityForTest(MakeClockActivity("08:05", "12月2日 · 星期三"), agyRunningOverride: false);
@@ -164,7 +225,6 @@ internal static class ShimaV3Tests
                     && win.BootGreetingContent.Visibility == Visibility.Visible
                     && win.BootGreetingContent.Opacity > 0.95
                     && win.BootGreetingTextForTest == "早上好"
-                    && win.BootGreetingGlyphForTest == "\uE706"
                     && win.CompactContent.Opacity < 0.05;
 
                 win.DismissBootGreetingForTest();

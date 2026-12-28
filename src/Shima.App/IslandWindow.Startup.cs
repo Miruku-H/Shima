@@ -308,19 +308,12 @@ public partial class IslandWindow
 
         // 2) Auto 主题的初始背景采样已在进入 WarmupStartupRenderPipeline 前离 UI 线程完成（带 120ms 超时兜底）
 
-        // 3) 开机自启路径提前准备问候文本与字形，让后续不可见态 UpdateLayout + MIL 提交一次性完成 DirectWrite 字体上传
+        // 3) 开机自启路径提前准备手写路径，揭幕时才开始计时
         var previewWidth = Math.Clamp(_pillWidth, PillMinWidth, 260.0);
         if (prewarmBootGreeting)
         {
-            var (glyph, text, accent) = BuildBootGreeting(DateTime.Now);
-            _bootGreetingAccent = accent;
-            BootGreetingGlyph.Text = glyph;
-            BootGreetingText.Text = text;
-            var ppd = GetPixelsPerDip();
-            var textW = MeasureText(text, 14.5, FontWeights.Medium, ppd);
-            _bootGreetingWidth = Math.Clamp(Math.Ceiling(20.0 + 26.0 + 9.0 + textW + 22.0), 176.0, 320.0);
+            PrepareBootGreeting(DateTime.Now);
             previewWidth = _bootGreetingWidth;
-            ApplyBootGreetingTheme();
             BootGreetingContent.Visibility = Visibility.Visible;
         }
 
