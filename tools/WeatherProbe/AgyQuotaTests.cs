@@ -400,7 +400,10 @@ public static class AgyQuotaTests
             && AgyQuotaFormat.ShortenModelName("Claude Sonnet 5.5 (Medium)") == "Sonnet 5.5 · Med"
             && AgyQuotaFormat.ShortenModelName("Claude Opus 5.5 (High)") == "Opus 5.5 · High"
             && AgyQuotaFormat.ShortenModelName("GPT-OSS 120B (Medium)") == "GPT-OSS 120B"
+            && AgyQuotaFormat.ShortenModelName("GPT-6.3 Astra (Ultra)") == "GPT-6.3 Astra · Ultra"
+            && AgyQuotaFormat.ShortenModelName("GPT-6.3 Astra (Persistent)") == "GPT-6.3 Astra · Persist"
             && AgyQuotaFormat.ShortenModelName("gemini-3.8-flash-tiered") == "G3.8 Flash · Tiered"
+            && AgyQuotaFormat.ShortenModelName("gemini-4-neon-ultra") == "G4 Neon · Ultra"
             && AgyQuotaFormat.ClassifyModelPool("Argon 1.0") == "argon"
             && AgyQuotaFormat.ClassifyModelPool("Claude Sonnet 5.5 (Medium)") == "3p"
             && AgyQuotaFormat.ClassifyModelPool("GPT-OSS 120B (Medium)") == "3p"
@@ -3778,6 +3781,27 @@ public static class AgyQuotaTests
                             && sharedWin.AgySpinner.CountDisplayText == ""
                             && sharedWin.IsAgyAnimating;
 
+                        // 2b) Codex switches to gpt-6.3-astra with effort="ultra" -> right split banner & popover both show Ultra!
+                        var t1bUtc = t1Utc.AddSeconds(5);
+                        File.AppendAllText(jsonlPath,
+                            $"{{\"type\":\"turn_context\",\"timestamp\":\"{t1bUtc:O}\",\"payload\":{{\"model\":\"gpt-6.3-astra\",\"effort\":\"ultra\"}}}}\n",
+                            Encoding.UTF8);
+                        var codexSnapUltra = codexReader.RefreshNowForTest();
+                        sharedWin.ApplyCodexTelemetryForTest(codexSnapUltra, isRunning: true);
+                        for (var i = 0; i < 200 && sharedWin.IsRenderHooked; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+                        var codexUltraBannerOk = sharedWin.IsAgyBannerActive
+                            && sharedWin.AgyBannerText == "GPT-6.3 Astra (Ultra)"
+                            && sharedWin.AgySplitBannerDot.Background is SolidColorBrush ulb
+                            && ulb.Color == darkEmerald;
+                        sharedWin.ExpireAgyBannerForTest();
+                        for (var i = 0; i < 160; i++)
+                            sharedWin.StepRenderFrameForTest(0.016);
+                        sharedWin.OpenAgyTasksPopoverForTest(pinnedByClick: true, animate: false);
+                        var codexUltraPopoverOk = sharedWin.IsAgyTasksPopoverOpen
+                            && sharedWin.GetAgyTaskRowModelTextForTest(0) == "GPT-6.3 Astra · Ultra";
+                        sharedWin.CloseAgyTasksPopoverForTest(animate: false);
+
                         // 3) Codex switches model while running (o3 High) -> re-pops 2.2s emerald banner
                         var t2Utc = t1Utc.AddSeconds(10);
                         File.AppendAllText(jsonlPath,
@@ -3982,12 +4006,14 @@ public static class AgyQuotaTests
                         results.Add((
                             "AGY + Codex 共享右侧运行态：祖母绿点 2.2s 横幅、切模型、合并计数、任务浮层、双语上下文预览、里程碑守卫、休眠暂停与右分栏恢复",
                             idlePluginSplitOk && readerParsedOk && codexBannerOk && codexLightDotOk && codexOrbOk
+                            && codexUltraBannerOk && codexUltraPopoverOk
                             && codexModelSwitchBannerOk && agyJoinBannerOk && combinedCountAndAlertOk
                             && popoverCombinedOk && inPlaceCodexOk
                             && codexCardEnOk && agyCardEnPreservedOk && codexCardZhOk && edgeCardOk && realCodexPreviewWinOk
                             && dropBannerOk && altBannerOk && ctxWarnBannerOk && staleCodexSuppressedOk
                             && suspendedCleanOk && idleRestoredPluginOk,
                             $"idlePlug={idlePluginSplitOk}, reader={readerParsedOk}, cBan={codexBannerOk}(dot={codexDarkDotOk}/{codexLightDotOk}), orb={codexOrbOk}, "
+                            + $"ultra=(ban:{codexUltraBannerOk},pop:{codexUltraPopoverOk}), "
                             + $"sw={codexModelSwitchBannerOk}, agyJoin={agyJoinBannerOk}, comb={combinedCountAndAlertOk}(cnt={sharedWin.AgySpinner.RunningCount},al={sharedWin.AgyContextSplitAlertText}), "
                             + $"pop={popoverCombinedOk}(inPlace={inPlaceCodexOk}), card=(en:{codexCardEnOk},agy:{agyCardEnPreservedOk},zh:{codexCardZhOk},edge:{edgeCardOk},win:{realCodexPreviewWinOk}), "
                             + $"ms=(drop:{dropBannerOk},alt:{altBannerOk},warn:{ctxWarnBannerOk},stale:{staleCodexSuppressedOk}), susp={suspendedCleanOk}, restore={idleRestoredPluginOk}"));

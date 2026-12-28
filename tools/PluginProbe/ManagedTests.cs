@@ -1442,11 +1442,66 @@ internal static partial class ManagedProbe
             try { File.Delete(largeFile); } catch { }
         }
 
-        // Model formatting checks (o3, gpt-5.3-codex, gpt-5.4)
+        // Model formatting checks (o3, gpt-5.3-codex, gpt-5.4, gpt-6.3-astra + all Codex reasoning efforts & fallback)
         Check(CodexUsageReader.FormatCodexModelDisplay("o3", null) == ("o3", "o3")
             && CodexUsageReader.FormatCodexModelDisplay("gpt-5.4", "xhigh") == ("GPT-5.4 (XHigh)", "GPT-5.4 · XHigh")
-            && CodexUsageReader.FormatCodexModelDisplay("gpt-5.3-codex", "medium") == ("GPT-5.3 Codex (Medium)", "GPT-5.3 Codex · Med"),
-            "Codex model short-name formatter handles GPT/o3/Codex + effort tags");
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-5.4", "extra high") == ("GPT-5.4 (XHigh)", "GPT-5.4 · XHigh")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-5.3-codex", "medium") == ("GPT-5.3 Codex (Medium)", "GPT-5.3 Codex · Med")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "ultra") == ("GPT-6.3 Astra (Ultra)", "GPT-6.3 Astra · Ultra")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "persistent") == ("GPT-6.3 Astra (Persistent)", "GPT-6.3 Astra · Persist")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "max") == ("GPT-6.3 Astra (Max)", "GPT-6.3 Astra · Max")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "ultra_high") == ("GPT-6.3 Astra (Ultra High)", "GPT-6.3 Astra · Ultra High")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "turbo") == ("GPT-6.3 Astra (Turbo)", "GPT-6.3 Astra · Turbo")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "none") == ("GPT-6.3 Astra", "GPT-6.3 Astra")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "off") == ("GPT-6.3 Astra", "GPT-6.3 Astra")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "default") == ("GPT-6.3 Astra", "GPT-6.3 Astra")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "user@host") == ("GPT-6.3 Astra", "GPT-6.3 Astra")
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "../etc") == ("GPT-6.3 Astra", "GPT-6.3 Astra"),
+            "Codex model short-name formatter handles GPT/o3/Codex + ultra/persistent/max/future effort tags safely");
+
+        // Live JSONL turn_context effort extraction: ultra + nested reasoning.effort + model_reasoning_effort
+        var ultraFile = Path.Combine(sessionsDir, "rollout-ultra.jsonl");
+        try
+        {
+            File.WriteAllText(ultraFile,
+                JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(60).ToString("O"), type = "session_meta", payload = new { id = "sess-ultra" } }) + "\n"
+                + JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(60).ToString("O"), type = "event_msg", payload = new { type = "task_started", started_at = t0.AddSeconds(60).ToString("O"), model_context_window = 872_000L } }) + "\n"
+                + JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(61).ToString("O"), type = "turn_context", payload = new { model = "gpt-6.3-astra", effort = "ultra" } }) + "\n"
+                + JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(62).ToString("O"), type = "token_usage_record", payload = new { model = "gpt-6.3-astra", usage = new { input_tokens = 3_000L, output_tokens = 500L, total_tokens = 3_500L } } }) + "\n",
+                new System.Text.UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(ultraFile, t0.AddSeconds(62).UtcDateTime);
+
+            var snapUltra = reader.RefreshNowForTest();
+            var ultraRun = snapUltra.Running.FirstOrDefault(r => r.ModelName == "GPT-6.3 Astra (Ultra)");
+            var ultraTask = snapUltra.RunningTasks.FirstOrDefault(t => t.ModelName == "GPT-6.3 Astra · Ultra");
+            var ultraTop = snapUltra.TopModels.FirstOrDefault(m => m.ModelName == "GPT-6.3 Astra (Ultra)");
+            Check(ultraRun is { ShortName: "GPT-6.3 Astra · Ultra" }
+                && ultraTask is not null
+                && ultraTop is { ShortName: "GPT-6.3 Astra · Ultra", TotalTokens: 3_500L },
+                $"CodexUsageReader preserves ultra thinking effort across running banner, task row, and 7d top models (run={ultraRun?.ModelName}, task={ultraTask?.ModelName})");
+
+            // Nested reasoning.effort fallback when top-level effort is omitted
+            File.AppendAllText(ultraFile,
+                JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(65).ToString("O"), type = "turn_context", payload = new { model = "gpt-6.3-astra", reasoning = new { effort = "max" } } }) + "\n",
+                new System.Text.UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(ultraFile, t0.AddSeconds(65).UtcDateTime);
+            var snapNested = reader.RefreshNowForTest();
+            Check(snapNested.Running.Any(r => r.ModelName == "GPT-6.3 Astra (Max)" && r.ShortName == "GPT-6.3 Astra · Max"),
+                "CodexUsageReader falls back to nested reasoning.effort when top-level effort is omitted");
+
+            // model_reasoning_effort fallback
+            File.AppendAllText(ultraFile,
+                JsonSerializer.Serialize(new { timestamp = t0.AddSeconds(68).ToString("O"), type = "turn_context", payload = new { model = "gpt-6.3-astra", model_reasoning_effort = "persistent" } }) + "\n",
+                new System.Text.UTF8Encoding(false));
+            File.SetLastWriteTimeUtc(ultraFile, t0.AddSeconds(68).UtcDateTime);
+            var snapMre = reader.RefreshNowForTest();
+            Check(snapMre.Running.Any(r => r.ModelName == "GPT-6.3 Astra (Persistent)" && r.ShortName == "GPT-6.3 Astra · Persist"),
+                "CodexUsageReader falls back to model_reasoning_effort when effort is omitted");
+        }
+        finally
+        {
+            try { File.Delete(ultraFile); } catch { }
+        }
 
         // Companion PID tree exclusion in external Codex host-alive check
         var onlyCompanionTree = new (int Pid, int ParentPid, string ExeName)[]
