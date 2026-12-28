@@ -31,6 +31,10 @@ public partial class TrayMenuWindow : Window
     private const double WorkAreaEdgeMargin = 8.0;
     private const double CursorVerticalGap = 10.0;
     private const int MdtEffectiveDpi = 0;
+    private const int DwmwaTransitionsForcedisabled = 3;
+    private const uint UlwAlpha = 0x00000002;
+    private const byte AcSrcOver = 0x00;
+    private const byte AcSrcAlpha = 0x01;
 
     private static readonly Thickness ShadowMargin = new(16, 12, 16, 20);
     private static readonly Brush PillDotBrush = Frozen(0xFF, 0x1F, 0x9D, 0x4D);
@@ -51,6 +55,7 @@ public partial class TrayMenuWindow : Window
     private bool _postDpiRepositionQueued;
     private int _openGeneration;
     private DrawingPoint? _anchorCursorPx;
+    private Size _lastShapeSize;
 
     /// <summary>当菜单隐藏（非销毁）时触发，供 <see cref="TrayIconHost"/> 记录失焦收起时间戳。</summary>
     internal event EventHandler? MenuHidden;
@@ -134,6 +139,10 @@ public partial class TrayMenuWindow : Window
             var initialCardSize = MeasureCardSize();
             PositionWindowForCursor(cursorScreenPx, initialCardSize);
             UpdateShape(initialCardSize);
+
+            // 复用 WS_EX_LAYERED HWND 时，DWM 仍保留上次隐藏前 Opacity=1.0 的分层位图；
+            // 在 ShowWindow(SW_SHOW) 前同步将分层常量透明度归零，防止 MIL 渲染新帧前闪出旧画面。
+            _ = TryClearLayeredSurfaceAlpha(new WindowInteropHelper(this).Handle);
 
             Show();
             UpdateLayout();
@@ -229,6 +238,9 @@ public partial class TrayMenuWindow : Window
             if (IsVisible)
                 Hide();
 
+            // 隐藏后同步清零分层常量透明度，避免闲置 HWND 保留上一次不透明像素供下次 Show() 闪出
+            _ = TryClearLayeredSurfaceAlpha(new WindowInteropHelper(this).Handle);
+
             MenuHidden?.Invoke(this, EventArgs.Empty);
         }
         finally
@@ -266,20 +278,24 @@ public partial class TrayMenuWindow : Window
     {
         base.OnSourceInitialized(e);
 
-        // 仅加 WS_EX_TOOLWINDOW 隐藏出 Alt+Tab；保留可激活能力以接收 Esc 并可靠触发 Deactivated
+        // 仅加 WS_EX_TOOLWINDOW 隐藏出 Alt+Tab；保留可激活能力以接收 Esc 并可靠触发 Deactivated；
+        // 同时禁用系统 DWM 显隐过渡动画，避免 Windows 11 原生过渡与自绘弹簧入场叠加产生闪烁。
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd != IntPtr.Zero)
         {
             var exStyle = (long)NativeMethods.GetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE);
             exStyle |= NativeMethods.WS_EX_TOOLWINDOW;
             NativeMethods.SetWindowLongPtr(hwnd, NativeMethods.GWL_EXSTYLE, new IntPtr(exStyle));
+
+            var disableTransitions = 1;
+            _ = DwmSetWindowAttribute(hwnd, DwmwaTransitionsForcedisabled, ref disableTransitions, sizeof(int));
         }
     }
 
     protected override void OnDeactivated(EventArgs e)
     {
         base.OnDeactivated(e);
-        if (!_isClosing && !_isClosed && !_isHiding && !_suppressAnimations && IsVisible)
+        if (!_isClosing && !_isClosed && !_isHiding && !_isShowing && !_suppressAnimations && IsVisible)
             HideMenu(fromDeactivate: true);
     }
 
@@ -662,6 +678,16 @@ public partial class TrayMenuWindow : Window
         var h = MenuSurface.ActualHeight > 2 ? MenuSurface.ActualHeight : (fallbackSize?.Height ?? 0.0);
         if (w < 2 || h < 2) return;
 
+        if (Backdrop.Data is not null
+            && BackdropShadow.Data is not null
+            && Math.Abs(w - _lastShapeSize.Width) < 0.05
+            && Math.Abs(h - _lastShapeSize.Height) < 0.05)
+        {
+            return;
+        }
+
+        _lastShapeSize = new Size(w, h);
+
         // 1px 描边内缩 0.5px，确保边缘清晰锐利不被裁切；阴影几何再内收 0.5px 不弄脏亮边
         Backdrop.Data = Squircle.Build(new Rect(0.5, 0.5, w - 1.0, h - 1.0), CornerRadiusDip);
         BackdropShadow.Data = Squircle.Build(new Rect(1.0, 1.0, w - 2.0, h - 2.0), CornerRadiusDip - 0.5);
@@ -740,13 +766,15 @@ public partial class TrayMenuWindow : Window
         PopScale.BeginAnimation(ScaleTransform.ScaleYProperty, scaleY);
         PopShift.BeginAnimation(TranslateTransform.YProperty, slide);
 
-        // 分组微级联上浮（每段错峰 22ms，总长 < 250ms，丝滑有韵律）
+        // 分组微级联上浮（每段错峰 22ms，总长 < 250ms，丝滑有韵律）；
+        // 先将起点预置到 dir，避免 BeginTime 到点前停在 0 再瞬间下跳。
         var dir = isUpperRegion ? -4.5 : 4.5;
         var sections = GetCascadeSections();
         for (var i = 0; i < sections.Length; i++)
         {
             var (el, shift) = sections[i];
             if (el.Visibility != Visibility.Visible) continue;
+            shift.Y = dir;
             var delay = TimeSpan.FromMilliseconds(i * 22);
             var rowShift = new DoubleAnimation
             {
@@ -773,6 +801,8 @@ public partial class TrayMenuWindow : Window
         TrayMiniIslandScale.BeginAnimation(ScaleTransform.ScaleYProperty, miniBreath);
 
         PositionThemeThumb(_bridge.SurfaceTheme, animate: false);
+        PositionLangThumb(Loc.Current, animate: false);
+        RootHost.InvalidateVisual();
     }
 
     private void AnimateSwitchKnob(CheckBox toggle, bool turnedOn)
@@ -841,10 +871,21 @@ public partial class TrayMenuWindow : Window
             workPx.Height / scaleY);
     }
 
+    /// <summary>
+    /// WPF 的 <c>UIElement.DesiredSize</c> 包含 <c>Margin</c>；扣除外层阴影边距后才是卡片本体高度，
+    /// 避免 <see cref="Window.Show"/> 前定位高出 32 DIP（200% DPI 下 64px）并触发多余尺寸修正与跳动。
+    /// </summary>
+    internal static double ComputeMeasuredCardHeight(double surfaceDesiredHeight, Thickness shadowMargin)
+    {
+        if (!double.IsFinite(surfaceDesiredHeight)) return 120.0;
+        var contentHeight = Math.Ceiling(surfaceDesiredHeight - shadowMargin.Top - shadowMargin.Bottom);
+        return Math.Max(120.0, contentHeight);
+    }
+
     private Size MeasureCardSize()
     {
         RootHost.Measure(new Size(WindowFixedWidth, double.PositiveInfinity));
-        var cardHeight = Math.Max(120.0, Math.Ceiling(MenuSurface.DesiredSize.Height));
+        var cardHeight = ComputeMeasuredCardHeight(MenuSurface.DesiredSize.Height, ShadowMargin);
         return new Size(CardWidth, cardHeight);
     }
 
@@ -916,11 +957,17 @@ public partial class TrayMenuWindow : Window
                 return;
             }
 
-            if (NativeMethods.GetWindowRect(hwnd, out var actualRect)
-                && ShouldCorrectPhysicalSizeOnSameMonitor(actualRect.Width, physWidth, actualRect.Height, physHeight))
+            if (NativeMethods.GetWindowRect(hwnd, out var actualRect))
             {
-                _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop, physWidth, physHeight);
-                EnsureFixedWidthAndSizeToContent();
+                if (ShouldCorrectPhysicalSizeOnSameMonitor(actualRect.Width, physWidth, actualRect.Height, physHeight))
+                {
+                    _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop, physWidth, physHeight);
+                    EnsureFixedWidthAndSizeToContent();
+                }
+                else if (actualRect.Left != physLeft || actualRect.Top != physTop)
+                {
+                    _ = WindowCentering.MoveWindowPhysicalTopLeft(hwnd, physLeft, physTop);
+                }
             }
             else
             {
@@ -1064,11 +1111,67 @@ public partial class TrayMenuWindow : Window
         return brush;
     }
 
+    /// <summary>
+    /// 同步将 <c>WS_EX_LAYERED</c> 窗口的 DWM 常量透明度归零（不改窗口尺寸与像素内容）。
+    /// 消除复用 HWND 再次 <see cref="Window.Show"/> 时，在 WPF MIL 提交新帧前闪现上次不透明位图的问题；
+    /// 随后 MIL 提交首帧时会原子带上 <c>SourceConstantAlpha = 255</c> 恢复正常显示。
+    /// </summary>
+    internal static bool TryClearLayeredSurfaceAlpha(IntPtr hwnd)
+    {
+        if (hwnd == IntPtr.Zero) return false;
+        var blend = new BLENDFUNCTION
+        {
+            BlendOp = AcSrcOver,
+            BlendFlags = 0,
+            SourceConstantAlpha = 0,
+            AlphaFormat = AcSrcAlpha,
+        };
+        return UpdateLayeredWindow(
+            hwnd,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            IntPtr.Zero,
+            0,
+            ref blend,
+            UlwAlpha);
+    }
+
     // ================= Win32 P/Invoke（仅本弹窗所需） =================
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BLENDFUNCTION
+    {
+        public byte BlendOp;
+        public byte BlendFlags;
+        public byte SourceConstantAlpha;
+        public byte AlphaFormat;
+    }
 
     [LibraryImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool SetForegroundWindow(IntPtr hWnd);
+
+    [LibraryImport("user32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool UpdateLayeredWindow(
+        IntPtr hWnd,
+        IntPtr hdcDst,
+        IntPtr pptDst,
+        IntPtr psize,
+        IntPtr hdcSrc,
+        IntPtr pptSrc,
+        uint crKey,
+        ref BLENDFUNCTION pblend,
+        uint dwFlags);
+
+    [LibraryImport("dwmapi.dll")]
+    private static partial int DwmSetWindowAttribute(
+        IntPtr hwnd,
+        int dwAttribute,
+        ref int pvAttribute,
+        int cbAttribute);
 
     [LibraryImport("user32.dll")]
     private static partial IntPtr MonitorFromPoint(NativeMethods.POINT pt, uint dwFlags);
