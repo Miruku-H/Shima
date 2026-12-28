@@ -12,8 +12,10 @@ using Shima.Rendering;
 namespace WeatherProbe;
 
 /// <summary>
-/// 回归测试与 2× 真窗口视觉验收：右侧 Agent 运行球内的背景音乐融合层（方案 2 琉璃光球 + 方案 4 环轨共振丝弦）。
-/// 覆盖状态机仲裁、AudioPulse 按需采集保活、暂停/切回音乐栏/减少动画 0% 额外开销、艺人双色与预警胶囊自适应。
+/// 回归测试与 2× 真窗口视觉验收：右侧悬浮气泡内的始终音乐融合层（方案 2 琉璃光球 + 方案 4 环轨共振丝弦）。
+/// 覆盖歌词/音乐页常驻（仅右侧有悬浮元素时生效、绝不凭空生球）、Agent 运行球（FullOrb）与
+/// 其他右侧悬浮气泡（GlassCavity：6 条频谱球 / 隐私点 / 宽横幅）无缝切态、AudioPulse 按需保活、
+/// 暂停/关闭开关/减少动画 0% 空闲开销、艺人双色与 85% 预警胶囊自适应。
 /// </summary>
 internal static class AgyOrbMusicAuraTests
 {
@@ -28,7 +30,7 @@ internal static class AgyOrbMusicAuraTests
 
     public static bool Run(string? shotDir = null)
     {
-        Console.WriteLine("=== Agent 运行球音乐融合层（琉璃光球 + 环轨共振丝弦）自检 ===");
+        Console.WriteLine("=== 右侧悬浮气泡音乐融合层（始终启用 · 琉璃光球 + 环轨共振丝弦）自检 ===");
 
         var pass = 0;
         var fail = 0;
@@ -74,40 +76,52 @@ internal static class AgyOrbMusicAuraTests
                 && fallbackPair.Primary != fallbackPair.Secondary,
                 $"darkComp={darkComp}, lightComp={lightComp}, fallback={fallbackPair}");
 
-            // 2. 平滑淡入、频谱响应与暂停后完整归零
+            // 2. FullOrb -> GlassCavity 平滑收丝弦保琉璃，暂停后完整归零
             aura.SetPalette(Color.FromRgb(0xFF, 0xB8, 0xD9), Color.FromRgb(0xD8, 0x92, 0xFF));
+            aura.SetMode(AgyOrbMusicAuraMode.FullOrb);
             aura.SetActive(true);
             float[] beat = [0.92f, 0.78f, 0.66f, 0.58f, 0.50f, 0.42f];
-            for (var i = 0; i < 40; i++)
+            for (var i = 0; i < 45; i++)
                 aura.Step(beat, 1.0 / 60.0);
 
             var activePresence = aura.Presence;
+            var activeSilk = aura.SilkPresence;
             var activeEnergy = aura.Energy;
-            var activeFlag = aura.IsVisualActive;
 
+            // 切换为 GlassCavity（如接力到 6 条频谱球或横幅）：琉璃保持 1.0 不断层，丝弦平滑收束归零
+            aura.SetMode(AgyOrbMusicAuraMode.GlassCavity);
+            for (var i = 0; i < 90; i++)
+                aura.Step(beat, 1.0 / 60.0);
+            var glassPresence = aura.Presence;
+            var glassSilk = aura.SilkPresence;
+
+            // 音乐暂停：彻底归零并释放动态渲染
             aura.SetActive(false);
             for (var i = 0; i < 120; i++)
                 aura.Step(default, 1.0 / 60.0);
 
             var settledPresence = aura.Presence;
+            var settledSilk = aura.SilkPresence;
             var settledEnergy = aura.Energy;
             var settledActive = aura.IsVisualActive;
 
             check(
-                "淡入响应与暂停归零：播放态平滑升至高存在度与频谱能量，关闭后彻底归零停渲",
-                activeFlag && activePresence > 0.90 && activeEnergy > 0.55
-                && !settledActive && settledPresence == 0.0 && settledEnergy == 0.0,
-                $"active=({activeFlag},{activePresence:F3},{activeEnergy:F3}), settled=({settledActive},{settledPresence:F3},{settledEnergy:F3})");
+                "双模式无缝衔接与暂停归零：FullOrb 琉璃+丝弦全亮，切 GlassCavity 仅丝弦归零而琉璃不断层，暂停后全部归零停渲",
+                activePresence > 0.90 && activeSilk > 0.90 && activeEnergy > 0.55
+                && glassPresence > 0.95 && glassSilk == 0.0
+                && !settledActive && settledPresence == 0.0 && settledSilk == 0.0 && settledEnergy == 0.0,
+                $"full=({activePresence:F3},{activeSilk:F3},{activeEnergy:F3}), glass=({glassPresence:F3},{glassSilk:F3}), settled=({settledActive},{settledPresence:F3},{settledSilk:F3},{settledEnergy:F3})");
 
             // 3. 减弱动态效果守卫
             var prevReduced = MotionPreferences.ReducedMotionOverrideForTest;
             try
             {
+                aura.SetMode(AgyOrbMusicAuraMode.FullOrb);
                 aura.SetActive(true);
                 aura.Step(beat, 1.0 / 60.0);
                 MotionPreferences.ReducedMotionOverrideForTest = true;
                 aura.Step(beat, 1.0 / 60.0);
-                var clearedOnReduced = !aura.IsVisualActive && aura.Presence == 0.0;
+                var clearedOnReduced = !aura.IsVisualActive && aura.Presence == 0.0 && aura.SilkPresence == 0.0;
                 aura.SetActive(true);
                 var staysOff = !aura.IsVisualActive && aura.Presence == 0.0;
                 check(
@@ -120,17 +134,17 @@ internal static class AgyOrbMusicAuraTests
                 MotionPreferences.ReducedMotionOverrideForTest = prevReduced;
             }
 
-            // 4. 气泡宽度钳位与异常值安全
+            // 4. 气泡宽度钳位（支持 32 圆球至 250 宽胶囊）与异常值安全
             aura.SetBubbleWidth(double.NaN);
             var nanW = aura.BubbleWidth;
-            aura.SetBubbleWidth(62.5);
-            var alertW = aura.BubbleWidth;
-            aura.SetBubbleWidth(200.0);
+            aura.SetBubbleWidth(186.5);
+            var bannerW = aura.BubbleWidth;
+            aura.SetBubbleWidth(400.0);
             var maxW = aura.BubbleWidth;
             check(
-                "气泡宽度安全钳位：NaN 回落 32、预警态精确跟随 62.5、超大值钳位至画布上限",
-                Math.Abs(nanW - 32.0) < 0.01 && Math.Abs(alertW - 62.5) < 0.01 && Math.Abs(maxW - AgyOrbMusicAura.CanvasWidth) < 0.01,
-                $"nanW={nanW}, alertW={alertW}, maxW={maxW}");
+                "气泡宽度安全钳位：NaN 回落 32、宽胶囊精确跟随 186.5、超大值钳位至 260 上限",
+                Math.Abs(nanW - 32.0) < 0.01 && Math.Abs(bannerW - 186.5) < 0.01 && Math.Abs(maxW - AgyOrbMusicAura.CanvasWidth) < 0.01,
+                $"nanW={nanW}, bannerW={bannerW}, maxW={maxW}");
 
             return true;
         });
@@ -162,13 +176,13 @@ internal static class AgyOrbMusicAuraTests
                 FlushUi(DispatcherPriority.Loaded);
 
                 var agyAct = MakeAgyActivity();
-                var regularMusic = MakeMediaActivity("Cathedral of Light", "Miruku Ensemble", Color.FromRgb(0xF5, 0xA6, 0x7A));
-                var kafMusic = MakeMediaActivity("不可解", "花譜 (KAF)", Color.FromRgb(0xB0, 0xB0, 0xB0));
-                var mikuMusic = MakeMediaActivity("Tell Your World", "初音ミク", Color.FromRgb(0xB0, 0xB0, 0xB0));
+                var regularMusic = MakeMediaActivity("Cathedral of Light", "Miruku Ensemble", Color.FromRgb(0xF5, 0xA6, 0x7A), lyric: "Into the golden nave we rise", lyricSub: "循着鎏金穹顶步入圣殿");
+                var kafMusic = MakeMediaActivity("不可解", "花譜 (KAF)", Color.FromRgb(0xB0, 0xB0, 0xB0), lyric: "僕らの叫びが響く夜に", lyricSub: "我们的呐喊回响在夜空");
+                var mikuMusic = MakeMediaActivity("Tell Your World", "初音ミク", Color.FromRgb(0xB0, 0xB0, 0xB0), lyric: "形のない気持ち 忘れないように", lyricSub: "为了不忘却这份无形的心意");
                 var instMusic = MakeMediaActivity("Moonlight Sonata", "Beethoven", Color.FromRgb(0x88, 0x99, 0xAA), isInstrumental: true);
                 float[] richBeat = [0.88f, 0.72f, 0.68f, 0.56f, 0.54f, 0.44f];
 
-                // 场景 1：非音乐栏（AGY 额度）+ 5 个 Agent 运行 + 后台播歌 → 运行球融合音乐律动且保活 WASAPI 采集需求
+                // 场景 1：非音乐栏（AGY 额度）+ 5 个 Agent 运行 + 后台播歌 → 激活 FullOrb 融合层且保活 WASAPI 采集
                 scheduler.Pin(AgyQuotaProvider.ProviderKey, agyAct);
                 fakeMedia.Publish(regularMusic);
                 FlushUi(DispatcherPriority.Background);
@@ -177,24 +191,56 @@ internal static class AgyOrbMusicAuraTests
                 SnapIsland(win);
 
                 check(
-                    "核心融合态：非音乐栏 + Agent(5) 运行 + 后台播歌 → 激活运行球融合层、保活后台频谱采集且不与独立频谱球冲突",
+                    "非音乐栏运行球融合：非音乐栏 + Agent(5) + 播歌 → FullOrb（琉璃+丝弦）激活并保活后台频谱采集",
                     win.IsAgyOrbMusicAuraActive
+                    && win.AgyOrbMusicAuraView.Mode == AgyOrbMusicAuraMode.FullOrb
                     && win.NeedsBackgroundSpectrum
                     && !win.IsMediaPulseOrbDisplayed
                     && win.AgyOrbMusicAuraView.Opacity > 0.9
                     && win.AgyOrbMusicAuraView.Presence > 0.9
+                    && win.AgyOrbMusicAuraView.SilkPresence > 0.9
                     && demandChangedCount > 0,
-                    $"auraActive={win.IsAgyOrbMusicAuraActive}, needBg={win.NeedsBackgroundSpectrum}, mediaOrb={win.IsMediaPulseOrbDisplayed}, auraOp={win.AgyOrbMusicAuraView.Opacity:F2}, presence={win.AgyOrbMusicAuraView.Presence:F2}, demandEvents={demandChangedCount}");
+                    $"auraActive={win.IsAgyOrbMusicAuraActive}, mode={win.AgyOrbMusicAuraView.Mode}, needBg={win.NeedsBackgroundSpectrum}, auraOp={win.AgyOrbMusicAuraView.Opacity:F2}, presence={win.AgyOrbMusicAuraView.Presence:F2}, silk={win.AgyOrbMusicAuraView.SilkPresence:F2}");
 
-                // 场景 2：切回音乐主栏时，运行球内音乐融合层自动退让（主胶囊已自带音乐频谱，避免重复）
+                // 场景 2：切回歌词/音乐主栏 + 右侧仍有 Agent 运行球 → 光球与丝弦始终保持激活！
                 win.SetActivityForTest(regularMusic, agyRunningOverride: true, agyRunningCountOverride: 5);
                 SnapIsland(win);
                 check(
-                    "切回音乐栏退让：主岛体在音乐页时关闭运行球音乐融合层，仅保留简洁运行环",
-                    !win.IsAgyOrbMusicAuraActive && win.NeedsMainSpectrum && !win.NeedsBackgroundSpectrum,
-                    $"auraActive={win.IsAgyOrbMusicAuraActive}, needMain={win.NeedsMainSpectrum}, needBg={win.NeedsBackgroundSpectrum}");
+                    "歌词页始终生效（有右侧运行球）：主岛体在歌词/音乐页且右侧悬浮 Agent(5) → FullOrb 光球与丝弦保持常亮",
+                    win.IsAgyOrbMusicAuraActive
+                    && win.AgyOrbMusicAuraView.Mode == AgyOrbMusicAuraMode.FullOrb
+                    && win.AgyOrbMusicAuraView.Opacity > 0.9
+                    && win.NeedsMainSpectrum
+                    && win.NeedsBackgroundSpectrum,
+                    $"auraActive={win.IsAgyOrbMusicAuraActive}, mode={win.AgyOrbMusicAuraView.Mode}, auraOp={win.AgyOrbMusicAuraView.Opacity:F2}, needMain={win.NeedsMainSpectrum}, needBg={win.NeedsBackgroundSpectrum}");
 
-                // 场景 3：切回非音乐栏并暂停后台音乐 → 融合层退场并释放后台音频采集需求
+                // 场景 3：歌词/音乐主栏 + 右侧没有任何悬浮元素 → 绝不凭空生出右球，融合层自动关闭
+                win.SetAgyRunningForTest(false);
+                SnapIsland(win);
+                check(
+                    "歌词页无右侧悬浮时零冗余：Agent 结束且右侧无其他悬浮气泡 → 关闭融合层且不凭空弹出独立右球",
+                    !win.IsAgyOrbMusicAuraActive
+                    && !win.IsMediaPulseOrbDisplayed
+                    && win.AgyOrbMusicAuraView.Opacity < 0.01
+                    && !win.NeedsBackgroundSpectrum,
+                    $"auraActive={win.IsAgyOrbMusicAuraActive}, mediaOrb={win.IsMediaPulseOrbDisplayed}, auraOp={win.AgyOrbMusicAuraView.Opacity:F2}, needBg={win.NeedsBackgroundSpectrum}");
+
+                // 场景 4：歌词/音乐主栏 + 右侧悬浮其他元素（隐私麦克风圆球）→ GlassCavity 柔和琉璃底光生效且不叠丝弦
+                win.SetPrivacyDemoOverride(new PrivacyStatus(false, true, false));
+                SnapIsland(win);
+                var privacyGlassOk = win.IsAgyOrbMusicAuraActive
+                    && win.AgyOrbMusicAuraView.Mode == AgyOrbMusicAuraMode.GlassCavity
+                    && win.AgyOrbMusicAuraView.Opacity > 0.9
+                    && win.AgyOrbMusicAuraView.IntensityScale < 0.6;
+                win.SetPrivacyDemoOverride(default);
+                SnapIsland(win);
+                var privacyClearedOk = !win.IsAgyOrbMusicAuraActive && win.AgyOrbMusicAuraView.Opacity < 0.01;
+                check(
+                    "歌词页其他右侧悬浮气泡：隐私传感器圆球弹出时自动切 GlassCavity 柔和琉璃底光，撤下后立即归零",
+                    privacyGlassOk && privacyClearedOk,
+                    $"privacyGlassOk={privacyGlassOk}, privacyClearedOk={privacyClearedOk}");
+
+                // 场景 5：切回非音乐栏并暂停后台音乐 → 融合层退场并释放后台音频采集需求
                 win.SetActivityForTest(agyAct, agyRunningOverride: true, agyRunningCountOverride: 5);
                 win.SetBackgroundMediaPulseForTest(false);
                 SnapIsland(win);
@@ -203,7 +249,7 @@ internal static class AgyOrbMusicAuraTests
                     !win.IsAgyOrbMusicAuraActive && !win.NeedsBackgroundSpectrum,
                     $"auraActive={win.IsAgyOrbMusicAuraActive}, needBg={win.NeedsBackgroundSpectrum}");
 
-                // 场景 4：设置开关「后台听歌律动小球」关闭时，运行球内音乐融合层同步尊重关闭
+                // 场景 6：设置开关「后台听歌律动小球」关闭时同步尊重关闭，重开即时恢复
                 win.SetBackgroundMediaPulseForTest(true, regularMusic.AccentColor, richBeat);
                 win.SetBackgroundMusicOrbEnabled(false);
                 SnapIsland(win);
@@ -212,19 +258,22 @@ internal static class AgyOrbMusicAuraTests
                 SnapIsland(win);
                 var reEnabledOk = win.IsAgyOrbMusicAuraActive && win.NeedsBackgroundSpectrum;
                 check(
-                    "用户开关尊重：关闭后台听歌律动小球时同步停用运行球音乐融合层，重开即时恢复",
+                    "用户开关尊重：关闭后台听歌律动小球时同步停用融合层，重开即时恢复",
                     disabledOk && reEnabledOk,
                     $"disabledOk={disabledOk}, reEnabledOk={reEnabledOk}");
 
-                // 场景 5：Agent 全部结束且仍在非音乐栏播歌 → 丝滑让回独立 6 条频谱律动小球
+                // 场景 7：非音乐栏 Agent 结束且仍在播歌 → 切回独立 6 条频谱小球，底层琉璃切换 GlassCavity 持续点亮不断层
                 win.SetAgyRunningForTest(false);
                 SnapIsland(win);
                 check(
-                    "结束无缝接力：Agent 停止后自动切回独立后台音乐频谱小球且保持 NeedsBackgroundSpectrum",
-                    !win.IsAgyOrbMusicAuraActive && win.IsMediaPulseOrbDisplayed && win.NeedsBackgroundSpectrum,
-                    $"auraActive={win.IsAgyOrbMusicAuraActive}, mediaOrb={win.IsMediaPulseOrbDisplayed}, needBg={win.NeedsBackgroundSpectrum}");
+                    "结束无缝接力：Agent 停止后切回独立 6 条频谱小球，底层琉璃切至 GlassCavity 持续衔接",
+                    win.IsMediaPulseOrbDisplayed
+                    && win.IsAgyOrbMusicAuraActive
+                    && win.AgyOrbMusicAuraView.Mode == AgyOrbMusicAuraMode.GlassCavity
+                    && win.NeedsBackgroundSpectrum,
+                    $"mediaOrb={win.IsMediaPulseOrbDisplayed}, auraActive={win.IsAgyOrbMusicAuraActive}, mode={win.AgyOrbMusicAuraView.Mode}, needBg={win.NeedsBackgroundSpectrum}");
 
-                // 场景 6：艺人主题（花譜樱粉紫 / 初音冰蓝青瓷）与纯音乐鎏金双色自动联动
+                // 场景 8：艺人主题（花譜樱粉紫 / 初音冰蓝青瓷）与纯音乐鎏金双色自动联动
                 win.SetActivityForTest(agyAct, agyRunningOverride: true, agyRunningCountOverride: 5);
                 win.SetBackgroundMediaPulseForTest(true, accent: null, spectrum: richBeat);
 
@@ -253,7 +302,7 @@ internal static class AgyOrbMusicAuraTests
                     && instColors.Secondary == Color.FromRgb(0xE5, 0xA4, 0x5C),
                     $"kaf={kafColors}, miku={mikuColors}, inst={instColors}");
 
-                // 场景 7：上下文 85% 预警展宽胶囊与 2× 真窗口截图导出
+                // 场景 9：上下文 85% 预警展宽胶囊自适应
                 fakeMedia.Publish(regularMusic);
                 FlushUi(DispatcherPriority.Background);
                 win.SetAgyRunningTasksOverrideForTest(MakeWarningTasks(5, 0.85));
@@ -262,17 +311,18 @@ internal static class AgyOrbMusicAuraTests
                 SnapIsland(win);
                 var alertWidenedOk = win.IsAgyContextSplitAlertActive
                     && win.IsAgyOrbMusicAuraActive
+                    && win.AgyOrbMusicAuraView.Mode == AgyOrbMusicAuraMode.FullOrb
                     && win.AgyOrbMusicAuraView.BubbleWidth > 50.0;
                 check(
-                    "85% 预警胶囊自适应：气泡横向展宽时融合层裁切同步拓宽且保持活跃",
+                    "85% 预警胶囊自适应：气泡横向展宽时融合层裁切同步拓宽且保持 FullOrb 活跃",
                     alertWidenedOk,
-                    $"alertActive={win.IsAgyContextSplitAlertActive}, auraActive={win.IsAgyOrbMusicAuraActive}, bubbleW={win.AgyOrbMusicAuraView.BubbleWidth:F1}");
+                    $"alertActive={win.IsAgyContextSplitAlertActive}, auraActive={win.IsAgyOrbMusicAuraActive}, mode={win.AgyOrbMusicAuraView.Mode}, bubbleW={win.AgyOrbMusicAuraView.BubbleWidth:F1}");
 
                 if (!string.IsNullOrWhiteSpace(shotDir))
                 {
                     Directory.CreateDirectory(shotDir);
                     var shotsOk = ExportVisualVerificationShots(win, fakeMedia, agyAct, regularMusic, kafMusic, mikuMusic, richBeat, shotDir);
-                    check("2× 真窗口离屏截图导出（暗岛/亮岛/花譜/初音/85%预警/暂停对照）", shotsOk, $"dir={shotDir}");
+                    check("2× 真窗口离屏截图导出（歌词页运行球/花譜/隐私球/独立频谱球/85%预警/亮岛）", shotsOk, $"dir={shotDir}");
                 }
 
                 return true;
@@ -308,59 +358,61 @@ internal static class AgyOrbMusicAuraTests
             tiles.Add((label, bmp));
         }
 
-        // 1. 暗岛 · 5 Agent + 封面暖珊瑚金（对应用户截图主场景）
+        // 1. 暗岛 · 歌词页 + 5 Agent 运行球（核心新需求：歌词页始终亮起琉璃+丝弦）
         win.SetLightSurfaceForTest(false, immediate: true);
         win.SetAgyRunningTasksOverrideForTest(null);
+        win.SetPrivacyDemoOverride(default);
         fakeMedia.Publish(regularMusic);
         FlushUi(DispatcherPriority.Background);
-        win.SetActivityForTest(agyAct, agyRunningOverride: true, agyRunningCountOverride: 5);
+        win.SetActivityForTest(regularMusic, agyRunningOverride: true, agyRunningCountOverride: 5);
         win.SetBackgroundMediaPulseForTest(true, regularMusic.AccentColor, richBeat);
-        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 1.35);
-        Capture("01-dark-5agents-coral.png", "暗岛 · 5 Agent · 暖珊瑚琉璃+丝弦", lightBackdrop: true);
+        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 1.35, mode: AgyOrbMusicAuraMode.FullOrb, intensityScale: 1.0);
+        Capture("01-lyrics-5agents-coral.png", "暗岛 · 歌词页 + 5 Agent · FullOrb 暖珊瑚琉璃+丝弦", lightBackdrop: true);
 
-        // 2. 暗岛 · 5 Agent + 花譜樱粉绯紫
+        // 2. 暗岛 · 歌词页 + 花譜樱粉歌词 + 5 Agent 运行球
         fakeMedia.Publish(kafMusic);
         FlushUi(DispatcherPriority.Background);
+        win.SetActivityForTest(kafMusic, agyRunningOverride: true, agyRunningCountOverride: 5);
         win.SetBackgroundMediaPulseForTest(true, accent: null, spectrum: richBeat);
-        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 2.10);
-        Capture("02-dark-5agents-kaf.png", "暗岛 · 5 Agent · 花譜樱粉琉璃+丝弦", lightBackdrop: true);
+        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 2.10, mode: AgyOrbMusicAuraMode.FullOrb, intensityScale: 1.0);
+        Capture("02-lyrics-5agents-kaf.png", "暗岛 · 歌词页 + 花譜樱粉 + 5 Agent · FullOrb 双色联动", lightBackdrop: true);
 
-        // 3. 暗岛 · 1 Agent + 初音冰蓝青瓷
+        // 3. 暗岛 · 歌词页 + 隐私麦克风圆球（GlassCavity 柔和琉璃底光，无丝弦不抢橙点）
         fakeMedia.Publish(mikuMusic);
         FlushUi(DispatcherPriority.Background);
-        win.SetActivityForTest(agyAct, agyRunningOverride: true, agyRunningCountOverride: 1);
+        win.SetActivityForTest(mikuMusic, agyRunningOverride: false);
+        win.SetPrivacyDemoOverride(new PrivacyStatus(false, true, false));
         win.SetBackgroundMediaPulseForTest(true, accent: null, spectrum: richBeat);
-        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 2.95);
-        Capture("03-dark-1agent-miku.png", "暗岛 · 1 Agent · 初音冰蓝琉璃+丝弦", lightBackdrop: true);
+        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 2.60, mode: AgyOrbMusicAuraMode.GlassCavity, intensityScale: 0.48);
+        Capture("03-lyrics-privacy-glass.png", "暗岛 · 歌词页 + 隐私麦克风球 · GlassCavity 柔和初音琉璃", lightBackdrop: true);
 
-        // 4. 暗岛 · 5 Agent + 85% 上下文预警胶囊（验证融合层柔和退让不挡百分比）
+        // 4. 暗岛 · 非音乐栏 + 独立 6 条频谱小球（Agent 结束后无缝保留底层琉璃光球）
+        win.SetPrivacyDemoOverride(default);
         fakeMedia.Publish(regularMusic);
         FlushUi(DispatcherPriority.Background);
-        win.SetAgyRunningTasksOverrideForTest(MakeWarningTasks(5, 0.85));
-        win.SetActivityForTest(agyAct, agyRunningOverride: true, agyRunningCountOverride: 5);
+        win.SetActivityForTest(agyAct, agyRunningOverride: false);
         win.SetBackgroundMediaPulseForTest(true, regularMusic.AccentColor, richBeat);
-        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 1.70);
-        Capture("04-dark-5agents-warning85.png", "暗岛 · 5 Agent · 85% 预警胶囊自适应", lightBackdrop: true);
+        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 1.55, mode: AgyOrbMusicAuraMode.GlassCavity, intensityScale: 0.86);
+        Capture("04-agy-mediaorb-glass.png", "暗岛 · AGY 栏 + 独立 6 条频谱小球 · GlassCavity 无缝琉璃底光", lightBackdrop: true);
 
-        // 5. 亮岛 · 5 Agent + 暖珊瑚白瓷琉璃
+        // 5. 暗岛 · 歌词页 + 85% 上下文预警胶囊（FullOrb 柔和退让不挡百分比）
+        win.SetAgyRunningTasksOverrideForTest(MakeWarningTasks(5, 0.85));
+        win.SetActivityForTest(regularMusic, agyRunningOverride: true, agyRunningCountOverride: 5);
+        win.SetBackgroundMediaPulseForTest(true, regularMusic.AccentColor, richBeat);
+        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 1.70, mode: AgyOrbMusicAuraMode.FullOrb, intensityScale: 1.0);
+        Capture("05-lyrics-warning85.png", "暗岛 · 歌词页 + 85% 预警胶囊 · FullOrb 自适应退让", lightBackdrop: true);
+
+        // 6. 亮岛 · 歌词页 + 5 Agent 白瓷琉璃
         win.SetAgyRunningTasksOverrideForTest(null);
         win.SetLightSurfaceForTest(true, immediate: true);
-        win.SetActivityForTest(agyAct, agyRunningOverride: true, agyRunningCountOverride: 5);
+        win.SetActivityForTest(regularMusic, agyRunningOverride: true, agyRunningCountOverride: 5);
         win.SetBackgroundMediaPulseForTest(true, regularMusic.AccentColor, richBeat);
-        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 1.35);
-        Capture("05-light-5agents-coral.png", "亮岛 · 5 Agent · 白瓷琉璃+丝弦", lightBackdrop: false);
+        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 1.35, mode: AgyOrbMusicAuraMode.FullOrb, intensityScale: 1.0);
+        Capture("06-light-lyrics-5agents.png", "亮岛 · 歌词页 + 5 Agent · 白瓷琉璃+丝弦", lightBackdrop: false);
 
-        // 6. 暗岛 · 5 Agent + 音乐暂停对照（确认完全退回原版纯净黑球）
-        win.SetLightSurfaceForTest(false, immediate: true);
-        win.SetActivityForTest(agyAct, agyRunningOverride: true, agyRunningCountOverride: 5);
-        win.SetBackgroundMediaPulseForTest(false);
-        win.SetAgyOrbMusicAuraFrameForTest(false, null, presence: 0.0, phaseTime: 0.0);
-        Capture("06-dark-5agents-paused-control.png", "暗岛 · 5 Agent · 音乐暂停（原版纯净对照）", lightBackdrop: true);
-
-        // 拼合 2× 接触总览图（含右端局部放大对照，方便一眼目视核验像素级细节）
         var sheet = BuildContactSheet(tiles);
-        SavePng(sheet, Path.Combine(shotDir, "contact-sheet-2x.png"));
-        return File.Exists(Path.Combine(shotDir, "contact-sheet-2x.png"));
+        SavePng(sheet, Path.Combine(shotDir, "contact-sheet-always-2x.png"));
+        return File.Exists(Path.Combine(shotDir, "contact-sheet-always-2x.png"));
     }
 
     private static BitmapSource RenderIslandTile(FrameworkElement rootGrid, IslandWindow win, bool lightBackdrop)
@@ -382,11 +434,10 @@ internal static class AgyOrbMusicAuraTests
         full.Render(rootGrid);
         full.Freeze();
 
-        // 岛体垂直位于顶部 y=6..46，水平居中在 x=440；裁剪宽 560 × 高 62（涵盖完整胶囊与右侧 32..86px 气泡）
         const int cropX = (int)((440 - 250) * scale);
         const int cropY = 0;
         const int cropW = (int)(560 * scale);
-        const int cropH = (int)(62 * scale);
+        const int cropH = (int)(66 * scale);
         var cropped = new CroppedBitmap(full, new Int32Rect(cropX, cropY, cropW, cropH));
         cropped.Freeze();
 
@@ -414,7 +465,7 @@ internal static class AgyOrbMusicAuraTests
         const double pad = 16.0;
         const double labelH = 20.0;
         const double tileW = 560.0;
-        const double tileH = 62.0;
+        const double tileH = 66.0;
         const double zoomBoxW = 148.0;
         var rowH = labelH + tileH + 12.0;
         var sheetW = pad + tileW + 12.0 + zoomBoxW + pad;
@@ -438,10 +489,9 @@ internal static class AgyOrbMusicAuraTests
                 var imgY = y + labelH;
                 dc.DrawImage(bmp, new Rect(pad, imgY, tileW, tileH));
 
-                // 右侧附带局部放大框（聚焦右半段气泡区，便于目视检视琉璃与丝弦）
-                var srcX = Math.Max(0, bmp.PixelWidth - (int)(130 * scale));
+                var srcX = Math.Max(0, bmp.PixelWidth - (int)(160 * scale));
                 var srcW = Math.Min((int)(120 * scale), bmp.PixelWidth - srcX);
-                var srcH = Math.Min((int)(52 * scale), bmp.PixelHeight);
+                var srcH = Math.Min((int)(56 * scale), bmp.PixelHeight);
                 var orbCrop = new CroppedBitmap(bmp, new Int32Rect(srcX, (int)(2 * scale), srcW, srcH));
                 orbCrop.Freeze();
                 dc.DrawImage(orbCrop, new Rect(pad + tileW + 12.0, imgY, zoomBoxW, tileH));
@@ -482,12 +532,16 @@ internal static class AgyOrbMusicAuraTests
         string title,
         string artist,
         Color accent,
-        bool isInstrumental = false) => new()
+        bool isInstrumental = false,
+        string? lyric = null,
+        string? lyricSub = null) => new()
     {
         ProviderId = "media",
         Id = $"track-{title}",
         Title = title,
         Subtitle = artist,
+        Lyric = lyric,
+        LyricSub = lyricSub,
         Glyph = "\uE8D6",
         AccentColor = accent,
         Priority = ActivityPriority.Normal,
