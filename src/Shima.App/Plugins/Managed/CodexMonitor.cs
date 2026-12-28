@@ -61,7 +61,7 @@ internal sealed class CodexMonitor : IDisposable
     internal bool IsSuspendedForTest => _suspended;
     internal bool IsRightForTest => _right;
     internal bool IsRestartTimerRunningForTest => _restart.IsEnabled;
-    internal int LaunchGenerationForTest => _generation;
+    internal int LaunchGenerationForTest => Volatile.Read(ref _generation);
     internal Func<string?>? FindClientForTest { get; set; }
     internal Func<string, JobBoundProcess>? SpawnCompanionForTest { get; set; }
     internal void SimulateFailureForTest(RpcFault fault = RpcFault.Exit) => Failed(fault);
@@ -149,7 +149,7 @@ internal sealed class CodexMonitor : IDisposable
     internal void SetCodexAccountAlias(string key, string? alias)
     {
         if (_disposed) return;
-        if (_accountStore.SetAlias(key, alias))
+        if (_accountStore.SetAlias(key, alias, persistAsync: true))
         {
             CodexTelemetryChanged?.Invoke();
             _updated();
@@ -159,7 +159,7 @@ internal sealed class CodexMonitor : IDisposable
     internal void HideCodexAccount(string key)
     {
         if (_disposed) return;
-        if (_accountStore.HideAccount(key))
+        if (_accountStore.HideAccount(key, persistAsync: true))
         {
             ScheduleStandbyResetTimer();
             CodexTelemetryChanged?.Invoke();
@@ -170,7 +170,7 @@ internal sealed class CodexMonitor : IDisposable
     internal void UnhideCodexAccount(string key)
     {
         if (_disposed) return;
-        if (_accountStore.UnhideAccount(key))
+        if (_accountStore.UnhideAccount(key, persistAsync: true))
         {
             ScheduleStandbyResetTimer();
             CodexTelemetryChanged?.Invoke();
@@ -181,7 +181,7 @@ internal sealed class CodexMonitor : IDisposable
     internal void RestoreAllHiddenCodexAccounts()
     {
         if (_disposed) return;
-        if (_accountStore.RestoreAllHidden())
+        if (_accountStore.RestoreAllHidden(persistAsync: true))
         {
             ScheduleStandbyResetTimer();
             CodexTelemetryChanged?.Invoke();
@@ -223,7 +223,8 @@ internal sealed class CodexMonitor : IDisposable
                 obs.ObservedAt,
                 out var milestones,
                 obs.LegacyAccountKey,
-                isLiveFileTail: !obs.IsInitialBackfill))
+                isLiveFileTail: !obs.IsInitialBackfill,
+                persistAsync: true))
             {
                 return;
             }
@@ -429,7 +430,6 @@ internal sealed class CodexMonitor : IDisposable
     private void ReconnectForAuthChange()
     {
         if (_disposed || !Enabled || _suspended) return;
-        if (!CheckAuthorization()) return;
         Diag.Log("[plugins] codex auth metadata changed; recycling companion");
         ReconnectFresh(preserveView: _last is not null);
     }
@@ -442,18 +442,34 @@ internal sealed class CodexMonitor : IDisposable
         Launch();
     }
 
+    private void VerifyAuthorizationBackground()
+    {
+        if (_disposed || !Enabled || Interlocked.Exchange(ref _checking, 1) == 1) return;
+        // 在后台线程执行 SHA-256 与授权校验，绝不借 DispatcherPriority.Send 在 UI 线程同步读盘
+        _ = Task.Run(() =>
+        {
+            var authorized = VerifyPackageAuthorized();
+            Interlocked.Exchange(ref _checking, 0);
+            if (_disposed || _dispatcher.HasShutdownStarted) return;
+            if (!authorized)
+            {
+                _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+                {
+                    if (!_disposed && Enabled && !VerifyPackageAuthorized())
+                    {
+                        Stop();
+                        _status = "storage";
+                        _updated();
+                    }
+                });
+            }
+        });
+    }
+
     private FileSystemWatcher Watch(string directory, string filter)
     {
         var watcher = new FileSystemWatcher(directory, filter);
-        void Check()
-        {
-            if (Interlocked.Exchange(ref _checking, 1) == 1) return;
-            _dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
-            {
-                Interlocked.Exchange(ref _checking, 0);
-                if (Enabled) CheckAuthorization();
-            });
-        }
+        void Check() => VerifyAuthorizationBackground();
         watcher.Created += (_, _) => Check();
         watcher.Renamed += (_, _) => Check();
         watcher.Changed += (_, _) => Check();
@@ -463,15 +479,23 @@ internal sealed class CodexMonitor : IDisposable
         catch { watcher.Dispose(); throw; }
     }
 
-    private bool CheckAuthorization()
+    private bool VerifyPackageAuthorized()
     {
-        if (!Enabled) return false;
         try
         {
             using var pinned = _package.Pin();
-            if (_package.Granted) return true;
+            return _package.Granted;
         }
-        catch (Exception e) when (Expected(e)) { }
+        catch (Exception e) when (Expected(e))
+        {
+            return false;
+        }
+    }
+
+    private bool CheckAuthorization()
+    {
+        if (!Enabled) return false;
+        if (VerifyPackageAuthorized()) return true;
         Stop();
         _status = "storage";
         _updated();
@@ -482,40 +506,122 @@ internal sealed class CodexMonitor : IDisposable
         e is IOException or UnauthorizedAccessException or Win32Exception or ArgumentException or InvalidOperationException
             or System.Security.SecurityException or System.Runtime.InteropServices.COMException;
 
+    private readonly record struct BackgroundLaunchPrep(
+        bool Unauthorized,
+        string? Client,
+        DateTime AuthLastWriteUtc,
+        JobBoundProcess? Process);
+
+    private static void DisposeProcessOffUiThread(JobBoundProcess? process)
+    {
+        if (process is null) return;
+        process.TerminateJob();
+        ThreadPool.QueueUserWorkItem(static state => ((JobBoundProcess)state!).Dispose(), process);
+    }
+
+    private BackgroundLaunchPrep PrepareLaunchInBackground(
+        int generation,
+        Func<string?> findClient,
+        bool spawnProductionCompanion)
+    {
+        if (!VerifyPackageAuthorized())
+            return new BackgroundLaunchPrep(Unauthorized: true, Client: null, DateTime.MinValue, Process: null);
+
+        var client = findClient();
+        if (client == null)
+            return new BackgroundLaunchPrep(Unauthorized: false, Client: null, DateTime.MinValue, Process: null);
+
+        var authLastWrite = TryGetAuthLastWriteUtc();
+        if (!spawnProductionCompanion)
+            return new BackgroundLaunchPrep(Unauthorized: false, Client: client, authLastWrite, Process: null);
+
+        if (_disposed || _suspended || Volatile.Read(ref _generation) != generation)
+            return new BackgroundLaunchPrep(Unauthorized: false, Client: client, authLastWrite, Process: null);
+
+        FileStream? pinned = null;
+        try
+        {
+            pinned = _package.Pin();
+            if (!_package.Granted)
+            {
+                pinned.Dispose();
+                return new BackgroundLaunchPrep(Unauthorized: true, Client: null, DateTime.MinValue, Process: null);
+            }
+        }
+        catch (Exception e) when (Expected(e))
+        {
+            pinned?.Dispose();
+            return new BackgroundLaunchPrep(Unauthorized: true, Client: null, DateTime.MinValue, Process: null);
+        }
+
+        using (pinned)
+        {
+            if (_disposed || _suspended || Volatile.Read(ref _generation) != generation)
+                return new BackgroundLaunchPrep(Unauthorized: false, Client: client, authLastWrite, Process: null);
+
+            var process = new PluginProcessManager(_package.Executable, _package.Data, "\"" + client + "\"");
+            return new BackgroundLaunchPrep(Unauthorized: false, Client: client, authLastWrite, Process: process);
+        }
+    }
+
     private async void Launch()
     {
-        if (_suspended) return;
-        if (!CheckAuthorization()) return;
-        var generation = ++_generation;
+        if (_suspended || _disposed || !Enabled) return;
+        var generation = Interlocked.Increment(ref _generation);
         _status = "starting";
         _updated();
+        JobBoundProcess? unattachedProcess = null;
         try
         {
             var findClient = FindClientForTest ?? CodexClient.Find;
-            var client = await Task.Run(findClient).ConfigureAwait(false);
+            var spawnOverride = SpawnCompanionForTest;
+            var prep = await Task.Run(() => PrepareLaunchInBackground(generation, findClient, spawnOverride is null)).ConfigureAwait(false);
+            unattachedProcess = prep.Process;
             await _dispatcher.InvokeAsync(() =>
             {
-                if (generation != _generation || _suspended || !CheckAuthorization()) return;
-                if (client == null)
+                var ownedProcess = Interlocked.Exchange(ref unattachedProcess, null);
+                if (generation != Volatile.Read(ref _generation) || _suspended || _disposed || !Enabled)
                 {
+                    DisposeProcessOffUiThread(ownedProcess);
+                    return;
+                }
+                if (prep.Unauthorized)
+                {
+                    DisposeProcessOffUiThread(ownedProcess);
+                    Stop();
+                    _status = "storage";
+                    _updated();
+                    return;
+                }
+                if (prep.Client == null)
+                {
+                    DisposeProcessOffUiThread(ownedProcess);
                     Clear();
                     _status = "missing";
                     Publish();
                     return;
                 }
                 EnsureAuthWatcher();
-                _lastObservedAuthWriteUtc = TryGetAuthLastWriteUtc();
+                _lastObservedAuthWriteUtc = prep.AuthLastWriteUtc;
                 _authWriteTracked = true;
-                using var pinned = _package.Pin();
-                var process = SpawnCompanionForTest is { } spawn
-                    ? spawn(client)
-                    : new PluginProcessManager(_package.Executable, _package.Data, "\"" + client + "\"");
+                JobBoundProcess process;
+                if (spawnOverride is not null)
+                {
+                    DisposeProcessOffUiThread(ownedProcess);
+                    if (!CheckAuthorization()) return;
+                    using var pinned = _package.Pin();
+                    process = spawnOverride(prep.Client);
+                }
+                else
+                {
+                    process = ownedProcess ?? throw new IOException("Companion launch failed.");
+                }
                 Volatile.Write(ref _companionPid, process.Process.Id);
                 try { _transport = new(process, _dispatcher, _package.Manifest, Accept, _suspended, !IsZh, IsForeground); }
                 catch
                 {
                     Volatile.Write(ref _companionPid, 0);
-                    process.Dispose();
+                    DisposeProcessOffUiThread(process);
                     throw;
                 }
                 Publish();
@@ -523,10 +629,15 @@ internal sealed class CodexMonitor : IDisposable
         }
         catch (Exception e) when (Expected(e) || e is TaskCanceledException)
         {
+            DisposeProcessOffUiThread(Interlocked.Exchange(ref unattachedProcess, null));
             if (!_dispatcher.HasShutdownStarted) _ = _dispatcher.BeginInvoke(() =>
             {
-                if (generation == _generation) Failed(RpcFault.Startup);
+                if (generation == Volatile.Read(ref _generation) && !_disposed && Enabled) Failed(RpcFault.Startup);
             });
+        }
+        finally
+        {
+            DisposeProcessOffUiThread(Interlocked.Exchange(ref unattachedProcess, null));
         }
     }
 
@@ -589,7 +700,8 @@ internal sealed class CodexMonitor : IDisposable
                     out accountMilestones,
                     activeModelShort,
                     quota.LegacyAccountKey,
-                    out var healedPoisonedStandby);
+                    out var healedPoisonedStandby,
+                    persistAsync: true);
                 if (healedPoisonedStandby)
                 {
                     foreach (var cleanObs in _usageReader.GetCleanPassiveObservations())
@@ -601,7 +713,8 @@ internal sealed class CodexMonitor : IDisposable
                             cleanObs.ObservedAt,
                             out _,
                             cleanObs.LegacyAccountKey,
-                            isLiveFileTail: false);
+                            isLiveFileTail: false,
+                            persistAsync: true);
                     }
                 }
                 recordedAccount = true;
@@ -720,14 +833,13 @@ internal sealed class CodexMonitor : IDisposable
             _restart.Stop();
             if (_transport is null && _status == "starting")
             {
-                _generation++;
+                Interlocked.Increment(ref _generation);
                 _status = "retry";
             }
         }
         if (!Enabled) return;
         if (!value)
         {
-            if (!CheckAuthorization()) return;
             _tracker.Resume();
             EvaluateStandbyResetMilestones();
             ScheduleStandbyResetTimer();
@@ -746,6 +858,7 @@ internal sealed class CodexMonitor : IDisposable
                 Launch();
                 return;
             }
+            VerifyAuthorizationBackground();
             if (_store.Find(CodexPackage.Id) != null) Publish();
         }
         _transport?.Suspend(value);
@@ -841,7 +954,7 @@ internal sealed class CodexMonitor : IDisposable
 
     private void Disconnect(bool preserveView = false)
     {
-        _generation++;
+        Interlocked.Increment(ref _generation);
         Volatile.Write(ref _companionPid, 0);
         var transport = _transport;
         _transport = null;
@@ -876,6 +989,7 @@ internal sealed class CodexMonitor : IDisposable
     {
         _disposed = true;
         Stop();
+        _accountStore.FlushPendingWrites();
         _usageReader.TelemetryChanged -= OnUsageTelemetryChanged;
         _usageReader.MilestoneTriggered -= OnUsageMilestoneTriggered;
         _usageReader.PassiveRateLimitsObserved -= OnPassiveRateLimitsObserved;

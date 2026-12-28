@@ -498,14 +498,25 @@ internal sealed partial class CodexUsageReader : IDisposable
         }
 
         // Also re-check any currently tracked active-turn files so stale/completed writes are never missed.
+        // Snapshot paths under _gate first so FileInfo syscalls never stall UI-thread IsRunning/telemetry reads.
+        List<string>? activeTurnPaths = null;
         lock (_gate)
         {
             foreach (var state in _files.Values)
             {
                 if (!state.TurnActive || !seenPaths.Add(state.FullPath)) continue;
+                activeTurnPaths ??= [];
+                activeTurnPaths.Add(state.FullPath);
+            }
+        }
+
+        if (activeTurnPaths is not null)
+        {
+            for (var i = 0; i < activeTurnPaths.Count; i++)
+            {
                 try
                 {
-                    var fi = new FileInfo(state.FullPath);
+                    var fi = new FileInfo(activeTurnPaths[i]);
                     if (fi.Exists && fi.Length > 0)
                         candidateFiles.Add((fi.FullName, fi.Length, fi.LastWriteTimeUtc.Ticks));
                 }

@@ -77,6 +77,7 @@ internal sealed class CodexAccountStore
     private sealed record ActiveDropState(double LastPct, int LowestBucket, DateTimeOffset? ResetsAt);
 
     private readonly Lock _gate = new();
+    private readonly Lock _ioGate = new();
     private readonly string _dataDir;
     private readonly string _accountsPath;
     private readonly string _saltPath;
@@ -85,9 +86,18 @@ internal sealed class CodexAccountStore
     private readonly HashSet<(string AccountKey, long ResetUnixSeconds)> _alertedAltResetCycles = [];
     private readonly Dictionary<(string AccountKey, string WindowKey), ActiveDropState> _activeDropState = [];
     private byte[]? _salt;
+    private int _saltPersisted;
     private string? _activeAccountKey;
     private bool _hasLiveActive;
     private int _nextIndex = 1;
+    private long _persistVersion;
+    private PersistedState? _pendingState;
+    private long _pendingVersion;
+    private bool _persistWorkerRunning;
+    private readonly ManualResetEventSlim _persistIdle = new(initialState: true);
+    internal Action? BeforeDiskWriteHookForTest { get; set; }
+    internal int DiskWriteCountForTest => Volatile.Read(ref _diskWriteCount);
+    private int _diskWriteCount;
 
     internal string AccountsFilePath => _accountsPath;
     internal string SaltFilePath => _saltPath;
@@ -151,7 +161,8 @@ internal sealed class CodexAccountStore
         out List<AgyMilestoneEvent> milestones,
         string? activeModelShortName,
         string? legacyRawAccountKey,
-        out bool healedPoisonedStandby)
+        out bool healedPoisonedStandby,
+        bool persistAsync = false)
     {
         milestones = [];
         healedPoisonedStandby = false;
@@ -162,9 +173,14 @@ internal sealed class CodexAccountStore
         var cleanPlan = SanitizePlanType(planType);
         var cleanWindows = SanitizeWindows(windows);
 
+        string storedKey;
+        PersistedState stateToWrite;
+        long versionToWrite;
+        byte[]? saltToWrite;
+
         lock (_gate)
         {
-            var storedKey = ComputeStoredKeyLocked(rawAccountKey);
+            storedKey = ComputeStoredKeyLocked(rawAccountKey);
             var legacyStoredKey = ComputeDistinctLegacyStoredKeyLocked(rawAccountKey, legacyRawAccountKey);
             var migratedActiveSlot = false;
 
@@ -240,9 +256,13 @@ internal sealed class CodexAccountStore
             }
 
             EvaluateMilestonesLocked(utcObserved, switched, activeModelShortName, milestones);
-            SaveLocked();
-            return storedKey;
+            (stateToWrite, versionToWrite, saltToWrite) = PreparePersistLocked(persistAsync);
         }
+
+        if (!persistAsync)
+            WritePersistedStateToDisk(stateToWrite, versionToWrite, saltToWrite);
+
+        return storedKey;
     }
 
     internal bool RecordPassiveSnapshot(
@@ -252,7 +272,8 @@ internal sealed class CodexAccountStore
         DateTimeOffset observedAt,
         out List<AgyMilestoneEvent> milestones,
         string? legacyRawAccountKey = null,
-        bool isLiveFileTail = false)
+        bool isLiveFileTail = false,
+        bool persistAsync = false)
     {
         milestones = [];
         if (string.IsNullOrWhiteSpace(rawAccountKey) || windows is null || windows.Count == 0)
@@ -263,6 +284,10 @@ internal sealed class CodexAccountStore
         var cleanWindows = SanitizeWindows(windows);
         if (cleanWindows.Count == 0)
             return false;
+
+        PersistedState stateToWrite;
+        long versionToWrite;
+        byte[]? saltToWrite;
 
         lock (_gate)
         {
@@ -317,14 +342,17 @@ internal sealed class CodexAccountStore
                 {
                     if (!migrated)
                         return false;
-                    SaveLocked();
-                    return true;
+                    (stateToWrite, versionToWrite, saltToWrite) = PreparePersistLocked(persistAsync);
                 }
-
-                if (cleanPlan is not null) existing.PlanType = cleanPlan;
-                existing.LastObservedAtUtc = utcObserved;
-                existing.Windows = cleanWindows;
-                existing.LastObservedLive = false;
+                else
+                {
+                    if (cleanPlan is not null) existing.PlanType = cleanPlan;
+                    existing.LastObservedAtUtc = utcObserved;
+                    existing.Windows = cleanWindows;
+                    existing.LastObservedLive = false;
+                    EvaluateStandbyReadyMilestonesLocked(utcObserved, milestones);
+                    (stateToWrite, versionToWrite, saltToWrite) = PreparePersistLocked(persistAsync);
+                }
             }
             else
             {
@@ -343,12 +371,15 @@ internal sealed class CodexAccountStore
                 _accounts[storedKey] = acct;
                 if (string.IsNullOrEmpty(_activeAccountKey))
                     _activeAccountKey = storedKey;
+                EvaluateStandbyReadyMilestonesLocked(utcObserved, milestones);
+                (stateToWrite, versionToWrite, saltToWrite) = PreparePersistLocked(persistAsync);
             }
-
-            EvaluateStandbyReadyMilestonesLocked(utcObserved, milestones);
-            SaveLocked();
-            return true;
         }
+
+        if (!persistAsync)
+            WritePersistedStateToDisk(stateToWrite, versionToWrite, saltToWrite);
+
+        return true;
     }
 
     internal List<AgyMilestoneEvent> EvaluateClockMilestones(DateTimeOffset nowUtc)
@@ -393,11 +424,15 @@ internal sealed class CodexAccountStore
         }
     }
 
-    internal bool SetAlias(string key, string? alias)
+    internal bool SetAlias(string key, string? alias, bool persistAsync = false)
     {
         if (string.IsNullOrWhiteSpace(key)) return false;
         var clean = AgyQuotaProvider.SanitizeAlias(alias);
         var normalizedAlias = string.IsNullOrEmpty(clean) ? null : clean;
+
+        PersistedState stateToWrite;
+        long versionToWrite;
+        byte[]? saltToWrite;
 
         lock (_gate)
         {
@@ -408,14 +443,21 @@ internal sealed class CodexAccountStore
                 return false;
 
             acct.Alias = normalizedAlias;
-            SaveLocked();
-            return true;
+            (stateToWrite, versionToWrite, saltToWrite) = PreparePersistLocked(persistAsync);
         }
+
+        if (!persistAsync)
+            WritePersistedStateToDisk(stateToWrite, versionToWrite, saltToWrite);
+        return true;
     }
 
-    internal bool HideAccount(string key)
+    internal bool HideAccount(string key, bool persistAsync = false)
     {
         if (string.IsNullOrWhiteSpace(key)) return false;
+
+        PersistedState stateToWrite;
+        long versionToWrite;
+        byte[]? saltToWrite;
 
         lock (_gate)
         {
@@ -424,14 +466,21 @@ internal sealed class CodexAccountStore
 
             acct.IsHidden = true;
             _altFiveHourReadyState.Remove(acct.AccountKey);
-            SaveLocked();
-            return true;
+            (stateToWrite, versionToWrite, saltToWrite) = PreparePersistLocked(persistAsync);
         }
+
+        if (!persistAsync)
+            WritePersistedStateToDisk(stateToWrite, versionToWrite, saltToWrite);
+        return true;
     }
 
-    internal bool UnhideAccount(string key)
+    internal bool UnhideAccount(string key, bool persistAsync = false)
     {
         if (string.IsNullOrWhiteSpace(key)) return false;
+
+        PersistedState stateToWrite;
+        long versionToWrite;
+        byte[]? saltToWrite;
 
         lock (_gate)
         {
@@ -439,13 +488,20 @@ internal sealed class CodexAccountStore
                 return false;
 
             acct.IsHidden = false;
-            SaveLocked();
-            return true;
+            (stateToWrite, versionToWrite, saltToWrite) = PreparePersistLocked(persistAsync);
         }
+
+        if (!persistAsync)
+            WritePersistedStateToDisk(stateToWrite, versionToWrite, saltToWrite);
+        return true;
     }
 
-    internal bool RestoreAllHidden()
+    internal bool RestoreAllHidden(bool persistAsync = false)
     {
+        PersistedState? stateToWrite = null;
+        long versionToWrite = 0;
+        byte[]? saltToWrite = null;
+
         lock (_gate)
         {
             var changed = false;
@@ -458,10 +514,13 @@ internal sealed class CodexAccountStore
                 }
             }
 
-            if (changed)
-                SaveLocked();
-            return changed;
+            if (!changed) return false;
+            (stateToWrite, versionToWrite, saltToWrite) = PreparePersistLocked(persistAsync);
         }
+
+        if (!persistAsync && stateToWrite is not null)
+            WritePersistedStateToDisk(stateToWrite, versionToWrite, saltToWrite);
+        return true;
     }
 
     internal CodexMultiAccountSnapshot GetSnapshot(CodexTelemetrySnapshot telemetry, DateTimeOffset nowUtc)
@@ -550,6 +609,12 @@ internal sealed class CodexAccountStore
         }
     }
 
+    internal void FlushPendingWrites(int timeoutMs = 5000)
+    {
+        _persistIdle.Wait(timeoutMs);
+        lock (_ioGate) { }
+    }
+
     /// <summary>
     /// Removes only <c>accounts.json</c> and <c>account-salt.bin</c> managed by this store so
     /// <see cref="CodexPackage.Uninstall"/> can cleanly remove the data directory without touching
@@ -557,6 +622,7 @@ internal sealed class CodexAccountStore
     /// </summary>
     internal void DeletePersistedFiles()
     {
+        long deleteVersion;
         lock (_gate)
         {
             _accounts.Clear();
@@ -567,6 +633,15 @@ internal sealed class CodexAccountStore
             _hasLiveActive = false;
             _nextIndex = 1;
             _salt = null;
+            Volatile.Write(ref _saltPersisted, 0);
+            _pendingState = null;
+            deleteVersion = Interlocked.Increment(ref _persistVersion);
+        }
+
+        lock (_ioGate)
+        {
+            if (Volatile.Read(ref _persistVersion) != deleteVersion)
+                return;
 
             foreach (var path in new[] { _accountsPath, _saltPath })
             {
@@ -1043,51 +1118,9 @@ internal sealed class CodexAccountStore
         if (_salt is { Length: SaltBytesLength })
             return _salt;
 
-        if (File.Exists(_saltPath))
-        {
-            try
-            {
-                PluginLocalPath.Check(_saltPath);
-                var existing = File.ReadAllBytes(_saltPath);
-                if (existing.Length == SaltBytesLength)
-                {
-                    _salt = existing;
-                    return _salt;
-                }
-            }
-            catch (Exception ex)
-            {
-                Diag.Log($"[codex-accounts] salt read failed: {ex.GetType().Name}");
-            }
-        }
-
-        var fresh = RandomNumberGenerator.GetBytes(SaltBytesLength);
-        try
-        {
-            PluginLocalPath.Check(_dataDir);
-            PluginLocalPath.Check(_saltPath);
-            Directory.CreateDirectory(_dataDir);
-            var tmp = $"{_saltPath}.{Guid.NewGuid():N}.tmp";
-            try
-            {
-                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 256, FileOptions.WriteThrough))
-                {
-                    fs.Write(fresh, 0, fresh.Length);
-                    fs.Flush(flushToDisk: true);
-                }
-                File.Move(tmp, _saltPath, overwrite: true);
-            }
-            finally
-            {
-                if (File.Exists(tmp)) File.Delete(tmp);
-            }
-        }
-        catch (Exception ex)
-        {
-            Diag.Log($"[codex-accounts] salt persist failed: {ex.GetType().Name}");
-        }
-
-        _salt = fresh;
+        // 绝不在持 _gate 期间做 WriteThrough 写盘；salt 落盘随 WritePersistedStateToDisk 在 _ioGate 内完成。
+        _salt = RandomNumberGenerator.GetBytes(SaltBytesLength);
+        Volatile.Write(ref _saltPersisted, 0);
         return _salt;
     }
 
@@ -1100,7 +1133,10 @@ internal sealed class CodexAccountStore
                 PluginLocalPath.Check(_saltPath);
                 var saltBytes = File.ReadAllBytes(_saltPath);
                 if (saltBytes.Length == SaltBytesLength)
+                {
                     _salt = saltBytes;
+                    Volatile.Write(ref _saltPersisted, 1);
+                }
             }
         }
         catch (Exception ex)
@@ -1187,49 +1223,156 @@ internal sealed class CodexAccountStore
         }
     }
 
-    private void SaveLocked()
+    private (PersistedState State, long Version, byte[]? SaltToPersist) PreparePersistLocked(bool enqueueBackground)
+    {
+        var version = Interlocked.Increment(ref _persistVersion);
+        var state = new PersistedState
+        {
+            SchemaVersion = 1,
+            ActiveAccountKey = _activeAccountKey,
+            NextIndex = _nextIndex,
+            Accounts = _accounts.Values
+                .OrderBy(a => a.Index)
+                .ThenBy(a => a.AccountKey, StringComparer.Ordinal)
+                .Select(a => new PersistedAccount
+                {
+                    AccountKey = a.AccountKey,
+                    LegacyWorkspaceKey = a.LegacyWorkspaceKey,
+                    Index = a.Index,
+                    Alias = string.IsNullOrEmpty(a.Alias) ? null : a.Alias,
+                    PlanType = a.PlanType,
+                    IsHidden = a.IsHidden,
+                    LastObservedLive = a.LastObservedLive,
+                    FirstObservedAtUtc = a.FirstObservedAtUtc,
+                    LastObservedAtUtc = a.LastObservedAtUtc,
+                    Windows = a.Windows.Select(w => new PersistedWindow
+                    {
+                        Key = w.Key,
+                        DurationMinutes = w.DurationMinutes,
+                        RemainingPercent = w.RemainingPercent,
+                        ResetsAtUtc = w.ResetsAt?.ToUniversalTime(),
+                    }).ToList(),
+                })
+                .ToList(),
+        };
+
+        var saltToPersist = Volatile.Read(ref _saltPersisted) == 0 && _salt is { Length: SaltBytesLength }
+            ? _salt
+            : null;
+
+        if (enqueueBackground)
+        {
+            _pendingState = state;
+            _pendingVersion = version;
+            if (!_persistWorkerRunning)
+            {
+                _persistWorkerRunning = true;
+                _persistIdle.Reset();
+                _ = Task.Run(RunPersistBackgroundLoop);
+            }
+        }
+        else
+        {
+            // 同步写盘前清掉更早的待落盘队列，由当前最新快照直接覆写
+            _pendingState = null;
+        }
+
+        return (state, version, saltToPersist);
+    }
+
+    private void RunPersistBackgroundLoop()
     {
         try
         {
-            PluginLocalPath.Check(_dataDir);
-            PluginLocalPath.Check(_accountsPath);
-            Directory.CreateDirectory(_dataDir);
-
-            var persisted = new PersistedState
+            while (true)
             {
-                SchemaVersion = 1,
-                ActiveAccountKey = _activeAccountKey,
-                NextIndex = _nextIndex,
-                Accounts = _accounts.Values
-                    .OrderBy(a => a.Index)
-                    .ThenBy(a => a.AccountKey, StringComparer.Ordinal)
-                    .Select(a => new PersistedAccount
+                PersistedState? state;
+                long version;
+                byte[]? salt;
+                lock (_gate)
+                {
+                    if (_pendingState is null)
                     {
-                        AccountKey = a.AccountKey,
-                        LegacyWorkspaceKey = a.LegacyWorkspaceKey,
-                        Index = a.Index,
-                        Alias = string.IsNullOrEmpty(a.Alias) ? null : a.Alias,
-                        PlanType = a.PlanType,
-                        IsHidden = a.IsHidden,
-                        LastObservedLive = a.LastObservedLive,
-                        FirstObservedAtUtc = a.FirstObservedAtUtc,
-                        LastObservedAtUtc = a.LastObservedAtUtc,
-                        Windows = a.Windows.Select(w => new PersistedWindow
-                        {
-                            Key = w.Key,
-                            DurationMinutes = w.DurationMinutes,
-                            RemainingPercent = w.RemainingPercent,
-                            ResetsAtUtc = w.ResetsAt?.ToUniversalTime(),
-                        }).ToList(),
-                    })
-                    .ToList(),
-            };
+                        _persistWorkerRunning = false;
+                        _persistIdle.Set();
+                        return;
+                    }
+                    state = _pendingState;
+                    version = _pendingVersion;
+                    salt = Volatile.Read(ref _saltPersisted) == 0 ? _salt : null;
+                    _pendingState = null;
+                }
 
-            AtomicFile.WriteJson(_accountsPath, persisted, JsonOptions);
+                WritePersistedStateToDisk(state, version, salt);
+            }
+        }
+        catch
+        {
+            lock (_gate)
+            {
+                _persistWorkerRunning = false;
+                _persistIdle.Set();
+            }
+            throw;
+        }
+    }
+
+    private void WritePersistedStateToDisk(PersistedState persisted, long version, byte[]? saltToPersist)
+    {
+        lock (_ioGate)
+        {
+            if (version < Volatile.Read(ref _persistVersion))
+                return;
+
+            try
+            {
+                BeforeDiskWriteHookForTest?.Invoke();
+                if (version < Volatile.Read(ref _persistVersion))
+                    return;
+
+                PluginLocalPath.Check(_dataDir);
+                PluginLocalPath.Check(_accountsPath);
+                Directory.CreateDirectory(_dataDir);
+
+                if (saltToPersist is { Length: SaltBytesLength } && Volatile.Read(ref _saltPersisted) == 0)
+                {
+                    PersistSaltToDiskLocked(saltToPersist);
+                }
+
+                AtomicFile.WriteJson(_accountsPath, persisted, JsonOptions);
+                Interlocked.Increment(ref _diskWriteCount);
+            }
+            catch (Exception ex)
+            {
+                Diag.Log($"[codex-accounts] accounts.json write failed: {ex.GetType().Name}");
+            }
+        }
+    }
+
+    private void PersistSaltToDiskLocked(byte[] salt)
+    {
+        try
+        {
+            PluginLocalPath.Check(_saltPath);
+            var tmp = $"{_saltPath}.{Guid.NewGuid():N}.tmp";
+            try
+            {
+                using (var fs = new FileStream(tmp, FileMode.CreateNew, FileAccess.Write, FileShare.None, 256, FileOptions.WriteThrough))
+                {
+                    fs.Write(salt, 0, salt.Length);
+                    fs.Flush(flushToDisk: true);
+                }
+                File.Move(tmp, _saltPath, overwrite: true);
+                Volatile.Write(ref _saltPersisted, 1);
+            }
+            finally
+            {
+                if (File.Exists(tmp)) File.Delete(tmp);
+            }
         }
         catch (Exception ex)
         {
-            Diag.Log($"[codex-accounts] accounts.json write failed: {ex.GetType().Name}");
+            Diag.Log($"[codex-accounts] salt persist failed: {ex.GetType().Name}");
         }
     }
 

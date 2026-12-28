@@ -32,6 +32,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
     private long _seq = -1;
     private DateTimeOffset _observed;
     private bool _disposed, _suspended, _foreground, _initialForeground, _posted, _ended;
+    private int _childDisposed;
     private RpcUpdate? _latest;
     private long _second = Environment.TickCount64;
     private int _frames, _invalid;
@@ -69,7 +70,9 @@ internal sealed class StdioJsonRpcTransport : IDisposable
         _initialForeground = foreground;
         _handshake = new Timer(_ =>
         {
-            lock (_gate) if (_negotiated == null) End(RpcFault.Timeout);
+            bool timedOut;
+            lock (_gate) timedOut = !_disposed && !_ended && _negotiated == null;
+            if (timedOut) End(RpcFault.Timeout);
         }, null, 5000, Timeout.Infinite);
         _action = new Timer(ExpireAction);
         Send("initialize", new { protocolMajors = new[] { 1 }, slots = allowed.Slots, blocks = Blocks,
@@ -91,7 +94,10 @@ internal sealed class StdioJsonRpcTransport : IDisposable
     private void Worker(Action work) => Task.Factory.StartNew(() =>
     {
         try { work(); }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException) { End(RpcFault.Exit); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException or OperationCanceledException)
+        {
+            End(RpcFault.Exit);
+        }
     }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
     private async Task WriteAsync()
@@ -105,7 +111,10 @@ internal sealed class StdioJsonRpcTransport : IDisposable
                 _child.Input.WriteByte(10);
             }
         }
-        catch (Exception ex) when (ex is IOException or InvalidOperationException) { End(RpcFault.Exit); }
+        catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException or OperationCanceledException)
+        {
+            End(RpcFault.Exit);
+        }
     }
 
     private bool Send(string method, object parameters, string? id = null)
@@ -329,6 +338,22 @@ internal sealed class StdioJsonRpcTransport : IDisposable
         });
     }
 
+    private void DisposeChild(bool offloadPipeTeardown)
+    {
+        // 先立刻关闭 Job Object 并 CancelIoEx（瞬时终止子进程树），确保不残留孤儿进程；
+        // 同步匿名管道的 CloseHandle/Process.Dispose 在 UI 线程上调用时转交线程池收尾，避免阻塞消息泵。
+        _child.TerminateJob();
+        if (Interlocked.Exchange(ref _childDisposed, 1) != 0) return;
+
+        if (offloadPipeTeardown && _dispatcher.CheckAccess())
+        {
+            ThreadPool.QueueUserWorkItem(static state => ((JobBoundProcess)state!).Dispose(), _child);
+            return;
+        }
+
+        _child.Dispose();
+    }
+
     private void End(RpcFault fault)
     {
         lock (_gate)
@@ -338,7 +363,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
             _latest = new(Fault: fault);
             Post();
         }
-        _child.Dispose();
+        DisposeChild(offloadPipeTeardown: false);
     }
 
     public void Dispose()
@@ -353,6 +378,6 @@ internal sealed class StdioJsonRpcTransport : IDisposable
             _action.Dispose();
             _controls.Writer.TryComplete();
         }
-        _child.Dispose();
+        DisposeChild(offloadPipeTeardown: true);
     }
 }

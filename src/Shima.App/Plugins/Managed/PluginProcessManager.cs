@@ -35,6 +35,8 @@ internal sealed class PluginProcessManager(string executable, string directory, 
 internal abstract class JobBoundProcess : IDisposable
 {
     private readonly SafeFileHandle _job;
+    private int _jobTerminated;
+    private int _disposed;
     internal AnonymousPipeServerStream Input { get; }
     internal AnonymousPipeServerStream Output { get; }
     internal AnonymousPipeServerStream Error { get; }
@@ -109,13 +111,42 @@ internal abstract class JobBoundProcess : IDisposable
         if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error());
     }
 
+    /// <summary>
+    /// 立即关闭 Job Object（触发 KillOnJobClose 终止子进程树）并对同步匿名管道发送 CancelIoEx
+    /// 唤醒阻塞在 ReadFile/WriteFile 的后台线程。可安全在 UI 线程调用且幂等。
+    /// </summary>
+    internal void TerminateJob()
+    {
+        if (Interlocked.Exchange(ref _jobTerminated, 1) != 0) return;
+        try { _job?.Dispose(); } catch { }
+        CancelPipeIo(Input);
+        CancelPipeIo(Output);
+        CancelPipeIo(Error);
+    }
+
+    private static void CancelPipeIo(AnonymousPipeServerStream? pipe)
+    {
+        if (pipe is null) return;
+        try
+        {
+            var handle = pipe.SafePipeHandle;
+            if (!handle.IsInvalid && !handle.IsClosed)
+                _ = CancelIoEx(handle, 0);
+        }
+        catch
+        {
+            // Ignore handles already closed during teardown.
+        }
+    }
+
     public void Dispose()
     {
-        _job.Dispose(); // Also releases any blocked pipe readers/writers, including grandchildren.
-        Input?.Dispose();
-        Output?.Dispose();
-        Error?.Dispose();
-        Process?.Dispose();
+        TerminateJob();
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        try { Input?.Dispose(); } catch { }
+        try { Output?.Dispose(); } catch { }
+        try { Error?.Dispose(); } catch { }
+        try { Process?.Dispose(); } catch { }
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 144)]
@@ -148,4 +179,6 @@ internal abstract class JobBoundProcess : IDisposable
         nint threadAttributes, bool inherit, uint flags, nint environment, string directory, ref StartupInfoEx info, out ProcessInfo child);
     [DllImport(Kernel)]
     private static extern bool CloseHandle(nint handle);
+    [DllImport(Kernel, SetLastError = true)]
+    private static extern bool CancelIoEx(SafeHandle handle, nint overlapped);
 }
