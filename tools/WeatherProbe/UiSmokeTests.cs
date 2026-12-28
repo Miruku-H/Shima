@@ -74,6 +74,16 @@ public static class UiSmokeTests
             Check("TrayMenuWindow.ComputeMenuCardBounds / ComputeWindowOrigin 多 DPI 与四边夹紧正确",
                 brOk && tlOk && br200Ok && tinyOk,
                 $"br={brCard} origin={brOrigin} (ok={brOk}), tl={tlCard} (ok={tlOk}), br200={br200Card} (ok={br200Ok}), tiny={tinyCard} (ok={tinyOk})");
+
+            // (d) ComputeMeasuredCardHeight 扣除 ShadowMargin（避免 Show 前高出 32 DIP 纵跳）与空句柄安全
+            var exactHeightOk = Math.Abs(TrayMenuWindow.ComputeMeasuredCardHeight(456.0, shadow) - 424.0) < 1e-6;
+            var clampHeightOk = Math.Abs(TrayMenuWindow.ComputeMeasuredCardHeight(100.0, shadow) - 120.0) < 1e-6;
+            var nanHeightOk = Math.Abs(TrayMenuWindow.ComputeMeasuredCardHeight(double.NaN, shadow) - 120.0) < 1e-6
+                && Math.Abs(TrayMenuWindow.ComputeMeasuredCardHeight(double.PositiveInfinity, shadow) - 120.0) < 1e-6;
+            var zeroHwndSafe = !TrayMenuWindow.TryClearLayeredSurfaceAlpha(IntPtr.Zero);
+            Check("TrayMenuWindow.ComputeMeasuredCardHeight 扣除阴影外边距且 TryClearLayeredSurfaceAlpha 空句柄安全",
+                exactHeightOk && clampHeightOk && nanHeightOk && zeroHwndSafe,
+                $"exact={exactHeightOk}, clamp={clampHeightOk}, nan={nanHeightOk}, zeroHwnd={zeroHwndSafe}");
         }
 
         // ---- 2. TrayIconHost.ShouldSuppressReopen 防右键二次重弹窗口 ----
@@ -552,6 +562,38 @@ public static class UiSmokeTests
                             "TrayMenuWindow 混合 DPI 宽度腰斩自愈（WidthAndHeight + Min/MaxWidth=292 + 同屏物理尺寸校验）",
                             halfWidthDetected && initialStcOk && recoveredOk,
                             $"detect={halfWidthDetected}, initStc={initialStcOk}, recovered={recoveredOk}(size={recoveredSize},stc={menu.SizeToContent},w={menu.Width})"));
+
+                        // 托盘复用防闪烁回归：预量卡片高度与 ActualHeight 对齐（零 32 DIP 纵跳）、轮廓缓存复用与变高失效、HideMenu 透明归零
+                        var measuredCardH = TrayMenuWindow.ComputeMeasuredCardHeight(
+                            menu.MenuSurface.DesiredSize.Height,
+                            new Thickness(16, 12, 16, 20));
+                        var actualCardH = menu.MenuSurface.ActualHeight;
+                        var heightAligned = Math.Abs(measuredCardH - actualCardH) <= 1.0;
+
+                        var geomBefore = menu.Backdrop.Data;
+                        _ = menu.PrepareForRenderTest();
+                        var geomReused = geomBefore is not null && ReferenceEquals(geomBefore, menu.Backdrop.Data);
+
+                        menu.UpdateAvailableButton.Visibility = Visibility.Visible;
+                        menu.RootHost.Measure(new Size(292, double.PositiveInfinity));
+                        var tallerSize = new Size(292, Math.Ceiling(menu.RootHost.DesiredSize.Height));
+                        menu.RootHost.Arrange(new Rect(tallerSize));
+                        menu.RootHost.UpdateLayout();
+                        var geomGrown = geomBefore is not null
+                            && menu.Backdrop.Data is not null
+                            && !ReferenceEquals(geomBefore, menu.Backdrop.Data)
+                            && menu.Backdrop.Data.Bounds.Height > geomBefore.Bounds.Height + 20.0;
+                        menu.UpdateAvailableButton.Visibility = Visibility.Collapsed;
+
+                        menu.HideMenu(fromDeactivate: true);
+                        var hiddenResetOk = menu.MenuSurface.Opacity == 0.0
+                            && menu.ClosedByDeactivate
+                            && menu.CanReuse;
+
+                        results.Add((
+                            "TrayMenuWindow 防复用闪帧回归：预量高度零 32 DIP 偏移、轮廓缓存按尺寸复用/刷新及 HideMenu 透明归零",
+                            heightAligned && geomReused && geomGrown && hiddenResetOk,
+                            $"heightAligned={heightAligned}(measured={measuredCardH:F1},actual={actualCardH:F1}), geomReused={geomReused}, geomGrown={geomGrown}, hiddenReset={hiddenResetOk}"));
                     }
                     finally
                     {
