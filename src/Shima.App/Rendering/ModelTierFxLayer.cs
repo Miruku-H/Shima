@@ -53,7 +53,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         public byte ColorIdx;
         public byte AltColorIdx;
         public double OrbitBaseAngle;
-        public double OrbitRadius;
+        public double OrbitRadiusFrac;
         public int OrbitTurns;
         public double Size;
         public double Angle;
@@ -80,13 +80,14 @@ internal sealed class ModelTierFxLayer : FrameworkElement
 
     private ModelTierFxRole _role = ModelTierFxRole.Pill;
     private ModelTierKind _tier = ModelTierKind.None;
+    private ModelTierKind _seededTier = ModelTierKind.None;
     private bool _lightSurface;
     private bool _staticOnly;
     private double _intensityScale = 1.0;
     private int _particleCount;
     private int _seedSalt;
+    private int _seedCount;
     private bool _particlesSeeded;
-    private bool _seededStatic;
 
     // Cached geometry clip (rebuilt ONLY when bounds/radius change, never on steady frames)
     private Rect _localBounds = new(0, 0, 220, 38);
@@ -118,6 +119,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
             _role = value;
             _cachedClip = null;
             _particlesSeeded = false;
+            _seededTier = ModelTierKind.None;
             InvalidateVisual();
         }
     }
@@ -126,7 +128,8 @@ internal sealed class ModelTierFxLayer : FrameworkElement
     public bool IsLightSurface => _lightSurface;
     public bool IsStaticOnly => _staticOnly;
     public double IntensityScale => _intensityScale;
-    internal int ParticleCountForTest => _particleCount;
+    internal int ParticleCountForTest => _tier == ModelTierKind.None ? 0 : _particleCount;
+    internal int SeedCountForTest => _seedCount;
 
     public void Configure(
         ModelTierKind tier,
@@ -142,7 +145,8 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         var scaleChanged = Math.Abs(_intensityScale - clampedScale) > 0.005;
         var seedChanged = deterministicSeedSalt is { } salt && salt != _seedSalt;
 
-        if (!tierChanged && !lightChanged && !staticChanged && !scaleChanged && !seedChanged && _particlesSeeded)
+        if (!tierChanged && !lightChanged && !staticChanged && !scaleChanged && !seedChanged
+            && (_tier == ModelTierKind.None || (_particlesSeeded && _seededTier == _tier)))
             return;
 
         _tier = tier;
@@ -151,12 +155,11 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         _intensityScale = clampedScale;
         if (deterministicSeedSalt is { } s) _seedSalt = s;
 
-        if (_tier == ModelTierKind.None)
-        {
-            _particleCount = 0;
-            _particlesSeeded = false;
-        }
-        else if (tierChanged || !_particlesSeeded || (staticChanged && _seededStatic != IsStaticRenderNow()) || seedChanged)
+        // Preserve existing particles across brief None -> same-tier transitions and across
+        // staticOnly / ReducedMotion toggles; only seed when entering a different active tier
+        // or when an explicit deterministic seed salt changes.
+        if (_tier != ModelTierKind.None
+            && (!_particlesSeeded || _seededTier != _tier || seedChanged))
         {
             SeedParticles();
         }
@@ -164,12 +167,14 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         InvalidateVisual();
     }
 
-    /// <summary>Updates Pill inner bounds (1px inset from neutral obsidian border) without triggering layout.</summary>
+    /// <summary>Updates Pill inner bounds (1px inset from neutral obsidian border) without triggering layout or re-seeding.</summary>
     public void SetPillBounds(Rect insetBounds, double insetRadius)
     {
         if (insetBounds.Width < 2.0 || insetBounds.Height < 2.0) return;
-        var sizeChanged = Math.Abs(_localBounds.Width - insetBounds.Width) > 0.25
-            || Math.Abs(_localBounds.Height - insetBounds.Height) > 0.25;
+        var oldW = _localBounds.Width;
+        var oldH = _localBounds.Height;
+        var sizeChanged = Math.Abs(oldW - insetBounds.Width) > 0.05
+            || Math.Abs(oldH - insetBounds.Height) > 0.05;
         var posChanged = Math.Abs(_localBounds.X - insetBounds.X) > 0.05
             || Math.Abs(_localBounds.Y - insetBounds.Y) > 0.05;
         var radiusChanged = Math.Abs(_clipRadius - insetRadius) > 0.1;
@@ -178,16 +183,22 @@ internal sealed class ModelTierFxLayer : FrameworkElement
 
         _localBounds = insetBounds;
         _clipRadius = Math.Max(0.0, insetRadius);
-        if (sizeChanged || posChanged || radiusChanged)
-            _cachedClip = null;
+        _cachedClip = null;
 
-        if (sizeChanged && _tier != ModelTierKind.None)
+        if (_particlesSeeded)
+        {
+            if (sizeChanged && oldW > 4.0 && oldH > 4.0)
+                RemapParticlesForResize(oldW, oldH, insetBounds.Width, insetBounds.Height);
+        }
+        else if (_tier != ModelTierKind.None)
+        {
             SeedParticles();
+        }
 
         InvalidateVisual();
     }
 
-    /// <summary>Updates Orb bubble width (32px circular orb up to widened alert micro-capsule) without layout.</summary>
+    /// <summary>Updates Orb bubble width (32px circular orb up to widened alert micro-capsule) without layout or re-seeding.</summary>
     public void SetOrbBubbleWidth(double bubbleWidth)
     {
         var clamped = double.IsFinite(bubbleWidth) ? Math.Clamp(bubbleWidth, 32.0, 260.0) : 32.0;
@@ -198,9 +209,34 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         _localBounds = new Rect(1.0, 1.0, Math.Max(2.0, clamped - 2.0), 30.0);
         _clipRadius = 15.0;
         _cachedClip = null;
-        if (_tier != ModelTierKind.None)
+
+        // Orb particles store normalized OrbitRadiusFrac, so width changes NEVER re-seed particles.
+        if (!_particlesSeeded && _tier != ModelTierKind.None)
             SeedParticles();
+
         InvalidateVisual();
+    }
+
+    private void RemapParticlesForResize(double oldW, double oldH, double newW, double newH)
+    {
+        if (_role == ModelTierFxRole.Orb || _particleCount <= 0) return;
+        var sx = newW / oldW;
+        var sy = newH / oldH;
+        if (!double.IsFinite(sx) || !double.IsFinite(sy) || sx <= 0.0 || sy <= 0.0)
+            return;
+
+        for (var i = 0; i < _particleCount; i++)
+        {
+            ref var p = ref _particles[i];
+            if (p.X >= 0.0 && p.X <= oldW)
+                p.X *= sx;
+            else if (p.X > oldW)
+                p.X = newW + (p.X - oldW);
+
+            p.Y *= sy;
+            p.AnchorY *= sy;
+            p.WaveAmp *= sy;
+        }
     }
 
     /// <summary>Advances randomized particle drift, spin, and organic lifecycle respawns at 120fps.</summary>
@@ -215,7 +251,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
             return;
         }
 
-        if (!_particlesSeeded)
+        if (!_particlesSeeded || _seededTier != _tier)
             SeedParticles();
 
         var step = Math.Clamp(dtSeconds, 0.0, 0.05);
@@ -239,7 +275,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
             if (_tier == ModelTierKind.GptPersist)
             {
                 p.X += p.Vx * step;
-                if (p.X > w + 12.0 || p.X < -12.0)
+                if (p.X > w + 14.0 || p.X < -14.0)
                     RespawnParticle(ref p, edgeWrap: true, w, h);
             }
             else
@@ -267,14 +303,45 @@ internal sealed class ModelTierFxLayer : FrameworkElement
                 }
                 else
                 {
-                    if (p.Y < 3.0) p.Y = h - 3.0;
-                    if (p.Y > h - 3.0) p.Y = 3.0;
+                    // Soft Y-reflection on central band (never teleport top <-> bottom!)
+                    var minY = h * 0.26;
+                    var maxY = h * 0.74;
+                    if (p.Y < minY) { p.Y = minY; p.Vy = Math.Abs(p.Vy); }
+                    if (p.Y > maxY) { p.Y = maxY; p.Vy = -Math.Abs(p.Vy); }
                 }
             }
         }
 
         InvalidateVisual();
     }
+
+    internal readonly record struct ParticleSnapshotForTest(
+        byte Style,
+        byte ColorIdx,
+        double X,
+        double Y,
+        double AnchorY,
+        double OrbitRadiusFrac,
+        double Life,
+        double MaxLife,
+        int RailBand);
+
+    internal ParticleSnapshotForTest[] CaptureParticleSnapshotForTest()
+    {
+        var count = _tier == ModelTierKind.None ? 0 : _particleCount;
+        var arr = new ParticleSnapshotForTest[count];
+        for (var i = 0; i < count; i++)
+        {
+            ref readonly var p = ref _particles[i];
+            arr[i] = new ParticleSnapshotForTest(p.Style, p.ColorIdx, p.X, p.Y, p.AnchorY, p.OrbitRadiusFrac, p.Life, p.MaxLife, p.RailBand);
+        }
+        return arr;
+    }
+
+    internal static double ComputeLifeEnvelopeForTest(double frac) => ComputeLifeEnvelope(frac);
+    internal static double ComputeSweepBoostFactorForTest(double phase, double xNorm) => ComputeSweepBoostFactor(phase, xNorm);
+    internal static (double UpperX, double UpperRx, double LowerX, double LowerRx) ComputePersistSweepGeometryForTest(double w, double phase) =>
+        ComputePersistSweepGeometry(w, phase, isStatic: false);
 
     internal int[] GetParticleStyleHistogramForTest()
     {
@@ -306,11 +373,26 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         var h = e.NewSize.Height;
         if (w < 4.0 || h < 4.0) return;
 
-        _localBounds = new Rect(0.0, 0.5, w, Math.Max(2.0, h - 1.0));
+        var oldW = _localBounds.Width;
+        var oldH = _localBounds.Height;
+        var nextBounds = new Rect(0.0, 0.5, w, Math.Max(2.0, h - 1.0));
+        var sizeChanged = Math.Abs(oldW - nextBounds.Width) > 0.05
+            || Math.Abs(oldH - nextBounds.Height) > 0.05;
+
+        _localBounds = nextBounds;
         _clipRadius = 6.0;
         _cachedClip = null;
-        if (_tier != ModelTierKind.None)
+
+        if (_particlesSeeded)
+        {
+            if (sizeChanged && oldW > 4.0 && oldH > 4.0)
+                RemapParticlesForResize(oldW, oldH, nextBounds.Width, nextBounds.Height);
+        }
+        else if (_tier != ModelTierKind.None)
+        {
             SeedParticles();
+        }
+
         InvalidateVisual();
     }
 
@@ -351,12 +433,9 @@ internal sealed class ModelTierFxLayer : FrameworkElement
     private void SeedParticles()
     {
         if (_tier == ModelTierKind.None)
-        {
-            _particleCount = 0;
-            _particlesSeeded = false;
             return;
-        }
 
+        _seedCount++;
         var w = _localBounds.Width > 8.0 ? _localBounds.Width : (_role == ModelTierFxRole.Orb ? 30.0 : 220.0);
         var h = _localBounds.Height > 8.0 ? _localBounds.Height : (_role == ModelTierFxRole.Orb ? 30.0 : (_role == ModelTierFxRole.Row ? 24.0 : 38.0));
 
@@ -369,7 +448,6 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         _particleCount = Math.Min(count, MaxParticles);
 
         var isStatic = IsStaticRenderNow();
-        _seededStatic = isStatic;
         var detState = (uint)((_seedSalt * 16777619) ^ ((int)_tier * 397) ^ ((int)_role * 31) ^ 0x517CC1B7);
 
         double NextRng()
@@ -423,16 +501,18 @@ internal sealed class ModelTierFxLayer : FrameworkElement
             p.RailBand = railBand;
             p.Lane = lane;
             p.OrbitBaseAngle = ((i / (double)_particleCount) * Math.Tau) + (NextRng() * 0.45);
-            p.OrbitRadius = Math.Min(w, h) * (0.28 + (NextRng() * 0.11));
+            p.OrbitRadiusFrac = 0.28 + (NextRng() * 0.11);
             p.OrbitTurns = lane;
 
             var forcedStyle = i < 4 ? (int)guaranteed[i] : -1;
             ConfigureParticleStyle(ref p, NextRng, roleScale, w, h, forcedStyle);
-            p.Life = NextRng() * p.MaxLife;
+            // Evenly stagger initial lifecycles so particles expire and organically respawn one-by-one at a steady uniform cadence
+            p.Life = Math.Clamp(((i + 0.15 + (NextRng() * 0.70)) / _particleCount) * p.MaxLife, 0.0, p.MaxLife * 0.98);
             if (_tier == ModelTierKind.GptPersist)
                 p.Y = p.AnchorY;
         }
 
+        _seededTier = _tier;
         _particlesSeeded = true;
     }
 
@@ -447,7 +527,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         if (_role == ModelTierFxRole.Orb)
         {
             p.OrbitBaseAngle = LiveRng() * Math.Tau;
-            p.OrbitRadius = Math.Min(w, h) * (0.28 + (LiveRng() * 0.11));
+            p.OrbitRadiusFrac = 0.28 + (LiveRng() * 0.11);
             p.OrbitTurns = lane;
         }
         else
@@ -472,9 +552,16 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         if (_role != ModelTierFxRole.Orb)
         {
             if (edgeWrap)
-                p.X = p.Vx >= 0.0 ? -8.0 : w + 8.0;
+            {
+                // Re-enter cleanly from off-screen (where edgeFade == 0.0) in mid-visible lifecycle
+                // so density remains smooth without popping into view or double-fading.
+                p.X = p.Vx >= 0.0 ? -12.0 : w + 12.0;
+                p.Life = p.MaxLife * (0.24 + (LiveRng() * 0.18));
+            }
             else
+            {
                 p.X = (0.05 + (LiveRng() * 0.90)) * w;
+            }
         }
 
         if (_tier == ModelTierKind.GptPersist)
@@ -501,7 +588,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         p.WaveFreq = 0.022 + (rng() * 0.018);
         p.StreakLen = (5.5 + (rng() * 9.0)) * roleScale;
         p.PairDist = (2.2 + (rng() * 2.8)) * roleScale;
-        p.MaxLife = 3.2 + (rng() * 4.8);
+        p.MaxLife = 4.8 + (rng() * 4.8);
 
         switch (_tier)
         {
@@ -603,7 +690,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         var pal = ModelTierPalette.Get(_tier, _lightSurface);
         if (pal is null) return;
 
-        if (!_particlesSeeded)
+        if (!_particlesSeeded || _seededTier != _tier)
             SeedParticles();
 
         EnsureClipGeometry();
@@ -714,28 +801,22 @@ internal sealed class ModelTierFxLayer : FrameworkElement
 
         if (_tier == ModelTierKind.GptPersist)
         {
-            // Dual counter-flowing seamless ∞ wave ribbons locked 1:1 to master phase
-            var waveW = Math.Max(w * 0.44, 18.0);
-            var waveH = h * 0.72;
-            var travel = w + waveW;
-
-            var upperX = isStatic
-                ? w * 0.28
-                : ((phase * travel) % travel) - (waveW * 0.5);
-            var lowerX = isStatic
-                ? w * 0.64
-                : (((1.0 - phase) * travel) % travel) - (waveW * 0.5);
+            // Dual counter-flowing seamless ∞ wave ribbons locked 1:1 to master phase.
+            // Travel margin (0.7 * waveW > max radius 0.58 * waveW) guarantees both ellipses exit
+            // 100% outside the clip before wrapping (zero 4.4s wrap flash!).
+            var (upperX, upperRx, lowerX, lowerRx) = ComputePersistSweepGeometry(w, phase, isStatic);
+            var waveRy = h * 0.72 * 0.52;
 
             var upperOp = (isStatic ? 0.62 : 0.86) * baseSweepOp;
             dc.PushOpacity(Math.Clamp(upperOp, 0.0, 1.0));
-            dc.DrawEllipse(pal.SweepPrimary, null, new Point(upperX, h * 0.28), waveW * 0.55, waveH * 0.52);
+            dc.DrawEllipse(pal.SweepPrimary, null, new Point(upperX, h * 0.28), upperRx, waveRy);
             dc.Pop();
 
             if (pal.SweepSecondary is not null)
             {
                 var lowerOp = (isStatic ? 0.54 : 0.78) * baseSweepOp;
                 dc.PushOpacity(Math.Clamp(lowerOp, 0.0, 1.0));
-                dc.DrawEllipse(pal.SweepSecondary, null, new Point(lowerX, h * 0.74), waveW * 0.58, waveH * 0.52);
+                dc.DrawEllipse(pal.SweepSecondary, null, new Point(lowerX, h * 0.74), lowerRx, waveRy);
                 dc.Pop();
             }
             return;
@@ -779,11 +860,9 @@ internal sealed class ModelTierFxLayer : FrameworkElement
             else
             {
                 var t = Math.Clamp((phase - 0.04) / 0.74, 0.0, 1.0);
-                // Smooth acceleration + silky glide
+                // Smooth acceleration + silky glide with C1 fade-in/out envelope
                 sweepPos = -0.35 + (1.70 * EaseInOutCubic(t));
-                if (t < 0.14) sweepEnv = t / 0.14;
-                else if (t > 0.78) sweepEnv = Math.Max(0.0, (1.0 - t) / 0.22);
-                else sweepEnv = 1.0;
+                sweepEnv = Smoothstep(0.0, 0.16, t) * Smoothstep(0.0, 0.22, 1.0 - t);
             }
         }
 
@@ -848,8 +927,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         var masterAlpha = RoleMasterAlpha() * (isStatic ? 0.86 : 1.0) * _intensityScale;
         if (masterAlpha <= 0.01) return;
 
-        var sweepNorm = Math.Clamp((phase - 0.08) / 0.68, -0.2, 1.25);
-        var sweepActive = phase >= 0.06 && phase <= 0.78;
+        var orbMinDim = Math.Min(w, h);
 
         for (var i = 0; i < _particleCount; i++)
         {
@@ -860,9 +938,10 @@ internal sealed class ModelTierFxLayer : FrameworkElement
             if (_role == ModelTierFxRole.Orb)
             {
                 var orbitAngle = p.OrbitBaseAngle + (cycleRad * p.OrbitTurns);
+                var orbitRadius = orbMinDim * p.OrbitRadiusFrac;
                 var cx = _orbBubbleWidth > 34.0 ? 15.0 : w * 0.5;
-                drawX = cx + (Math.Cos(orbitAngle) * p.OrbitRadius);
-                drawY = (h * 0.5) + (Math.Sin(orbitAngle) * p.OrbitRadius);
+                drawX = cx + (Math.Cos(orbitAngle) * orbitRadius);
+                drawY = (h * 0.5) + (Math.Sin(orbitAngle) * orbitRadius);
             }
             else if (_tier == ModelTierKind.GptPersist)
             {
@@ -878,30 +957,22 @@ internal sealed class ModelTierFxLayer : FrameworkElement
 
             var lifeEnv = 1.0;
             if (!isStatic && p.MaxLife > 0.01)
-            {
-                var frac = Math.Clamp(p.Life / p.MaxLife, 0.0, 1.0);
-                if (frac < 0.14) lifeEnv = frac / 0.14;
-                else if (frac > 0.86) lifeEnv = Math.Max(0.0, (1.0 - frac) / 0.14);
-            }
+                lifeEnv = ComputeLifeEnvelope(p.Life / p.MaxLife);
 
             var harmonicWave = isStatic
                 ? 0.66 + (0.34 * Math.Sin(p.Phase))
                 : 0.28 + (0.72 * Math.Pow(0.5 + (0.5 * Math.Sin((cycleRad * p.TwinkleHarmonic) + p.Phase)), 1.5));
 
-            var sweepBoost = 1.0;
-            if (!isStatic && _role != ModelTierFxRole.Orb && sweepActive && w > 0.0)
-            {
-                var dist = Math.Abs((drawX / w) - sweepNorm);
-                if (dist < 0.22)
-                    sweepBoost = 1.0 + (0.42 * (1.0 - (dist / 0.22)));
-            }
+            var sweepBoost = (!isStatic && _role != ModelTierFxRole.Orb && w > 0.0)
+                ? ComputeSweepBoostFactor(phase, drawX / w)
+                : 1.0;
 
             var edgeFade = 1.0;
             if (_role != ModelTierFxRole.Orb)
             {
                 var edgePad = Math.Min(18.0, w * 0.07);
-                if (drawX < edgePad) edgeFade = Math.Max(0.0, drawX / edgePad);
-                else if (drawX > w - edgePad) edgeFade = Math.Max(0.0, (w - drawX) / edgePad);
+                if (drawX < edgePad) edgeFade = Smoothstep(0.0, edgePad, drawX);
+                else if (drawX > w - edgePad) edgeFade = Smoothstep(0.0, edgePad, w - drawX);
             }
 
             var textSafe = ComputeTextSafeFactor(_role, drawX, drawY, w, h);
@@ -1181,7 +1252,42 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         return factor;
     }
 
-    private static double Smoothstep(double edge0, double edge1, double x)
+    private static (double UpperX, double UpperRx, double LowerX, double LowerRx) ComputePersistSweepGeometry(
+        double w,
+        double phase,
+        bool isStatic)
+    {
+        var waveW = Math.Max(w * 0.44, 18.0);
+        var travel = w + (waveW * 1.4);
+        var upperX = isStatic
+            ? w * 0.28
+            : ((phase * travel) % travel) - (waveW * 0.7);
+        var lowerX = isStatic
+            ? w * 0.64
+            : (((1.0 - phase) * travel) % travel) - (waveW * 0.7);
+        return (upperX, waveW * 0.55, lowerX, waveW * 0.58);
+    }
+
+    private static double ComputeLifeEnvelope(double fracRaw)
+    {
+        var frac = Math.Clamp(fracRaw, 0.0, 1.0);
+        return Smoothstep(0.0, 0.24, frac) * Smoothstep(0.0, 0.24, 1.0 - frac);
+    }
+
+    private static double ComputeSweepBoostFactor(double phase, double xNorm)
+    {
+        var sweepEnv = Smoothstep(0.04, 0.14, phase) * Smoothstep(0.0, 0.16, 0.80 - phase);
+        if (sweepEnv <= 0.0005) return 1.0;
+
+        var sweepNorm = Math.Clamp((phase - 0.08) / 0.68, -0.2, 1.25);
+        var dist = Math.Abs(xNorm - sweepNorm);
+        if (dist >= 0.22) return 1.0;
+
+        var spatial = Smoothstep(0.0, 1.0, 1.0 - (dist / 0.22));
+        return 1.0 + (0.42 * sweepEnv * spatial);
+    }
+
+    internal static double Smoothstep(double edge0, double edge1, double x)
     {
         var t = Math.Clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
         return t * t * (3.0 - (2.0 * t));
@@ -1311,11 +1417,12 @@ internal sealed class ModelTierDotFlare : FrameworkElement
             }
             case ModelTierKind.GptPersist:
             {
-                // Expanding aqua sonar ring locked to 4.4s cycle
+                // Expanding aqua sonar ring locked to 4.4s cycle with smooth fade-in from 0.0
+                // (prevents 0 -> 0.88 flash at phase = 0.0!)
                 var ringT = isStatic ? 0.42 : Math.Clamp(phase / 0.72, 0.0, 1.0);
                 var eased = 1.0 - Math.Pow(1.0 - ringT, 2.2);
                 var radius = 2.8 + (eased * 4.4);
-                var op = isStatic ? 0.52 : (phase <= 0.72 ? (1.0 - eased) * 0.88 : 0.0);
+                var op = ComputePersistSonarOpacity(phase, isStatic);
                 if (op > 0.02)
                 {
                     dc.PushOpacity(op);
@@ -1345,6 +1452,16 @@ internal sealed class ModelTierDotFlare : FrameworkElement
                 break;
             }
         }
+    }
+
+    internal static double ComputePersistSonarOpacity(double phase, bool isStatic)
+    {
+        if (isStatic) return 0.52;
+        if (phase < 0.0 || phase > 0.72) return 0.0;
+        var ringT = Math.Clamp(phase / 0.72, 0.0, 1.0);
+        var eased = 1.0 - Math.Pow(1.0 - ringT, 2.2);
+        var fadeIn = ModelTierFxLayer.Smoothstep(0.0, 0.09, phase);
+        return fadeIn * (1.0 - eased) * 0.88;
     }
 
     protected override HitTestResult? HitTestCore(PointHitTestParameters hitTestParameters) => null;
@@ -1378,6 +1495,21 @@ internal sealed class ModelTierPhaseGlint : FrameworkElement
         InvalidateVisual();
     }
 
+    internal static (double Opacity, double X, double GlintW) ComputeGlintFrame(double w, double phase)
+    {
+        if (phase < 0.0 || phase > 0.76)
+        {
+            var gwOff = Math.Max(14.0, w * 0.58);
+            return (0.0, w + gwOff, gwOff);
+        }
+
+        var t = Math.Clamp(phase / 0.76, 0.0, 1.0);
+        var op = ModelTierFxLayer.Smoothstep(0.0, 0.20, t) * ModelTierFxLayer.Smoothstep(0.0, 0.22, 1.0 - t);
+        var glintW = Math.Max(14.0, w * 0.58);
+        var x = (-glintW) + ((w + (glintW * 2.0)) * t);
+        return (op * 0.85, x, glintW);
+    }
+
     protected override void OnRender(DrawingContext dc)
     {
         if (_tier == ModelTierKind.None || MotionPreferences.IsReducedMotion) return;
@@ -1389,7 +1521,8 @@ internal sealed class ModelTierPhaseGlint : FrameworkElement
         if (pal is null) return;
 
         var phase = ModelTierFxClock.NormalizedPhase;
-        if (phase > 0.76) return;
+        var (op, x, glintW) = ComputeGlintFrame(w, phase);
+        if (op <= 0.015) return;
 
         if (_clip is null || Math.Abs(_clipW - w) > 0.1 || Math.Abs(_clipH - h) > 0.1)
         {
@@ -1399,17 +1532,10 @@ internal sealed class ModelTierPhaseGlint : FrameworkElement
             _clip.Freeze();
         }
 
-        var t = Math.Clamp(phase / 0.76, 0.0, 1.0);
-        var op = t < 0.18 ? t / 0.18 : (t > 0.80 ? Math.Max(0.0, (1.0 - t) / 0.20) : 1.0);
-        if (op <= 0.02) return;
-
-        var glintW = Math.Max(14.0, w * 0.58);
-        var x = (-glintW) + ((w + (glintW * 2.0)) * t);
-
         dc.PushClip(_clip);
         _glintShift.X = x;
         dc.PushTransform(_glintShift);
-        dc.PushOpacity(op * 0.85);
+        dc.PushOpacity(op);
         dc.DrawRectangle(pal.PhaseGlintBrush, null, new Rect(0, 0, glintW, h));
         dc.Pop();
         dc.Pop();

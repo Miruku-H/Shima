@@ -504,15 +504,19 @@ internal sealed class ModelTierPalette
 
     /// <summary>
     /// Creates an unfrozen reusable horizontal flowing <see cref="LinearGradientBrush"/> with an
-    /// attached <see cref="TranslateTransform"/> so 120fps phase updates allocate zero heap objects.
+    /// attached <see cref="TranslateTransform"/> so 120fps phase updates allocate zero heap objects
+    /// and wrap across <c>phase = 1.0 -> 0.0</c> with 0.00 visual seam.
     /// </summary>
     public static (LinearGradientBrush Brush, TranslateTransform Transform) CreateFlowingTextBrush(
         Color[] stops,
-        double angleTiltY = 0.08)
+        double angleTiltY = 0.0)
     {
         var transform = new TranslateTransform(0.0, 0.0);
-        var gradStops = new GradientStopCollection(stops.Length * 2 - 1);
-        // Tile two periods smoothly (SpreadMethod.Repeat) so TranslateTransform X ∈ [-1, 0] loops seamlessly
+        var gradStops = new GradientStopCollection(stops.Length);
+        // Pure horizontal unit vector (0,0.5) -> (1,0.5) with SpreadMethod.Repeat guarantees
+        // TranslateTransform.X = -phase shifts gradient coordinate by exact delta = phase
+        // (zero seam at phase = 1.0 -> 0.0 when stops[0] == stops[^1]).
+        _ = angleTiltY;
         var count = stops.Length;
         for (var i = 0; i < count; i++)
         {
@@ -520,7 +524,7 @@ internal sealed class ModelTierPalette
             gradStops.Add(new GradientStop(stops[i], offset));
         }
 
-        var brush = new LinearGradientBrush(gradStops, new Point(0.0, 0.5 - angleTiltY), new Point(1.0, 0.5 + angleTiltY))
+        var brush = new LinearGradientBrush(gradStops, new Point(0.0, 0.5), new Point(1.0, 0.5))
         {
             SpreadMethod = GradientSpreadMethod.Repeat,
             RelativeTransform = transform,

@@ -44,6 +44,7 @@ internal static class ModelTierFxTests
 
         RunClassificationAndClockTests(Check);
         RunParticleAndSpinnerTests(Check);
+        RunAntiFlashAndContinuityTests(Check);
         RunIslandIntegrationAndShotTests(Check, shotDir);
 
         Console.WriteLine($"  汇总：{pass}/{pass + fail} 通过");
@@ -259,6 +260,337 @@ internal static class ModelTierFxTests
             check("ModelTierFx STA 粒子与旋转环环境", false, "STA 线程执行异常");
     }
 
+    private static void RunAntiFlashAndContinuityTests(Action<string, bool, string> check)
+    {
+        var ok = RunSta(() =>
+        {
+            var prevClock = ModelTierFxClock.OverrideElapsedSecondsForTest;
+            var prevReduced = MotionPreferences.ReducedMotionOverrideForTest;
+            try
+            {
+                MotionPreferences.ReducedMotionOverrideForTest = false;
+                ModelTierFxClock.OverrideElapsedSecondsForTest = 1.5;
+
+                // 1. Hover-spring SetPillBounds (30 frames: 220 -> 236 -> 220px) NEVER re-seeds particles
+                var pill = new ModelTierFxLayer { Role = ModelTierFxRole.Pill, Width = 320, Height = 40 };
+                pill.SetPillBounds(new Rect(10, 1, 220, 38), 19.0);
+                pill.Configure(ModelTierKind.GeminiXHigh, lightSurface: false, staticOnly: false);
+
+                var initialSeedCount = pill.SeedCountForTest;
+                var initialSnap = pill.CaptureParticleSnapshotForTest();
+                var hoverNoReseed = initialSeedCount == 1 && initialSnap.Length == 16;
+                var peakProportionalOk = true;
+                var returnExactOk = true;
+
+                for (var f = 1; f <= 15; f++)
+                {
+                    var w = 220.0 + (16.0 * f / 15.0);
+                    var ox = 10.0 - ((w - 220.0) * 0.5);
+                    pill.SetPillBounds(new Rect(ox, 1, w, 38), 19.0);
+                }
+
+                var peakSnap = pill.CaptureParticleSnapshotForTest();
+                if (pill.SeedCountForTest != initialSeedCount || peakSnap.Length != initialSnap.Length)
+                {
+                    hoverNoReseed = false;
+                }
+                else
+                {
+                    var expectedScale = 236.0 / 220.0;
+                    for (var i = 0; i < initialSnap.Length; i++)
+                    {
+                        if (peakSnap[i].Style != initialSnap[i].Style
+                            || peakSnap[i].ColorIdx != initialSnap[i].ColorIdx
+                            || Math.Abs(peakSnap[i].Life - initialSnap[i].Life) > 1e-9
+                            || Math.Abs(peakSnap[i].MaxLife - initialSnap[i].MaxLife) > 1e-9
+                            || Math.Abs(peakSnap[i].X - (initialSnap[i].X * expectedScale)) > 1e-5
+                            || Math.Abs(peakSnap[i].Y - initialSnap[i].Y) > 1e-5)
+                        {
+                            peakProportionalOk = false;
+                            break;
+                        }
+                    }
+                }
+
+                for (var f = 1; f <= 15; f++)
+                {
+                    var w = 236.0 - (16.0 * f / 15.0);
+                    var ox = 10.0 - ((w - 220.0) * 0.5);
+                    pill.SetPillBounds(new Rect(ox, 1, w, 38), 19.0);
+                }
+
+                var returnedSnap = pill.CaptureParticleSnapshotForTest();
+                if (pill.SeedCountForTest != initialSeedCount || returnedSnap.Length != initialSnap.Length)
+                {
+                    hoverNoReseed = false;
+                }
+                else
+                {
+                    for (var i = 0; i < initialSnap.Length; i++)
+                    {
+                        if (returnedSnap[i].Style != initialSnap[i].Style
+                            || returnedSnap[i].ColorIdx != initialSnap[i].ColorIdx
+                            || Math.Abs(returnedSnap[i].X - initialSnap[i].X) > 1e-5
+                            || Math.Abs(returnedSnap[i].Y - initialSnap[i].Y) > 1e-5)
+                        {
+                            returnExactOk = false;
+                            break;
+                        }
+                    }
+                }
+
+                // 2. Orb SetOrbBubbleWidth (32 -> 64 -> 32px) & Row OnSelfSizeChanged NEVER re-seed particles
+                var orb = new ModelTierFxLayer { Role = ModelTierFxRole.Orb, Width = 64, Height = 32 };
+                orb.SetOrbBubbleWidth(32.0);
+                orb.Configure(ModelTierKind.GptUltra, lightSurface: false, staticOnly: false);
+                var orbSeeds = orb.SeedCountForTest;
+                var orbSnap0 = orb.CaptureParticleSnapshotForTest();
+                foreach (var bw in new[] { 38.0, 48.0, 64.0, 52.0, 32.0 })
+                    orb.SetOrbBubbleWidth(bw);
+                var orbSnap1 = orb.CaptureParticleSnapshotForTest();
+                var orbNoReseed = orb.SeedCountForTest == orbSeeds && orbSnap0.Length == orbSnap1.Length;
+                for (var i = 0; orbNoReseed && i < orbSnap0.Length; i++)
+                {
+                    if (orbSnap0[i].Style != orbSnap1[i].Style
+                        || orbSnap0[i].ColorIdx != orbSnap1[i].ColorIdx
+                        || Math.Abs(orbSnap0[i].OrbitRadiusFrac - orbSnap1[i].OrbitRadiusFrac) > 1e-9
+                        || Math.Abs(orbSnap0[i].Life - orbSnap1[i].Life) > 1e-9)
+                    {
+                        orbNoReseed = false;
+                    }
+                }
+
+                var row = new ModelTierFxLayer { Role = ModelTierFxRole.Row };
+                row.Configure(ModelTierKind.GptMax, lightSurface: false, staticOnly: false);
+                row.Measure(new Size(300, 24));
+                row.Arrange(new Rect(0, 0, 300, 24));
+                row.UpdateLayout();
+                var rowSeeds = row.SeedCountForTest;
+                var rowSnap0 = row.CaptureParticleSnapshotForTest();
+                row.Measure(new Size(344, 24));
+                row.Arrange(new Rect(0, 0, 344, 24));
+                row.UpdateLayout();
+                row.Measure(new Size(300, 24));
+                row.Arrange(new Rect(0, 0, 300, 24));
+                row.UpdateLayout();
+                var rowSnap1 = row.CaptureParticleSnapshotForTest();
+                var rowNoReseed = row.SeedCountForTest == rowSeeds && rowSnap0.Length == rowSnap1.Length;
+                for (var i = 0; rowNoReseed && i < rowSnap0.Length; i++)
+                {
+                    if (rowSnap0[i].Style != rowSnap1[i].Style
+                        || rowSnap0[i].ColorIdx != rowSnap1[i].ColorIdx
+                        || Math.Abs(rowSnap0[i].X - rowSnap1[i].X) > 1e-4)
+                    {
+                        rowNoReseed = false;
+                    }
+                }
+
+                // 3. Toggling staticOnly / ReducedMotion and brief None -> same-tier NEVER re-seed
+                var seedsBeforeFlicker = pill.SeedCountForTest;
+                var snapBeforeFlicker = pill.CaptureParticleSnapshotForTest();
+
+                pill.Configure(ModelTierKind.GeminiXHigh, lightSurface: false, staticOnly: true);
+                pill.Configure(ModelTierKind.GeminiXHigh, lightSurface: false, staticOnly: false);
+                MotionPreferences.ReducedMotionOverrideForTest = true;
+                pill.Configure(ModelTierKind.GeminiXHigh, lightSurface: false, staticOnly: true);
+                MotionPreferences.ReducedMotionOverrideForTest = false;
+                pill.Configure(ModelTierKind.GeminiXHigh, lightSurface: false, staticOnly: false);
+                pill.Configure(ModelTierKind.None, lightSurface: false, staticOnly: true);
+                var noneCountZero = pill.ParticleCountForTest == 0;
+                pill.Configure(ModelTierKind.GeminiXHigh, lightSurface: false, staticOnly: false);
+
+                var snapAfterFlicker = pill.CaptureParticleSnapshotForTest();
+                var flickerNoReseed = noneCountZero
+                    && pill.SeedCountForTest == seedsBeforeFlicker
+                    && snapAfterFlicker.Length == snapBeforeFlicker.Length;
+                for (var i = 0; flickerNoReseed && i < snapBeforeFlicker.Length; i++)
+                {
+                    if (snapAfterFlicker[i].Style != snapBeforeFlicker[i].Style
+                        || snapAfterFlicker[i].ColorIdx != snapBeforeFlicker[i].ColorIdx
+                        || Math.Abs(snapAfterFlicker[i].X - snapBeforeFlicker[i].X) > 1e-9
+                        || Math.Abs(snapAfterFlicker[i].Life - snapBeforeFlicker[i].Life) > 1e-9)
+                    {
+                        flickerNoReseed = false;
+                    }
+                }
+
+                // Switching to a genuinely DIFFERENT active tier MUST seed once
+                pill.Configure(ModelTierKind.GptMax, lightSurface: false, staticOnly: false);
+                var differentTierReseeded = pill.SeedCountForTest == seedsBeforeFlicker + 1;
+
+                check(
+                    "零闪动抗重播种：悬停弹簧缩放(30帧)/展开球调宽/行尺寸变化/staticOnly切换/短暂None返回同档均零重随",
+                    hoverNoReseed && peakProportionalOk && returnExactOk && orbNoReseed && rowNoReseed && flickerNoReseed && differentTierReseeded,
+                    $"hover={hoverNoReseed}, peak={peakProportionalOk}, ret={returnExactOk}, orb={orbNoReseed}, row={rowNoReseed}, flicker={flickerNoReseed}, diffTier={differentTierReseeded}");
+
+                // 4. Continuous uniform organic randomness over 12s stepping (no batch resets, no Y-teleport)
+                var lifeRangeOk = true;
+                var staggeredOk = true;
+                var continuousRespawnsOk = true;
+                var noBatchResetOk = true;
+                var noCenterTeleportOk = true;
+                var diag = string.Empty;
+
+                foreach (var tier in new[] { ModelTierKind.GeminiXHigh, ModelTierKind.GptPersist, ModelTierKind.GptUltra, ModelTierKind.GptMax })
+                {
+                    var sim = new ModelTierFxLayer { Role = ModelTierFxRole.Pill, Width = 280, Height = 38 };
+                    sim.SetPillBounds(new Rect(1, 1, 278, 36), 18.0);
+                    sim.Configure(tier, lightSurface: false, staticOnly: false);
+
+                    var seedAtStart = sim.SeedCountForTest;
+                    var prev = sim.CaptureParticleSnapshotForTest();
+                    double minFrac = 1.0, maxFrac = 0.0;
+                    for (var i = 0; i < prev.Length; i++)
+                    {
+                        if (prev[i].MaxLife < 4.79 || prev[i].MaxLife > 9.61) lifeRangeOk = false;
+                        var frac = prev[i].Life / prev[i].MaxLife;
+                        if (frac < minFrac) minFrac = frac;
+                        if (frac > maxFrac) maxFrac = frac;
+                    }
+                    if (minFrac > 0.16 || maxFrac < 0.84)
+                    {
+                        staggeredOk = false;
+                        diag += $"[{tier} stagger=({minFrac:F2}..{maxFrac:F2})] ";
+                    }
+
+                    var totalTransitions = 0;
+                    var maxSingleFrameTransitions = 0;
+                    for (var step = 0; step < 750; step++) // 12.0 seconds @ 62.5Hz
+                    {
+                        sim.Step(0.016);
+                        var cur = sim.CaptureParticleSnapshotForTest();
+                        var frameChanges = 0;
+                        for (var i = 0; i < cur.Length; i++)
+                        {
+                            if (cur[i].Life < prev[i].Life - 0.1)
+                                frameChanges++;
+                            if (tier != ModelTierKind.GptPersist && cur[i].RailBand == 0
+                                && (cur[i].Y < 36.0 * 0.25 || cur[i].Y > 36.0 * 0.75))
+                            {
+                                noCenterTeleportOk = false;
+                            }
+                        }
+                        totalTransitions += frameChanges;
+                        if (frameChanges > maxSingleFrameTransitions) maxSingleFrameTransitions = frameChanges;
+                        prev = cur;
+                    }
+
+                    if (sim.SeedCountForTest != seedAtStart || totalTransitions < 10)
+                    {
+                        continuousRespawnsOk = false;
+                        diag += $"[{tier} seeds={sim.SeedCountForTest}/{seedAtStart} trans={totalTransitions}] ";
+                    }
+                    if (maxSingleFrameTransitions > 4)
+                    {
+                        noBatchResetOk = false;
+                        diag += $"[{tier} maxBatch={maxSingleFrameTransitions}] ";
+                    }
+                }
+
+                // 5. Periodic 4.4s cycle continuity checks (sweepBoost, lifeEnv, Persist wrap, DotFlare sonar, PhaseGlint, FlowingTextBrush)
+                var lifeEnvOk =
+                    Math.Abs(ModelTierFxLayer.ComputeLifeEnvelopeForTest(0.0)) < 1e-9
+                    && Math.Abs(ModelTierFxLayer.ComputeLifeEnvelopeForTest(1.0)) < 1e-9
+                    && Math.Abs(ModelTierFxLayer.ComputeLifeEnvelopeForTest(0.5) - 1.0) < 1e-9;
+
+                var maxBoostJump = 0.0;
+                foreach (var xNorm in new[] { 0.08, 0.32, 0.55, 0.88 })
+                {
+                    var prevVal = ModelTierFxLayer.ComputeSweepBoostFactorForTest(0.0, xNorm);
+                    if (Math.Abs(prevVal - 1.0) > 1e-9) maxBoostJump = 1.0;
+                    for (var k = 1; k <= 500; k++)
+                    {
+                        var ph = k / 500.0;
+                        var val = ModelTierFxLayer.ComputeSweepBoostFactorForTest(ph, xNorm);
+                        var d = Math.Abs(val - prevVal);
+                        if (d > maxBoostJump) maxBoostJump = d;
+                        prevVal = val;
+                    }
+                    if (Math.Abs(prevVal - 1.0) > 1e-9) maxBoostJump = 1.0;
+                }
+                var sweepBoostSmoothOk = maxBoostJump < 0.025;
+
+                // Persist sweep wrap strictly outside [0, w] on both sides of the phase = 1.0 -> 0.0 boundary
+                static bool IsOutsideClip(double cx, double rx, double width) => (cx + rx) < 0.0 || (cx - rx) > width;
+                var g0 = ModelTierFxLayer.ComputePersistSweepGeometryForTest(240.0, 0.0);
+                var gStart = ModelTierFxLayer.ComputePersistSweepGeometryForTest(240.0, 0.0001);
+                var gEnd = ModelTierFxLayer.ComputePersistSweepGeometryForTest(240.0, 0.9999);
+                var persistWrapSafeOk =
+                    IsOutsideClip(g0.UpperX, g0.UpperRx, 240.0)
+                    && IsOutsideClip(g0.LowerX, g0.LowerRx, 240.0)
+                    && IsOutsideClip(gStart.UpperX, gStart.UpperRx, 240.0)
+                    && IsOutsideClip(gStart.LowerX, gStart.LowerRx, 240.0)
+                    && IsOutsideClip(gEnd.UpperX, gEnd.UpperRx, 240.0)
+                    && IsOutsideClip(gEnd.LowerX, gEnd.LowerRx, 240.0);
+
+                // DotFlare Persist sonar ring fades smoothly from 0.0 at phase = 0.0
+                var sonarZeroStart = Math.Abs(ModelTierDotFlare.ComputePersistSonarOpacity(0.0, isStatic: false)) < 1e-9;
+                var maxSonarJump = 0.0;
+                var prevSonar = 0.0;
+                for (var k = 1; k <= 500; k++)
+                {
+                    var ph = k / 500.0;
+                    var op = ModelTierDotFlare.ComputePersistSonarOpacity(ph, isStatic: false);
+                    var d = Math.Abs(op - prevSonar);
+                    if (d > maxSonarJump) maxSonarJump = d;
+                    prevSonar = op;
+                }
+                var sonarSmoothOk = sonarZeroStart && maxSonarJump < 0.04;
+
+                // PhaseGlint starts and ends completely outside clip with opacity 0
+                var glStart = ModelTierPhaseGlint.ComputeGlintFrame(64.0, 0.0);
+                var glEnd = ModelTierPhaseGlint.ComputeGlintFrame(64.0, 0.76);
+                var phaseGlintOk =
+                    Math.Abs(glStart.Opacity) < 1e-9
+                    && (glStart.X + glStart.GlintW) <= 0.001
+                    && Math.Abs(glEnd.Opacity) < 1e-9
+                    && glEnd.X >= 64.0 - 0.001;
+
+                // FlowingTextBrush stops[0] == stops[^1] and horizontal Repeat wrap for all 4 tiers × Dark/Light
+                var flowingTextSeamlessOk = true;
+                foreach (var tier in new[] { ModelTierKind.GeminiXHigh, ModelTierKind.GptPersist, ModelTierKind.GptUltra, ModelTierKind.GptMax })
+                {
+                    foreach (var light in new[] { false, true })
+                    {
+                        var pal = ModelTierPalette.Get(tier, light)!;
+                        if (pal.TextBaseStops[0] != pal.TextBaseStops[^1]
+                            || pal.TextEffortStops[0] != pal.TextEffortStops[^1])
+                        {
+                            flowingTextSeamlessOk = false;
+                        }
+                        var (br, _) = ModelTierPalette.CreateFlowingTextBrush(pal.TextEffortStops);
+                        if (br.SpreadMethod != GradientSpreadMethod.Repeat
+                            || Math.Abs(br.StartPoint.X) > 1e-9
+                            || Math.Abs(br.StartPoint.Y - 0.5) > 1e-9
+                            || Math.Abs(br.EndPoint.X - 1.0) > 1e-9
+                            || Math.Abs(br.EndPoint.Y - 0.5) > 1e-9)
+                        {
+                            flowingTextSeamlessOk = false;
+                        }
+                    }
+                }
+
+                check(
+                    "均匀连续随机与零周期闪变：12s 逐粒柔淡重生无批次重置、零 Y 瞬移、全 4.4s 相位接缝平滑连续",
+                    lifeRangeOk && staggeredOk && continuousRespawnsOk && noBatchResetOk && noCenterTeleportOk
+                    && lifeEnvOk && sweepBoostSmoothOk && persistWrapSafeOk && sonarSmoothOk && phaseGlintOk && flowingTextSeamlessOk,
+                    $"life={lifeRangeOk}, stag={staggeredOk}, cont={continuousRespawnsOk}, noBatch={noBatchResetOk}, noTel={noCenterTeleportOk}, "
+                    + $"env={lifeEnvOk}, boost={sweepBoostSmoothOk}({maxBoostJump:F4}), pWrap={persistWrapSafeOk}, sonar={sonarSmoothOk}({maxSonarJump:F4}), "
+                    + $"glint={phaseGlintOk}, text={flowingTextSeamlessOk} {diag}");
+
+                return true;
+            }
+            finally
+            {
+                ModelTierFxClock.OverrideElapsedSecondsForTest = prevClock;
+                MotionPreferences.ReducedMotionOverrideForTest = prevReduced;
+            }
+        });
+
+        if (!ok)
+            check("ModelTierFx 抗闪动与连续随机 STA 环境", false, "STA 线程执行异常");
+    }
+
     private static void RunIslandIntegrationAndShotTests(Action<string, bool, string> check, string? shotDir)
     {
         var ok = RunSta(() =>
@@ -345,11 +677,29 @@ internal static class ModelTierFxTests
                     && win.AgyTasksPopoverPinBadge.Background is LinearGradientBrush
                     && win.AgyTasksPopoverBorder.Effect is null;
 
+                // Close and reopen Popover with the same active tasks -> row FxLayer instances & seeds preserved!
+                var row0SeedsBeforeReopen = row0Fx?.SeedCountForTest ?? -1;
+                var pillSeedsBeforeReopen = win.CompactModelTierFxView.SeedCountForTest;
+                var orbSeedsBeforeReopen = win.AgyOrbModelFxView.SeedCountForTest;
+                win.CloseAgyTasksPopoverForTest(animate: false);
+                win.StepRenderFrameForTest(0.016);
+                win.OpenAgyTasksPopoverForTest(pinnedByClick: true, animate: false, overrideTasks: mixedTasks);
+                win.UpdateLayout();
+                FlushUi(DispatcherPriority.Render);
+                var row0FxAfterReopen = win.GetAgyTaskRowFxLayerForTest(0);
+                var popoverReopenPreservedOk =
+                    ReferenceEquals(row0Fx, row0FxAfterReopen)
+                    && row0FxAfterReopen is not null
+                    && row0FxAfterReopen.SeedCountForTest == row0SeedsBeforeReopen
+                    && win.CompactModelTierFxView.SeedCountForTest == pillSeedsBeforeReopen
+                    && win.AgyOrbModelFxView.SeedCountForTest == orbSeedsBeforeReopen;
+
                 check(
-                    "三端全链路联动（主胶囊 + (N) 展开球 + Popover 5 行）：零外发光、独立分档、无边框主题徽章且保留 85% 预警色",
-                    pillAndOrbActiveOk && popoverOk,
+                    "三端全链路联动（主胶囊 + (N) 展开球 + Popover 5 行）：零外发光、独立分档、无边框主题徽章、保留 85% 预警色且开合零重随",
+                    pillAndOrbActiveOk && popoverOk && popoverReopenPreservedOk,
                     $"pillOrb={pillAndOrbActiveOk}(ct={win.ActiveCompactModelTierForTest},ot={win.ActiveOrbModelTierForTest},anim={win.IsModelTierFxAnimating},hook={win.IsRenderHooked}), "
-                    + $"pop={popoverOk}(tiers={row0Tier}/{row1Tier}/{row2Tier}/{row3Tier}/{row4Tier}, warnTube={row3TubeColor})");
+                    + $"pop={popoverOk}(tiers={row0Tier}/{row1Tier}/{row2Tier}/{row3Tier}/{row4Tier}, warnTube={row3TubeColor}), "
+                    + $"reopenPreserved={popoverReopenPreservedOk}(rowRef={ReferenceEquals(row0Fx, row0FxAfterReopen)}, rowSeeds={row0FxAfterReopen?.SeedCountForTest}/{row0SeedsBeforeReopen}, pillSeeds={win.CompactModelTierFxView.SeedCountForTest}/{pillSeedsBeforeReopen}, orbSeeds={win.AgyOrbModelFxView.SeedCountForTest}/{orbSeedsBeforeReopen})");
 
                 // --- 2. ReducedMotion 0% CPU + crisp static frame ---
                 MotionPreferences.ReducedMotionOverrideForTest = true;
