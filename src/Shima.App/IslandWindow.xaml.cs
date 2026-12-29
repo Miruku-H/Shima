@@ -5088,9 +5088,12 @@ public partial class IslandWindow : Window
             wantMediaPulse,
             _showPluginSplit);
         _agyOrbMusicAuraActive = wantSplitAura;
-        AgyOrbMusicAura.SetMode(splitAuraMode);
-        AgyOrbMusicAura.SetHaloRadius(splitAuraHaloRadius);
-        AgyOrbMusicAura.SetIntensityScale(splitAuraIntensity);
+        if (wantSplitAura)
+        {
+            AgyOrbMusicAura.SetMode(splitAuraMode);
+            AgyOrbMusicAura.SetHaloRadius(splitAuraHaloRadius);
+            AgyOrbMusicAura.SetIntensityScale(splitAuraIntensity);
+        }
         AgyOrbMusicAura.SetActive(wantSplitAura);
         AgyOrbMusicAura.SetAlertTone(wantAgySpinner && _agyContextAlertActive ? _agyContextAlertTone : AgyContextTone.Unknown);
         if (wantSplitAura)

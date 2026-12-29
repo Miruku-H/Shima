@@ -8,8 +8,8 @@ namespace Shima.Rendering;
 /// 右侧悬浮气泡内音乐融合层的呈现模式：
 /// <list type="bullet">
 ///   <item><see cref="FullOrb"/>：完整「琉璃光球 + 内环共振丝弦（<c>r=8.6</c>）」，用于 Agent 运行旋转圆球与上下文预警微胶囊；</item>
-///   <item><see cref="OrbHalo"/>：「琉璃光球 + 外圈环轨共振丝弦（<c>r≈12.4–13.0</c>）」，用于其他 32×32 圆形悬浮球
-///   （AirPods/蓝牙摘戴提示、音量/静音、电源、剪贴板、受限网络、麦克风静音轻提示、单点隐私与 6 条频谱球），完整避让中心图标/圆点/频谱条；</item>
+///   <item><see cref="OrbHalo"/>：「琉璃光球 + 外圈环轨共振丝弦（<c>r≈12.4–12.6</c>）」，用于其他 32×32 非频谱圆形悬浮球
+///   （AirPods/蓝牙摘戴提示、音量/静音、电源、剪贴板、受限网络、麦克风静音轻提示与单点隐私），完整避让中心图标与圆点；</item>
 ///   <item><see cref="CapsulePerimeter"/>：「双翼琉璃光潮 + 跑道周缘共振丝弦（<c>inset≈2.8px</c>）」，用于全部右侧宽悬浮胶囊
 ///   （Wi-Fi/No Wi-Fi、U 盘 <c>in/out</c>、整点/自定义报时、电量/大小写/麦克风/亮度/下载/省电/插件通知、后台切歌横幅、AGY/Codex 模型横幅、固定插件微胶囊与双/三点隐私胶囊），
 ///   沿 32px 跑道内周等弧长闭合律动且与居中文本保留 ≥4px 净空。</item>
@@ -39,7 +39,6 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     public const double CanvasWidth = 260.0;
     public const double CanvasHeight = 32.0;
     public const double DefaultHaloRadius = 12.4;
-    public const double SpectrumHaloRadius = 13.0;
     public const double PrivacyHaloRadius = 12.6;
     public const double CapsulePerimeterRadius = 13.2;
 

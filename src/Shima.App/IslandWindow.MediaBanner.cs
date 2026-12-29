@@ -404,11 +404,11 @@ public partial class IslandWindow
     }
 
     /// <summary>
-    /// 统一裁决右侧全部悬浮气泡是否叠加音乐融合层（始终启用，覆盖歌词/音乐页、其他栏、展开卡片与灵动点态，仅在右侧确有悬浮元素时生效）：
+    /// 统一裁决右侧全部悬浮气泡是否叠加音乐融合层（始终启用，覆盖歌词/音乐页、其他栏、展开卡片与灵动点态，仅在右侧确有非音频条悬浮元素时生效）：
     /// - Agent 运行圆球/预警胶囊 → FullOrb（完整琉璃光球 + r=8.6 内环共振丝弦）；
-    /// - 其他 32×32 圆形悬浮球（AirPods/蓝牙摘戴、音量/静音、电源、剪贴板、受限网络、麦克风静音轻提示、单点隐私、独立 6 条频谱球）→ OrbHalo（琉璃光球 + 外圈共振丝弦）；
+    /// - 其他 32×32 圆形悬浮球（AirPods/蓝牙摘戴、音量/静音、电源、剪贴板、受限网络、麦克风静音轻提示、单点隐私）→ OrbHalo（琉璃光球 + 外圈共振丝弦）；
     /// - 全部右侧宽胶囊（Wi-Fi/No Wi-Fi、U 盘 in/out、整点/自定义报时、电量/大小写/麦克风/亮度/下载/省电/插件通知、后台切歌横幅、AGY/Codex 模型横幅、固定插件微胶囊与双/三点隐私胶囊）→ CapsulePerimeter（双翼琉璃光潮 + 跑道周缘共振丝弦）；
-    /// 右侧无悬浮元素时绝不凭空生成气泡。
+    /// - 若右侧本身已是独立 6 条音频频谱球（wantMediaPulse）或无悬浮元素，则不叠加额外光球/丝弦，亦绝不凭空生成气泡。
     /// </summary>
     private (bool Active, Rendering.AgyOrbMusicAuraMode Mode, double IntensityScale, double HaloRadius) ResolveSplitMusicAuraSpec(
         bool specialBanner,
@@ -474,8 +474,9 @@ public partial class IslandWindow
         if (wantAgySpinner)
             return (true, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0, defaultHalo);
 
+        // 右侧本身已是 6 条音频频谱小球时，不再叠加额外琉璃/丝弦融合层
         if (wantMediaPulse)
-            return (true, Rendering.AgyOrbMusicAuraMode.OrbHalo, 0.88, Rendering.AgyOrbMusicAura.SpectrumHaloRadius);
+            return (false, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0, defaultHalo);
 
         return (false, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0, defaultHalo);
     }
