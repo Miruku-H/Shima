@@ -87,6 +87,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
     private int _particleCount;
     private int _seedSalt;
     private int _seedCount;
+    private int _sweepRenderCount;
     private bool _particlesSeeded;
 
     // Cached geometry clip (rebuilt ONLY when bounds/radius change, never on steady frames)
@@ -130,6 +131,14 @@ internal sealed class ModelTierFxLayer : FrameworkElement
     public double IntensityScale => _intensityScale;
     internal int ParticleCountForTest => _tier == ModelTierKind.None ? 0 : _particleCount;
     internal int SeedCountForTest => _seedCount;
+    internal int SweepRenderCountForTest => _sweepRenderCount;
+
+    /// <summary>
+    /// Fast background sweep bars/ribbons render ONLY inside expanded popover rows (<see cref="ModelTierFxRole.Row"/>).
+    /// The outer compact <see cref="ModelTierFxRole.Pill"/> and detached <see cref="ModelTierFxRole.Orb"/> keep serene
+    /// ambient wash + randomized particles + flowing iridescent title with zero distracting background sweep flashes.
+    /// </summary>
+    internal static bool ShouldRenderSweepForRole(ModelTierFxRole role) => role == ModelTierFxRole.Row;
 
     public void Configure(
         ModelTierKind tier,
@@ -708,11 +717,12 @@ internal sealed class ModelTierFxLayer : FrameworkElement
 
         var localRect = new Rect(0, 0, w, h);
 
-        // 1. Interior Optical Wash
+        // 1. Interior Optical Wash (serene breathing on Pill/Orb; subtle ambient shimmer on Row)
         RenderWash(dc, pal, localRect, phase, cycleRad, isStatic);
 
-        // 2. Master-Clock Synchronized Light Sweep
-        RenderSweep(dc, pal, w, h, phase, isStatic);
+        // 2. Master-Clock Synchronized Light Sweep (popover Rows only — never on outer Pill/Orb!)
+        if (ShouldRenderSweepForRole(_role))
+            RenderSweep(dc, pal, w, h, phase, isStatic);
 
         // 3. Randomized 4-Variant Typography-Safe Micro-Particles
         RenderParticles(dc, pal, w, h, phase, cycleRad, isStatic);
@@ -729,7 +739,9 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         double cycleRad,
         bool isStatic)
     {
-        var breathe = isStatic ? 0.90 : 0.82 + (0.18 * (0.5 - (0.5 * Math.Cos(cycleRad))));
+        var breathe = _role == ModelTierFxRole.Row
+            ? (isStatic ? 0.90 : 0.82 + (0.18 * (0.5 - (0.5 * Math.Cos(cycleRad)))))
+            : (isStatic ? 0.90 : 0.88 + (0.12 * (0.5 - (0.5 * Math.Cos(cycleRad)))));
         var washOp = Math.Clamp(breathe * 0.92 * _intensityScale, 0.0, 1.0);
         if (washOp <= 0.005) return;
 
@@ -737,21 +749,10 @@ internal sealed class ModelTierFxLayer : FrameworkElement
 
         if (_role == ModelTierFxRole.Orb)
         {
-            if (_tier is ModelTierKind.GptUltra or ModelTierKind.GptMax)
-            {
-                var panX = isStatic ? 0.0 : Math.Sin(cycleRad) * (rect.Width * 0.14);
-                _washPanTransform.X = panX;
-                _washPanTransform.Y = 0.0;
-                dc.PushTransform(_washPanTransform);
-                dc.DrawRectangle(pal.OrbWashPrimary, null, new Rect(-rect.Width * 0.2, 0, rect.Width * 1.4, rect.Height));
-                dc.Pop();
-            }
-            else
-            {
-                dc.DrawRectangle(pal.OrbWashPrimary, null, rect);
-                if (pal.OrbWashSecondary is not null)
-                    dc.DrawRectangle(pal.OrbWashSecondary, null, rect);
-            }
+            // Calm serene ambient orb wash (zero fast horizontal panning)
+            dc.DrawRectangle(pal.OrbWashPrimary, null, rect);
+            if (pal.OrbWashSecondary is not null)
+                dc.DrawRectangle(pal.OrbWashSecondary, null, rect);
         }
         else if (_role == ModelTierFxRole.Row)
         {
@@ -770,19 +771,12 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         }
         else
         {
-            // Pill interior wash
-            var panX = (_tier is ModelTierKind.GptUltra or ModelTierKind.GptMax) && !isStatic
-                ? Math.Sin(cycleRad) * (rect.Width * 0.10)
-                : 0.0;
-            _washPanTransform.X = panX;
-            _washPanTransform.Y = 0.0;
-            dc.PushTransform(_washPanTransform);
-            dc.DrawRectangle(pal.PillWashPrimary, null, new Rect(-rect.Width * 0.14, 0, rect.Width * 1.28, rect.Height));
+            // Calm serene ambient pill wash (gentle breathing only, zero fast horizontal panning)
+            dc.DrawRectangle(pal.PillWashPrimary, null, rect);
             if (pal.PillWashSecondary is not null)
-                dc.DrawRectangle(pal.PillWashSecondary, null, new Rect(-rect.Width * 0.14, 0, rect.Width * 1.28, rect.Height));
+                dc.DrawRectangle(pal.PillWashSecondary, null, rect);
             if (pal.PillWashTertiary is not null)
-                dc.DrawRectangle(pal.PillWashTertiary, null, new Rect(-rect.Width * 0.14, 0, rect.Width * 1.28, rect.Height));
-            dc.Pop();
+                dc.DrawRectangle(pal.PillWashTertiary, null, rect);
         }
 
         dc.Pop();
@@ -796,6 +790,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         double phase,
         bool isStatic)
     {
+        _sweepRenderCount++;
         var baseSweepOp = (_role == ModelTierFxRole.Row ? 0.86 : 0.92) * _intensityScale;
         if (baseSweepOp <= 0.005) return;
 
@@ -963,7 +958,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
                 ? 0.66 + (0.34 * Math.Sin(p.Phase))
                 : 0.28 + (0.72 * Math.Pow(0.5 + (0.5 * Math.Sin((cycleRad * p.TwinkleHarmonic) + p.Phase)), 1.5));
 
-            var sweepBoost = (!isStatic && _role != ModelTierFxRole.Orb && w > 0.0)
+            var sweepBoost = (!isStatic && ShouldRenderSweepForRole(_role) && w > 0.0)
                 ? ComputeSweepBoostFactor(phase, drawX / w)
                 : 1.0;
 

@@ -578,6 +578,41 @@ internal static class ModelTierFxTests
                     + $"env={lifeEnvOk}, boost={sweepBoostSmoothOk}({maxBoostJump:F4}), pWrap={persistWrapSafeOk}, sonar={sonarSmoothOk}({maxSonarJump:F4}), "
                     + $"glint={phaseGlintOk}, text={flowingTextSeamlessOk} {diag}");
 
+                // 6. Outer Pill & Orb strictly suppress fast background sweeps while keeping calm wash + particles;
+                //    Popover Row retains synchronized sweep.
+                ModelTierFxClock.OverrideElapsedSecondsForTest = 1.92; // mid-sweep peak
+                var roleGuardOk =
+                    !ModelTierFxLayer.ShouldRenderSweepForRole(ModelTierFxRole.Pill)
+                    && !ModelTierFxLayer.ShouldRenderSweepForRole(ModelTierFxRole.Orb)
+                    && ModelTierFxLayer.ShouldRenderSweepForRole(ModelTierFxRole.Row);
+                var pillNoSweepRendered = true;
+                var orbNoSweepRendered = true;
+                var rowSweepRendered = true;
+                foreach (var tier in new[] { ModelTierKind.GeminiXHigh, ModelTierKind.GptPersist, ModelTierKind.GptUltra, ModelTierKind.GptMax })
+                {
+                    var pLayer = new ModelTierFxLayer { Role = ModelTierFxRole.Pill, Width = 280, Height = 38 };
+                    pLayer.SetPillBounds(new Rect(1, 1, 278, 36), 18.0);
+                    pLayer.Configure(tier, lightSurface: false, staticOnly: false);
+                    var pNz = RenderAndCountAlpha(pLayer, 280, 38, 1.0);
+                    if (pLayer.SweepRenderCountForTest != 0 || pNz < 400) pillNoSweepRendered = false;
+
+                    var oLayer = new ModelTierFxLayer { Role = ModelTierFxRole.Orb, Width = 32, Height = 32 };
+                    oLayer.SetOrbBubbleWidth(32.0);
+                    oLayer.Configure(tier, lightSurface: false, staticOnly: false);
+                    var oNz = RenderAndCountAlpha(oLayer, 32, 32, 1.0);
+                    if (oLayer.SweepRenderCountForTest != 0 || oNz < 120) orbNoSweepRendered = false;
+
+                    var rLayer = new ModelTierFxLayer { Role = ModelTierFxRole.Row, Width = 300, Height = 24 };
+                    rLayer.Configure(tier, lightSurface: false, staticOnly: false);
+                    var rNz = RenderAndCountAlpha(rLayer, 300, 24, 1.0);
+                    if (rLayer.SweepRenderCountForTest <= 0 || rNz < 300) rowSweepRendered = false;
+                }
+
+                check(
+                    "主岛胶囊与 (N) 展开球禁用背景快扫光：仅保留静谧流彩底韵+随机微粒子+流动标题，浮层任务行保留同步扫光",
+                    roleGuardOk && pillNoSweepRendered && orbNoSweepRendered && rowSweepRendered,
+                    $"guard={roleGuardOk}, pillNoSweep={pillNoSweepRendered}, orbNoSweep={orbNoSweepRendered}, rowSweep={rowSweepRendered}");
+
                 return true;
             }
             finally
@@ -692,7 +727,10 @@ internal static class ModelTierFxTests
                     && row0FxAfterReopen is not null
                     && row0FxAfterReopen.SeedCountForTest == row0SeedsBeforeReopen
                     && win.CompactModelTierFxView.SeedCountForTest == pillSeedsBeforeReopen
-                    && win.AgyOrbModelFxView.SeedCountForTest == orbSeedsBeforeReopen;
+                    && win.AgyOrbModelFxView.SeedCountForTest == orbSeedsBeforeReopen
+                    && win.CompactModelTierFxView.SweepRenderCountForTest == 0
+                    && win.AgyOrbModelFxView.SweepRenderCountForTest == 0
+                    && win.CompactAgyMarquee.Foreground is LinearGradientBrush;
 
                 check(
                     "三端全链路联动（主胶囊 + (N) 展开球 + Popover 5 行）：零外发光、独立分档、无边框主题徽章、保留 85% 预警色且开合零重随",
