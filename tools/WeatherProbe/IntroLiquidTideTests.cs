@@ -281,37 +281,6 @@ public static class IntroLiquidTideTests
                         SaveShot(win, Path.Combine(shotDir, "02-light-default-mid.png"));
                         win.SetLightSurfaceForTest(light: false, immediate: true);
                         StepFrames(win, ref nowMs, 4);
-
-                        // KAF / Miku 主题前奏截图（推进越过完整艺人开场 + H1 + KE05 谢幕，使前奏潮汐就位）
-                        var kafAct = baseIntro with
-                        {
-                            Title = "過去を喰らう",
-                            Subtitle = "花譜",
-                            AccentColor = Color.FromRgb(0xFF, 0x8C, 0xC6),
-                            LyricPosition = TimeSpan.FromSeconds(10.5),
-                        };
-                        win.SetActivityForTest(kafAct);
-                        StepFrames(win, ref nowMs, 420);
-                        win.SetActivityForTest(kafAct with { LyricPosition = TimeSpan.FromSeconds(11.4) });
-                        StepFrames(win, ref nowMs, 24);
-                        SaveShot(win, Path.Combine(shotDir, "03-dark-kaf-mid.png"));
-
-                        var mikuAct = baseIntro with
-                        {
-                            Title = "Tell Your World",
-                            Subtitle = "Hatsune Miku",
-                            AccentColor = Color.FromRgb(0x52, 0xDC, 0xFF),
-                            LyricPosition = TimeSpan.FromSeconds(10.5),
-                        };
-                        win.SetActivityForTest(mikuAct);
-                        StepFrames(win, ref nowMs, 440);
-                        win.SetActivityForTest(mikuAct with { LyricPosition = TimeSpan.FromSeconds(11.4) });
-                        StepFrames(win, ref nowMs, 24);
-                        SaveShot(win, Path.Combine(shotDir, "04-dark-miku-mid.png"));
-
-                        // 恢复默认曲目继续断言
-                        win.SetActivityForTest(baseIntro with { LyricPosition = TimeSpan.FromSeconds(10.5) });
-                        StepFrames(win, ref nowMs, 20);
                     }
 
                     // (iii) 已锁存的曲目推进到 15.8s（剩余 2.2s < 5s）不得被中途掐断
@@ -401,6 +370,148 @@ public static class IntroLiquidTideTests
                         "STA 4d. 播放暂停后涌浪阻尼与星沫自然归寂并自动摘帧（0% 空闲 CPU）",
                         playingHooked && pausedZeroCpu,
                         $"playingHooked={playingHooked}, pausedZeroCpu={pausedZeroCpu}, surge={win.IntroLiquidTide.SurgeOffsetForTest:F3}"));
+
+                    // 4e-pre (4g). 艺人开场（花譜 K01 / 初音 M04 / Alan Walker AW-2 + H1 + KE05 谢幕）后接长前奏水波适配：
+                    // 动效结束瞬间必须以实际交接时刻为起点从最左侧（progress≈0、alpha≈0）柔缓浮现并完整扫至首句前 280ms，
+                    // 绝不可沿用固定 2.2s 起点导致刚谢幕就硬弹在 1/3 处；同步覆盖同曲重播、回拖至交接点前及余量 <5s 拦截。
+                    win.SetIntroSpectrumForTest(beatSpec);
+
+                    var originMathOk = Math.Abs(IslandWindow.ResolveIntroTideOriginSeconds(1.5, 2.2) - 2.2) < 1e-6
+                        && Math.Abs(IslandWindow.ResolveIntroTideOriginSeconds(6.18, 2.2) - 6.18) < 1e-6
+                        && Math.Abs(IslandWindow.ResolveIntroTideOriginSeconds(double.NaN, 2.2) - 2.2) < 1e-6;
+
+                    var kafLongIntro = baseIntro with
+                    {
+                        Title = "死んでしまったのだろうか",
+                        Subtitle = "花譜",
+                        AccentColor = Color.FromRgb(0xFF, 0x8C, 0xC6),
+                        IntroVocalEnd = TimeSpan.FromSeconds(15),
+                        LyricPosition = TimeSpan.Zero,
+                    };
+                    var kafPos = 0.0;
+                    win.SetActivityForTest(kafLongIntro);
+                    AdvancePlayback(win, kafLongIntro, ref kafPos, 3.5, ref nowMs);
+                    var kafHiddenDuringIntro = win.IsKafIntroActiveForTest
+                        && !win.IsIntroTideActiveForTest
+                        && win.IntroLiquidTide.Visibility != Visibility.Visible;
+
+                    kafPos = FinishArtistIntroPlayback(win, kafLongIntro, kafPos, ref nowMs, maxSeconds: 5.0);
+                    var kafHandoffProg = win.IntroTideProgressForTest;
+                    var kafHandoffAlpha = win.IntroTideAlphaForTest;
+                    var kafOriginSec = win.IntroTideOriginSecondsForTest;
+                    var kafStartsAtLeftEdge = !win.IsKafIntroActiveForTest
+                        && win.IsIntroTideActiveForTest
+                        && kafOriginSec >= 5.5
+                        && kafHandoffProg < 0.05
+                        && kafHandoffAlpha < 0.15;
+
+                    AdvancePlayback(win, kafLongIntro, ref kafPos, 0.35, ref nowMs);
+                    var kafMidFadeAlpha = win.IntroTideAlphaForTest;
+                    var kafMidFadeProg = win.IntroTideProgressForTest;
+                    var kafSmoothFadeIn = kafMidFadeAlpha is > 0.15 and < 0.90 && kafMidFadeProg < 0.12;
+                    if (!string.IsNullOrWhiteSpace(shotDir))
+                        SaveShot(win, Path.Combine(shotDir, "03a-dark-kaf-handoff-early.png"));
+
+                    AdvancePlayback(win, kafLongIntro, ref kafPos, 0.45, ref nowMs);
+                    var kafFullBloom = win.IntroTideAlphaForTest > 0.95;
+                    if (!string.IsNullOrWhiteSpace(shotDir))
+                        SaveShot(win, Path.Combine(shotDir, "03b-dark-kaf-handoff-bloom.png"));
+
+                    var targetMid = (kafOriginSec + (15.0 - 0.28)) * 0.5;
+                    if (targetMid > kafPos)
+                        AdvancePlayback(win, kafLongIntro, ref kafPos, targetMid - kafPos, ref nowMs);
+                    var kafMidProgress = win.IntroTideProgressForTest;
+                    var kafMidOk = kafMidProgress is > 0.42 and < 0.58;
+                    if (!string.IsNullOrWhiteSpace(shotDir))
+                        SaveShot(win, Path.Combine(shotDir, "03-dark-kaf-mid.png"));
+
+                    // 回拖到交接点前（3.5s ∈ [2.2s, ~6.2s)）：起点自然回落且不向前跳变
+                    win.SetActivityForTest(kafLongIntro with { LyricPosition = TimeSpan.FromSeconds(3.5) });
+                    StepFrames(win, ref nowMs, 2);
+                    var kafSeekBackProg = win.IntroTideProgressForTest;
+                    var kafSeekBackOk = win.IsIntroTideActiveForTest && kafSeekBackProg < 0.05;
+                    kafPos = 3.5;
+                    AdvancePlayback(win, kafLongIntro, ref kafPos, 6.0, ref nowMs);
+                    var kafAfterSeekBackOk = win.IntroTideProgressForTest is > 0.40 and < 0.65;
+
+                    // 推进至拍岸并接力 V7-A 首句退潮托字
+                    AdvancePlayback(win, kafLongIntro, ref kafPos, 14.78 - kafPos, ref nowMs);
+                    var kafNearShore = win.IntroTideProgressForTest > 0.95;
+                    win.SetActivityForTest(kafLongIntro with
+                    {
+                        IntroVocalEnd = null,
+                        Lyric = "死んでしまったのだろうか",
+                        LyricSub = "难道已经死去了吗",
+                        Cue = new LyricCue(TimeSpan.FromSeconds(15), 1),
+                        LyricPosition = TimeSpan.FromSeconds(15.02),
+                    });
+                    StepFrames(win, ref nowMs, 14);
+                    var kafEbbHandoffOk = win.IsIntroEbbActiveForTest && win.KineticTitleLyric.Visibility == Visibility.Visible;
+                    StepFrames(win, ref nowMs, 80);
+
+                    // 切到他曲再切回同一首花譜曲目：旧锁存彻底清除，开场结束后仍从 0% 柔缓启程
+                    win.SetActivityForTest(baseIntro with { Title = "Short Filler", Subtitle = "Other", IntroVocalEnd = null, LyricPosition = TimeSpan.FromSeconds(1.0) });
+                    StepFrames(win, ref nowMs, 6);
+                    var kafReplayPos = StepPlaybackThroughArtistIntro(win, kafLongIntro, ref nowMs, maxSeconds: 8.0);
+                    var kafReplayOk = !win.IsKafIntroActiveForTest
+                        && win.IsIntroTideActiveForTest
+                        && win.IntroTideProgressForTest < 0.05
+                        && win.IntroTideAlphaForTest < 0.15;
+
+                    // 初音未来 M04 与 Alan Walker AW-2 同步验证
+                    var mikuLongIntro = baseIntro with
+                    {
+                        Title = "Tell Your World",
+                        Subtitle = "Hatsune Miku",
+                        AccentColor = Color.FromRgb(0x52, 0xDC, 0xFF),
+                        IntroVocalEnd = TimeSpan.FromSeconds(15),
+                        LyricPosition = TimeSpan.Zero,
+                    };
+                    var mikuEndPos = StepPlaybackThroughArtistIntro(win, mikuLongIntro, ref nowMs, maxSeconds: 8.0);
+                    var mikuHandoffOk = !win.IsMikuIntroActiveForTest
+                        && win.IsIntroTideActiveForTest
+                        && win.IntroTideProgressForTest < 0.05
+                        && win.IntroTideAlphaForTest < 0.15;
+                    if (!string.IsNullOrWhiteSpace(shotDir))
+                    {
+                        var mikuShotPos = mikuEndPos;
+                        AdvancePlayback(win, mikuLongIntro, ref mikuShotPos, 4.40, ref nowMs);
+                        SaveShot(win, Path.Combine(shotDir, "04-dark-miku-mid.png"));
+                    }
+
+                    var awLongIntro = baseIntro with
+                    {
+                        Title = "Faded",
+                        Subtitle = "Alan Walker",
+                        AccentColor = Color.FromRgb(0x64, 0xA8, 0xFF),
+                        IntroVocalEnd = TimeSpan.FromSeconds(15),
+                        LyricPosition = TimeSpan.Zero,
+                    };
+                    var awEndPos = StepPlaybackThroughArtistIntro(win, awLongIntro, ref nowMs, maxSeconds: 8.0);
+                    var awHandoffOk = !win.IsAlanWalkerIntroActiveForTest
+                        && win.IsIntroTideActiveForTest
+                        && win.IntroTideProgressForTest < 0.05
+                        && win.IntroTideAlphaForTest < 0.15;
+
+                    // 艺人开场结束后剩余时间 <5s（12s 前奏自 1.6s 起播 → 谢幕时 ~7.8s，仅剩 ~4.2s < 5s）：仍遵守 5s 门禁不强起短命水波
+                    var kafShortRem = kafLongIntro with
+                    {
+                        Title = "Short Remaining After Kaf",
+                        IntroVocalEnd = TimeSpan.FromSeconds(12),
+                        LyricPosition = TimeSpan.FromSeconds(1.6),
+                    };
+                    var kafShortEndPos = StepPlaybackThroughArtistIntro(win, kafShortRem, ref nowMs, maxSeconds: 8.0);
+                    AdvancePlayback(win, kafShortRem, ref kafShortEndPos, 0.30, ref nowMs);
+                    var kafShortRemBlocked = !win.IsKafIntroActiveForTest
+                        && !win.IsIntroTideActiveForTest
+                        && win.IntroLiquidTide.Visibility != Visibility.Visible;
+
+                    results.Add((
+                        "STA 4g. 艺人开场（花譜/初音/AW）谢幕后接前奏水波：从最左 0% 柔缓浮现不跳至 1/3，含同曲重播、回拖与 <5s 拦截",
+                        originMathOk && kafHiddenDuringIntro && kafStartsAtLeftEdge && kafSmoothFadeIn && kafFullBloom
+                        && kafMidOk && kafSeekBackOk && kafAfterSeekBackOk && kafNearShore && kafEbbHandoffOk
+                        && kafReplayOk && mikuHandoffOk && awHandoffOk && kafShortRemBlocked,
+                        $"math={originMathOk}, hidden={kafHiddenDuringIntro}, startEdge={kafStartsAtLeftEdge}(orig={kafOriginSec:F2},prog={kafHandoffProg:F3},a={kafHandoffAlpha:F3}), fade={kafSmoothFadeIn}(a={kafMidFadeAlpha:F3},p={kafMidFadeProg:F3}), bloom={kafFullBloom}, mid={kafMidOk}({kafMidProgress:F2}), seekBack={kafSeekBackOk}({kafSeekBackProg:F3})->{kafAfterSeekBackOk}, shore={kafNearShore}, ebb={kafEbbHandoffOk}, replay={kafReplayOk}(t={kafReplayPos:F2}), miku={mikuHandoffOk}(t={mikuEndPos:F2}), aw={awHandoffOk}(t={awEndPos:F2}), shortBlocked={kafShortRemBlocked}"));
 
                     // 4e. 全局「减弱动态效果」（MotionPreferences.UserReducedMotion）：同时取消间奏彩窗与前奏水波并退回歌名
                     win.SetIntroSpectrumForTest(beatSpec);
@@ -678,6 +789,65 @@ public static class IntroLiquidTideTests
         for (var i = 0; i < count; i++)
         {
             nowMs += 16;
+            win.StepRenderFrameForTest(0.016);
+        }
+    }
+
+    private static double StepPlaybackThroughArtistIntro(
+        IslandWindow win,
+        IslandActivity baseTrack,
+        ref long nowMs,
+        double maxSeconds)
+    {
+        var posSec = baseTrack.LyricPosition.TotalSeconds;
+        win.SetActivityForTest(baseTrack);
+        return FinishArtistIntroPlayback(win, baseTrack, posSec, ref nowMs, maxSeconds);
+    }
+
+    private static double FinishArtistIntroPlayback(
+        IslandWindow win,
+        IslandActivity baseTrack,
+        double posSec,
+        ref long nowMs,
+        double maxSeconds)
+    {
+        var elapsed = 0.0;
+        var sincePush = 0.0;
+        while (elapsed < maxSeconds && (win.IsKafIntroActiveForTest || win.IsMikuIntroActiveForTest || win.IsAlanWalkerIntroActiveForTest))
+        {
+            nowMs += 16;
+            posSec += 0.016;
+            elapsed += 0.016;
+            sincePush += 0.016;
+            if (sincePush >= 0.096)
+            {
+                sincePush = 0.0;
+                win.SetActivityForTest(baseTrack with { LyricPosition = TimeSpan.FromSeconds(posSec) });
+            }
+            win.StepRenderFrameForTest(0.016);
+        }
+        return posSec;
+    }
+
+    private static void AdvancePlayback(
+        IslandWindow win,
+        IslandActivity baseTrack,
+        ref double posSec,
+        double seconds,
+        ref long nowMs)
+    {
+        var steps = Math.Max(1, (int)Math.Round(seconds / 0.016));
+        var sincePush = 0.0;
+        for (var i = 0; i < steps; i++)
+        {
+            nowMs += 16;
+            posSec += 0.016;
+            sincePush += 0.016;
+            if (sincePush >= 0.096 || i == steps - 1)
+            {
+                sincePush = 0.0;
+                win.SetActivityForTest(baseTrack with { LyricPosition = TimeSpan.FromSeconds(posSec) });
+            }
             win.StepRenderFrameForTest(0.016);
         }
     }
