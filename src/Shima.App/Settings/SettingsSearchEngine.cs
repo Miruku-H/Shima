@@ -1092,6 +1092,20 @@ internal static class SettingsSearchEngine
                 "feedback", "bug", "bug report", "suggestion", "contact", "issue", "developer",
             ]),
         new(
+            Id: "about.star",
+            TabIndex: TabAbout,
+            TargetName: "AboutStarButton",
+            DrawerName: null,
+            IsPluginPanelTarget: false,
+            GetTitle: () => Loc.Pick("Star Shima on GitHub", "在 GitHub 点个 Star"),
+            GetDescription: () => $"{Loc.Settings.AboutStarTitle} {Loc.Settings.AboutStarSubtitle}",
+            GetPathLabel: () => PathAbout("Support & Credits", "支持与致谢"),
+            Keywords:
+            [
+                "点个star", "给个star", "喜欢", "支持", "动力", "点赞", "点星", "星星", "鼓励",
+                "github star", "star", "support", "like", "motivation",
+            ]),
+        new(
             Id: "about.links",
             TabIndex: TabAbout,
             TargetName: "AboutMyRepoButton",

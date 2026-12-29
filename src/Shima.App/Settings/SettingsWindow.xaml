@@ -3494,6 +3494,66 @@
                                 </StackPanel>
                             </Border>
 
+                            <!-- GitHub Star 支持卡片 -->
+                            <Border x:Name="AboutStarCard"
+                                    Style="{StaticResource Card}"
+                                    Background="#FFFCF9EE"
+                                    BorderBrush="#FFE8DBB5"
+                                    Padding="16,13"
+                                    Margin="0,10,0,0">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <Border Width="34" Height="34" CornerRadius="10"
+                                            Background="#FFF8EBC7"
+                                            BorderBrush="#FFECD492"
+                                            BorderThickness="1"
+                                            VerticalAlignment="Center"
+                                            Margin="0,0,12,0">
+                                        <Path Data="M 8,1.1 L 10.09,5.34 L 14.77,6.02 L 11.38,9.32 L 12.18,13.98 L 8,11.78 L 3.82,13.98 L 4.62,9.32 L 1.23,6.02 L 5.91,5.34 Z"
+                                              Fill="#FFD48A00"
+                                              Width="16" Height="16"
+                                              Stretch="Uniform"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"/>
+                                    </Border>
+                                    <StackPanel Grid.Column="1" VerticalAlignment="Center" Margin="0,0,12,0">
+                                        <TextBlock x:Name="AboutStarTitleText"
+                                                   Text="If you really like Shima, consider giving it a star on GitHub!"
+                                                   FontFamily="{StaticResource UiFont}"
+                                                   FontSize="13"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="#FF141413"
+                                                   TextWrapping="Wrap"/>
+                                        <TextBlock x:Name="AboutStarSubtitleText"
+                                                   Text="It's a huge motivation for me!"
+                                                   FontFamily="{StaticResource UiFont}"
+                                                   FontSize="12"
+                                                   Foreground="#FF5E5D59"
+                                                   TextWrapping="Wrap"
+                                                   Margin="0,2,0,0"/>
+                                    </StackPanel>
+                                    <Button x:Name="AboutStarButton"
+                                            Grid.Column="2"
+                                            Style="{StaticResource BannerActionButton}"
+                                            Tag="https://github.com/Miruku-H/Shima"
+                                            VerticalAlignment="Center">
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock x:Name="AboutStarButtonText"
+                                                       Text="Star on GitHub"
+                                                       VerticalAlignment="Center"/>
+                                            <TextBlock Text="↗"
+                                                       Foreground="#FFBDBAB0"
+                                                       VerticalAlignment="Center"
+                                                       Margin="5,0,0,0"/>
+                                        </StackPanel>
+                                    </Button>
+                                </Grid>
+                            </Border>
+
                             <!-- 版权归属、社区致谢与本地隐私承诺卡片 -->
                             <Border Style="{StaticResource Card}" Padding="16,13" Margin="0,10,0,0">
                                 <StackPanel>

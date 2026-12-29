@@ -875,6 +875,13 @@ public static class Loc
         public static string AboutContributorsCredit => Pick(
             "Community contributor: @the-snowpear (AGY context & checklist)",
             "社区贡献者：@the-snowpear（AGY 上下文窗口与任务清单）");
+        public static string AboutStarTitle => Pick(
+            "If you really like Shima, consider giving it a star on GitHub!",
+            "如果你很喜欢 Shima，可以在 GitHub 给我一个 Star！");
+        public static string AboutStarSubtitle => Pick(
+            "It's a huge motivation for me!",
+            "这对我是很大的动力！");
+        public static string AboutStarButton => Pick("Star on GitHub", "点个 Star");
         public static string AboutPrivacyPromise => Pick(
             "Core processing stays local with zero telemetry. Anonymous update checks can be turned off above; lyrics & weather stay off by default, and feedback is sent only when you click Submit.",
             "核心数据本机处理、零遥测。仅匿名检查版本更新（可随时关闭），歌词与天气默认关闭，意见反馈仅在你主动点击提交时发送。");

@@ -1484,6 +1484,9 @@ public partial class SettingsWindow : Window
             : Loc.Settings.FeedbackSubmitButton;
         SyncFeedbackInputState();
         RenderFeedbackStatus();
+        AboutStarTitleText.Text = Loc.Settings.AboutStarTitle;
+        AboutStarSubtitleText.Text = Loc.Settings.AboutStarSubtitle;
+        AboutStarButtonText.Text = Loc.Settings.AboutStarButton;
         AboutAuthorCopyrightText.Text = Loc.Settings.AboutAuthorCopyright;
         AboutContributorsCreditText.Text = Loc.Settings.AboutContributorsCredit;
         AboutPrivacyPromiseText.Text = Loc.Settings.AboutPrivacyPromise;
@@ -1715,6 +1718,8 @@ public partial class SettingsWindow : Window
         AutomationProperties.SetHelpText(FeedbackIncludeEnvBox, FeedbackIncludeEnvHintText.Text);
         AutomationProperties.SetName(FeedbackSubmitButton, Loc.Settings.FeedbackSubmitButton);
         AutomationProperties.SetHelpText(FeedbackSubmitButton, Loc.Settings.FeedbackHint);
+        AutomationProperties.SetName(AboutStarButton, Loc.Settings.AboutStarButton);
+        AutomationProperties.SetHelpText(AboutStarButton, $"{Loc.Settings.AboutStarTitle} {Loc.Settings.AboutStarSubtitle}");
         AutomationProperties.SetName(AboutMyRepoButton, Loc.Settings.AboutLinkMyRepo);
         AutomationProperties.SetHelpText(AboutMyRepoButton, AboutMyRepoButton.Tag as string);
         AutomationProperties.SetName(AboutWebsiteButton, Loc.Settings.AboutLinkWebsite);
@@ -3127,7 +3132,7 @@ public partial class SettingsWindow : Window
         FeedbackContactBox.TextChanged += (_, _) => SyncFeedbackInputState();
         FeedbackSubmitButton.Click += (_, _) => _ = HandleSubmitFeedbackAsync();
 
-        Button[] aboutLinks = [AboutMyRepoButton, AboutWebsiteButton, AboutLicenseButton];
+        Button[] aboutLinks = [AboutStarButton, AboutMyRepoButton, AboutWebsiteButton, AboutLicenseButton];
         foreach (var linkButton in aboutLinks)
         {
             linkButton.Click += (_, _) =>
