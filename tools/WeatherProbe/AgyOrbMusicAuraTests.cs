@@ -14,9 +14,10 @@ namespace WeatherProbe;
 /// <summary>
 /// 回归测试与 2× 真窗口视觉验收：右侧全部悬浮气泡（32×32 圆球至 250×32 宽胶囊，覆盖 Pill / Expanded / Dot 三态）的
 /// 统一音乐融合层（方案 2 琉璃光球 + 方案 4 共振丝弦）。
-/// 覆盖 FullOrb（Agent 运行球/预警胶囊）、OrbHalo（AirPods/蓝牙摘戴、音量/静音、单点隐私、6 条频谱球）与
+/// 覆盖 FullOrb（Agent 运行球/预警胶囊）、OrbHalo（AirPods/蓝牙摘戴、音量/静音、单点隐私）与
 /// CapsulePerimeter（Wi-Fi/No Wi-Fi、U 盘 in/out、整点/通知横幅、2–3 点隐私、模型/切歌/插件胶囊）无缝形态形变、
-/// 跑道周缘净空守卫、展开态与灵动点态右球适配、AudioPulse 按需保活、静音/暂停/减动效 0% 空闲开销与暗/亮双岛视觉验收。
+/// 独立 6 条音频频谱球免叠加额外光球、跑道周缘净空守卫、展开态与灵动点态右球适配、AudioPulse 按需保活、
+/// 静音/暂停/减动效 0% 空闲开销与暗/亮双岛视觉验收。
 /// </summary>
 internal static class AgyOrbMusicAuraTests
 {
@@ -92,8 +93,8 @@ internal static class AgyOrbMusicAuraTests
             var fullBlend = aura.PerimeterBlend;
             var fullEnergy = aura.Energy;
 
-            // 切换为 OrbHalo（如 6 条频谱球 r=13.0）：丝弦不断层，无缝外扩到外圈
-            aura.SetHaloRadius(AgyOrbMusicAura.SpectrumHaloRadius);
+            // 切换为 OrbHalo（如单点隐私球 r=12.6）：丝弦不断层，无缝外扩到外圈
+            aura.SetHaloRadius(AgyOrbMusicAura.PrivacyHaloRadius);
             aura.SetMode(AgyOrbMusicAuraMode.OrbHalo);
             for (var i = 0; i < 60; i++)
                 aura.Step(beat, 1.0 / 60.0);
@@ -131,9 +132,9 @@ internal static class AgyOrbMusicAuraTests
             var settledActive = aura.IsVisualActive;
 
             check(
-                "三模式连续形变与暂停归零：FullOrb(8.6) ↔ OrbHalo(13.0) ↔ CapsulePerimeter(13.2) 丝弦始终连贯不灭，暂停后全部归零停渲",
+                "三模式连续形变与暂停归零：FullOrb(8.6) ↔ OrbHalo(12.6) ↔ CapsulePerimeter(13.2) 丝弦始终连贯不灭，暂停后全部归零停渲",
                 fullPresence > 0.95 && fullSilk > 0.95 && Math.Abs(fullRadius - 8.6) < 0.05 && fullBlend < 0.01 && fullEnergy > 0.55
-                && haloPresence > 0.95 && haloSilk > 0.95 && Math.Abs(haloRadius - 13.0) < 0.05 && haloBlend > 0.99
+                && haloPresence > 0.95 && haloSilk > 0.95 && Math.Abs(haloRadius - 12.6) < 0.05 && haloBlend > 0.99
                 && capPresence > 0.95 && capSilk > 0.95 && Math.Abs(capRadius - 13.2) < 0.05 && capBlend > 0.99
                 && Math.Abs(backRadius - 8.6) < 0.05 && backBlend < 0.01
                 && !settledActive && settledPresence == 0.0 && settledSilk == 0.0 && settledEnergy == 0.0,
@@ -482,17 +483,19 @@ internal static class AgyOrbMusicAuraTests
                     disabledOk && reEnabledOk,
                     $"disabledOk={disabledOk}, reEnabledOk={reEnabledOk}");
 
-                // 场景 9：非音乐栏 Agent 结束且仍在播歌 → 切回独立 6 条频谱小球，底层无缝展至 OrbHalo(r=13.0) 外圈丝弦
+                // 场景 9：非音乐栏 Agent 结束且仍在播歌 → 切回独立 6 条音频频谱小球，不再叠加额外琉璃/丝弦并平滑退场归零
+                win.SetBackgroundMediaPulseForTest(true, regularMusic.AccentColor, spectrum: null); // 解除快照锁以验证真实淡出归零
                 win.SetAgyRunningForTest(false);
                 SnapIsland(win);
                 check(
-                    "结束无缝接力：Agent 停止后切回独立 6 条频谱小球，底层切至 OrbHalo(r=13.0) 外环琉璃+丝弦",
+                    "音频条免叠加：Agent 停止切回独立 6 条音频频谱球时平滑退去额外光球/丝弦，仅保留纯净频谱条与后台音频采集",
                     win.IsMediaPulseOrbDisplayed
-                    && win.IsAgyOrbMusicAuraActive
-                    && win.AgyOrbMusicAuraView.Mode == AgyOrbMusicAuraMode.OrbHalo
-                    && Math.Abs(win.AgyOrbMusicAuraView.HaloRadius - AgyOrbMusicAura.SpectrumHaloRadius) < 0.02
+                    && !win.IsAgyOrbMusicAuraActive
+                    && win.AgyOrbMusicAuraView.Presence == 0.0
+                    && !win.AgyOrbMusicAuraView.IsVisualActive
+                    && win.AgyOrbMusicAuraView.Opacity < 0.01
                     && win.NeedsBackgroundSpectrum,
-                    $"mediaOrb={win.IsMediaPulseOrbDisplayed}, auraActive={win.IsAgyOrbMusicAuraActive}, mode={win.AgyOrbMusicAuraView.Mode}, r={win.AgyOrbMusicAuraView.HaloRadius:F2}");
+                    $"mediaOrb={win.IsMediaPulseOrbDisplayed}, auraActive={win.IsAgyOrbMusicAuraActive}, presence={win.AgyOrbMusicAuraView.Presence:F3}, auraOp={win.AgyOrbMusicAuraView.Opacity:F3}, needBg={win.NeedsBackgroundSpectrum}");
 
                 // 场景 10：艺人主题（花譜樱粉紫 / 初音冰蓝青瓷）与纯音乐跟随歌曲封面原色（绝不强制变黄）
                 win.SetActivityForTest(agyAct, agyRunningOverride: true, agyRunningCountOverride: 5);
@@ -660,13 +663,13 @@ internal static class AgyOrbMusicAuraTests
         Capture("06-capsule-privacy-2dot.png", "6. CapsulePerimeter · 歌词页 + 双点隐私胶囊 48px（绿/橙点清晰不遮挡）", lightBackdrop: true);
         win.SetPrivacyDemoOverride(default);
 
-        // 7. 暗岛 · AGY 栏 + 独立 6 条频谱球（OrbHalo r=13.0 外圈丝弦，暖珊瑚）
+        // 7. 暗岛 · AGY 栏 + 独立 6 条音频频谱球（本身已是音频条，不叠加额外光球/丝弦，保持纯净 6 条频谱）
         fakeMedia.Publish(regularMusic);
         FlushUi(DispatcherPriority.Background);
         win.SetActivityForTest(agyAct, agyRunningOverride: false);
         win.SetBackgroundMediaPulseForTest(true, regularMusic.AccentColor, richBeat);
-        win.SetAgyOrbMusicAuraFrameForTest(true, richBeat, presence: 1.0, phaseTime: 1.65, mode: AgyOrbMusicAuraMode.OrbHalo, intensityScale: 0.88, haloRadius: AgyOrbMusicAura.SpectrumHaloRadius);
-        Capture("07-orbhalo-media6bar.png", "7. OrbHalo · AGY 栏 + 独立 6 条频谱球（r=13.0 琉璃外圈丝弦环抱频谱）", lightBackdrop: true);
+        win.SetAgyOrbMusicAuraFrameForTest(false, null, presence: 0.0);
+        Capture("07-clean-media6bar.png", "7. 纯净音频条 · AGY 栏 + 独立 6 条频谱球（已有音频条，不叠加额外光球/丝弦）", lightBackdrop: true);
 
         // 8. 暗岛 · 歌词页 + 85% 上下文预警胶囊（FullOrb 左聚焦退让）
         win.SetAgyRunningTasksOverrideForTest(MakeWarningTasks(5, 0.85));
@@ -763,10 +766,23 @@ internal static class AgyOrbMusicAuraTests
         composed.Render(dv);
         composed.Freeze();
 
-        var auraBounds = win.AgyOrbMusicAuraView.TransformToAncestor(rootGrid)
-            .TransformBounds(new Rect(0, 0, win.AgyOrbMusicAuraView.BubbleWidth, AgyOrbMusicAura.CanvasHeight));
-        var bubbleCenterXInTile = (auraBounds.Left + (auraBounds.Width * 0.5)) - cropXDip;
-        return (composed, bubbleCenterXInTile, win.AgyOrbMusicAuraView.BubbleWidth);
+        double bubbleCenterXInTile;
+        double bubbleWidth;
+        if (win.AgyOrbMusicAuraView.Opacity < 0.01 && win.MediaSplitSpectrumBars.Opacity > 0.5)
+        {
+            var specBounds = win.MediaSplitSpectrumBars.TransformToAncestor(rootGrid)
+                .TransformBounds(new Rect(0, 0, win.MediaSplitSpectrumBars.Width, win.MediaSplitSpectrumBars.Height));
+            bubbleCenterXInTile = (specBounds.Left + (specBounds.Width * 0.5)) - cropXDip;
+            bubbleWidth = 32.0;
+        }
+        else
+        {
+            var auraBounds = win.AgyOrbMusicAuraView.TransformToAncestor(rootGrid)
+                .TransformBounds(new Rect(0, 0, win.AgyOrbMusicAuraView.BubbleWidth, AgyOrbMusicAura.CanvasHeight));
+            bubbleCenterXInTile = (auraBounds.Left + (auraBounds.Width * 0.5)) - cropXDip;
+            bubbleWidth = win.AgyOrbMusicAuraView.BubbleWidth;
+        }
+        return (composed, bubbleCenterXInTile, bubbleWidth);
     }
 
     private static BitmapSource BuildContactSheet(
