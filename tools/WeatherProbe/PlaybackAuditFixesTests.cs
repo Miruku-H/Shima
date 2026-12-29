@@ -944,8 +944,537 @@ public static class PlaybackAuditFixesTests
                 $"appear={wokeOnProgressAppear}({wakesAfterBNull}->{wakesAfterBReady}), tickSilent={silentOnNumericTick}, disappear={wokeOnProgressDisappear}, ui={uiRecovered}({uiDetail})");
         }
 
+        // ---- 17. 高负载切歌卡滞/旧歌重唱/进度错乱回归套件 ----
+        {
+            var (lagOk, lagDetail) = RunLagTrackSwitchRegressionChecks().GetAwaiter().GetResult();
+            Check("高负载切歌防旧歌重唱、隔离防死锁、延迟元数据自动对账与 >5s 滞后补偿",
+                lagOk,
+                lagDetail);
+        }
+
         Console.WriteLine($"  {pass} 项通过，{fail} 项失败");
         return fail == 0;
+    }
+
+    private static async Task<(bool Ok, string Detail)> RunLagTrackSwitchRegressionChecks()
+    {
+        var t0 = new DateTime(2026, 12, 29, 3, 0, 0, DateTimeKind.Utc);
+        var playing = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+        var paused = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused;
+
+        // (1) 不同曲长：曲A (240s) 播到 235s 时先收到曲B时间轴 (0s, 210s) -> 触发隔离，不回跳 00:00、不重唱早段歌词、不覆写 _committedDuration；
+        //     15s 后曲B元数据迟到提交 -> IsStalePreSwitchTimeline 放行已到时间轴，进度直接落在 00:15 / 03:30（无 2s 黑屏与 00:00 重置）。
+        {
+            var tmp = Path.Combine(Path.GetTempPath(), $"shima-lag-1-{Guid.NewGuid():N}");
+            long clk = 100_000;
+            var nowUtc = t0;
+            var provider = new MediaSessionProvider(new RecentMediaStore(tmp), null, () => clk, () => clk)
+            {
+                UtcClockForTest = () => nowUtc,
+            };
+            try
+            {
+                IslandActivity? lastAct = null;
+                var reconcileEvents = new List<MediaSessionProvider.TimelineDivergenceKind>();
+                provider.ActivityChanged += a => lastAct = a;
+                provider.MetadataReconcileTriggeredForTest = k => reconcileEvents.Add(k);
+
+                var songALines = new[]
+                {
+                    new LyricLine(TimeSpan.FromSeconds(1), "きっと僕は死んでしまったんだ、", "我想，我一定是死了吧"),
+                    new LyricLine(TimeSpan.FromSeconds(230), "最后的尾声歌词"),
+                };
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "死んでしまったのだろうか", "花譜", genre: "NCM-1001", trackDuration: TimeSpan.FromSeconds(240), isPlayingNow: true, trackChangedUtc: t0);
+                provider.SetSyntheticLyricsForTest(songALines, bypassTitleHold: true);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(235), TimeSpan.FromSeconds(240), t0);
+
+                var beforeLyric = lastAct?.Lyric;
+                var durBefore = provider.GetTrackLyricStateForTest().CommittedDuration;
+
+                // 切歌到曲B，但 MediaProperties 延迟；先收到曲B时间轴 (0s / 210s, tSwitch)
+                clk += 1_000;
+                nowUtc = t0.AddSeconds(1);
+                var tSwitch = nowUtc;
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.Zero, TimeSpan.FromSeconds(210), tSwitch, freshTimelineEvent: true);
+
+                var quarantinedSnap = provider.GetTimelineSnapshot();
+                var quarantinedLyric = lastAct?.Lyric;
+                var durDuringQuarantine = provider.GetTrackLyricStateForTest().CommittedDuration;
+                var divState = provider.GetDivergenceStateForTest();
+
+                if (beforeLyric != "最后的尾声歌词"
+                    || !divState.QuarantineActive
+                    || reconcileEvents.Count == 0
+                    || reconcileEvents[0] != MediaSessionProvider.TimelineDivergenceKind.QuarantineAndReconcile
+                    || quarantinedSnap.Position < TimeSpan.FromSeconds(230)
+                    || quarantinedSnap.Duration != TimeSpan.FromSeconds(240)
+                    || quarantinedLyric == "きっと僕は死んでしまったんだ、"
+                    || durBefore != TimeSpan.FromSeconds(240)
+                    || durDuringQuarantine != TimeSpan.FromSeconds(240))
+                {
+                    return (false, $"case1 quarantine failed: q={divState.QuarantineActive}, pos={quarantinedSnap.Position}/{quarantinedSnap.Duration}, lyric={quarantinedLyric}, dur={durDuringQuarantine}, ev={reconcileEvents.Count}");
+                }
+
+                // 3s 后曲B元数据终于提交（带着早先 tSwitch 的时间轴，远超 500ms 容差，但命中预送达隔离记录）
+                clk += 3_000;
+                nowUtc = tSwitch.AddSeconds(3);
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "ハネムーン", "LOLUET", genre: "NCM-2002", trackDuration: TimeSpan.FromSeconds(210), isPlayingNow: true, timelineUpdatedUtc: tSwitch, trackChangedUtc: nowUtc, trackPosition: TimeSpan.Zero);
+                var durAfterCommit = provider.GetTrackLyricStateForTest().CachedDuration;
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.Zero, TimeSpan.FromSeconds(210), tSwitch);
+                var snapB = provider.GetTimelineSnapshot();
+
+                if (durAfterCommit != TimeSpan.FromSeconds(210)
+                    || snapB.Duration != TimeSpan.FromSeconds(210)
+                    || Math.Abs((snapB.Position - TimeSpan.FromSeconds(3)).TotalMilliseconds) > 250)
+                {
+                    return (false, $"case1 delayed commit failed: durCommit={durAfterCommit}, snapB={snapB.Position}/{snapB.Duration}");
+                }
+            }
+            finally
+            {
+                provider.Stop();
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+            }
+        }
+
+        // (2) 网易云 Electron 延迟 DisplayUpdater：首次对账成功返回旧歌A，后续探针返回新歌B -> 在短时间内自动切歌，无需等 30s；
+        //     同时测试“若全部探针确认曲目未变”，隔离干净解除并允许新时间轴落地而不死锁。
+        {
+            var tmp = Path.Combine(Path.GetTempPath(), $"shima-lag-2-{Guid.NewGuid():N}");
+            long clk = 200_000;
+            var nowUtc = t0;
+            var provider = new MediaSessionProvider(new RecentMediaStore(tmp), null, () => clk, () => clk)
+            {
+                UtcClockForTest = () => nowUtc,
+                StrongReconcileDelaysOverrideForTest = [25, 25, 25],
+            };
+            try
+            {
+                var probes = 0;
+                var reconcileFlags = new List<bool>();
+                var switchedTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var tSwitch = t0.AddSeconds(2);
+
+                provider.MetadataRefreshProbeForTest = (reconcileOnly, _, _) =>
+                {
+                    reconcileFlags.Add(reconcileOnly);
+                    var n = Interlocked.Increment(ref probes);
+                    if (n < 3)
+                    {
+                        // 前两次探针：Electron 线程尚未刷新 DisplayUpdater，仍返回旧歌A
+                        return Task.FromResult(MediaSessionProvider.SyntheticRefreshOutcome.Unchanged);
+                    }
+                    // 第 3 次后续探针：Electron 终于写完新歌B
+                    provider.SetSyntheticTrackForTest("cloudmusic.exe", "ハネムーン", "LOLUET", genre: "NCM-2002", trackDuration: TimeSpan.FromSeconds(210), isPlayingNow: true, timelineUpdatedUtc: tSwitch, trackChangedUtc: nowUtc, trackPosition: TimeSpan.Zero);
+                    switchedTcs.TrySetResult();
+                    return Task.FromResult(MediaSessionProvider.SyntheticRefreshOutcome.TrackChanged);
+                };
+
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "SongA", "ArtistA", genre: "NCM-1001", trackDuration: TimeSpan.FromSeconds(240), isPlayingNow: true, trackChangedUtc: t0);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(230), TimeSpan.FromSeconds(240), t0);
+
+                clk += 2_000;
+                nowUtc = tSwitch;
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.Zero, TimeSpan.FromSeconds(210), tSwitch, freshTimelineEvent: true);
+
+                await switchedTcs.Task.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                await Task.Delay(60).ConfigureAwait(false);
+                var target = provider.GetCurrentTrackOffsetTarget();
+                if (target?.Title != "ハネムーン" || probes < 3 || !reconcileFlags.TrueForAll(x => x))
+                {
+                    return (false, $"case2a electron delay failed: title={target?.Title}, probes={probes}, reconcileOnlyAll={reconcileFlags.TrueForAll(x => x)}");
+                }
+            }
+            finally
+            {
+                provider.Stop();
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+            }
+
+            // (2b) 误报保护：全部后续探针返回 Unchanged -> 解除隔离不死锁，且后续样本直接采信
+            var tmp2 = Path.Combine(Path.GetTempPath(), $"shima-lag-2b-{Guid.NewGuid():N}");
+            long clk2 = 250_000;
+            var nowUtc2 = t0;
+            var provider2 = new MediaSessionProvider(new RecentMediaStore(tmp2), null, () => clk2, () => clk2)
+            {
+                UtcClockForTest = () => nowUtc2,
+                StrongReconcileDelaysOverrideForTest = [15, 15],
+            };
+            try
+            {
+                var probes2 = 0;
+                provider2.MetadataRefreshProbeForTest = (_, _, _) =>
+                {
+                    Interlocked.Increment(ref probes2);
+                    return Task.FromResult(MediaSessionProvider.SyntheticRefreshOutcome.Unchanged);
+                };
+                provider2.SetSyntheticTrackForTest("cloudmusic.exe", "SameTrack", "Artist", trackDuration: TimeSpan.FromSeconds(240), isPlayingNow: true, trackChangedUtc: t0);
+                provider2.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(120), TimeSpan.FromSeconds(240), t0);
+
+                clk2 += 1_000;
+                nowUtc2 = t0.AddSeconds(1);
+                provider2.PublishSyntheticStateForTest(playing, TimeSpan.Zero, TimeSpan.FromSeconds(190), nowUtc2, freshTimelineEvent: true);
+                if (!provider2.GetDivergenceStateForTest().QuarantineActive)
+                    return (false, "case2b expected quarantine active initially");
+
+                // 等待全部后续探针完成
+                var sw = System.Diagnostics.Stopwatch.StartNew();
+                while (sw.ElapsedMilliseconds < 2000 && provider2.GetDivergenceStateForTest().QuarantineActive)
+                    await Task.Delay(15).ConfigureAwait(false);
+
+                if (provider2.GetDivergenceStateForTest().QuarantineActive || probes2 < 3)
+                    return (false, $"case2b quarantine did not clear: active={provider2.GetDivergenceStateForTest().QuarantineActive}, probes={probes2}");
+
+                provider2.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(190), nowUtc2);
+                var snapAfterConfirm = provider2.GetTimelineSnapshot();
+                if (snapAfterConfirm.Duration != TimeSpan.FromSeconds(190) || snapAfterConfirm.Position > TimeSpan.FromSeconds(5))
+                    return (false, $"case2b post-confirm snap wrong: {snapAfterConfirm.Position}/{snapAfterConfirm.Duration}");
+            }
+            finally
+            {
+                provider2.Stop();
+                try { if (Directory.Exists(tmp2)) Directory.Delete(tmp2, true); } catch { }
+            }
+        }
+
+        // (3) 隔离超时届满后再迟到切歌（如 15s 后曲B元数据落地）：隔离期满先解除视觉冻结，但不得毒化 IsStalePreSwitchTimeline
+        {
+            var tmp = Path.Combine(Path.GetTempPath(), $"shima-lag-3-{Guid.NewGuid():N}");
+            long clk = 300_000;
+            var nowUtc = t0;
+            var provider = new MediaSessionProvider(new RecentMediaStore(tmp), null, () => clk, () => clk)
+            {
+                UtcClockForTest = () => nowUtc,
+            };
+            try
+            {
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "OldSong", "ArtistA", genre: "NCM-1001", trackDuration: TimeSpan.FromSeconds(240), isPlayingNow: true, trackChangedUtc: t0);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(235), TimeSpan.FromSeconds(240), t0);
+
+                var tSwitch = t0.AddSeconds(1);
+                clk += 1_000;
+                nowUtc = tSwitch;
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.Zero, TimeSpan.FromSeconds(210), tSwitch, freshTimelineEvent: true);
+                if (!provider.GetDivergenceStateForTest().QuarantineActive)
+                    return (false, "case3 expected quarantine active");
+
+                // 超过 SuspectedSwitchQuarantineMs (4s) -> 隔离自然到期不死锁
+                clk += MediaSessionProvider.SuspectedSwitchQuarantineMs + 500;
+                nowUtc = tSwitch.AddMilliseconds(MediaSessionProvider.SuspectedSwitchQuarantineMs + 500);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.Zero, TimeSpan.FromSeconds(210), tSwitch);
+                if (provider.GetDivergenceStateForTest().QuarantineActive)
+                    return (false, "case3 quarantine should have expired");
+
+                // 再过 10s（总计迟到 ~14.5s），曲B元数据终于提交，带着 tSwitch 时间轴 -> 必须直接采信，进度约 14.5s / 210s
+                clk += 10_000;
+                nowUtc = nowUtc.AddSeconds(10);
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "NewSong", "ArtistB", genre: "NCM-2002", trackDuration: TimeSpan.FromSeconds(210), isPlayingNow: true, timelineUpdatedUtc: tSwitch, trackChangedUtc: nowUtc, trackPosition: TimeSpan.Zero);
+                var durCommit = provider.GetTrackLyricStateForTest().CachedDuration;
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.Zero, TimeSpan.FromSeconds(210), tSwitch);
+                var snap = provider.GetTimelineSnapshot();
+
+                if (durCommit != TimeSpan.FromSeconds(210)
+                    || snap.Duration != TimeSpan.FromSeconds(210)
+                    || Math.Abs((snap.Position - TimeSpan.FromSeconds(14.5)).TotalMilliseconds) > 300)
+                {
+                    return (false, $"case3 post-expiry delayed commit poisoned: durCommit={durCommit}, snap={snap.Position}/{snap.Duration}");
+                }
+            }
+            finally
+            {
+                provider.Stop();
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+            }
+        }
+
+        // (4) 同曲长回跳（TL-08 单曲循环零延迟归零）+ 后台轻量对账 + 同曲长延迟切歌不误丢新曲时间轴
+        {
+            var tmp = Path.Combine(Path.GetTempPath(), $"shima-lag-4-{Guid.NewGuid():N}");
+            long clk = 400_000;
+            var nowUtc = t0;
+            var provider = new MediaSessionProvider(new RecentMediaStore(tmp), null, () => clk, () => clk)
+            {
+                UtcClockForTest = () => nowUtc,
+            };
+            try
+            {
+                var kinds = new List<MediaSessionProvider.TimelineDivergenceKind>();
+                provider.MetadataReconcileTriggeredForTest = k => kinds.Add(k);
+
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "SameDurA", "ArtistA", genre: "NCM-1001", trackDuration: TimeSpan.FromSeconds(240), isPlayingNow: true, trackChangedUtc: t0);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(235), TimeSpan.FromSeconds(240), t0);
+
+                var tWrap = t0.AddSeconds(2);
+                clk += 2_000;
+                nowUtc = tWrap;
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.Zero, TimeSpan.FromSeconds(240), tWrap, freshTimelineEvent: true);
+                var wrapSnap = provider.GetTimelineSnapshot();
+                var divState = provider.GetDivergenceStateForTest();
+
+                // 不隔离，立即回到 00:00（TL-08 零延迟），同时触发非阻塞 TriggerReconcile 并记录触发时间戳
+                if (divState.QuarantineActive
+                    || wrapSnap.Position != TimeSpan.Zero
+                    || kinds.Count != 1
+                    || kinds[0] != MediaSessionProvider.TimelineDivergenceKind.TriggerReconcile
+                    || divState.ReconcileTriggerUtc != tWrap)
+                {
+                    return (false, $"case4 same-dur wrap failed: q={divState.QuarantineActive}, pos={wrapSnap.Position}, kinds={string.Join(",", kinds)}, trig={divState.ReconcileTriggerUtc}");
+                }
+
+                // 6s 后发现其实是同曲长的新歌 SameDurB -> 命中 tWrap 直接采信，进度直接落在 00:06 / 04:00
+                clk += 6_000;
+                nowUtc = tWrap.AddSeconds(6);
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "SameDurB", "ArtistB", genre: "NCM-2002", trackDuration: TimeSpan.FromSeconds(240), isPlayingNow: true, timelineUpdatedUtc: tWrap, trackChangedUtc: nowUtc, trackPosition: TimeSpan.Zero);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.Zero, TimeSpan.FromSeconds(240), tWrap);
+                var snapB = provider.GetTimelineSnapshot();
+
+                if (snapB.Duration != TimeSpan.FromSeconds(240)
+                    || Math.Abs((snapB.Position - TimeSpan.FromSeconds(6)).TotalMilliseconds) > 250)
+                {
+                    return (false, $"case4 same-dur delayed switch failed: snapB={snapB.Position}/{snapB.Duration}");
+                }
+            }
+            finally
+            {
+                provider.Stop();
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+            }
+        }
+
+        // (5) 曲尾超界看门狗：连续播放外推超过 Duration + 1.5s 触发退避对账，暂停与切歌立即归零停机
+        {
+            var tmp = Path.Combine(Path.GetTempPath(), $"shima-lag-5-{Guid.NewGuid():N}");
+            long clk = 500_000;
+            var nowUtc = t0;
+            var provider = new MediaSessionProvider(new RecentMediaStore(tmp), null, () => clk, () => clk)
+            {
+                UtcClockForTest = () => nowUtc,
+            };
+            try
+            {
+                var kicks = 0;
+                provider.MetadataReconcileTriggeredForTest = _ => kicks++;
+
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "EndTrack", "Artist", trackDuration: TimeSpan.FromSeconds(200), isPlayingNow: true, trackChangedUtc: t0);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(199), TimeSpan.FromSeconds(200), t0);
+
+                // 推进 2.0s（仅超 1.0s < 1.5s）-> 不触发
+                clk += 2_000;
+                nowUtc = t0.AddSeconds(2);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(199), TimeSpan.FromSeconds(200), t0);
+                var kicksBefore = kicks;
+
+                // 再推 0.6s（超 1.6s >= 1.5s）-> 触发第 1 次
+                clk += 600;
+                nowUtc = nowUtc.AddMilliseconds(600);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(199), TimeSpan.FromSeconds(200), t0);
+                var kicks1 = kicks;
+
+                // 500ms 后仍在 1.5s 退避内 -> 不重复触发
+                clk += 500;
+                nowUtc = nowUtc.AddMilliseconds(500);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(199), TimeSpan.FromSeconds(200), t0);
+                var kicksCooldown = kicks;
+
+                // 再过 1.1s（总间隔 1.6s >= 1.5s）-> 触发第 2 次
+                clk += 1_100;
+                nowUtc = nowUtc.AddMilliseconds(1100);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(199), TimeSpan.FromSeconds(200), t0);
+                var kicks2 = kicks;
+
+                // 暂停后不再触发
+                clk += 10_000;
+                nowUtc = nowUtc.AddSeconds(10);
+                provider.PublishSyntheticStateForTest(paused, TimeSpan.FromSeconds(199), TimeSpan.FromSeconds(200), t0);
+                var kicksPaused = kicks;
+
+                if (kicksBefore != 0 || kicks1 != 1 || kicksCooldown != 1 || kicks2 != 2 || kicksPaused != 2)
+                {
+                    return (false, $"case5 past-end watchdog failed: before={kicksBefore}, k1={kicks1}, cd={kicksCooldown}, k2={kicks2}, paused={kicksPaused}");
+                }
+            }
+            finally
+            {
+                provider.Stop();
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+            }
+        }
+
+        // (6) AdvanceTimelinePosition 连续播放 >5s 滞后补偿 + 暂停恢复仍封顶 5s + 乱序/陈旧时间戳防护
+        {
+            var dur = TimeSpan.FromSeconds(240);
+            TimeSpan rep = TimeSpan.FromSeconds(10);
+            DateTime repUtc = t0, tlUtc = t0;
+            long repTick = 10_000, lastSample = 10_000;
+            bool was = true;
+            double blocked = 0;
+
+            // 连续播放中收到 12s 前打标的严格更新时间戳（raw=0s, updated=t0+20s, now=t0+32s）-> 补偿到 12s（不滞留在 0s）
+            var (posLag12s, _) = MediaSessionProvider.AdvanceTimelinePosition(
+                TimeSpan.Zero, dur, isPlaying: true, t0.AddSeconds(20), t0.AddSeconds(32), 42_000,
+                ref rep, ref repUtc, ref tlUtc, ref repTick, ref was, ref blocked, ref lastSample,
+                lastValidPosition: TimeSpan.FromSeconds(30));
+
+            // 乱序更旧时间戳（updated=t0+15s < lastTlUtc=t0+20s, lag=18s）-> 维持 5s 上限，不盲目外推 18s
+            var (posOutOfOrder, _) = MediaSessionProvider.AdvanceTimelinePosition(
+                TimeSpan.FromSeconds(5), dur, isPlaying: true, t0.AddSeconds(15), t0.AddSeconds(33), 43_000,
+                ref rep, ref repUtc, ref tlUtc, ref repTick, ref was, ref blocked, ref lastSample,
+                lastValidPosition: posLag12s);
+
+            // 暂停 -> 30s 后恢复且带着 30s 前暂停时的新时间戳（!wasPlaying）-> 必须封顶 5s，不补跳 30s 暂停时长
+            TimeSpan pRep = TimeSpan.FromSeconds(50);
+            DateTime pRepUtc = t0, pTlUtc = t0;
+            long pTick = 20_000, pLastSample = 20_000;
+            bool pWas = false;
+            double pBlocked = 0;
+            var (posPauseResumeOldStamp, _) = MediaSessionProvider.AdvanceTimelinePosition(
+                TimeSpan.FromSeconds(55), dur, isPlaying: true, t0.AddSeconds(5), t0.AddSeconds(35), 55_000,
+                ref pRep, ref pRepUtc, ref pTlUtc, ref pTick, ref pWas, ref pBlocked, ref pLastSample,
+                lastValidPosition: TimeSpan.FromSeconds(50));
+
+            // 3 小时陈旧时间戳在连续播放中依然被拒
+            TimeSpan aRep = TimeSpan.FromSeconds(10);
+            DateTime aRepUtc = t0.AddHours(-4), aTlUtc = t0.AddHours(-4);
+            long aTick = 10_000, aLastSample = 10_000;
+            bool aWas = true;
+            double aBlocked = 0;
+            var (posAncient, _) = MediaSessionProvider.AdvanceTimelinePosition(
+                TimeSpan.FromSeconds(12), dur, isPlaying: true, t0.AddHours(-3), t0, 15_000,
+                ref aRep, ref aRepUtc, ref aTlUtc, ref aTick, ref aWas, ref aBlocked, ref aLastSample,
+                lastValidPosition: TimeSpan.FromSeconds(15));
+
+            if (posLag12s != TimeSpan.FromSeconds(12)
+                || posOutOfOrder != TimeSpan.FromSeconds(5)
+                || posPauseResumeOldStamp != TimeSpan.FromSeconds(55)
+                || posAncient != TimeSpan.FromSeconds(12))
+            {
+                return (false, $"case6 lag compensation failed: lag12s={posLag12s}, ooo={posOutOfOrder}, pauseResume={posPauseResumeOldStamp}, ancient={posAncient}");
+            }
+        }
+
+        // (7) TryGetMediaPropertiesAsync 超时失败 -> 置 _metadataRefreshFailedPending、以 3s 超时退避重试并自动恢复新歌B；
+        //     且在待重试期间即使同曲长回到 00:00 也会被隔离不重唱旧歌A
+        {
+            var tmp = Path.Combine(Path.GetTempPath(), $"shima-lag-7-{Guid.NewGuid():N}");
+            long clk = 700_000;
+            var nowUtc = t0;
+            var provider = new MediaSessionProvider(new RecentMediaStore(tmp), null, () => clk, () => clk)
+            {
+                UtcClockForTest = () => nowUtc,
+                MetadataRetryDelaysOverrideForTest = [25, 25],
+                StrongReconcileDelaysOverrideForTest = [100],
+            };
+            try
+            {
+                var attempt = 0;
+                var observedTimeouts = new List<TimeSpan>();
+                var recoveredTcs = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                var firstFailureDone = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+                provider.MetadataRefreshProbeForTest = (_, timeout, _) =>
+                {
+                    observedTimeouts.Add(timeout);
+                    var n = Interlocked.Increment(ref attempt);
+                    if (n == 1)
+                    {
+                        firstFailureDone.TrySetResult();
+                        return Task.FromResult(MediaSessionProvider.SyntheticRefreshOutcome.TransientFailure);
+                    }
+                    provider.SetSyntheticTrackForTest("cloudmusic.exe", "RecoveredB", "ArtistB", genre: "NCM-2002", trackDuration: TimeSpan.FromSeconds(240), isPlayingNow: true, timelineUpdatedUtc: nowUtc, trackChangedUtc: nowUtc, trackPosition: TimeSpan.Zero);
+                    recoveredTcs.TrySetResult();
+                    return Task.FromResult(MediaSessionProvider.SyntheticRefreshOutcome.TrackChanged);
+                };
+
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "StuckA", "ArtistA", genre: "NCM-1001", trackDuration: TimeSpan.FromSeconds(240), isPlayingNow: true, trackChangedUtc: t0);
+                provider.PublishSyntheticStateForTest(playing, TimeSpan.FromSeconds(200), TimeSpan.FromSeconds(240), t0);
+
+                // 模拟一次元数据刷新超时失败
+                await provider.TriggerSyntheticRefreshForTestAsync(reconcileOnly: false).ConfigureAwait(false);
+                await firstFailureDone.Task.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+
+                // 立刻收到同曲长归零：因为 _metadataRefreshFailedPending == true，高置信度隔离防旧歌重唱
+                clk += 10;
+                nowUtc = t0.AddMilliseconds(10);
+                var pendingDiv = MediaSessionProvider.DetectTimelineMetadataDivergence(
+                    hasRealTitle: true,
+                    isPlaying: true,
+                    hasOptimisticOrPostSeekBypass: false,
+                    metadataRefreshFailedPending: provider.GetDivergenceStateForTest().MetadataRefreshFailedPending,
+                    committedDuration: TimeSpan.FromSeconds(240),
+                    prevValidPosition: TimeSpan.FromSeconds(200),
+                    sampleRaw: TimeSpan.Zero,
+                    sampleDuration: TimeSpan.FromSeconds(240),
+                    sampleChanged: true,
+                    forceFreshSample: true,
+                    isConfirmedSameTrackSample: false);
+
+                await recoveredTcs.Task.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                await Task.Delay(40).ConfigureAwait(false);
+
+                var recoveredTarget = provider.GetCurrentTrackOffsetTarget();
+                var finalState = provider.GetDivergenceStateForTest();
+                if (pendingDiv != MediaSessionProvider.TimelineDivergenceKind.QuarantineAndReconcile
+                    || recoveredTarget?.Title != "RecoveredB"
+                    || observedTimeouts.Count < 2
+                    || observedTimeouts[0] != TimeSpan.FromSeconds(2)
+                    || observedTimeouts[1] != TimeSpan.FromSeconds(3)
+                    || finalState.MetadataRefreshFailedPending)
+                {
+                    return (false, $"case7 retry failed: div={pendingDiv}, title={recoveredTarget?.Title}, timeouts=[{string.Join(",", observedTimeouts)}], failedPending={finalState.MetadataRefreshFailedPending}");
+                }
+            }
+            finally
+            {
+                provider.Stop();
+                try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+            }
+        }
+
+        // (8) 严格回归校验：TL-06 真实陈旧旧曲时间轴仍被拦截，IsStalePreSwitchTimeline 不放松无特征旧时间戳
+        {
+            var staleOldPos = MediaSessionProvider.IsStalePreSwitchTimeline(
+                switchedFromPreviousTrack: true,
+                trackChangedUtc: t0.AddSeconds(5),
+                trackChangedTickMs: 105_000,
+                prevTrackTimelineUpdatedUtc: t0,
+                sampleUpdatedUtc: t0,
+                nowTick: 105_050,
+                sampleRaw: TimeSpan.FromSeconds(165),
+                prevTrackDuration: TimeSpan.FromSeconds(180),
+                sampleDuration: TimeSpan.FromSeconds(180),
+                timelineMatchedPreDeliveredSwitch: false);
+
+            var staleOlderMidTrack = MediaSessionProvider.IsStalePreSwitchTimeline(
+                switchedFromPreviousTrack: true,
+                trackChangedUtc: t0.AddSeconds(10),
+                trackChangedTickMs: 110_000,
+                prevTrackTimelineUpdatedUtc: t0.AddSeconds(2),
+                sampleUpdatedUtc: t0.AddSeconds(4),
+                nowTick: 110_050,
+                sampleRaw: TimeSpan.FromSeconds(120),
+                prevTrackDuration: TimeSpan.FromSeconds(180),
+                sampleDuration: TimeSpan.FromSeconds(180),
+                timelineMatchedPreDeliveredSwitch: false);
+
+            var delayedNewTrackAccepted = !MediaSessionProvider.IsStalePreSwitchTimeline(
+                switchedFromPreviousTrack: true,
+                trackChangedUtc: t0.AddSeconds(15),
+                trackChangedTickMs: 115_000,
+                prevTrackTimelineUpdatedUtc: t0,
+                sampleUpdatedUtc: t0.AddSeconds(3),
+                nowTick: 115_050,
+                sampleRaw: TimeSpan.Zero,
+                prevTrackDuration: TimeSpan.FromSeconds(240),
+                sampleDuration: TimeSpan.FromSeconds(210),
+                timelineMatchedPreDeliveredSwitch: false);
+
+            if (!staleOldPos || !staleOlderMidTrack || !delayedNewTrackAccepted)
+            {
+                return (false, $"case8 stale switch guard failed: oldPos={staleOldPos}, olderMid={staleOlderMidTrack}, delayedNew={delayedNewTrackAccepted}");
+            }
+        }
+
+        return (true, "all 8 lag track-switch regression cases passed");
     }
 
     private sealed class FakeMediaProviderForProgressWake : IIslandProvider
