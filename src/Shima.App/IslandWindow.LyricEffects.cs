@@ -217,8 +217,11 @@ public partial class IslandWindow
 
     private bool LyricFxMoving => HighFpsLyricFxMoving || IsRoseAnimating;
 
+    private const double DefaultIntroEmergeSeconds = Contracts.IslandActivity.IntroWaveEmergeDelayMs / 1000.0;
+
     private readonly IntroClockTracker _introClock = new();
     private string? _introLatchedTrackKey;
+    private double _introOriginSec = DefaultIntroEmergeSeconds;
     private bool _introTideActive;
     private bool _introEbbActive;
     private double _introEbbAge;
@@ -234,6 +237,7 @@ public partial class IslandWindow
     internal bool IsIntroEbbActiveForTest => _introEbbActive;
     internal double IntroTideProgressForTest => _introProgressLinear;
     internal double IntroTideAlphaForTest => _introAlpha;
+    internal double IntroTideOriginSecondsForTest => _introOriginSec;
 
     private bool IsIntroTideAnimating => !MotionPreferences.IsReducedMotion
         && ((_introTideActive && (_activity?.IsPlaying == true || IntroLiquidTide.IsAnimating))
@@ -1036,6 +1040,9 @@ public partial class IslandWindow
         FinishEcho();
         FinishKineticTitleToLyric();
         FinishRoseExit(restoreCompactVisuals: false);
+        FinishIntroLiquidTide(restoreVisuals: false);
+        _introLatchedTrackKey = null;
+        _introOriginSec = DefaultIntroEmergeSeconds;
         _roseMix.SnapTo(0);
         _instrumentalMix.SnapTo(0);
         _instrumentalAge = 0;
@@ -2058,6 +2065,19 @@ public partial class IslandWindow
     private static string BuildIntroTrackKey(Contracts.IslandActivity activity, TimeSpan vocalEnd)
         => $"{activity.Title}\u001F{activity.Subtitle}\u001F{vocalEnd.Ticks}";
 
+    /// <summary>
+    /// 计算长前奏水纹潮的实际起算时刻：
+    /// 常规曲目从 2.2s 标题驻留结束起算；若被艺人专属开场（花譜 K01 / 初音 M04 / Alan Walker AW-2 + H1 + KE05 谢幕）、
+    /// 歌词晚到或展开态遮挡而延后至更晚时刻才首次接管，则以实际交接时刻为起点，
+    /// 确保水波始终从胶囊最左侧（0%）柔缓浮现并完整扫至首句前 280ms，避免谢幕后突然跳现于 1/3 处。
+    /// </summary>
+    internal static double ResolveIntroTideOriginSeconds(double positionSeconds, double defaultEmergeSeconds)
+    {
+        var emerge = double.IsFinite(defaultEmergeSeconds) ? Math.Max(0.0, defaultEmergeSeconds) : DefaultIntroEmergeSeconds;
+        if (!double.IsFinite(positionSeconds)) return emerge;
+        return Math.Max(emerge, positionSeconds);
+    }
+
     private void UpdateIntroLiquidTideEligibility(
         IslandVisualState state,
         bool specialBanner,
@@ -2103,6 +2123,8 @@ public partial class IslandWindow
             || _titleHold.Target > 0.5
             || _activity.IntroVocalEnd is not { } vocalEnd)
         {
+            _introLatchedTrackKey = null;
+            _introOriginSec = DefaultIntroEmergeSeconds;
             if (_introTideActive)
                 FinishIntroLiquidTide(restoreVisuals: true);
             return;
@@ -2117,7 +2139,10 @@ public partial class IslandWindow
         {
             // 用户回拖到 2.2s 驻留期内或越过首句：解除锁存并静默收起
             if (pos < emergeDelay && string.Equals(_introLatchedTrackKey, trackKey, StringComparison.Ordinal))
+            {
                 _introLatchedTrackKey = null;
+                _introOriginSec = DefaultIntroEmergeSeconds;
+            }
             if (_introTideActive)
                 FinishIntroLiquidTide(restoreVisuals: true);
             return;
@@ -2134,6 +2159,12 @@ public partial class IslandWindow
                 return;
             }
             _introLatchedTrackKey = trackKey;
+            _introOriginSec = ResolveIntroTideOriginSeconds(pos.TotalSeconds, emergeDelay.TotalSeconds);
+        }
+        else if (pos.TotalSeconds < _introOriginSec)
+        {
+            // 若用户已锁存后向回拖入 [2.2s, 交接起点) 区间，平滑拉低起点以避免波前反常前跳
+            _introOriginSec = ResolveIntroTideOriginSeconds(pos.TotalSeconds, emergeDelay.TotalSeconds);
         }
 
         if (!_introTideActive)
@@ -2278,14 +2309,19 @@ public partial class IslandWindow
                 sample?.PlaybackRate ?? _activity.PlaybackRate,
                 NowMs());
 
-            var emergeSec = Contracts.IslandActivity.IntroWaveEmergeDelayMs / 1000.0;
+            var emergeSec = DefaultIntroEmergeSeconds;
             var shoreLeadSec = Contracts.IslandActivity.IntroWaveShoreLeadMs / 1000.0;
             var endSec = vocalEnd.TotalSeconds;
-            var impactSec = Math.Max(emergeSec + 1.0, endSec - shoreLeadSec);
             var posSec = smoothPos.TotalSeconds;
 
-            introAlpha = SmoothStep01(emergeSec, emergeSec + 0.68, posSec);
-            _introProgressLinear = InvLerp01(emergeSec, impactSec, posSec);
+            if (posSec < _introOriginSec)
+                _introOriginSec = ResolveIntroTideOriginSeconds(posSec, emergeSec);
+
+            var originSec = ResolveIntroTideOriginSeconds(_introOriginSec, emergeSec);
+            var impactSec = Math.Max(originSec + 1.0, endSec - shoreLeadSec);
+
+            introAlpha = SmoothStep01(originSec, originSec + 0.68, posSec);
+            _introProgressLinear = InvLerp01(originSec, impactSec, posSec);
             impactFlash = posSec >= impactSec - 0.14
                 ? Math.Sin(InvLerp01(impactSec - 0.14, endSec + 0.18, posSec) * Math.PI)
                 : 0.0;
