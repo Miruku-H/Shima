@@ -1094,11 +1094,14 @@
     counter.className = 'rose-index';
     counter.setAttribute('aria-hidden', 'true');
     slot.append(counter);
+    // The first native still travels with the document, including on a cold visit.
+    const firstPoster = $('img', slot)?.src || url('rose-5');
+    const posterSrc = (id) => Number(id) === 5 ? firstPoster : url('rose-' + id);
     for (const tab of tabs) {
       const thumb = new Image();
       thumb.loading = 'lazy';
       thumb.alt = '';
-      thumb.src = url('rose-' + tab.dataset.rose);
+      thumb.src = posterSrc(tab.dataset.rose);
       tab.firstElementChild.replaceWith(thumb);
     }
     let variant = 5, auto = !rm.matches, paused = false, visible = !('IntersectionObserver' in window);
@@ -1181,7 +1184,7 @@
       caption();
     }
     function poster(lyrics = false) {
-      const src = url(lyrics ? 'lyrics-dark' : 'rose-' + variant);
+      const src = lyrics ? url('lyrics-dark') : posterSrc(variant);
       if (current instanceof HTMLImageElement && current.getAttribute('src') === src) {
         slot.dataset.variant = variant;
         current.loading = 'eager';
