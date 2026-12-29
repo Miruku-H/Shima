@@ -118,14 +118,14 @@ $iscc = .\tools\get-inno.ps1 -Directory $env:TEMP\shima-inno
 </details>
 
 <details>
-<summary><strong>Shima 与上游 IslandX 的区别</strong></summary>
+<summary><strong>从 IslandX 演进至今：主要重构与新增一览</strong></summary>
 
 | 维度 | 上游 `fttawa/IslandX` | 本项目 `Miruku-H/Shima` |
 |---|---|---|
 | 核心动效与高刷 | G3 圆角、错峰弹簧、基础 Provider | 完整继承，并升级全岛 120fps+ 原生高刷、电源感知休眠、排版与路径缓存及 120fps 频谱平滑（空闲停渲 ~0% CPU） |
-| 音乐与歌词 | 基础播放控制 | AMLL / 网易云 YRC / LRCLIB 多源逐字对时、WASAPI 自校准与耳机延迟适配、音量滑条、自动切输出与后台 32×32 律动小球 |
+| 音乐与歌词 | 基础播放控制 | AMLL / 网易云 YRC / LRCLIB 多源逐字双语歌词、WASAPI 自校准与耳机延迟适配、六款间奏彩窗、音量滑条、自动切输出与后台 32×32 律动小球 |
 | Antigravity (AGY) | — | 内置 5h / 7d 双池额度监控、多账号别名，以及零插件原生上下文窗口、预警微胶囊与任务清单进度（本地只读） |
-| 插件与 Codex | — | 卡片预览、独立工具栏格子、额度提醒、本机小工具与可选社区目录 |
+| 插件与 Codex | — | 5 款内置插件（Codex 额度、日语注音、内存清理、久坐提醒、待办便签）、卡片预览、独立工具栏格子、额度提醒与可选社区精选目录 |
 | AirPods | 基础支持 | 原生 BLE 三栏电量、16 款原创图标、OS 蓝牙连接防串台、入耳检测 60 秒自动续播与开机静默 |
 | 外观与多屏 | 固定主题 | 实时深浅背景黑白自适应、光学居中、展开秒数与 UTC 时区时钟、多显示器定位、90% / 100% / 115% 缩放与暖米白双语设置中心/托盘 |
 | 效率、隐私与更新 | 基础卡片 | DPAPI 加密剪贴板、文件中转站、免登录私密意见反馈、联网功能默认关闭、Ed25519 离线签名双链更新与 Windows ARM64 构建支持 |
@@ -138,7 +138,7 @@ $iscc = .\tools\get-inno.ps1 -Directory $env:TEMP\shima-inno
 
 ### 致谢
 
-Shima 基于 [fttawa 的 IslandX](https://github.com/fttawa/IslandX)（MIT）继续开发，沿用了弹簧引擎、G3 圆角和基础 Provider。工具栏的外观与尺寸参考了 [WinIsland](https://github.com/WinIslandProject/WinIsland)（GPL-3.0），实现独立编写。
+Shima 最初起步于 [fttawa 的 IslandX](https://github.com/fttawa/IslandX)（MIT），沿用了其弹簧引擎、G3 圆角与基础 Provider；随后经历了大量底层重构与长期独立演进，逐步构建了 120fps 高刷与省电渲染、多源逐字双语歌词与音频延迟校准、原生蓝牙 AirPods 体验、Antigravity / Codex 监控、插件体系、离线签名更新及全新视觉设计（详见上方对比表）。工具栏的外观与尺寸参考了 [WinIsland](https://github.com/WinIslandProject/WinIsland)（GPL-3.0），实现独立编写。
 
 感谢 [@the-snowpear](https://github.com/the-snowpear) 带来的 Antigravity 上下文、任务清单和预警动画（[#4](https://github.com/Miruku-H/Shima/pull/4)、[#5](https://github.com/Miruku-H/Shima/pull/5)），感谢 [@fttawa](https://github.com/fttawa) 加入 ARM64 构建与跨架构更新防护（[#6](https://github.com/Miruku-H/Shima/pull/6)），也感谢 [LINUX DO](https://linux.do) 社区的反馈。
 
