@@ -312,7 +312,10 @@ public partial class IslandWindow
         }
         else
         {
-            resolved = ResolveSpectrumAccentForTheme(ResolveBackgroundMediaAccent(), ResolveActiveOrBackgroundMediaActivity());
+            resolved = ResolveSpectrumAccentForTheme(
+                ResolveBackgroundMediaAccent(),
+                ResolveActiveOrBackgroundMediaActivity(),
+                allowInstrumentalGold: false);
         }
         if (!force && _mediaSplitAccentInitialized && _lastAppliedMediaSplitAccent == resolved)
             return;
@@ -332,13 +335,6 @@ public partial class IslandWindow
         }
 
         var target = ResolveActiveOrBackgroundMediaActivity();
-        if (target?.IsInstrumental == true)
-        {
-            return (
-                LerpColor(Color.FromRgb(0xF8, 0xD4, 0x86), Color.FromRgb(0xA8, 0x74, 0x1E), t),
-                LerpColor(Color.FromRgb(0xE5, 0xA4, 0x5C), Color.FromRgb(0x8E, 0x52, 0x1C), t));
-        }
-
         if (target is not null && string.Equals(target.ProviderId, MediaViewId, StringComparison.Ordinal))
         {
             var artistKind = ResolveArtistIntroKind(target.Title, target.Subtitle);
@@ -356,7 +352,7 @@ public partial class IslandWindow
             }
         }
 
-        return (ResolveSpectrumAccentForTheme(ResolveBackgroundMediaAccent(), target), null);
+        return (ResolveSpectrumAccentForTheme(ResolveBackgroundMediaAccent(), target, allowInstrumentalGold: false), null);
     }
 
     private void ApplyAgyOrbMusicAuraPalette(bool force = false)
@@ -390,10 +386,12 @@ public partial class IslandWindow
             ApplyAgyOrbMusicAuraPalette();
 
         var wantPulse = ShouldWantMediaPulseNow();
-        var (wantSplitAura, wantAuraMode, _) = EvaluateSplitMusicAuraNow();
+        var (wantSplitAura, wantAuraMode, _, wantAuraHaloRadius) = EvaluateSplitMusicAuraNow();
         var synced = wantPulse == (_mediaPulseDisplayed && _mediaPulseOpacity.Target > 0.5 && _split.Target > 0.5)
             && wantSplitAura == _agyOrbMusicAuraActive
-            && (!wantSplitAura || wantAuraMode == AgyOrbMusicAura.Mode);
+            && (!wantSplitAura
+                || (wantAuraMode == AgyOrbMusicAura.Mode
+                    && Math.Abs(wantAuraHaloRadius - AgyOrbMusicAura.HaloRadius) < 0.01));
         if (!synced)
         {
             ApplyState(animate: true);
@@ -406,17 +404,18 @@ public partial class IslandWindow
     }
 
     /// <summary>
-    /// 统一裁决右侧悬浮气泡是否叠加音乐融合层（始终启用，含歌词/音乐页，但仅在右侧确有悬浮元素时生效）：
-    /// - Agent 运行圆球/预警胶囊 → FullOrb（完整琉璃光球 + 环轨共振丝弦）；
-    /// - 其他右侧悬浮气泡（后台 6 条频谱球、隐私点、通知横幅、瞬时事件、插件微胶囊）→ GlassCavity（柔和琉璃光潮、平滑收起丝弦）；
-    /// - Wi-Fi 专属液态波纹胶囊自动礼让，右侧无悬浮元素时绝不凭空生成气泡。
+    /// 统一裁决右侧全部悬浮气泡是否叠加音乐融合层（始终启用，覆盖歌词/音乐页、其他栏、展开卡片与灵动点态，仅在右侧确有悬浮元素时生效）：
+    /// - Agent 运行圆球/预警胶囊 → FullOrb（完整琉璃光球 + r=8.6 内环共振丝弦）；
+    /// - 其他 32×32 圆形悬浮球（AirPods/蓝牙摘戴、音量/静音、电源、剪贴板、受限网络、麦克风静音轻提示、单点隐私、独立 6 条频谱球）→ OrbHalo（琉璃光球 + 外圈共振丝弦）；
+    /// - 全部右侧宽胶囊（Wi-Fi/No Wi-Fi、U 盘 in/out、整点/自定义报时、电量/大小写/麦克风/亮度/下载/省电/插件通知、后台切歌横幅、AGY/Codex 模型横幅、固定插件微胶囊与双/三点隐私胶囊）→ CapsulePerimeter（双翼琉璃光潮 + 跑道周缘共振丝弦）；
+    /// 右侧无悬浮元素时绝不凭空生成气泡。
     /// </summary>
-    private (bool Active, Rendering.AgyOrbMusicAuraMode Mode, double IntensityScale) ResolveSplitMusicAuraSpec(
-        IslandVisualState state,
+    private (bool Active, Rendering.AgyOrbMusicAuraMode Mode, double IntensityScale, double HaloRadius) ResolveSplitMusicAuraSpec(
         bool specialBanner,
         bool wantTransient,
         bool wantHintGlyph,
         bool wantPrivacy,
+        PrivacyStatus effectivePrivacy,
         bool wantMilestoneBanner,
         bool wantMediaBanner,
         bool wantAgyBanner,
@@ -424,40 +423,64 @@ public partial class IslandWindow
         bool wantMediaPulse,
         bool showPluginSplit)
     {
+        const double defaultHalo = Rendering.AgyOrbMusicAura.DefaultHaloRadius;
+
         if (!_backgroundMusicOrbEnabled
             || MotionPreferences.IsReducedMotion
-            || state != IslandVisualState.Pill
             || specialBanner
             || !ResolveActiveOrBackgroundMediaPlaying())
         {
-            return (false, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0);
+            return (false, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0, defaultHalo);
         }
 
-        if (wantTransient && _transientVisualKind == TransientVisualKind.WifiLiquidPill)
-            return (false, Rendering.AgyOrbMusicAuraMode.GlassCavity, 1.0);
+        if (wantTransient)
+        {
+            return _transientVisualKind switch
+            {
+                TransientVisualKind.WifiLiquidPill => (
+                    true,
+                    Rendering.AgyOrbMusicAuraMode.CapsulePerimeter,
+                    WifiLiquidPill.IsAnimating ? 0.46 : 0.72,
+                    defaultHalo),
+                TransientVisualKind.TextPill => (
+                    true,
+                    Rendering.AgyOrbMusicAuraMode.CapsulePerimeter,
+                    0.82,
+                    defaultHalo),
+                _ => (
+                    true,
+                    Rendering.AgyOrbMusicAuraMode.OrbHalo,
+                    0.90,
+                    defaultHalo),
+            };
+        }
 
-        if (wantAgySpinner)
-            return (true, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0);
-
-        if (wantMediaPulse)
-            return (true, Rendering.AgyOrbMusicAuraMode.GlassCavity, 0.86);
+        if (wantHintGlyph)
+            return (true, Rendering.AgyOrbMusicAuraMode.OrbHalo, 0.90, defaultHalo);
 
         if (wantPrivacy)
-            return (true, Rendering.AgyOrbMusicAuraMode.GlassCavity, 0.48);
-
-        if (wantTransient || wantHintGlyph)
         {
-            var isTextPill = wantTransient && !_hintGlyphDisplayed && _transientVisualKind == TransientVisualKind.TextPill;
-            return (true, Rendering.AgyOrbMusicAuraMode.GlassCavity, isTextPill ? 0.62 : 0.82);
+            return effectivePrivacy.ActiveCount <= 1
+                ? (true, Rendering.AgyOrbMusicAuraMode.OrbHalo, 0.66, Rendering.AgyOrbMusicAura.PrivacyHaloRadius)
+                : (true, Rendering.AgyOrbMusicAuraMode.CapsulePerimeter, 0.62, defaultHalo);
         }
 
-        if (wantMilestoneBanner || wantMediaBanner || wantAgyBanner || showPluginSplit)
-            return (true, Rendering.AgyOrbMusicAuraMode.GlassCavity, 0.62);
+        if (wantMilestoneBanner || wantMediaBanner || showPluginSplit)
+            return (true, Rendering.AgyOrbMusicAuraMode.CapsulePerimeter, 0.80, defaultHalo);
 
-        return (false, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0);
+        if (wantAgyBanner)
+            return (true, Rendering.AgyOrbMusicAuraMode.CapsulePerimeter, 0.82, defaultHalo);
+
+        if (wantAgySpinner)
+            return (true, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0, defaultHalo);
+
+        if (wantMediaPulse)
+            return (true, Rendering.AgyOrbMusicAuraMode.OrbHalo, 0.88, Rendering.AgyOrbMusicAura.SpectrumHaloRadius);
+
+        return (false, Rendering.AgyOrbMusicAuraMode.FullOrb, 1.0, defaultHalo);
     }
 
-    private (bool Active, Rendering.AgyOrbMusicAuraMode Mode, double IntensityScale) EvaluateSplitMusicAuraNow()
+    private (bool Active, Rendering.AgyOrbMusicAuraMode Mode, double IntensityScale, double HaloRadius) EvaluateSplitMusicAuraNow()
     {
         var state = ComputeState();
         var specialBanner = _welcomeActive || _updateBannerActive || _bootGreetingActive;
@@ -479,11 +502,11 @@ public partial class IslandWindow
         var showPluginSplit = !wantSplit && !specialBanner && !redundantPluginSplit && state == IslandVisualState.Pill && _pluginSplitValue != null;
 
         return ResolveSplitMusicAuraSpec(
-            state,
             specialBanner,
             wantTransient,
             wantHintGlyph,
             wantPrivacy,
+            effectivePrivacy,
             wantMilestone,
             wantMediaBanner,
             wantAgyBanner,
@@ -543,11 +566,12 @@ public partial class IslandWindow
         double presence = 1.0,
         double phaseTime = 1.35,
         Rendering.AgyOrbMusicAuraMode? mode = null,
-        double? intensityScale = null)
+        double? intensityScale = null,
+        double? haloRadius = null)
     {
         _agyOrbAuraSnapshotLockedForTest = active;
         ApplyAgyOrbMusicAuraPalette(force: true);
-        AgyOrbMusicAura.SnapForTest(active, spectrum ?? [], presence, phaseTime, mode, intensityScale);
+        AgyOrbMusicAura.SnapForTest(active, spectrum ?? [], presence, phaseTime, mode, intensityScale, haloRadius);
         ApplyVisuals();
     }
 

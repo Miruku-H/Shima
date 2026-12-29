@@ -30,6 +30,8 @@ internal sealed class SpectrumBars : FrameworkElement
 
     internal float[] DisplayValuesForTest => _display;
 
+    internal Color? AccentColorForTest { get; private set; }
+
     /// <summary>单根频谱条宽度（DIP）。默认 3，右侧 32×32 分离小球可用更紧凑尺寸。</summary>
     internal double BarWidth { get; set; } = DefaultBarWidth;
 
@@ -49,6 +51,7 @@ internal sealed class SpectrumBars : FrameworkElement
     /// <summary>用封面主色画条，null 时回落为半透明白。</summary>
     internal void SetAccent(Color? accent)
     {
+        AccentColorForTest = accent;
         var color = accent ?? Color.FromRgb(220, 224, 232);
         var brush = new LinearGradientBrush(
             Color.FromArgb(0xFF, color.R, color.G, color.B),
