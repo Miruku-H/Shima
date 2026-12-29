@@ -364,6 +364,72 @@ public static class WhatsNewTests
                             buttonCopyOk,
                             buttonDetail);
 
+                        // 4c-mid. 滑入中途像素完整性 + 36px 门户柔边回归校验（禁止 OpacityMask RelativeToBoundingBox 吃掉卡片左侧直到就位才补全）
+                        Loc.SetLanguage(UiLanguage.Zh, notify: true);
+
+                        // 先拍第 1 页完全就位基准帧，提取左右卡片左圆头与中部亮度基准（消除右列水纹潮亮色波纹误判，直接校验「滑行中途 == 就位实显」零突现）
+                        win.SnapPageForTest(0, lightIsland: false);
+                        FlushUi(DispatcherPriority.Render);
+                        var settledPixels = RenderWindowBitmap1x(win);
+                        // 第 0 行舞台垂直中心：Header 56 + ColHead 32 + ContentPadTop 12 + Title 22 + Border 1 + StageHalf 57 = 180
+                        // 左列起点：ContentPadLeft 22 + Border 1 = 23；卡片宽度 292 居中于 451 列内（左偏 79.5）
+                        const int crossRowY = 180;
+                        var settledLeftStartX = (int)Math.Round(23.0 + ((451.0 - 292.0) * 0.5));
+                        var settledRightStartX = (int)Math.Round(23.0 + 451.0 + ((451.0 - 292.0) * 0.5));
+                        var settledLeftCap = SampleLuma(settledPixels, settledLeftStartX + 8, crossRowY);
+                        var settledLeftMid = SampleLuma(settledPixels, settledLeftStartX + 146, crossRowY);
+                        var settledRightCap = SampleLuma(settledPixels, settledRightStartX + 8, crossRowY);
+                        var settledRightMid = SampleLuma(settledPixels, settledRightStartX + 146, crossRowY);
+
+                        // 跨门户瞬间（t = 120ms）：第 0 行左侧正穿过 x=0..36 门户，仅门户 36px 边缘单调柔雾渐入，无任何 Viewport OpacityMask
+                        win.SnapCascadeForTest(120.0, pageIndex: 0, lightIsland: false);
+                        FlushUi(DispatcherPriority.Render);
+                        var zeroOpacityMaskCross = !win.HasAnyViewportOpacityMaskForTest;
+                        var crossPixels = RenderWindowBitmap1x(win);
+                        var crossEdgeLuma = SampleLuma(crossPixels, 23 + 2, crossRowY);
+                        var crossMidLuma = SampleLuma(crossPixels, 23 + 18, crossRowY);
+                        var crossInnerLuma = SampleLuma(crossPixels, 23 + 48, crossRowY);
+                        var portalFeatherSmooth = crossEdgeLuma > crossMidLuma + 15.0
+                            && crossMidLuma > crossInnerLuma + 25.0
+                            && crossInnerLuma < 45.0;
+
+                        // 中途滑行未就位（t = 560ms，Row 0 Left e<0.9995 仍在运动且已越过 36px 门户）：左侧圆头必须与就位帧完全一致，绝不被遮罩吃空
+                        win.SnapCascadeForTest(560.0, pageIndex: 0, lightIsland: false);
+                        FlushUi(DispatcherPriority.Render);
+                        var zeroOpacityMaskMidL = !win.HasAnyViewportOpacityMaskForTest;
+                        var midLeftPixels = RenderWindowBitmap1x(win);
+                        var eL560 = WhatsNewMotion.EnterEase(Math.Clamp(560.0 / WhatsNewMotion.LeftDurMs, 0.0, 1.0));
+                        var txL560 = WhatsNewMotion.ComputeHiddenTxPx(451.0, 292.0) * (1.0 - eL560);
+                        var leftCardStartX = (int)Math.Round(23.0 + ((451.0 - 292.0) * 0.5) + txL560);
+                        var leftCapLumaMid = SampleLuma(midLeftPixels, leftCardStartX + 8, crossRowY);
+                        var leftMidLumaMid = SampleLuma(midLeftPixels, leftCardStartX + 146, crossRowY);
+
+                        // 右列中途滑行未就位（t = 740ms，Row 0 Right e<0.9995 仍在运动且已越过中缝 36px 门户）：右列卡片左缘与就位帧零突现
+                        win.SnapCascadeForTest(740.0, pageIndex: 0, lightIsland: false);
+                        FlushUi(DispatcherPriority.Render);
+                        var zeroOpacityMaskMidR = !win.HasAnyViewportOpacityMaskForTest;
+                        var midRightPixels = RenderWindowBitmap1x(win);
+                        var eR740 = WhatsNewMotion.EnterEase(Math.Clamp((740.0 - WhatsNewMotion.RightDelayMs) / WhatsNewMotion.RightDurMs, 0.0, 1.0));
+                        var txR740 = WhatsNewMotion.ComputeHiddenTxPx(451.0, 292.0) * (1.0 - eR740);
+                        var rightCardStartX = (int)Math.Round(23.0 + 451.0 + ((451.0 - 292.0) * 0.5) + txR740);
+                        var rightCapLumaMid = SampleLuma(midRightPixels, rightCardStartX + 8, crossRowY);
+                        var rightMidLumaMid = SampleLuma(midRightPixels, rightCardStartX + 146, crossRowY);
+
+                        var leftParityOk = Math.Abs(leftCapLumaMid - settledLeftCap) <= 18.0
+                            && Math.Abs(leftMidLumaMid - settledLeftMid) <= 18.0;
+                        var rightParityOk = Math.Abs(rightCapLumaMid - settledRightCap) <= 18.0
+                            && Math.Abs(rightMidLumaMid - settledRightMid) <= 18.0;
+
+                        Check(
+                            "WhatsNewWindow 左右滑入零缺块回归：零 Viewport OpacityMask、跨门户 36px 单调羽化、中途未就位时左右卡片均与就位帧完全一致",
+                            zeroOpacityMaskCross && zeroOpacityMaskMidL && zeroOpacityMaskMidR
+                            && portalFeatherSmooth
+                            && eL560 < 0.9995 && leftParityOk
+                            && eR740 < 0.9995 && rightParityOk,
+                            $"masksOff=({zeroOpacityMaskCross},{zeroOpacityMaskMidL},{zeroOpacityMaskMidR}), crossLuma=({crossEdgeLuma:F1}->{crossMidLuma:F1}->{crossInnerLuma:F1}), "
+                            + $"midL(e={eL560:F3},x={leftCardStartX},cap={leftCapLumaMid:F1}/{settledLeftCap:F1},mid={leftMidLumaMid:F1}/{settledLeftMid:F1}), "
+                            + $"midR(e={eR740:F3},x={rightCardStartX},cap={rightCapLumaMid:F1}/{settledRightCap:F1},mid={rightMidLumaMid:F1}/{settledRightMid:F1})");
+
                         // 1180ms 逐行错峰交接快照：第 0 行已切至第 2 页入场，第 3 行仍在第 1 页退场
                         Loc.SetLanguage(UiLanguage.Zh, notify: true);
                         win.SnapRelayForTest(1180.0, fromPage: 0, toPage: 1, lightIsland: false);
@@ -371,7 +437,8 @@ public static class WhatsNewTests
                         var row0Title = ExtractRowTitle(win, 0);
                         var row3Title = ExtractRowTitle(win, 3);
                         var relayOk = row0Title == WhatsNewCatalog.Items[4].TitleZh
-                            && row3Title == WhatsNewCatalog.Items[3].TitleZh;
+                            && row3Title == WhatsNewCatalog.Items[3].TitleZh
+                            && !win.HasAnyViewportOpacityMaskForTest;
                         Check(
                             "WhatsNewWindow 1180ms 跨页交接渲染无异常（第 0 行切入第 2 页「纯净手写问候」，第 3 行保持第 1 页「音乐卡平台图标」退场）",
                             relayOk,
@@ -523,6 +590,12 @@ public static class WhatsNewTests
                     win.SnapPageForTest(2, lightIsland: false);
                     CaptureWhatsNew("wpf-whats-new-p3-finish.png");
 
+                    win.SnapCascadeForTest(140.0, pageIndex: 0, lightIsland: false);
+                    CaptureWhatsNew("wpf-whats-new-enter-140ms.png");
+
+                    win.SnapCascadeForTest(560.0, pageIndex: 0, lightIsland: false);
+                    CaptureWhatsNew("wpf-whats-new-enter-560ms.png");
+
                     win.SnapRelayForTest(1180.0, fromPage: 0, toPage: 1, lightIsland: false);
                     CaptureWhatsNew("wpf-whats-new-relay-1180ms.png");
 
@@ -618,7 +691,37 @@ public static class WhatsNewTests
             return false;
         }
 
-        return exported.Count == 7;
+        return exported.Count == 9;
+    }
+
+    private static BitmapSource RenderWindowBitmap1x(WhatsNewWindow win)
+    {
+        var w = Math.Max(1.0, win.ActualWidth > 1.0 ? win.ActualWidth : win.Width);
+        var h = Math.Max(1.0, win.ActualHeight > 1.0 ? win.ActualHeight : win.Height);
+        win.RootGrid.Measure(new Size(w, h));
+        win.RootGrid.Arrange(new Rect(0, 0, w, h));
+        win.RootGrid.UpdateLayout();
+        FlushUi(DispatcherPriority.Render);
+
+        var rtb = new RenderTargetBitmap(
+            (int)Math.Ceiling(w),
+            (int)Math.Ceiling(h),
+            96.0,
+            96.0,
+            PixelFormats.Pbgra32);
+        rtb.Render(win.RootGrid);
+        rtb.Freeze();
+        return rtb;
+    }
+
+    private static double SampleLuma(BitmapSource bmp, int x, int y)
+    {
+        var cx = Math.Clamp(x, 0, bmp.PixelWidth - 1);
+        var cy = Math.Clamp(y, 0, bmp.PixelHeight - 1);
+        var buf = new byte[4];
+        bmp.CopyPixels(new Int32Rect(cx, cy, 1, 1), buf, 4, 0);
+        // BGRA
+        return (0.299 * buf[2]) + (0.587 * buf[1]) + (0.114 * buf[0]);
     }
 
     private static string ExtractRowTitle(WhatsNewWindow win, int rowIndex)

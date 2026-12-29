@@ -28,13 +28,28 @@ public partial class WhatsNewWindow : Window
     private const double StageCornerRadius = 14.0;
     private const double DefaultTestVisualPhaseSec = 2.90;
 
-    private static readonly SolidColorBrush DarkLeftSurfaceBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xEF, 0xEC, 0xE3)));
-    private static readonly SolidColorBrush DarkRightSurfaceBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xFC, 0xFB, 0xF8)));
+    private static readonly Color DarkLeftSurfaceColor = Color.FromRgb(0xEF, 0xEC, 0xE3);
+    private static readonly Color DarkRightSurfaceColor = Color.FromRgb(0xFC, 0xFB, 0xF8);
+    private static readonly Color LightLeftSurfaceColor = Color.FromRgb(0xE7, 0xE3, 0xD7);
+    private static readonly Color LightRightSurfaceColor = Color.FromRgb(0xF4, 0xF2, 0xEA);
+
+    private static readonly SolidColorBrush DarkLeftSurfaceBrush = Freeze(new SolidColorBrush(DarkLeftSurfaceColor));
+    private static readonly SolidColorBrush DarkRightSurfaceBrush = Freeze(new SolidColorBrush(DarkRightSurfaceColor));
     private static readonly SolidColorBrush DarkCenterDividerBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xD2, 0xCB, 0xB9)));
 
-    private static readonly SolidColorBrush LightLeftSurfaceBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xE7, 0xE3, 0xD7)));
-    private static readonly SolidColorBrush LightRightSurfaceBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xF4, 0xF2, 0xEA)));
+    private static readonly SolidColorBrush LightLeftSurfaceBrush = Freeze(new SolidColorBrush(LightLeftSurfaceColor));
+    private static readonly SolidColorBrush LightRightSurfaceBrush = Freeze(new SolidColorBrush(LightRightSurfaceColor));
     private static readonly SolidColorBrush LightCenterDividerBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xC2, 0xBB, 0xA8)));
+
+    private static readonly LinearGradientBrush DarkLeftEnterVeilBrush = BuildPortalEdgeVeilBrush(DarkLeftSurfaceColor, isExit: false);
+    private static readonly LinearGradientBrush DarkLeftExitVeilBrush = BuildPortalEdgeVeilBrush(DarkLeftSurfaceColor, isExit: true);
+    private static readonly LinearGradientBrush DarkRightEnterVeilBrush = BuildPortalEdgeVeilBrush(DarkRightSurfaceColor, isExit: false);
+    private static readonly LinearGradientBrush DarkRightExitVeilBrush = BuildPortalEdgeVeilBrush(DarkRightSurfaceColor, isExit: true);
+
+    private static readonly LinearGradientBrush LightLeftEnterVeilBrush = BuildPortalEdgeVeilBrush(LightLeftSurfaceColor, isExit: false);
+    private static readonly LinearGradientBrush LightLeftExitVeilBrush = BuildPortalEdgeVeilBrush(LightLeftSurfaceColor, isExit: true);
+    private static readonly LinearGradientBrush LightRightEnterVeilBrush = BuildPortalEdgeVeilBrush(LightRightSurfaceColor, isExit: false);
+    private static readonly LinearGradientBrush LightRightExitVeilBrush = BuildPortalEdgeVeilBrush(LightRightSurfaceColor, isExit: true);
 
     private static readonly SolidColorBrush StageBorderBrush = Freeze(new SolidColorBrush(Color.FromRgb(0xE2, 0xDE, 0xCF)));
     private static readonly SolidColorBrush RowTitleBrush = Freeze(new SolidColorBrush(Color.FromRgb(0x5E, 0x5D, 0x59)));
@@ -83,10 +98,14 @@ public partial class WhatsNewWindow : Window
         public required Grid LeftInner;
         public required ScaleTransform LeftScale;
         public required TranslateTransform LeftTranslate;
+        public required Border LeftEnterVeil;
+        public required Border LeftExitVeil;
         public required Grid RightViewport;
         public required Grid RightInner;
         public required ScaleTransform RightScale;
         public required TranslateTransform RightTranslate;
+        public required Border RightEnterVeil;
+        public required Border RightExitVeil;
         public required Border LeftGlint;
         public required Border CenterGlint;
         public required Border RightExitGlint;
@@ -115,15 +134,23 @@ public partial class WhatsNewWindow : Window
     private TimeSpan _lastRenderStamp = TimeSpan.MinValue;
     private long _lastRenderTicks;
 
-    private int _cachedMaskColWidthPx;
-    private LinearGradientBrush? _cachedEnterMask;
-    private LinearGradientBrush? _cachedExitMask;
-
     internal int CurrentPageForTest => _currentPage;
     internal int TotalPagesForTest => WhatsNewCatalog.PageCount;
     internal string PrimaryButtonTextForTest => PrimaryPageButton.Content as string ?? string.Empty;
     internal bool IsClosedForTest => _isClosed;
     internal bool IsRenderingHookedForTest => _renderHooked;
+    internal bool HasAnyViewportOpacityMaskForTest
+    {
+        get
+        {
+            for (var i = 0; i < _rows.Length; i++)
+            {
+                if (_rows[i].LeftViewport.OpacityMask is not null || _rows[i].RightViewport.OpacityMask is not null)
+                    return true;
+            }
+            return false;
+        }
+    }
 
     public WhatsNewWindow(SettingsBridge? bridge = null)
     {
@@ -203,6 +230,29 @@ public partial class WhatsNewWindow : Window
             ApplyRowDualProgress(i, 1.0, 1.0, isExit: false, exitPEased: 0.0, startTitleOp: 1.0, forceReduced: true);
             UpdateRowVisualsState(i, DefaultTestVisualPhaseSec, reducedMotion: false);
         }
+
+        EnsureLayoutMeasured();
+        UpdateWindowShape();
+    }
+
+    internal void SnapCascadeForTest(double elapsedMs, int pageIndex, bool lightIsland)
+    {
+        UnhookRendering();
+        _snappedForTest = true;
+        _forcedLightIsland = lightIsland;
+        _relay = null;
+        _animMode = AnimMode.Entering;
+        _animPhaseSec = DefaultTestVisualPhaseSec;
+        _currentPage = Math.Clamp(pageIndex, 0, WhatsNewCatalog.PageCount - 1);
+
+        PopulateAllRowsForPage(_currentPage);
+        RefreshSurfacePalette();
+        RefreshChromeCopy();
+        EnsureLayoutMeasured();
+
+        EvaluateCascadeAt(Math.Max(0.0, elapsedMs), forceAnimate: true);
+        for (var i = 0; i < _rows.Length; i++)
+            UpdateRowVisualsState(i, DefaultTestVisualPhaseSec, reducedMotion: false);
 
         EnsureLayoutMeasured();
         UpdateWindowShape();
@@ -399,6 +449,24 @@ public partial class WhatsNewWindow : Window
                 IsHitTestVisible = false,
             };
             leftViewport.Children.Add(leftInner);
+            var leftEnterVeil = new Border
+            {
+                Width = WhatsNewMotion.PortalFeatherPx,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = DarkLeftEnterVeilBrush,
+                Opacity = 0.0,
+                IsHitTestVisible = false,
+            };
+            var leftExitVeil = new Border
+            {
+                Width = WhatsNewMotion.PortalFeatherPx,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Background = DarkLeftExitVeilBrush,
+                Opacity = 0.0,
+                IsHitTestVisible = false,
+            };
+            leftViewport.Children.Add(leftEnterVeil);
+            leftViewport.Children.Add(leftExitVeil);
             Grid.SetColumn(leftViewport, 0);
             stageClipGrid.Children.Add(leftViewport);
 
@@ -418,6 +486,24 @@ public partial class WhatsNewWindow : Window
                 IsHitTestVisible = false,
             };
             rightViewport.Children.Add(rightInner);
+            var rightEnterVeil = new Border
+            {
+                Width = WhatsNewMotion.PortalFeatherPx,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Background = DarkRightEnterVeilBrush,
+                Opacity = 0.0,
+                IsHitTestVisible = false,
+            };
+            var rightExitVeil = new Border
+            {
+                Width = WhatsNewMotion.PortalFeatherPx,
+                HorizontalAlignment = HorizontalAlignment.Right,
+                Background = DarkRightExitVeilBrush,
+                Opacity = 0.0,
+                IsHitTestVisible = false,
+            };
+            rightViewport.Children.Add(rightEnterVeil);
+            rightViewport.Children.Add(rightExitVeil);
             Grid.SetColumn(rightViewport, 1);
             stageClipGrid.Children.Add(rightViewport);
 
@@ -493,10 +579,14 @@ public partial class WhatsNewWindow : Window
                 LeftInner = leftInner,
                 LeftScale = leftScale,
                 LeftTranslate = leftTranslate,
+                LeftEnterVeil = leftEnterVeil,
+                LeftExitVeil = leftExitVeil,
                 RightViewport = rightViewport,
                 RightInner = rightInner,
                 RightScale = rightScale,
                 RightTranslate = rightTranslate,
+                RightEnterVeil = rightEnterVeil,
+                RightExitVeil = rightExitVeil,
                 LeftGlint = leftGlint,
                 CenterGlint = centerGlint,
                 RightExitGlint = rightExitGlint,
@@ -644,6 +734,10 @@ public partial class WhatsNewWindow : Window
         var leftBg = isLight ? LightLeftSurfaceBrush : DarkLeftSurfaceBrush;
         var rightBg = isLight ? LightRightSurfaceBrush : DarkRightSurfaceBrush;
         var divider = isLight ? LightCenterDividerBrush : DarkCenterDividerBrush;
+        var leftEnterVeil = isLight ? LightLeftEnterVeilBrush : DarkLeftEnterVeilBrush;
+        var leftExitVeil = isLight ? LightLeftExitVeilBrush : DarkLeftExitVeilBrush;
+        var rightEnterVeil = isLight ? LightRightEnterVeilBrush : DarkRightEnterVeilBrush;
+        var rightExitVeil = isLight ? LightRightExitVeilBrush : DarkRightExitVeilBrush;
 
         ColHeaderDivider.Background = divider;
         for (var i = 0; i < _rows.Length; i++)
@@ -651,6 +745,10 @@ public partial class WhatsNewWindow : Window
             _rows[i].LeftBg.Background = leftBg;
             _rows[i].RightBg.Background = rightBg;
             _rows[i].CenterDivider.Background = divider;
+            _rows[i].LeftEnterVeil.Background = leftEnterVeil;
+            _rows[i].LeftExitVeil.Background = leftExitVeil;
+            _rows[i].RightEnterVeil.Background = rightEnterVeil;
+            _rows[i].RightExitVeil.Background = rightExitVeil;
             UpdateRowVisualsState(i, _animPhaseSec, MotionPreferences.IsReducedMotion);
         }
     }
@@ -794,14 +892,14 @@ public partial class WhatsNewWindow : Window
         SyncRenderingHook();
     }
 
-    private void EvaluateCascadeAt(double elapsedMs)
+    private void EvaluateCascadeAt(double elapsedMs, bool forceAnimate = false)
     {
-        var rm = MotionPreferences.IsReducedMotion;
+        var rm = !forceAnimate && MotionPreferences.IsReducedMotion;
         for (var i = 0; i < WhatsNewCatalog.RowsPerPage; i++)
         {
             if (rm)
             {
-                ApplyRowDualProgress(i, 1.0, 1.0, isExit: false, exitPEased: 0.0, startTitleOp: 1.0);
+                ApplyRowDualProgress(i, 1.0, 1.0, isExit: false, exitPEased: 0.0, startTitleOp: 1.0, forceReduced: true);
             }
             else
             {
@@ -814,7 +912,8 @@ public partial class WhatsNewWindow : Window
                     WhatsNewMotion.EnterEase(uR),
                     isExit: false,
                     exitPEased: 0.0,
-                    startTitleOp: 1.0);
+                    startTitleOp: 1.0,
+                    forceReduced: false);
             }
         }
     }
@@ -911,8 +1010,8 @@ public partial class WhatsNewWindow : Window
         var frameL = WhatsNewMotion.EvaluateSideFrame(cL, colW, boxW, isExit, rm);
         var frameR = WhatsNewMotion.EvaluateSideFrame(cR, colW, boxW, isExit, rm);
 
-        ApplySideFrame(slot.LeftViewport, slot.LeftInner, slot.LeftScale, slot.LeftTranslate, frameL, colW);
-        ApplySideFrame(slot.RightViewport, slot.RightInner, slot.RightScale, slot.RightTranslate, frameR, colW);
+        ApplySideFrame(slot.LeftInner, slot.LeftScale, slot.LeftTranslate, slot.LeftEnterVeil, slot.LeftExitVeil, frameL);
+        ApplySideFrame(slot.RightInner, slot.RightScale, slot.RightTranslate, slot.RightEnterVeil, slot.RightExitVeil, frameR);
 
         if (isExit)
         {
@@ -933,57 +1032,41 @@ public partial class WhatsNewWindow : Window
         slot.TitleText.Opacity = titleFrame.Opacity;
     }
 
-    private void ApplySideFrame(
-        Grid viewport,
+    private static void ApplySideFrame(
         Grid inner,
         ScaleTransform scale,
         TranslateTransform translate,
-        SideMotionFrame frame,
-        double colW)
+        Border enterVeil,
+        Border exitVeil,
+        SideMotionFrame frame)
     {
         translate.X = frame.TranslateX;
         scale.ScaleX = frame.Scale;
         scale.ScaleY = frame.Scale;
         inner.Opacity = frame.Opacity;
 
-        if (!frame.UseMask)
-        {
-            if (viewport.OpacityMask is not null)
-                viewport.OpacityMask = null;
-            return;
-        }
+        var enterOpacity = (frame.UseMask && !frame.IsExitMask) ? 1.0 : 0.0;
+        if (Math.Abs(enterVeil.Opacity - enterOpacity) > 1e-6)
+            enterVeil.Opacity = enterOpacity;
 
-        var (enterMask, exitMask) = GetCachedPortalMasks(colW);
-        var targetMask = frame.IsExitMask ? exitMask : enterMask;
-        if (!ReferenceEquals(viewport.OpacityMask, targetMask))
-            viewport.OpacityMask = targetMask;
+        var exitOpacity = (frame.UseMask && frame.IsExitMask) ? 1.0 : 0.0;
+        if (Math.Abs(exitVeil.Opacity - exitOpacity) > 1e-6)
+            exitVeil.Opacity = exitOpacity;
     }
 
-    private (LinearGradientBrush EnterMask, LinearGradientBrush ExitMask) GetCachedPortalMasks(double colW)
+    private static LinearGradientBrush BuildPortalEdgeVeilBrush(Color surface, bool isExit)
     {
-        var px = Math.Max(64, (int)Math.Round(colW));
-        if (_cachedMaskColWidthPx == px && _cachedEnterMask is not null && _cachedExitMask is not null)
-            return (_cachedEnterMask, _cachedExitMask);
-
-        _cachedMaskColWidthPx = px;
-        var w = (double)px;
-        _cachedEnterMask = BuildPortalFeatherMask(w, isExit: false);
-        _cachedExitMask = BuildPortalFeatherMask(w, isExit: true);
-        return (_cachedEnterMask, _cachedExitMask);
-    }
-
-    private static LinearGradientBrush BuildPortalFeatherMask(double colWidth, bool isExit)
-    {
-        var inv = 1.0 / Math.Max(36.0, colWidth);
+        // 与 36px 光学羽化严格互补（mask 0.00/0.06/0.24/0.58/0.88/1.00 -> veil 1.00/0.94/0.76/0.42/0.12/0.00），
+        // 直接在纯色半列门户边缘叠画 36px 柔雾，彻底避免 WPF OpacityMask(RelativeToBoundingBox) 在无背景 Grid 上
+        // 锚定到平移子卡片自身左缘导致的「滑行全程缺掉左侧 ~24px、就位清除遮罩才突现」缺陷，且零离屏渲染目标。
         var stops = new GradientStopCollection
         {
-            new(Color.FromArgb(0x00, 0, 0, 0), 0.0),
-            new(Color.FromArgb(0x0F, 0, 0, 0), 6.0 * inv),
-            new(Color.FromArgb(0x3D, 0, 0, 0), 13.0 * inv),
-            new(Color.FromArgb(0x94, 0, 0, 0), 21.0 * inv),
-            new(Color.FromArgb(0xE0, 0, 0, 0), 28.0 * inv),
-            new(Color.FromArgb(0xFF, 0, 0, 0), 36.0 * inv),
-            new(Color.FromArgb(0xFF, 0, 0, 0), 1.0),
+            new(Color.FromArgb(0xFF, surface.R, surface.G, surface.B), 0.0),
+            new(Color.FromArgb(0xF0, surface.R, surface.G, surface.B), 6.0 / WhatsNewMotion.PortalFeatherPx),
+            new(Color.FromArgb(0xC2, surface.R, surface.G, surface.B), 13.0 / WhatsNewMotion.PortalFeatherPx),
+            new(Color.FromArgb(0x6B, surface.R, surface.G, surface.B), 21.0 / WhatsNewMotion.PortalFeatherPx),
+            new(Color.FromArgb(0x1F, surface.R, surface.G, surface.B), 28.0 / WhatsNewMotion.PortalFeatherPx),
+            new(Color.FromArgb(0x00, surface.R, surface.G, surface.B), 1.0),
         };
         var brush = new LinearGradientBrush(
             stops,
