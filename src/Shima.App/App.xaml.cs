@@ -22,6 +22,7 @@ public partial class App : Application
     private const string MediaProviderId = "media";
     private const string AgySyncToolRepoUrl = "https://github.com/Miruku-H/shima-quota-sync";
     private const string ClearExitFilesOnStartArg = "--clear-exit-files";
+    internal const string PreviewWhatsNewEnvVar = "SHIMA_PREVIEW_WHATS_NEW";
     private const int AutoUpdateCheckDelayMs = 8_000;
     private const int PreviewUpdateCheckDelayMs = 1_500;
 
@@ -256,8 +257,44 @@ public partial class App : Application
         return _handledUiExceptionTicks.Count > UiCrashLoopMaxHandled;
     }
 
+    private static bool IsTruthyEnvFlag(string? value)
+    {
+        var trimmed = value?.Trim();
+        return string.Equals(trimmed, "1", StringComparison.Ordinal)
+            || string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// 纯判据：本次启动是否应在版本欢迎完成且启动交互解锁后展示 60 秒「查看更新 / What's New」胶囊。
+    /// 严格仅对旧版本升级用户触发，绝不在全新下载、只读配置或渲染恢复启动时触发。
+    /// </summary>
+    internal static bool ShouldShowPostUpgradeWhatsNew(
+        bool isReadOnly,
+        bool isRecoveredLaunch,
+        bool hasSeenWelcome,
+        string? lastLaunchedVersion,
+        string currentAppVersion,
+        bool justUpdatedLaunch)
+    {
+        if (isRecoveredLaunch || isReadOnly)
+            return false;
+
+        if (!hasSeenWelcome && !justUpdatedLaunch)
+            return false;
+
+        if (justUpdatedLaunch)
+            return true;
+
+        if (!string.IsNullOrWhiteSpace(lastLaunchedVersion))
+            return UpdateService.IsNewerVersion(currentAppVersion, lastLaunchedVersion);
+
+        // 旧版配置尚未写入 LastLaunchedVersion 但已完成首次欢迎：视为历史版本升级
+        return true;
+    }
+
     private static bool HasStartupAutomationOrPreviewOverride() =>
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(UpdateService.PreviewWelcomeVersionEnvVar))
+        || IsTruthyEnvFlag(Environment.GetEnvironmentVariable(PreviewWhatsNewEnvVar))
         || UpdateService.TryCreatePreviewUpdateFromEnvironment() is not null
         || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SHIMA_SHELF"))
         || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("SHIMA_AIRPODS_DEMO"))
@@ -364,6 +401,7 @@ public partial class App : Application
         island.VisualSuspensionChanged += OnVisualSuspensionChanged;
         island.AudioDemandChanged += OnAudioDemandChanged;
         island.DesktopSuspensionChanged += Settings.SettingsWindowHost.SetDesktopSuspended;
+        island.DesktopSuspensionChanged += Settings.WhatsNewWindowHost.SetDesktopSuspended;
 
         island.OnPrevious = () => _media?.SkipPreviousAsync() ?? Task.CompletedTask;
         island.OnTogglePlay = () => _media?.TogglePlayPauseAsync() ?? Task.CompletedTask;
@@ -402,6 +440,11 @@ public partial class App : Application
             if (_bridge is { } b)
                 SettingsWindowHost.Show(b, SettingsNavigationTarget.About);
         };
+        island.OnOpenWhatsNew = () =>
+        {
+            if (_bridge is { } b)
+                WhatsNewWindowHost.Show(b);
+        };
 
         // 同步预热兜底时钟，让首帧即具备时间活动数据
         _ = clock.StartAsync();
@@ -412,9 +455,18 @@ public partial class App : Application
 
         var currentAppVersion = UpdateService.GetCurrentAppVersion();
         var previewWelcomeVer = Environment.GetEnvironmentVariable(UpdateService.PreviewWelcomeVersionEnvVar)?.Trim();
-        var upgradedFromPrevious = !config.IsReadOnly
-            && !string.IsNullOrWhiteSpace(config.LastLaunchedVersion)
-            && UpdateService.IsNewerVersion(currentAppVersion, config.LastLaunchedVersion);
+        var previewWhatsNew = IsTruthyEnvFlag(Environment.GetEnvironmentVariable(PreviewWhatsNewEnvVar));
+        var shouldShowPostUpgradeWhatsNew = ShouldShowPostUpgradeWhatsNew(
+            config.IsReadOnly,
+            isRecoveredLaunch,
+            config.HasSeenWelcome,
+            config.LastLaunchedVersion,
+            currentAppVersion,
+            justUpdatedLaunch);
+        var showWhatsNewPromptAfterUnlock = shouldShowPostUpgradeWhatsNew || previewWhatsNew;
+        var whatsNewPromptVersion = !string.IsNullOrWhiteSpace(previewWelcomeVer)
+            ? previewWelcomeVer
+            : currentAppVersion;
 
         Action revealEntrance = static () => { };
         var waitForBannerCompletion = false;
@@ -439,7 +491,7 @@ public partial class App : Application
             // On a fresh install preserve onboarding. On an upgrade retain the version welcome.
             config.HasSeenChristmas2026 = true;
             config.LastLaunchedVersion = currentAppVersion;
-            var firstRun = !config.HasSeenWelcome;
+            var firstRun = !config.HasSeenWelcome && !justUpdatedLaunch;
             config.HasSeenWelcome = true;
             config.Save();
             waitForBannerCompletion = true;
@@ -449,7 +501,7 @@ public partial class App : Application
                 bannerSafetyTimeoutMs = StartupTimingBudget.WelcomeBannerSafetyTimeoutMs + StartupTimingBudget.ShortBannerSafetyTimeoutMs;
                 revealEntrance = () => island.PlayFirstLaunchWelcome(island.PlayChristmasGreeting);
             }
-            else if (justUpdatedLaunch || upgradedFromPrevious)
+            else if (shouldShowPostUpgradeWhatsNew)
             {
                 prewarmUpdateCalligraphy = true;
                 bannerSafetyTimeoutMs = StartupTimingBudget.ShortBannerSafetyTimeoutMs * 2;
@@ -461,7 +513,7 @@ public partial class App : Application
             }
         }
         // 只读会话（config.json 被占用读不到）拿到的是默认值，HasSeenWelcome 恒为 false —— 不能据此重放欢迎引导
-        else if (!config.HasSeenWelcome && !config.IsReadOnly)
+        else if (!config.HasSeenWelcome && !config.IsReadOnly && !justUpdatedLaunch)
         {
             config.HasSeenWelcome = true;
             config.LastLaunchedVersion = currentAppVersion;
@@ -477,10 +529,11 @@ public partial class App : Application
             prewarmUpdateCalligraphy = true;
             revealEntrance = () => island.PlayVersionWelcomeAnimation(previewWelcomeVer);
         }
-        else if (justUpdatedLaunch || upgradedFromPrevious)
+        else if (shouldShowPostUpgradeWhatsNew)
         {
             if (!config.IsReadOnly)
             {
+                config.HasSeenWelcome = true;
                 config.LastLaunchedVersion = currentAppVersion;
                 config.Save();
             }
@@ -525,7 +578,9 @@ public partial class App : Application
             prewarmWelcomeCalligraphy,
             prewarmUpdateCalligraphy,
             prewarmBootGreeting,
-            bannerSafetyTimeoutMs);
+            bannerSafetyTimeoutMs,
+            showWhatsNewPromptAfterUnlock,
+            whatsNewPromptVersion);
     }
 
     /// <summary>
@@ -541,9 +596,12 @@ public partial class App : Application
         bool prewarmWelcomeCalligraphy,
         bool prewarmUpdateCalligraphy,
         bool prewarmBootGreeting,
-        int bannerSafetyTimeoutMs)
+        int bannerSafetyTimeoutMs,
+        bool showWhatsNewPromptAfterUnlock,
+        string whatsNewPromptVersion)
     {
         var island = _island;
+        var deferredServicesReady = false;
         try
         {
             if (_isExiting || island is null) return;
@@ -566,6 +624,7 @@ public partial class App : Application
             if (_isExiting) return;
 
             await InitializeDeferredServicesCoreAsync(startupSw, budget);
+            deferredServicesReady = true;
         }
         catch (Exception ex)
         {
@@ -583,6 +642,10 @@ public partial class App : Application
                 island.CompleteStartupEntranceProtection();
                 island.SetStartupInteractionLocked(false);
                 Diag.Log($"[startup] 启动交互已解锁: {startupSw.ElapsedMilliseconds}ms");
+                if (deferredServicesReady && showWhatsNewPromptAfterUnlock)
+                {
+                    island.ShowWhatsNewPromptPill(whatsNewPromptVersion);
+                }
             }
         }
     }
@@ -1286,6 +1349,11 @@ public partial class App : Application
             {
                 if (_bridge is { } b)
                     SettingsWindowHost.Show(b, SettingsNavigationTarget.About);
+            },
+            OpenWhatsNew = () =>
+            {
+                if (_bridge is { } b)
+                    WhatsNewWindowHost.Show(b);
             },
 
             SetLocation = (lat, lon, region) =>
@@ -3322,6 +3390,7 @@ public partial class App : Application
             island.VisualSuspensionChanged -= OnVisualSuspensionChanged;
             island.AudioDemandChanged -= OnAudioDemandChanged;
             island.DesktopSuspensionChanged -= Settings.SettingsWindowHost.SetDesktopSuspended;
+            island.DesktopSuspensionChanged -= Settings.WhatsNewWindowHost.SetDesktopSuspended;
         }
         _renderHealth?.Dispose();
         _renderHealth = null;

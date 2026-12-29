@@ -1467,6 +1467,8 @@ public partial class SettingsWindow : Window
         AboutHeroSubtitleText.Text = Loc.Settings.BrandSubtitle;
         AutoCheckUpdatesLabelText.Text = Loc.Settings.AboutAutoCheckLabel;
         AutoCheckUpdatesHintText.Text = Loc.Settings.AboutAutoCheckHint;
+        AboutWhatsNewButton.Content = Loc.Settings.AboutWhatsNewButton;
+        AboutWhatsNewButton.ToolTip = Loc.Settings.AboutWhatsNewHint;
         UpdatePreviewButton.Content = Loc.Settings.AboutPreviewAnimButton;
         UpdateNowButton.Content = Loc.Settings.AboutUpdateNowButton;
         UpdateReleasePageButton.Content = Loc.Settings.AboutOpenReleaseButton;
@@ -1694,6 +1696,8 @@ public partial class SettingsWindow : Window
         AutomationProperties.SetHelpText(RegionBox, Loc.Settings.RegionCardHint);
 
         // Page 5: 关于与数据
+        AutomationProperties.SetName(AboutWhatsNewButton, Loc.Settings.AboutWhatsNewButton);
+        AutomationProperties.SetHelpText(AboutWhatsNewButton, Loc.Settings.AboutWhatsNewHint);
         AutomationProperties.SetName(UpdatePreviewButton, Loc.Settings.AboutPreviewAnimButton);
         AutomationProperties.SetHelpText(UpdatePreviewButton, Loc.Settings.AboutUpdatePreviewNote);
         AutomationProperties.SetName(UpdateNowButton, Loc.Settings.AboutUpdateNowButton);
@@ -3086,6 +3090,7 @@ public partial class SettingsWindow : Window
 
         // Page 5: 软件更新与关于页外链
         Toggle(AutoCheckUpdatesBox, _bridge.ApplyAutoCheckUpdates);
+        AboutWhatsNewButton.Click += (_, _) => _bridge.ShowWhatsNew();
         UpdateCheckButton.Click += (_, _) => _ = RunCheckForUpdatesAsync();
         UpdateNowButton.Click += (_, _) => _ = RunDownloadAndApplyUpdateAsync();
         UpdateCancelButton.Click += (_, _) => _bridge.ApplyCancelUpdateDownload();

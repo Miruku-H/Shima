@@ -1050,6 +1050,20 @@ internal static class SettingsSearchEngine
                 "update", "check for updates", "upgrade", "version", "release", "new version",
             ]),
         new(
+            Id: "about.whats_new",
+            TabIndex: TabAbout,
+            TargetName: "AboutWhatsNewButton",
+            DrawerName: null,
+            IsPluginPanelTarget: false,
+            GetTitle: () => Loc.Settings.AboutWhatsNewButton,
+            GetDescription: () => Loc.Settings.AboutWhatsNewHint,
+            GetPathLabel: () => PathAbout("Software Update", "软件更新"),
+            Keywords:
+            [
+                "查看更新了什么", "查看更新", "更新了什么", "更新亮点", "更新日志", "新功能", "版本亮点",
+                "whats new", "what's new", "changelog", "release notes", "highlights",
+            ]),
+        new(
             Id: "about.auto_update",
             TabIndex: TabAbout,
             TargetName: "AutoCheckUpdatesBox",
@@ -2222,7 +2236,7 @@ internal static class SettingsSearchEngine
             ("shang", "上商伤赏尚"),
             ("shao", "少稍烧哨"),
             ("she", "设社射涉舍"),
-            ("shen", "深身申伸甚神审沈"),
+            ("shen", "深身申伸甚神审沈什"),
             ("sheng", "省升声生胜圣剩"),
             ("shi", "时实使示式视事是市适始识试释失师石十世室饰史"),
             ("shou", "收手首受授售瘦守"),

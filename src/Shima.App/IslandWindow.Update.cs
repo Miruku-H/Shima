@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Shima.Contracts;
@@ -19,7 +20,12 @@ namespace Shima
     /// </summary>
     public partial class IslandWindow
     {
+        internal static readonly TimeSpan WhatsNewPromptStayDuration = TimeSpan.FromSeconds(60);
+        private const double WhatsNewPromptMinWidth = 238.0;
+        private const double WhatsNewPromptMaxWidth = 272.0;
+
         private readonly SpringValue _updateBannerOpacity = new(0, 280, 33.4);
+        private readonly SpringValue _whatsNewPromptOpacity = new(0, 280, 33.4);
 
         private bool _updateBannerActive;
         private Action? _updateBannerOnDone;
@@ -28,13 +34,44 @@ namespace Shima
         private string? _pendingVersionWelcome;
         private Action? _pendingVersionWelcomeOnDone;
 
+        private bool _whatsNewPromptActive;
+        private double _whatsNewPromptWidth = 244.0;
+        private string _whatsNewPromptVersionTag = "v1.0.0";
+        private DispatcherTimer? _whatsNewPromptTimer;
+        private TimeSpan _whatsNewPromptRemaining = TimeSpan.Zero;
+        private long _whatsNewPromptTimerStartedMs;
+        private bool _whatsNewPromptHoverPaused;
+        private bool _whatsNewPromptWired;
+        private bool _whatsNewPromptClosePressed;
+        private bool _whatsNewPromptCloseHovered;
+
         /// <summary>点击「发现更新 / Update Available」胶囊时跳转设置窗口「关于」页，由 App 接线。</summary>
         public Action? OnOpenAboutSettings { get; set; }
+
+        /// <summary>点击升级后 60 秒「查看更新 / What's New」胶囊或版本欢迎动画时打开视觉更新对比窗，由 App 接线。</summary>
+        public Action? OnOpenWhatsNew { get; set; }
 
         internal bool IsUpdateBannerActiveForTest => _updateBannerActive;
         internal bool HasPendingUpdateAnimationForTest => _pendingUpdateAnimation is not null;
         internal string UpdateBannerVersionForTest => UpdateView.VersionTag;
         internal UpdateBannerMode UpdateBannerModeForTest => UpdateView.Mode;
+
+        internal bool IsWhatsNewPromptActiveForTest => _whatsNewPromptActive;
+        internal bool IsWhatsNewPromptTimerRunningForTest => _whatsNewPromptTimer?.IsEnabled == true;
+        internal TimeSpan WhatsNewPromptRemainingForTest
+        {
+            get
+            {
+                if (!_whatsNewPromptActive) return TimeSpan.Zero;
+                if (_whatsNewPromptTimer?.IsEnabled == true)
+                {
+                    var elapsedMs = Math.Max(0L, Environment.TickCount64 - _whatsNewPromptTimerStartedMs);
+                    var remaining = _whatsNewPromptRemaining - TimeSpan.FromMilliseconds(elapsedMs);
+                    return remaining > TimeSpan.Zero ? remaining : TimeSpan.Zero;
+                }
+                return _whatsNewPromptRemaining > TimeSpan.Zero ? _whatsNewPromptRemaining : TimeSpan.Zero;
+            }
+        }
 
         /// <summary>
         /// 播放「Update Available / 发现更新」启动胶囊动画（~3.6s）：
@@ -199,10 +236,287 @@ namespace Shima
         {
             if (!_updateBannerActive) return false;
 
-            var christmas = UpdateView.Mode == UpdateBannerMode.Christmas;
+            var mode = UpdateView.Mode;
             StopUpdateAvailableAnimation(applyState: true, invokeOnDone: true);
-            if (!christmas) OnOpenAboutSettings?.Invoke();
+            if (mode == UpdateBannerMode.VersionWelcome)
+                (OnOpenWhatsNew ?? OnOpenAboutSettings)?.Invoke();
+            else if (mode != UpdateBannerMode.Christmas)
+                OnOpenAboutSettings?.Invoke();
             return true;
+        }
+
+        /// <summary>
+        /// 仅在旧版本升级完成并解锁启动交互后展示 60 秒「查看更新 / What's New」胶囊提示：
+        /// 单次 <see cref="DispatcherTimer"/> 驱动（静态停留 0% 空闲 CPU），悬停自动暂停倒计时，
+        /// 点击胶囊本体立即收起并打开更新亮点对比窗，点击右侧 × 按钮或满 60 秒平滑退回常规胶囊。
+        /// </summary>
+        public void ShowWhatsNewPromptPill(string versionTag)
+        {
+            if (_isClosed || string.IsNullOrWhiteSpace(versionTag)) return;
+
+            if (!Dispatcher.CheckAccess())
+            {
+                _ = Dispatcher.BeginInvoke(() => ShowWhatsNewPromptPill(versionTag));
+                return;
+            }
+
+            if (_isClosed) return;
+
+            // 严格礼让高优先级状态、首次欢迎、更新动画、工具栏及已展开的各类卡片
+            if (_welcomeActive
+                || _updateBannerActive
+                || _activity?.Priority == ActivityPriority.Critical
+                || _airpodsActive
+                || PluginCardOpen
+                || _shelfMode is not null
+                || _agyQuotaDemoActive
+                || _recentMediaActive
+                || _toolbarOpen)
+            {
+                return;
+            }
+
+            DismissBootGreeting(applyState: false);
+            ClearCompetingOverlaysFor(OverlayTarget.StandardActivity);
+            if (_snapshotActive) EndContentTransition();
+
+            _expanded = false;
+            _collapseTimer.Stop();
+            _dotLeaveTimer.Stop();
+
+            EnsureWhatsNewPromptWired();
+
+            _whatsNewPromptVersionTag = NormalizeRawVersionTag(versionTag);
+            _whatsNewPromptActive = true;
+            _whatsNewPromptRemaining = WhatsNewPromptStayDuration;
+            _whatsNewPromptHoverPaused = false;
+            _whatsNewPromptClosePressed = false;
+            _whatsNewPromptCloseHovered = false;
+
+            WhatsNewPromptContent.Visibility = Visibility.Visible;
+            UpdateWhatsNewPromptVisuals();
+
+            if (_hovering)
+            {
+                _whatsNewPromptHoverPaused = true;
+                _whatsNewPromptTimer?.Stop();
+            }
+            else
+            {
+                StartWhatsNewPromptTimer(_whatsNewPromptRemaining);
+            }
+
+            ApplyMotionAwareState();
+        }
+
+        private void EnsureWhatsNewPromptWired()
+        {
+            if (_whatsNewPromptWired) return;
+            _whatsNewPromptWired = true;
+
+            WhatsNewPromptCloseButton.MouseEnter += (_, _) =>
+            {
+                _whatsNewPromptCloseHovered = true;
+                ApplyWhatsNewPromptTheme();
+            };
+            WhatsNewPromptCloseButton.MouseLeave += (_, _) =>
+            {
+                _whatsNewPromptCloseHovered = false;
+                _whatsNewPromptClosePressed = false;
+                ApplyWhatsNewPromptTheme();
+            };
+            WhatsNewPromptCloseButton.MouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                _islandBodyPressed = false;
+                _whatsNewPromptClosePressed = true;
+            };
+            WhatsNewPromptCloseButton.MouseLeftButtonUp += (_, e) =>
+            {
+                e.Handled = true;
+                _islandBodyPressed = false;
+                var shouldDismiss = _whatsNewPromptClosePressed;
+                _whatsNewPromptClosePressed = false;
+                if (shouldDismiss)
+                    DismissWhatsNewPrompt(applyState: true);
+            };
+        }
+
+        private DispatcherTimer CreateWhatsNewPromptTimer()
+        {
+            var timer = new DispatcherTimer { Interval = WhatsNewPromptStayDuration };
+            timer.Tick += (_, _) =>
+            {
+                timer.Stop();
+                if (!_isClosed && _whatsNewPromptActive)
+                    DismissWhatsNewPrompt(applyState: true);
+            };
+            return timer;
+        }
+
+        private void StartWhatsNewPromptTimer(TimeSpan remaining)
+        {
+            if (remaining <= TimeSpan.Zero)
+            {
+                DismissWhatsNewPrompt(applyState: true);
+                return;
+            }
+
+            _whatsNewPromptTimer ??= CreateWhatsNewPromptTimer();
+            _whatsNewPromptTimer.Stop();
+            _whatsNewPromptTimer.Interval = remaining;
+            _whatsNewPromptTimerStartedMs = Environment.TickCount64;
+            _whatsNewPromptTimer.Start();
+        }
+
+        private void UpdateWhatsNewPromptHoverPause(bool hovering)
+        {
+            if (!_whatsNewPromptActive || _isClosed) return;
+
+            if (hovering)
+            {
+                if (_whatsNewPromptHoverPaused) return;
+
+                if (_whatsNewPromptTimer?.IsEnabled == true)
+                {
+                    var elapsedMs = Math.Max(0L, Environment.TickCount64 - _whatsNewPromptTimerStartedMs);
+                    _whatsNewPromptRemaining -= TimeSpan.FromMilliseconds(elapsedMs);
+                    if (_whatsNewPromptRemaining < TimeSpan.Zero)
+                        _whatsNewPromptRemaining = TimeSpan.Zero;
+                    _whatsNewPromptTimer.Stop();
+                }
+
+                _whatsNewPromptHoverPaused = true;
+                return;
+            }
+
+            if (!_whatsNewPromptHoverPaused) return;
+            _whatsNewPromptHoverPaused = false;
+
+            if (_whatsNewPromptRemaining <= TimeSpan.Zero)
+            {
+                DismissWhatsNewPrompt(applyState: true);
+                return;
+            }
+
+            StartWhatsNewPromptTimer(_whatsNewPromptRemaining);
+        }
+
+        private bool HandleWhatsNewPromptClick()
+        {
+            if (!_whatsNewPromptActive) return false;
+
+            DismissWhatsNewPrompt(applyState: true);
+            OnOpenWhatsNew?.Invoke();
+            return true;
+        }
+
+        private void DismissWhatsNewPrompt(bool applyState)
+        {
+            _whatsNewPromptTimer?.Stop();
+            _whatsNewPromptRemaining = TimeSpan.Zero;
+            _whatsNewPromptHoverPaused = false;
+            _whatsNewPromptClosePressed = false;
+            _whatsNewPromptCloseHovered = false;
+
+            if (!_whatsNewPromptActive) return;
+
+            _whatsNewPromptActive = false;
+            if (applyState && !_isClosed)
+                ApplyMotionAwareState();
+        }
+
+        private void MaybeCollapseWhatsNewPromptContent()
+        {
+            if (_whatsNewPromptActive) return;
+            if (!_whatsNewPromptOpacity.IsAtRest || _whatsNewPromptOpacity.Current > 0.004) return;
+
+            if (WhatsNewPromptContent.Visibility == Visibility.Visible)
+                WhatsNewPromptContent.Visibility = Visibility.Collapsed;
+        }
+
+        private void UpdateWhatsNewPromptVisuals()
+        {
+            WhatsNewPromptVersionText.Text = _whatsNewPromptVersionTag;
+            WhatsNewPromptLabelText.Text = Loc.Island.WhatsNewPromptLabel;
+            WhatsNewPromptCloseButton.ToolTip = Loc.Island.WhatsNewPromptDismissTooltip;
+            AutomationProperties.SetName(WhatsNewPromptCloseButton, Loc.Island.WhatsNewPromptDismissTooltip);
+            AutomationProperties.SetName(WhatsNewPromptContent, $"{_whatsNewPromptVersionTag} {Loc.Island.WhatsNewPromptLabel}");
+
+            ApplyWhatsNewPromptTheme();
+
+            WhatsNewPromptPanel.Measure(new Size(double.PositiveInfinity, PillHeight));
+            var measured = Math.Ceiling(WhatsNewPromptPanel.DesiredSize.Width) + 8.0;
+            _whatsNewPromptWidth = Math.Clamp(measured, WhatsNewPromptMinWidth, WhatsNewPromptMaxWidth);
+        }
+
+        private void ApplyWhatsNewPromptTheme()
+        {
+            var t = Math.Clamp(_lightSurface.Current, 0.0, 1.0);
+
+            WhatsNewPromptVersionBadge.Background = LerpFrozenBrush(
+                Color.FromArgb(0x2E, 0xE8, 0xA5, 0x4B),
+                Color.FromArgb(0x1F, 0xD9, 0x77, 0x06),
+                t);
+            WhatsNewPromptVersionBadge.BorderBrush = LerpFrozenBrush(
+                Color.FromArgb(0x59, 0xF4, 0xBC, 0x68),
+                Color.FromArgb(0x4D, 0xD9, 0x77, 0x06),
+                t);
+            WhatsNewPromptVersionText.Foreground = LerpFrozenBrush(
+                Color.FromArgb(0xFA, 0xFA, 0xDC, 0xA8),
+                Color.FromArgb(0xFF, 0x9A, 0x4D, 0x06),
+                t);
+
+            WhatsNewPromptLabelText.Foreground = LerpFrozenBrush(
+                Color.FromArgb(0xF5, 0xFF, 0xFF, 0xFF),
+                Color.FromArgb(0xF2, 0x1D, 0x1D, 0x1F),
+                t);
+            WhatsNewPromptChevron.Foreground = LerpFrozenBrush(
+                Color.FromArgb(0x8C, 0xFF, 0xFF, 0xFF),
+                Color.FromArgb(0x80, 0x1D, 0x1D, 0x1F),
+                t);
+
+            WhatsNewPromptCloseButton.Background = _whatsNewPromptCloseHovered
+                ? LerpFrozenBrush(Color.FromArgb(0x38, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x24, 0x1D, 0x1D, 0x1F), t)
+                : LerpFrozenBrush(Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x12, 0x1D, 0x1D, 0x1F), t);
+            WhatsNewPromptCloseGlyph.Stroke = _whatsNewPromptCloseHovered
+                ? LerpFrozenBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF), Color.FromArgb(0xE8, 0x1D, 0x1D, 0x1F), t)
+                : LerpFrozenBrush(Color.FromArgb(0xB8, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x9E, 0x1D, 0x1D, 0x1F), t);
+        }
+
+        private void DisposeWhatsNewPrompt()
+        {
+            _whatsNewPromptTimer?.Stop();
+            _whatsNewPromptTimer = null;
+            _whatsNewPromptActive = false;
+            _whatsNewPromptRemaining = TimeSpan.Zero;
+            _whatsNewPromptHoverPaused = false;
+            _whatsNewPromptClosePressed = false;
+            _whatsNewPromptCloseHovered = false;
+            _whatsNewPromptOpacity.SnapTo(0);
+            WhatsNewPromptContent.Visibility = Visibility.Collapsed;
+        }
+
+        internal void SimulateWhatsNewPromptHoverForTest(bool hovering) => UpdateWhatsNewPromptHoverPause(hovering);
+        internal void ClickWhatsNewPromptForTest() => _ = HandleWhatsNewPromptClick();
+        internal void DismissWhatsNewPromptForTest() => DismissWhatsNewPrompt(applyState: true);
+
+        internal void SnapWhatsNewPromptForTest(string version, bool lightSurface)
+        {
+            if (_isClosed) return;
+
+            StopFirstLaunchWelcome();
+            StopUpdateAvailableAnimation(applyState: false, invokeOnDone: false);
+            DismissBootGreeting(applyState: false);
+            ClearCompetingOverlaysFor(OverlayTarget.StandardActivity);
+            if (_toolbarOpen) SetToolbarOpenInstantForTest(false);
+            if (_snapshotActive) EndContentTransition();
+
+            SetLightSurfaceForTest(lightSurface, immediate: true);
+            ShowWhatsNewPromptPill(string.IsNullOrWhiteSpace(version) ? "v2.0.1" : version);
+            _whatsNewPromptTimer?.Stop();
+            ApplyState(animate: false);
+            ApplyVisuals();
         }
 
         private void DismissUpdateAnimationForCritical()
@@ -307,6 +621,7 @@ namespace Shima
             _pendingVersionWelcomeOnDone = null;
             StopUpdateAvailableAnimation(applyState: false, invokeOnDone: false);
             _updateBannerOpacity.SnapTo(0);
+            DisposeWhatsNewPrompt();
         }
 
         /// <summary>STA 单元测试辅助：模拟用户点击正在播放的更新动画胶囊。</summary>

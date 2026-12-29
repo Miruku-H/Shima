@@ -2077,6 +2077,83 @@
                                        VerticalAlignment="Center"
                                        Visibility="Collapsed"
                                        IsHitTestVisible="False"/>
+
+                    <!-- ===== 升级后 60 秒「查看更新 / What's New」胶囊提示层（40px 高，支持深/浅双岛与悬停暂停倒计时）===== -->
+                    <Grid x:Name="WhatsNewPromptContent"
+                          Height="40"
+                          Opacity="0"
+                          Visibility="Collapsed"
+                          IsHitTestVisible="False"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Center">
+                        <Grid.RenderTransform>
+                            <TranslateTransform x:Name="WhatsNewPromptShift"/>
+                        </Grid.RenderTransform>
+                        <StackPanel x:Name="WhatsNewPromptPanel"
+                                    Orientation="Horizontal"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"
+                                    Margin="12,0,10,0">
+                            <Image x:Name="WhatsNewPromptIcon"
+                                   Width="20"
+                                   Height="20"
+                                   Source="/Shima;component/Art/AppIcon.png"
+                                   Stretch="Uniform"
+                                   RenderOptions.BitmapScalingMode="HighQuality"
+                                   VerticalAlignment="Center"
+                                   Margin="0,0,7,0"
+                                   IsHitTestVisible="False"/>
+                            <Border x:Name="WhatsNewPromptVersionBadge"
+                                    CornerRadius="9"
+                                    BorderThickness="0.85"
+                                    Padding="6.5,1.5,6.5,2"
+                                    Margin="0,0,7,0"
+                                    VerticalAlignment="Center"
+                                    IsHitTestVisible="False">
+                                <TextBlock x:Name="WhatsNewPromptVersionText"
+                                           Text="v2.0.1"
+                                           FontFamily="{StaticResource UiFont}"
+                                           FontSize="10.5"
+                                           FontWeight="SemiBold"
+                                           Typography.NumeralAlignment="Tabular"
+                                           VerticalAlignment="Center"/>
+                            </Border>
+                            <TextBlock x:Name="WhatsNewPromptLabelText"
+                                       Text="What's New"
+                                       FontFamily="{StaticResource UiFont}"
+                                       FontSize="12.5"
+                                       FontWeight="Medium"
+                                       VerticalAlignment="Center"
+                                       IsHitTestVisible="False"/>
+                            <TextBlock x:Name="WhatsNewPromptChevron"
+                                       Text="›"
+                                       FontFamily="{StaticResource UiFont}"
+                                       FontSize="14.5"
+                                       FontWeight="SemiBold"
+                                       VerticalAlignment="Center"
+                                       Margin="4,-1,7,0"
+                                       IsHitTestVisible="False"/>
+                            <Border x:Name="WhatsNewPromptCloseButton"
+                                    Width="20"
+                                    Height="20"
+                                    CornerRadius="10"
+                                    Background="#1FFFFFFF"
+                                    Cursor="Hand"
+                                    VerticalAlignment="Center">
+                                <Path x:Name="WhatsNewPromptCloseGlyph"
+                                      Data="M1,1 L7,7 M7,1 L1,7"
+                                      Width="8"
+                                      Height="8"
+                                      Stroke="#CCFFFFFF"
+                                      StrokeThickness="1.35"
+                                      StrokeStartLineCap="Round"
+                                      StrokeEndLineCap="Round"
+                                      HorizontalAlignment="Center"
+                                      VerticalAlignment="Center"
+                                      IsHitTestVisible="False"/>
+                            </Border>
+                        </StackPanel>
+                    </Grid>
                 </Grid>
                 <!-- Sits outside the content clip, under the island's existing scale/position transforms. -->
                 <r:ChristmasHatView x:Name="ChristmasHat" Width="38" Height="25" Visibility="Collapsed"
