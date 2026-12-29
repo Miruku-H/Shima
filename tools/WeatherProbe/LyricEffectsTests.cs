@@ -1090,7 +1090,7 @@ public static class LyricEffectsTests
                         + $"res=({reserveAt2:F1}/{reserveAt3:F1}/{reserveAt7:F1}), echoRes={win.LyricEcho.EffectiveBadgeReserve:F1}, "
                         + $"sync={echoScrollSynced}, scale=({win.EchoScale.ScaleX:F3},{win.EchoScale.ScaleY:F3}), clean={scrollEchoFinishedClean}"));
 
-                    // 4f. 纯音乐「圣殿光棱 / 琉璃圣光」(EN-3 / ZH-3)：标题驻留 -> 平滑过渡 -> 中英双语(纯音乐 · 请欣赏) + 深浅主题 + 切歌清零
+                    // 4f. 纯音乐「圣殿光棱 / 琉璃圣光」(EN-3 / ZH-3)：标题驻留 -> 平滑过渡 -> 中英双语(纯音乐) + 深浅主题 + 切歌清零
                     var prevLang = Loc.Current;
                     try
                     {
@@ -1129,11 +1129,12 @@ public static class LyricEffectsTests
                             StepFrames(win, ref nowMs, 2);
                         }
 
-                        // 实时切换中文：显示「纯音乐 · 请欣赏」
+                        // 实时切换中文：显示「纯音乐」
                         Loc.SetLanguage(UiLanguage.Zh, notify: false);
                         win.RefreshLocalization();
                         StepFrames(win, ref nowMs, 10);
-                        var zhPrismActive = win.InstrumentalPrism.CurrentInscription == InstrumentalPrism.ChineseInscription
+                        var zhPrismActive = InstrumentalPrism.ChineseInscription == "纯音乐"
+                            && win.InstrumentalPrism.CurrentInscription == "纯音乐"
                             && win.InstrumentalPrism.Mix > 0.95;
                         if (!string.IsNullOrWhiteSpace(shotDir))
                         {
@@ -1161,7 +1162,7 @@ public static class LyricEffectsTests
                             && win.TitleGroup.Opacity > 0.95;
 
                         results.Add((
-                            "STA 4f. 纯音乐圣殿光棱 (EN-3 / ZH-3)：标题平滑过渡、中英文案(纯音乐 · 请欣赏)、封面金晕且切歌零残留",
+                            "STA 4f. 纯音乐圣殿光棱 (EN-3 / ZH-3)：标题平滑过渡、中英文案(纯音乐)、封面金晕且切歌零残留",
                             titleVisibleBefore && enPrismActive && zhPrismActive && instClearedOnSwitch,
                             $"before={titleVisibleBefore}, en={enPrismActive}(op={win.InstrumentalPrism.Opacity:F2},mix={win.InstrumentalPrism.Mix:F2}), zh={zhPrismActive}, cleared={instClearedOnSwitch}"));
                     }

@@ -9,13 +9,13 @@ namespace Shima.Rendering;
 /// <summary>
 /// 纯音乐专属「圣殿光棱 / 琉璃圣光」（EN-3 / ZH-3）自绘元素：
 /// 鎏金水平光轴自正中延展、两端点亮四角星芒、中央浮现英文宽字距 <c>I N S T R U M E N T A L</c>
-/// 或中文衬线「纯音乐 · 请欣赏」，伴随柔和封面取色琉璃扫光与微金尘；
+/// 或中文衬线「纯音乐」，伴随柔和封面取色琉璃扫光与微金尘；
 /// 暂停 / 隐藏 / 减少动画时零多余渲染，深浅双主题连续插值自适应。
 /// </summary>
 internal sealed class InstrumentalPrism : FrameworkElement
 {
     internal const string EnglishInscription = "I N S T R U M E N T A L";
-    internal const string ChineseInscription = "纯音乐 · 请欣赏";
+    internal const string ChineseInscription = "纯音乐";
 
     private static readonly FontFamily EnFont = new("Segoe UI Variable, Segoe UI, Microsoft YaHei UI");
     private static readonly FontFamily ZhSerifFont = new("Songti SC, STSong, SimSun, Georgia, Microsoft YaHei UI");
@@ -304,7 +304,7 @@ internal sealed class InstrumentalPrism : FrameworkElement
         DrawStar(dc, _starBrush, _leftStarTransform, cx - halfSpan + 2.0, cy, starR);
         DrawStar(dc, _starBrush, _rightStarTransform, cx + halfSpan - 2.0, cy, starR);
 
-        // 4. 中央铭文（EN: I N S T R U M E N T A L / ZH: 纯音乐 · 请欣赏）
+        // 4. 中央铭文（EN: I N S T R U M E N T A L / ZH: 纯音乐）
         if (textIn > 0.005)
         {
             dc.PushOpacity(textIn);
