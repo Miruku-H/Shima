@@ -312,24 +312,46 @@
     return { view, play: schedule };
   }
 
-  const filmBlobs = new Map();
+  // One download per film, shared by the tour, music, gallery and prefetch.
+  // A cancelled consumer must not abort a transfer that another view needs.
+  const films = new Map();
   function filmSrc(name, signal) {
-    const cached = filmBlobs.get(name);
-    if (cached) return Promise.resolve(cached);
-    const raw = flow + name + '.webm';
-    return fetch(raw, { signal })
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error('HTTP ' + r.status))))
-      .then((blob) => {
-        const existing = filmBlobs.get(name);
-        if (existing) return existing;
-        const objectUrl = URL.createObjectURL(blob);
-        filmBlobs.set(name, objectUrl);
-        return objectUrl;
-      })
-      .catch((err) => {
-        if (signal?.aborted) throw err;
-        return raw;
-      });
+    let entry = films.get(name);
+    if (!entry) {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 45000);
+      entry = { controller, users: 0 };
+      films.set(name, entry);
+      entry.promise = fetch(flow + name + '.webm', { signal: controller.signal })
+        .then((response) => {
+          if (!response.ok) throw new Error('HTTP ' + response.status);
+          return response.blob();
+        })
+        .then((blob) => {
+          if (controller.signal.aborted) throw controller.signal.reason;
+          entry.ready = true;
+          return URL.createObjectURL(blob);
+        })
+        .catch((error) => {
+          if (films.get(name) === entry) films.delete(name);
+          throw error;
+        })
+        .finally(() => clearTimeout(timeout));
+    }
+    if (!entry.ready) {
+      entry.users++;
+      signal.addEventListener('abort', () => {
+        entry.users--;
+        // Allow a synchronous handoff to another consumer of this same file.
+        queueMicrotask(() => {
+          if (!entry.ready && !entry.users && films.get(name) === entry) {
+            films.delete(name);
+            entry.controller.abort();
+          }
+        });
+      }, { once: true });
+    }
+    return entry.promise;
   }
   function film(name, src) {
     const video = document.createElement('video');
@@ -385,7 +407,7 @@
       const { signal } = job;
       function present(view, play, width) {
         if (signal.aborted) return;
-        active?.abort();
+        if (active !== job) active?.abort();
         active = job;
         pending = null;
         stopped = false;
@@ -412,6 +434,13 @@
       if (animated && /^(player|clock|intro|lyrics|orb|jp)-/.test(id)) {
         recording(id, signal).then(({ view, play }) => present(view, play)).catch(fallback);
       } else if (animated && id.startsWith('rose-')) {
+        // Give the compact demos the same immediate feedback as the gallery.
+        // A late poster must never replace an already decoded movie.
+        let presented = false;
+        const poster = bitmap(url(id));
+        poster.then((still) => {
+          if (!presented && !signal.aborted) present(still, null, 300);
+        }).catch(() => {});
         filmSrc(id, signal)
           .then((src) => {
             if (signal.aborted) return;
@@ -422,10 +451,11 @@
               if (signal.aborted) return;
               video.onloadeddata = null;
               video.loop = true;
+              presented = true;
               present(video, () => video.play().catch(fallback));
             };
           })
-          .catch(() => {});
+          .catch(fallback);
       } else {
         bitmap(url(id)).then((still) => present(still)).catch(() => {
           if (!signal.aborted) pending = null;
@@ -628,7 +658,24 @@
       }
       press($('[data-interlude="' + (hero ? 'hero' : 'music') + '"]'), mode === 'rose');
     }
+    // Keep the return to lyrics independent of the tour timer. When a preview
+    // leaves the viewport, commit the destination before the next visible frame.
+    let exitFilm, exitTimer;
+    function clearExit() {
+      if (!exitFilm) return;
+      clearTimeout(exitTimer);
+      exitFilm.removeEventListener('ended', finishExit);
+      exitFilm.loop = true;
+      exitFilm = null;
+    }
+    function finishExit() {
+      if (!exitFilm) return;
+      clearExit();
+      draw();
+    }
+    clip.onVisibility = (visible) => { if (!visible) finishExit(); };
     function select(next, rail) {
+      clearExit();
       clearTimeout(hold);
       seek = null;
       const from = mode;
@@ -647,10 +694,13 @@
         next;
       mode = next;
       if (next === 'lyrics' && from === 'rose' && !rm.matches && clip.image instanceof HTMLVideoElement) {
-        clip.image.currentTime = 4.5;
-        clip.image.loop = false;
-        clip.image.play().catch(() => {});
-        hold = setTimeout(draw, 800);
+        exitFilm = clip.image;
+        exitFilm.currentTime = 4.5;
+        exitFilm.loop = false;
+        exitFilm.addEventListener('ended', finishExit, { once: true });
+        exitTimer = setTimeout(finishExit, 1600);
+        const returning = exitFilm;
+        returning.play().catch(() => { if (exitFilm === returning) finishExit(); });
         return;
       }
       draw();
@@ -712,7 +762,7 @@
         auto();
       };
       clip.onVisibility = (visible) => {
-        if (!visible) clearTimeout(hold);
+        if (!visible) { clearTimeout(hold); finishExit(); }
         else if (manual === 'auto') auto();
       };
       rm.addEventListener('change', auto);
@@ -1052,7 +1102,18 @@
       tab.firstElementChild.replaceWith(thumb);
     }
     let variant = 5, auto = !rm.matches, paused = false, visible = !('IntersectionObserver' in window);
-    let current, loading, loadingAbort, timer, due = 0, remainder = 0, generation = 0, fallback = false;
+    const notice = document.createElement('span');
+    notice.className = 'rose-loading';
+    notice.setAttribute('role', 'status');
+    slot.append(notice);
+    let current = $('img', slot), loading, loadingAbort, timer, warm;
+    let due = 0, remainder = 0, fallback = false, jumpPending = false;
+    const busy = () => !!loadingAbort;
+    function loadingState(on) {
+      if (on) slot.setAttribute('aria-busy', 'true');
+      else slot.removeAttribute('aria-busy');
+      notice.textContent = on ? text('加载中…', 'Loading…') : '';
+    }
     const canPlay = () => visible && !document.hidden && !paused && !rm.matches;
     function caption() {
       $('#rose-desc').textContent = text(...descriptions[variant]);
@@ -1096,7 +1157,7 @@
           timer = 0;
           remainder = Math.max(1, due - performance.now());
         }
-      } else if (loading || loadingAbort) return;
+      } else if (busy()) return;
       else if (remainder) schedule(remainder);
       else if (current instanceof HTMLVideoElement && !current.ended) {
         const clip = current;
@@ -1108,9 +1169,7 @@
     function reveal(el) {
       const old = current;
       current = el;
-      loading = null;
       slot.dataset.variant = variant;
-      slot.removeAttribute('aria-busy');
       slot.append(el);
       if (!rm.matches && old) {
         old.pause?.();
@@ -1121,67 +1180,76 @@
       } else dispose(old);
       caption();
     }
-    function still(lyrics) {
-      const token = ++generation;
+    function poster(lyrics = false) {
+      const src = url(lyrics ? 'lyrics-dark' : 'rose-' + variant);
+      if (current instanceof HTMLImageElement && current.getAttribute('src') === src) {
+        slot.dataset.variant = variant;
+        current.loading = 'eager';
+        return;
+      }
+      const image = new Image();
+      image.alt = '';
+      image.dataset.id = variant;
+      image.src = src;
+      reveal(image);
+    }
+    function cancelLoad() {
       loadingAbort?.abort();
       loadingAbort = null;
       dispose(loading);
       loading = null;
+      loadingState(false);
+    }
+    function still(lyrics) {
+      cancelLoad();
       fallback = true;
-      const image = new Image();
-      image.alt = '';
-      image.dataset.id = variant;
-      image.onload = () => {
-        if (token !== generation) return;
-        reveal(image);
-        if (auto && !rm.matches) schedule(4500);
-      };
-      image.src = url(lyrics ? 'lyrics-dark' : 'rose-' + variant);
+      poster(lyrics);
+      caption();
+      if (auto && !rm.matches) schedule(4500);
     }
     function show(jump = false) {
       clearTimeout(timer);
       timer = remainder = 0;
-      const token = ++generation;
-      loadingAbort?.abort();
-      loadingAbort = null;
-      dispose(loading);
-      loading = null;
-      caption();
-      if (!visible || document.hidden) return;
-      if (rm.matches) return still(jump);
-      if (current instanceof HTMLVideoElement && current.dataset.id === String(variant) && !current.error) {
-        slot.removeAttribute('aria-busy');
-        current.currentTime = jump ? 4.5 : 0;
-        if (canPlay()) {
-          const clip = current;
-          clip.play().catch((e) => {
-            if (current === clip && e.name !== 'AbortError') still(false);
-          });
-        } else sync();
+      jumpPending = jump;
+      if (busy() && current?.dataset.id === String(variant)) {
+        // An exit click is a seek request for the pending movie, not a reload.
+        caption();
         return;
       }
-      current?.pause?.();
-      slot.setAttribute('aria-busy', 'true');
+      if (rm.matches) return still(jump);
+      cancelLoad();
+      fallback = false;
+      caption();
+      if (current instanceof HTMLVideoElement && current.dataset.id === String(variant) && !current.error) {
+        current.currentTime = jump ? 4.5 : 0;
+        sync();
+        return;
+      }
+      poster();
+      if (!visible || document.hidden) return;
       const ctrl = loadingAbort = new AbortController();
       const targetVariant = variant;
+      loadingState(true);
       filmSrc('rose-' + targetVariant, ctrl.signal)
         .then((src) => {
-          if (token !== generation || ctrl.signal.aborted) return;
+          if (ctrl.signal.aborted) return;
           const clip = loading = film('rose-' + targetVariant, src);
           clip.dataset.id = targetVariant;
-          clip.onerror = () => { if (token === generation) still(jump); };
+          clip.onerror = () => {
+            if (clip === current || clip === loading) still(jumpPending);
+          };
           clip.onloadeddata = () => {
-            if (token !== generation) return;
+            if (ctrl.signal.aborted) return;
             clip.onloadeddata = null;
-            loadingAbort = null;
-            fallback = false;
-            if (jump) clip.currentTime = 4.5;
+            loadingAbort = loading = null;
+            loadingState(false);
+            if (jumpPending) clip.currentTime = 4.5;
             reveal(clip);
-            clip.onended = () => { if (current === clip && !loading) schedule(1150); };
+            clip.onended = () => { if (current === clip && !busy()) schedule(1150); };
             sync();
           };
         })
-        .catch(() => {});
+        .catch(() => { if (ctrl === loadingAbort) still(jumpPending); });
     }
     for (const b of tabs) b.onclick = () => {
       auto = paused = false;
@@ -1192,7 +1260,11 @@
       auto = !auto;
       paused = false;
       caption();
-      sync();
+      if (fallback) {
+        clearTimeout(timer);
+        timer = remainder = 0;
+        if (auto) schedule(4500);
+      } else sync();
     };
     pause.onclick = () => {
       paused = !paused;
@@ -1204,27 +1276,38 @@
       show(true);
     };
     function resume() {
-      if (visible && !document.hidden && !loading && !loadingAbort && (!current || current.dataset.id !== String(variant))) show();
+      if (visible && !document.hidden && !busy() && !fallback && !(current instanceof HTMLVideoElement))
+        show(jumpPending);
       else sync();
     }
     document.addEventListener('visibilitychange', resume);
-    document.addEventListener('shima:lang', caption);
+    document.addEventListener('shima:lang', () => { caption(); loadingState(busy()); });
     rm.addEventListener('change', () => {
       auto = !rm.matches;
       paused = false;
-      dispose(current);
-      current = null;
+      warm?.abort();
+      cancelLoad();
       show();
     });
-    if ('IntersectionObserver' in window)
+    if ('IntersectionObserver' in window) {
+      // Fetch near the gallery but keep the playhead stopped until it is visible.
+      const preload = new IntersectionObserver(([entry]) => {
+        if (!entry.isIntersecting || document.hidden || rm.matches || navigator.connection?.saveData) return;
+        preload.disconnect();
+        if (current instanceof HTMLVideoElement || busy() || fallback) return;
+        warm = new AbortController();
+        filmSrc('rose-' + variant, warm.signal).catch(() => {});
+      }, { rootMargin: '1000px' });
+      preload.observe(slot);
       new IntersectionObserver(([entry]) => {
         visible = entry.isIntersecting;
         resume();
-      }, { rootMargin: '240px' }).observe(slot);
+        if (visible) warm?.abort();
+      }).observe(slot);
+    }
     caption();
     resume();
   }
-
 
   all('[data-corner]').forEach(
     (btn) =>
@@ -1274,7 +1357,9 @@
         };
         clip.onerror = () => { el.src = url('open-spring', true); };
       })
-      .catch(() => {});
+      .catch(() => {
+        if (!ctrl.signal.aborted && el.isConnected && !rm.matches) el.src = url('open-spring', true);
+      });
   };
   function refresh() {
     screens.forEach((s) => s.render());

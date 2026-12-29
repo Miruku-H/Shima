@@ -1140,7 +1140,7 @@
     </style>
     <link rel="preload" as="image" href="/native/surface-dark.png" />
     <link rel="preload" as="image" href="/native/surface-light.png" />
-    <link rel="stylesheet" href="/native-showcase.css?v=4" />
+    <link rel="stylesheet" href="/native-showcase.css?v=6" />
     <script>
       (function (d) {
         if (d.getMonth() !== 11 || d.getDate() < 15) return;
@@ -1500,7 +1500,9 @@
                 <h3 class="x-h3" data-i="ngT">用彩窗显示间奏进度</h3>
                 <p class="x-lead" style="margin: 0 auto" data-i="ngP">遇到较长的间奏，Shima 会随机显示六款彩窗中的一款。花瓣和外圈的刻度依次点亮，提示距离下一句还有多久。点亮的刻度随音乐向内伸缩。人声响起前，彩窗展开，歌词重新出现。</p>
                 <div class="x-rose-stage">
-                <div class="x-rose-canvas" id="native-rose" role="group" aria-label="六款间奏彩窗动画"></div>
+                <div class="x-rose-canvas" id="native-rose" role="group" aria-label="六款间奏彩窗动画">
+                  <img src="/native/rose-5.png" data-id="5" alt="" loading="lazy" decoding="async" />
+                </div>
                   <div class="x-rose-tabs" role="group" aria-label="Rose stained-glass designs" id="rose-tabs">
                     <button type="button" class="x-rose-tab" data-rose="5" aria-pressed="true"><i class="x-rose-dot" style="background:#ffce84"></i><span data-i="rw5">教堂彩窗</span></button>
                     <button type="button" class="x-rose-tab" data-rose="0" aria-pressed="false"><i class="x-rose-dot" style="background:#ff476d"></i><span data-i="rw0">暮色玫瑰</span></button>
@@ -2325,7 +2327,7 @@
         });
       })();
     </script>
-    <script src="/native-showcase.js?v=5" defer></script>
+    <script src="/native-showcase.js?v=6" defer></script>
     <script src="/hero-birds.js?v=1" defer></script>
     <script>
       /* current-release labels & download URLs always revalidate /update.json, falling back to raw GitHub manifest and Releases API */

@@ -15,7 +15,9 @@ Run `dotnet run --project tools/WeatherProbe -c Release -- --greeting-shots <out
 
 ## High-refresh previews
 
-The site loads the 120 Hz recordings in `site/native/flow/` only for visible demos. Each small WebP strip holds the changed area of consecutive WPF frames. The matching base sets the final dimensions. Sample by elapsed time and copy pixels without stretching. Keep the 6-band, 6-second spectrum loop and the 36-band stained-glass inputs separate. The silent transparent WebM clips use one continuous take per design, with the lyric return starting at 4.5 seconds. Verify the end frame of every design and the static fallback.
+The site plays the 120 Hz recordings in `site/native/flow/` for visible demos. The gallery can prefetch its first WebM near the viewport unless reduced motion or data saving is enabled. Each small WebP strip holds the changed area of consecutive WPF frames. The matching base sets the final dimensions. Sample by elapsed time and copy pixels without stretching. Keep the 6-band, 6-second spectrum loop and the 36-band stained-glass inputs separate. The silent transparent WebM clips use one continuous take per design, with the lyric return starting at 4.5 seconds. Verify the end frame of every design and the static fallback.
+
+Test the gallery with a delayed WebM. A still should be visible while loading. Repeated exit clicks must share the pending download and seek to the lyric transition once it decodes. Block the video, manually select a design, enable cycling and check that the next poster appears. In the hero, scroll away during the exit and return. Both the lyrics and the inactive interlude button should be visible.
 
 The two READMEs use looping APNGs with 60 Hz motion samples, longer holds for readability, and separate reduced-motion posters. Transition frames between recorded states are composited from those captures. The SVG cover uses the same spectrum samples. Test actual motion, dimensions and alpha after encoding. Check both language pages at desktop and phone widths and ensure the rose buttons stay inside the viewport.
 
