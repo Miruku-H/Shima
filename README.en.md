@@ -118,14 +118,14 @@ $iscc = .\tools\get-inno.ps1 -Directory $env:TEMP\shima-inno
 </details>
 
 <details>
-<summary><strong>How Shima builds on IslandX</strong></summary>
+<summary><strong>How Shima evolved from IslandX: major rewrites and additions</strong></summary>
 
 | Area | Upstream `fttawa/IslandX` | `Miruku-H/Shima` |
 |---|---|---|
 | Core motion & refresh | G3 corners, staggered springs, base providers | Preserved & upgraded to full-island 120fps+, power-aware suspension, cached layouts, and 120fps zero-alloc spectrum smoothing (~0% idle CPU) |
-| Music & lyrics | Basic playback controls | AMLL / NetEase YRC / LRCLIB multi-source word-timed lyrics, WASAPI self-calibration, headphone latency adaptation, volume slider, output switcher & 32×32 background orb |
+| Music & lyrics | Basic playback controls | AMLL / NetEase YRC / LRCLIB multi-source word-timed bilingual lyrics, WASAPI self-calibration, headphone latency adaptation, six interlude rose windows, volume slider, output switcher & 32×32 background orb |
 | Antigravity (AGY) | — | Built-in 5h / 7d dual-pool quota tracker, account aliases, plus zero-plugin native context window, alert pill &amp; task checklist progress (read-only local) |
-| Plugins & Codex | — | Card previews, dedicated tiles, quota alerts, local tools and an opt-in catalog |
+| Plugins & Codex | — | 5 built-in plugins (Codex Quota, Japanese Ruby, RAM Cleaner, Sedentary Reminder, Quick Notes), card previews, dedicated tiles, quota alerts & opt-in curated catalog |
 | AirPods | Basic support | Native BLE 3-part battery, 16 original icons, OS Bluetooth anti-crosstalk gate, in-ear auto-pause & 60s auto-resume, silent startup |
 | Appearance & Displays | Static theme | Real-time light/dark adaptation, optical centering, expanded UTC clock, multi-monitor placement, 90% / 100% / 115% scale, warm-cream bilingual Settings & Tray |
 | Productivity, Privacy & Updates | Core cards | DPAPI-encrypted clipboard history, file shelf, accountless private feedback, opt-in online features, Ed25519-signed dual-route updates &amp; Windows ARM64 support |
@@ -138,7 +138,7 @@ $iscc = .\tools\get-inno.ps1 -Directory $env:TEMP\shima-inno
 
 ### Credits
 
-Shima builds on [fttawa’s IslandX](https://github.com/fttawa/IslandX) (MIT), including its spring engine, G3 corners and base providers. [WinIsland](https://github.com/WinIslandProject/WinIsland) (GPL-3.0) inspired the toolbar’s look and proportions. Shima implements it independently.
+Shima originally started from [fttawa’s IslandX](https://github.com/fttawa/IslandX) (MIT), adopting its spring engine, G3 corners and base providers. Since then, it has been extensively rewritten and independently evolved with 120fps power-aware rendering, multi-source word-timed lyrics and audio calibration, native BLE AirPods support, Antigravity / Codex monitors, a plugin system, Ed25519-signed updates and a redesigned UI (see the comparison above). [WinIsland](https://github.com/WinIslandProject/WinIsland) (GPL-3.0) inspired the toolbar’s look and proportions, implemented independently.
 
 Thanks to [@the-snowpear](https://github.com/the-snowpear) for Antigravity context usage, task progress and alerts ([#4](https://github.com/Miruku-H/Shima/pull/4), [#5](https://github.com/Miruku-H/Shima/pull/5)), to [@fttawa](https://github.com/fttawa) for ARM64 builds and update safeguards ([#6](https://github.com/Miruku-H/Shima/pull/6)), and to the [LINUX DO](https://linux.do) community for feedback.
 
