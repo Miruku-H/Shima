@@ -17,63 +17,90 @@
 
 ## 听歌
 
-在 **设置 → 音乐与歌词** 开启「显示逐句歌词」。听日语歌时，还可以在插件里打开「日语注音」。
+**播放与耳机**　在岛上切歌、调音量，打开耳机盒就能查看左右耳和充电盒的电量。
 
-<p align="center">
-  <a href="https://shima.miruku.tech/zh/?preview=player#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/player-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/player-light-motion.png" /><img src="site/native/player-dark-motion.png" width="400" alt="音乐控制，切歌与切换输出" title="音乐控制，切歌与切换输出" /></picture></a> &ensp;
-  <a href="https://shima.miruku.tech/zh/#airpods"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/pods-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/pods-light-motion.png" /><img src="site/native/pods-dark-motion.png" width="400" alt="开合 AirPods 充电盒，查看三栏电量" title="开合 AirPods 充电盒，查看三栏电量" /></picture></a>
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/?preview=player#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/player-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/player-light-motion.png" /><img src="site/native/player-dark-motion.png" width="400" alt="音乐控制，切歌与切换输出" title="音乐控制，切歌与切换输出" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/#airpods"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/pods-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/pods-light-motion.png" /><img src="site/native/pods-dark-motion.png" width="400" alt="开合 AirPods 充电盒，查看三栏电量" title="开合 AirPods 充电盒，查看三栏电量" /></picture></a></td>
+  </tr>
+</table>
 
-<p align="center">
-  <a href="https://shima.miruku.tech/zh/#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/lyrics-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/lyrics-light-motion.png" /><img src="site/native/lyrics-dark-motion.png" width="345" alt="双语歌词与实时频谱" title="跟随进度高亮的双语歌词" /></picture></a> &ensp;
-  <a href="https://shima.miruku.tech/zh/?preview=jp#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/jp-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/jp-light-motion.png" /><img src="site/native/jp-dark-motion.png" width="400" alt="日语注音插件，为歌词标出假名" title="日语注音插件，为歌词标出假名" /></picture></a>
-</p>
+**歌词与注音**　在「设置 → 音乐与歌词」开启逐句歌词。听日语歌时，打开「日语注音」插件就能看到假名。
 
-<p align="center">
-  <a href="https://shima.miruku.tech/zh/#rose-showcase"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/rose-5.png" /><img src="site/native/rose-5-motion.png" width="260" alt="间奏彩窗逐瓣点亮，试试六种图案" title="间奏彩窗逐瓣点亮，试试六种图案" /></picture></a> &ensp;
-  <a href="https://shima.miruku.tech/zh/?preview=orb#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/orb-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/orb-light-motion.png" /><img src="site/native/orb-dark-motion.png" width="296" alt="后台听歌时的律动小球" title="后台听歌时的律动小球" /></picture></a>
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/lyrics-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/lyrics-light-motion.png" /><img src="site/native/lyrics-dark-motion.png" width="345" alt="双语歌词与实时频谱" title="跟随进度高亮的双语歌词" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/?preview=jp#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/jp-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/jp-light-motion.png" /><img src="site/native/jp-dark-motion.png" width="400" alt="日语注音插件，为歌词标出假名" title="日语注音插件，为歌词标出假名" /></picture></a></td>
+  </tr>
+</table>
+
+**间奏与后台播放**　间奏里，彩窗逐瓣点亮。切回时钟后，旁边的小球仍跟着音乐跳动。
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/#rose-showcase"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/rose-5.png" /><img src="site/native/rose-5-motion.png" width="260" alt="间奏彩窗逐瓣点亮，试试六种图案" title="间奏彩窗逐瓣点亮，试试六种图案" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/?preview=orb#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/orb-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/orb-light-motion.png" /><img src="site/native/orb-dark-motion.png" width="296" alt="后台听歌时的律动小球" title="后台听歌时的律动小球" /></picture></a></td>
+  </tr>
+</table>
 
 ## 工作
 
-把文件拖到岛上，换个窗口再拖出来，默认保留 5 小时。想看 Codex 额度，在 **设置 → 插件** 中开启。
+**文件与剪贴板**　把文件拖到岛上，换个窗口再拖出来，默认保留 5 小时。复制过的文字也能从历史记录里粘贴。
 
-<p align="center">
-  <a href="https://shima.miruku.tech/zh/?preview=files#clipboard"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/drop-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/drop-light-motion.png" /><img src="site/native/drop-dark-motion.png" width="400" alt="拖入文件，在窗口间中转" title="拖入文件，在窗口间中转" /></picture></a> &ensp;
-  <a href="https://shima.miruku.tech/zh/#clipboard"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/paste-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/paste-light-motion.png" /><img src="site/native/paste-dark-motion.png" width="400" alt="从剪贴板历史选择内容粘贴" title="从剪贴板历史选择内容粘贴" /></picture></a>
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/?preview=files#clipboard"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/drop-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/drop-light-motion.png" /><img src="site/native/drop-dark-motion.png" width="400" alt="拖入文件，在窗口间中转" title="拖入文件，在窗口间中转" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/#clipboard"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/paste-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/paste-light-motion.png" /><img src="site/native/paste-dark-motion.png" width="400" alt="从剪贴板历史选择内容粘贴" title="从剪贴板历史选择内容粘贴" /></picture></a></td>
+  </tr>
+</table>
 
-<p align="center">
-  <a href="https://shima.miruku.tech/zh/#plugins"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/codex-zh-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/codex-zh-light-motion.png" /><img src="site/native/codex-zh-dark-motion.png" width="400" alt="Codex 的 5 小时与 7 天额度" title="Codex 的 5 小时与 7 天额度" /></picture></a> &ensp;
-  <a href="https://shima.miruku.tech/zh/?preview=dock#demo"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/tools-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/tools-light-motion.png" /><img src="site/native/tools-dark-motion.png" width="330" alt="右键打开工具栏切换视图" title="右键打开工具栏切换视图" /></picture></a>
-</p>
+**Codex 与工具栏**　在「设置 → 插件」开启 Codex 额度。右键点击灵动岛，随时切换到其他视图。
 
-<p align="center">
-  <a href="https://shima.miruku.tech/zh/#antigravity"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/quota-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/quota-light-motion.png" /><img src="site/native/quota-dark-motion.png" width="400" alt="Antigravity 额度和重置时间" title="Antigravity 额度和重置时间" /></picture></a>
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/#plugins"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/codex-zh-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/codex-zh-light-motion.png" /><img src="site/native/codex-zh-dark-motion.png" width="400" alt="Codex 的 5 小时与 7 天额度" title="Codex 的 5 小时与 7 天额度" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/?preview=dock#demo"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/tools-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/tools-light-motion.png" /><img src="site/native/tools-dark-motion.png" width="330" alt="右键打开工具栏切换视图" title="右键打开工具栏切换视图" /></picture></a></td>
+  </tr>
+</table>
 
-<p align="center">
-  <a href="https://shima.miruku.tech/zh/?preview=context#antigravity"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/report-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/report-light-motion.png" /><img src="site/native/report-dark-motion.png" width="640" alt="上下文占比和任务进度" title="上下文占比和任务进度" /></picture></a>
-</p>
+**Antigravity 用量与任务**　先看各模型的剩余额度和重置时间，再展开任务查看进度与上下文占用。
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/#antigravity"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/quota-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/quota-light-motion.png" /><img src="site/native/quota-dark-motion.png" width="400" alt="Antigravity 额度和重置时间" title="Antigravity 额度和重置时间" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/?preview=context#antigravity"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/report-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/report-light-motion.png" /><img src="site/native/report-dark-motion.png" width="400" alt="上下文占比和任务进度" title="上下文占比和任务进度" /></picture></a></td>
+  </tr>
+</table>
 
 ## 日常
 
-右键灵动岛切换视图。想看降水预报，在 **设置 → 功能 → 天气** 里开启。
+**时间与天气**　展开时钟查看秒数和时区。在「设置 → 功能 → 天气」开启预报，查看未来三小时的降水趋势。
 
-<p align="center">
-  <a href="https://shima.miruku.tech/zh/?preview=clock#demo"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/clock-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/clock-light-motion.png" /><img src="site/native/clock-dark-motion.png" width="400" alt="查看秒数和本地时区" title="查看秒数和本地时区" /></picture></a> &ensp;
-  <a href="https://shima.miruku.tech/zh/?preview=weather#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/rain.png" /><img src="site/native/rain-motion.png" width="400" alt="查看未来三小时降水趋势" title="查看未来三小时降水趋势" /></picture></a>
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/?preview=clock#demo"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/clock-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/clock-light-motion.png" /><img src="site/native/clock-dark-motion.png" width="400" alt="查看秒数和本地时区" title="查看秒数和本地时区" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/?preview=weather#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/rain.png" /><img src="site/native/rain-motion.png" width="400" alt="查看未来三小时降水趋势" title="查看未来三小时降水趋势" /></picture></a></td>
+  </tr>
+</table>
 
-<p align="center">
-  <a href="https://shima.miruku.tech/zh/?preview=power#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/energy.png" /><img src="site/native/energy-motion.png" width="400" alt="电池状态与省电模式" title="电池状态与省电模式" /></picture></a> &ensp;
-  <a href="https://shima.miruku.tech/zh/?preview=privacy#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/privacy-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/privacy-light-motion.png" /><img src="site/native/privacy-dark-motion.png" width="314" alt="摄像头、麦克风和定位提示" title="摄像头、麦克风和定位提示" /></picture></a>
-</p>
+**电量与隐私**　查看电池状态、切换省电模式，也能留意摄像头、麦克风和定位何时在用。
 
-<p align="center">
-  <a href="https://shima.miruku.tech/zh/#appearance"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/contrast.png" /><img src="site/native/contrast-motion.png" width="225" alt="拖动明暗分界线，体验自适应配色" title="拖动明暗分界线，体验自适应配色" /></picture></a> &ensp;
-  <a href="https://shima.miruku.tech/zh/#craft"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/spring.png" /><img src="site/native/spring-motion.png" width="400" alt="重播灵动岛展开与收起的弹簧动画" title="重播灵动岛展开与收起的弹簧动画" /></picture></a>
-</p>
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/?preview=power#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/energy.png" /><img src="site/native/energy-motion.png" width="400" alt="电池状态与省电模式" title="电池状态与省电模式" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/?preview=privacy#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/privacy-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/privacy-light-motion.png" /><img src="site/native/privacy-dark-motion.png" width="314" alt="摄像头、麦克风和定位提示" title="摄像头、麦克风和定位提示" /></picture></a></td>
+  </tr>
+</table>
+
+**配色与展开**　岛面随背景明暗切换。点开胶囊时，宽度先舒展，播放控件随后展开。
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/#appearance"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/contrast.png" /><img src="site/native/contrast-motion.png" width="225" alt="拖动明暗分界线，体验自适应配色" title="拖动明暗分界线，体验自适应配色" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/#craft"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/spring.png" /><img src="site/native/spring-motion.png" width="400" alt="重播灵动岛展开与收起的弹簧动画" title="重播灵动岛展开与收起的弹簧动画" /></picture></a></td>
+  </tr>
+</table>
 
 ## 快速开始
 
