@@ -79,6 +79,7 @@ public partial class IslandWindow
     private string? _lastArtistIntroTrackKey;
     private double _instrumentalAge;
     private readonly RoseSelection _roseSelection = new(Random.Shared);
+    private Geometry? _regularRoseTrack;
     private readonly RoseClockTracker _roseClock = new();
 
     internal TimeSpan RoseDisplayedPosForTest => _roseClock.DisplayedPos;
@@ -1699,7 +1700,7 @@ public partial class IslandWindow
         _roseMix.SnapTo(0);
         _roseClock.Reset();
 
-        RoseExitPrism.Begin(RoseGlass.For(InterludeRose.Variant).ExitPalette);
+        RoseExitPrism.Begin(RoseGlass.For(InterludeRose.Variant).ExitPalette, InterludeRose.Variant == RoseVariant.Kaf);
         RoseExitPrism.Visibility = Visibility.Visible;
         RoseExitPrism.Opacity = 1.0;
         HookRender();
@@ -1793,8 +1794,11 @@ public partial class IslandWindow
     private void ObserveRoseCue(Contracts.IslandActivity? activity)
     {
         if (!_roseSelection.Observe(activity)) return;
-        _roseClock.Reset();
-        InterludeRose.SetSpectrum(default);
+        if (!_roseSelection.IsArtistCorrection)
+        {
+            _roseClock.Reset();
+            InterludeRose.SetSpectrum(default);
+        }
         InterludeRose.Select(_roseSelection.Selected);
     }
 
@@ -1920,12 +1924,19 @@ public partial class IslandWindow
             var progress = span > 1.0 ? Ramp(elapsed, .45, span - .55) : Ramp(elapsed, 0, Math.Max(0.001, span));
             InterludeRose.SetProgress(MotionPreferences.IsReducedMotion
                 ? (double)new RoseTiming(progress).Completed / RoseTiming.Count : progress);
-            var wingBrush = RoseGlass.For(InterludeRose.Variant).WingBrush(_lightSurface.Current > .5);
+            var light = _lightSurface.Current > .5;
+            var wingBrush = RoseGlass.For(InterludeRose.Variant).WingBrush(light);
             if (!ReferenceEquals(RoseWingTrack.Stroke, wingBrush))
             {
+                // Keep the original wing loops for the six regular designs.
+                _regularRoseTrack ??= RoseWingTrack.Data;
+                var kaf = InterludeRose.Variant == RoseVariant.Kaf;
+                RoseWingTrack.Data = kaf ? KafRoseGlass.Strand : _regularRoseTrack;
+                RoseWingTrack.StrokeThickness = kaf ? .54 : .75;
+                RoseWingTrack.Opacity = kaf ? .56 : 1;
                 RoseWingTrack.Stroke = wingBrush;
                 RoseWingStars.Fill = wingBrush;
-                RoseWingLights.Fill = wingBrush;
+                RoseWingLights.Fill = kaf ? KafRoseGlass.DotBrush(light) : wingBrush;
             }
             if (RoseWingLights.Data is not GeometryGroup dots)
             {

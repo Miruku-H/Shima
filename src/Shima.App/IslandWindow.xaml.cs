@@ -1938,9 +1938,18 @@ public partial class IslandWindow : Window
         var prevArtwork = _renderedArtwork;
         var prevHadChart = ChartPanel.Visibility == Visibility.Visible && Chart.BarCount > 0;
 
+        // 补齐或短暂丢失同段间奏的艺人字段时，保留当前圆窗。仍让下方的
+        // titleOrSubChanged 更新文字和配色，避免拍下旧款再从封面重播进场。
+        var roseCreditUpdate = (_roseMix.Current > 0 || _roseExitActive)
+            && prevActivity is { ProviderId: MediaViewId, Cue.End: not null }
+            && activity is { ProviderId: MediaViewId }
+            && prevActivity.Id == activity.Id && prevActivity.Title == activity.Title
+            && prevActivity.Cue == activity.Cue
+            && (string.IsNullOrWhiteSpace(prevActivity.Subtitle) || string.IsNullOrWhiteSpace(activity.Subtitle));
+
         // 切歌（同一个活动但内容换了）要交叉淡化，不能硬切。
         // 判据只看文字不看封面；同为时钟且仅分钟跳变时跳过整卡快照，交给 RollingClockText 仅滚变化位。
-        var contentChanged = _activity is not null
+        var contentChanged = !roseCreditUpdate && _activity is not null
             && activity is not null
             && (_activity.Title != activity.Title
                 || _activity.Subtitle != activity.Subtitle);

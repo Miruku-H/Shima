@@ -333,9 +333,34 @@ public static class RoseSyncTests
             var backfillSame = !sel.Observe(baseRoseAct with { Subtitle = "Miruku" }) && sel.Selected == pickedVariant;
             var differentArtistRedraw = sel.Observe(baseRoseAct with { Subtitle = "Other Artist" });
 
-            Check("RoseSelection 在同一间奏内延迟补全艺人名绝不重抽样式，真正换曲/换艺人正常重抽",
+            Check("RoseSelection 同段补全普通艺人不重抽样式，真正换曲/换艺人正常重抽",
                 firstDraw && backfillSame && differentArtistRedraw,
                 $"first={firstDraw}, backfillSame={backfillSame}, diffRedraw={differentArtistRedraw}");
+
+            var artistPicks = new RoseSelection(new Random(52));
+            var kafAct = baseRoseAct with { Subtitle = "花譜" };
+            var backfilled = artistPicks.Observe(baseRoseAct) && artistPicks.Selected != RoseVariant.Kaf
+                && artistPicks.Observe(kafAct) && artistPicks.IsArtistCorrection && artistPicks.Selected == RoseVariant.Kaf
+                && !artistPicks.Observe(baseRoseAct) && !artistPicks.IsArtistCorrection
+                && !artistPicks.Observe(kafAct) && artistPicks.Selected == RoseVariant.Kaf;
+            var titled = baseRoseAct with { Title = "花譜 - Nocturne" };
+            var corrected = artistPicks.Observe(titled) && !artistPicks.IsArtistCorrection && artistPicks.Selected == RoseVariant.Kaf
+                && artistPicks.Observe(titled with { Subtitle = "初音未来" }) && artistPicks.IsArtistCorrection
+                && artistPicks.Selected != RoseVariant.Kaf;
+            Check("同一间奏补全艺人时仅在专属归属变更时切换，歌手字段优先于曲名",
+                backfilled && corrected, $"backfilled={backfilled}, corrected={corrected}");
+
+            var aliases = true;
+            foreach (var artist in new[] { "花譜", "花谱", "KAF", "かふ", "カフ" })
+                aliases &= artistPicks.Observe(baseRoseAct with { Subtitle = artist })
+                    && !artistPicks.IsArtistCorrection && artistPicks.Selected == RoseVariant.Kaf;
+            var excluded = true;
+            foreach (var artist in new[] { "KAFU", "Kafka", "カフェ", "カフカ", "Alan Walker feat. KAF" })
+                excluded &= artistPicks.Observe(baseRoseAct with { Subtitle = artist })
+                    && !artistPicks.IsArtistCorrection && artistPicks.Selected != RoseVariant.Kaf;
+            excluded &= artistPicks.Observe(baseRoseAct with { Title = "百花谱" }) && artistPicks.Selected != RoseVariant.Kaf;
+            Check("专属间奏复用开场艺人仲裁，识别花譜别名并排除相似词及更优先艺人",
+                aliases && excluded, $"aliases={aliases}, excluded={excluded}");
 
             // RoseClockTracker 纯时钟：120fps 外推略超前于 110ms 到达的推进样本时绝不锯齿倒走；真实回拖/前跳立即对齐
             var clock = new IslandWindow.RoseClockTracker();

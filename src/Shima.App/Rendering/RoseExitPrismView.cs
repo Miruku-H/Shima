@@ -39,6 +39,7 @@ internal sealed class RoseExitPrismView : FrameworkElement
         Geometry.Parse("M0,-1 Q0.16,-0.16 1,0 Q0.16,0.16 0,1 Q-0.16,0.16 -1,0 Q-0.16,-0.16 0,-1 Z"));
 
     private RoseExitPalette _palette;
+    private bool _sakura;
     internal SolidColorBrush RimBrush { get; private set; } = Brushes.Transparent;
 
     internal readonly record struct FrameState(
@@ -153,10 +154,11 @@ internal sealed class RoseExitPrismView : FrameworkElement
     }
 
     // The lyric cue may change while the beam is still on screen.
-    internal void Begin(RoseExitPalette palette)
+    internal void Begin(RoseExitPalette palette, bool sakura = false)
     {
         Reset();
         _palette = palette;
+        _sakura = sakura;
         _lightAmount = -1;
     }
 
@@ -186,6 +188,7 @@ internal sealed class RoseExitPrismView : FrameworkElement
 
     internal void Reset()
     {
+        _sakura = false;
         _elapsedSeconds = -1.0;
         _frame = default;
         InvalidateVisual();
@@ -194,6 +197,8 @@ internal sealed class RoseExitPrismView : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         var f = _frame;
+        if (_sakura)
+            KafRoseGlass.DrawDeparture(dc, ActualWidth / 2, ActualHeight / 2, _elapsedSeconds, _lightAmount);
         if (f.BeamAlpha <= 0.004 || f.BeamSpanFraction <= 0.004) return;
 
         var w = ActualWidth > 1.0 ? ActualWidth : _spanWidth;

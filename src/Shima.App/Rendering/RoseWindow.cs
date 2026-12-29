@@ -5,7 +5,7 @@ using Shima.Core;
 
 namespace Shima.Rendering;
 
-internal enum RoseVariant { Vesper, Polaris, Solstice, Wisteria, Lotus, Cathedral }
+internal enum RoseVariant { Vesper, Polaris, Solstice, Wisteria, Lotus, Cathedral, Kaf }
 
 /// <summary>
 /// Selection follows a media cue, not an animation's lifetime. Returning from a
@@ -14,15 +14,22 @@ internal enum RoseVariant { Vesper, Polaris, Solstice, Wisteria, Lotus, Cathedra
 internal sealed class RoseSelection
 {
     private readonly record struct Segment(string Id, string Title, string? Artist, TimeSpan Start, TimeSpan End);
-    private static readonly RoseVariant[] Choices = Enum.GetValues<RoseVariant>();
+    // Artist designs must never enter the independent, uniformly random draw.
+    private static readonly RoseVariant[] Choices =
+    [
+        RoseVariant.Vesper, RoseVariant.Polaris, RoseVariant.Solstice,
+        RoseVariant.Wisteria, RoseVariant.Lotus, RoseVariant.Cathedral
+    ];
     private Segment? _current;
     private readonly Random _random;
 
     internal RoseSelection(Random random) => _random = random;
     internal RoseVariant Selected { get; private set; }
+    internal bool IsArtistCorrection { get; private set; }
 
     internal bool Observe(IslandActivity? activity)
     {
+        IsArtistCorrection = false;
         if (activity is not null && activity.ProviderId != "media") return false;
         if (activity?.Cue is not { End: { } end } cue)
         {
@@ -31,28 +38,32 @@ internal sealed class RoseSelection
         }
 
         var key = new Segment(activity.Id, activity.Title, activity.Subtitle, cue.Start, end);
-        if (_current is { } prev)
+        if (_current == key) return false;
+        var isKaf = IslandWindow.ResolveArtistIntroKind(key.Title, key.Artist) == IslandWindow.ArtistIntroKind.Kaf;
+        if (_current is { } prev && prev.Id == key.Id && prev.Title == key.Title
+            && prev.Start == key.Start && prev.End == key.End)
         {
-            if (prev == key) return false;
-            // 同曲同间奏仅发生延迟补全艺人名（空 -> 非空）时视为同一间奏，绝不中途重抽彩窗样式
-            if (prev.Id == key.Id
-                && prev.Title == key.Title
-                && prev.Start == key.Start
-                && prev.End == key.End
-                && string.IsNullOrWhiteSpace(prev.Artist)
-                && !string.IsNullOrWhiteSpace(key.Artist))
+            // Keep the last known artist during a temporary metadata gap. A late
+            // artist field can override title-based routing without rerolling
+            // a generic window when the artist class hasn't changed.
+            if (string.IsNullOrWhiteSpace(key.Artist)) return false;
+            if (string.IsNullOrWhiteSpace(prev.Artist))
             {
-                _current = key;
-                return false;
+                if (isKaf == (Selected == RoseVariant.Kaf))
+                {
+                    _current = key;
+                    return false;
+                }
+                IsArtistCorrection = true;
             }
         }
         _current = key;
-        Selected = Choices[_random.Next(Choices.Length)];
+        Selected = isKaf ? RoseVariant.Kaf : Choices[_random.Next(Choices.Length)];
         return true;
     }
 }
 
-/// <summary>六款间奏彩窗共用歌曲进度、103 DIP 外框和原有退场时钟。</summary>
+/// <summary>间奏彩窗共用歌曲进度、103 DIP 外框和原有退场时钟。</summary>
 internal sealed class RoseWindow : FrameworkElement
 {
     internal const double Diameter = 103;

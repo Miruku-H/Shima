@@ -198,7 +198,8 @@ internal sealed partial class RoseGlass : IRoseDesign
         new(() => new RoseGlass(RoseVariant.Solstice, 0xffd389, 0x301420, 0xffae3a, 0xff6b46, 0xffca6a, 0xff9157)),
         new(() => new RoseGlass(RoseVariant.Wisteria, 0xf6d0fd, 0x21123b, 0xc390ff, 0xff90ce, 0x8c7bff, 0x92bcff)),
         new(() => new RoseGlass(RoseVariant.Lotus, 0xf7d48d, 0x09272e, 0x1cd7a2, 0x71e0f0, 0x33cbb1, 0xbce179)),
-        new(() => new CathedralRoseGlass())
+        new(() => new CathedralRoseGlass()),
+        new(() => new KafRoseGlass())
     ];
 
     internal static IRoseDesign For(RoseVariant variant) => Designs[(int)variant].Value;

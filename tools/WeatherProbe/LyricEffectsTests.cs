@@ -688,7 +688,7 @@ public static class LyricEffectsTests
             WantsMainSlot = true,
         };
         var selection = CheckRoseSelection(roseMidAct);
-        Check("六款彩窗按间奏独立抽取，暂停、拖动及通知覆盖不重抽，切歌和再次进入重新抽取", selection.ok, selection.detail);
+        Check("普通曲六款彩窗按间奏独立抽取，暂停、拖动及通知覆盖不重抽，切歌和再次进入重新抽取", selection.ok, selection.detail);
         var roseOpenAct = roseMidAct with { LyricPosition = TimeSpan.FromMilliseconds(29_750) };
         Check("OpeningAfterInterlude 仅在间奏结束前 <= 280ms 亮起",
             !roseMidAct.OpeningAfterInterlude && roseOpenAct.OpeningAfterInterlude,
@@ -769,15 +769,15 @@ public static class LyricEffectsTests
                     Directory.CreateDirectory(shotDir);
 
                 var response = CheckRoseSpectrum(shotDir);
-                results.Add(("真实 FFT 驱动六款彩窗，只有点亮的刻度向内伸缩", response.ok, response.detail));
+                results.Add(("真实 FFT 驱动七款彩窗，只有点亮的刻度向内伸缩", response.ok, response.detail));
                 var unified = CheckRoseUnifiedTicksAndSmoothing(shotDir);
-                results.Add(("六款彩窗统一向内律动刻度、120fps 零分配平滑、200ms 抗断档与窗体缓存合批", unified.ok, unified.detail));
+                results.Add(("七款彩窗统一向内律动刻度、120fps 零分配平滑、200ms 抗断档与窗体缓存合批", unified.ok, unified.detail));
                 var arrival = CheckRoseArrival();
-                results.Add(("教堂彩窗从十二点整瓣渐亮，另五款逐瓣伸展到位，主瓣不补闪，瓣间珠到点渐亮，两翼圆点平滑长大", arrival.ok, arrival.detail));
+                results.Add(("教堂彩窗从十二点整瓣渐亮，另六款逐瓣伸展到位，主瓣不补闪，瓣间珠到点渐亮，两翼圆点平滑长大", arrival.ok, arrival.detail));
                 var exits = CheckRoseExitColors(shotDir);
-                results.Add(("六款彩窗退场光晕与封面同色，切换深浅主题保留窗格色", exits.ok, exits.detail));
+                results.Add(("七款彩窗退场光晕与封面同色，切换深浅主题保留窗格色", exits.ok, exits.detail));
                 var glass = CheckRoseGlass(shotDir);
-                results.Add(("六款彩窗 2× 渲染，每款五个进度、满窗亮度和回拖复现", glass.ok, glass.detail));
+                results.Add(("七款彩窗 2× 渲染，每款五个进度、满窗亮度和回拖复现", glass.ok, glass.detail));
 
                 var win = new IslandWindow();
                 try
@@ -2042,6 +2042,45 @@ public static class LyricEffectsTests
                             "STA 4j. V1 光虹展幕彩窗退场：顺旋凝光、双主题水平彩色光棱展幕、封面同色余晖、完播彻底清理与减少动画降级",
                             gatherOk && beamMidOk && cleanupOk && v1ReducedSkipped,
                             $"gather={gatherOk}(rot={win.RoseRotate.Angle:F1}), beamMid={beamMidOk}, cleanup={cleanupOk}, reduced={v1ReducedSkipped}"));
+
+                        // 4j-2. A late KAF credit changes only the design. Returning to
+                        // another artist must restore the regular XAML wing geometry.
+                        var regularTrack = win.RoseWingTrack.Data;
+                        var pending = v1RoseAct with { Title = "Starlight", Subtitle = null, Progress = .65 };
+                        win.SetActivityForTest(pending);
+                        StepFrames(win, ref nowMs, 55);
+                        var beforeCredit = win.InterludeRose.Progress;
+                        var credited = pending with { Subtitle = "花譜" };
+                        win.SetActivityForTest(credited);
+                        StepFrames(win, ref nowMs, 4);
+                        var bloom = win.InterludeRose.Variant == RoseVariant.Kaf
+                            && win.InterludeRose.Opacity > .9 && win.RoseWings.Opacity > .5
+                            && Math.Abs(win.InterludeRose.Progress - beforeCredit) < .035
+                            && beforeCredit > .5 && ReferenceEquals(win.RoseWingTrack.Data, KafRoseGlass.Strand);
+                        var darkTint = win.RoseWingStars.Fill;
+                        if (!string.IsNullOrWhiteSpace(shotDir))
+                            SaveShot(win, Path.Combine(shotDir, "kaf-rose-dark.png"));
+                        win.SetLightSurfaceForTest(light: true, immediate: true);
+                        StepFrames(win, ref nowMs, 2);
+                        var lightTint = win.RoseWingStars.Fill;
+                        if (!string.IsNullOrWhiteSpace(shotDir))
+                            SaveShot(win, Path.Combine(shotDir, "kaf-rose-light.png"));
+                        win.SetLightSurfaceForTest(light: false, immediate: true);
+                        win.SetActivityForTest(credited with { LyricPosition = TimeSpan.FromMilliseconds(29_750) });
+                        StepFrames(win, ref nowMs, 12);
+                        var kafExit = win.IsRoseExitActiveForTest && win.RoseExitPrism.Visibility == Visibility.Visible;
+                        if (!string.IsNullOrWhiteSpace(shotDir))
+                            SaveShot(win, Path.Combine(shotDir, "kaf-rose-exit.png"));
+                        win.SetActivityForTest(v1AfterLyric with { Title = credited.Title, Subtitle = credited.Subtitle });
+                        StepFrames(win, ref nowMs, 42);
+                        win.SetActivityForTest(v1RoseAct);
+                        StepFrames(win, ref nowMs, 50);
+                        var restored = win.InterludeRose.Variant != RoseVariant.Kaf
+                            && ReferenceEquals(win.RoseWingTrack.Data, regularTrack)
+                            && win.RoseWingTrack.Opacity == 1 && win.RoseWingTrack.StrokeThickness == .75;
+                        results.Add(("STA 4j-2. 花譜彩窗补齐艺人、双主题细线、专属退场与普通窗复位",
+                            bloom && !ReferenceEquals(darkTint, lightTint) && kafExit && restored,
+                            $"bloom={bloom}, progress={beforeCredit:F3}, theme={!ReferenceEquals(darkTint, lightTint)}, exit={kafExit}, restored={restored}"));
                     }
 
                     // 4k. 初音未来（Hatsune Miku）M04 青瓷折光开场：中/日/英多语种触发、青瓷折面与星芒、双主题 2x 截图、平滑交接、同曲不重播、跨艺人无缝切换、展开让位与减少动画跳过
@@ -3253,6 +3292,7 @@ public static class LyricEffectsTests
         // including intentional consecutive repeats. The live UI uses Random.Shared.
         var expected = new Random(1705);
         var picks = new RoseSelection(new Random(1705));
+        var mixed = new RoseSelection(new Random(1705));
         var counts = new int[6];
         var boundaryOk = true;
         var held = true;
@@ -3267,7 +3307,16 @@ public static class LyricEffectsTests
             };
             var old = picks.Selected;
             var chosen = expected.Next(counts.Length);
+            var kaf = activity with { Subtitle = "花譜" };
+            if (!mixed.Observe(kaf) || mixed.Selected != RoseVariant.Kaf
+                || mixed.Observe(kaf with { IsPlaying = false }) || mixed.Observe(kaf with { ProviderId = "clock" })
+                || mixed.Observe(kaf with { LyricPosition = start }) || mixed.Selected != RoseVariant.Kaf)
+                return (false, $"KAF selection changed during cue {i}");
+            // The dedicated artist must neither appear in nor advance the ordinary draw.
+            if (!mixed.Observe(activity) || (int)mixed.Selected != chosen)
+                return (false, $"KAF affected the generic draw at cue {i}");
             boundaryOk &= picks.Observe(activity) && (int)picks.Selected == chosen;
+            if (picks.Selected == RoseVariant.Kaf) return (false, $"KAF leaked into generic cue {i}");
             if (i != 0 && picks.Selected == old) repeats++;
             counts[(int)picks.Selected]++;
             held &= !picks.Observe(activity with { IsPlaying = false })
@@ -3359,7 +3408,7 @@ public static class LyricEffectsTests
                 }
             }
         }
-        return (true, $"FFT {low}/{high}, silence, 6 designs × 4 progress samples");
+        return (true, $"FFT {low}/{high}, silence, 7 designs × 4 progress samples");
     }
 
     private static (bool ok, string detail) CheckRoseUnifiedTicksAndSmoothing(string? shotDir)
@@ -3484,7 +3533,7 @@ public static class LyricEffectsTests
         if (!survived200 || !preservedAvgAt400 || !resetAfter1600)
             return (false, $"RoseSpectrum gap fail: s200={survived200}(alive={aliveAt200},avg={avgBeforeGap:F3}->{avgAfter200:F3}), p400={preservedAvgAt400}(stale={staleAt400},avg={avgAfter400:F3}), r1600={resetAfter1600}");
 
-        // 4) 六款彩窗窗体缓存（律动帧零重建窗体）+ 稳态 120fps / 退场 240fps + 导出 2× 六款合图
+        // 4) 彩窗窗体缓存（律动帧零重建窗体）+ 稳态 120fps / 退场 240fps + 导出 2× 合图
         var music = new float[RoseSpectrum.Count];
         for (var i = 0; i < music.Length; i++)
         {
@@ -3495,13 +3544,14 @@ public static class LyricEffectsTests
 
         const int tilePx = 206;
         var variants = Enum.GetValues<RoseVariant>();
+        var sheetHeight = 18 + 136 * ((variants.Length + 2) / 3);
         var sheetVisual = shotDir is not null ? new DrawingVisual() : null;
         DrawingContext? sheetDc = sheetVisual?.RenderOpen();
         try
         {
             if (sheetDc is not null)
             {
-                sheetDc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x0B, 0x0C, 0x10)), null, new Rect(0, 0, 390, 290));
+                sheetDc.DrawRectangle(new SolidColorBrush(Color.FromRgb(0x0B, 0x0C, 0x10)), null, new Rect(0, 0, 390, sheetHeight));
             }
             var typeface = new Typeface(new FontFamily("Segoe UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
             for (var idx = 0; idx < variants.Length; idx++)
@@ -3583,11 +3633,11 @@ public static class LyricEffectsTests
 
         if (shotDir is not null && sheetVisual is not null)
         {
-            var sheet = new RenderTargetBitmap(780, 580, 192, 192, PixelFormats.Pbgra32);
+            var sheet = new RenderTargetBitmap(780, sheetHeight * 2, 192, 192, PixelFormats.Pbgra32);
             sheet.Render(sheetVisual);
             var encoder = new PngBitmapEncoder();
             encoder.Frames.Add(BitmapFrame.Create(sheet));
-            using var stream = File.Create(Path.Combine(shotDir, "rose-6-unified.png"));
+            using var stream = File.Create(Path.Combine(shotDir, $"rose-{variants.Length}-unified.png"));
             encoder.Save(stream);
         }
 
@@ -3601,7 +3651,7 @@ public static class LyricEffectsTests
         if (steadyRoseFps != IslandWindow.PulseTargetFps || exitRoseFps < 240.0)
             return (false, $"FPS mismatch: steady={steadyRoseFps}, exit={exitRoseFps}");
 
-        return (true, $"unified 72 ticks, stepSpectrum(decay={decayFrames}f,alloc=0), gap(200ms/400ms/1600ms), 6× bodyCache=1, fps={steadyRoseFps}/{exitRoseFps}");
+        return (true, $"unified 72 ticks, stepSpectrum(decay={decayFrames}f,alloc=0), gap(200ms/400ms/1600ms), {variants.Length}× bodyCache=1, fps={steadyRoseFps}/{exitRoseFps}");
     }
 
     private static (bool ok, string detail) CheckRoseArrival()
@@ -3701,14 +3751,16 @@ public static class LyricEffectsTests
                     continue;
                 }
                 Render((n - 1) / 12d);
-                var inner = Light(n, 21, 24);
+                // The KAF crown covers the inner 24.4 DIP, including its golden tips.
+                var (from, to) = design == RoseVariant.Kaf ? (25, 27) : (21, 24);
+                var inner = Light(n, from, to);
                 Render((n - .5) / 12d);
-                var growing = Light(n, 21, 24);
+                var growing = Light(n, from, to);
                 var tipBefore = Light(n, 33, 37);
-                if (design is RoseVariant.Vesper or RoseVariant.Lotus)
+                if (design is RoseVariant.Vesper or RoseVariant.Lotus or RoseVariant.Kaf)
                 {
                     // The bead stays dim until contact, then brightens in place.
-                    var side = design == RoseVariant.Vesper ? 35 : 34;
+                    var side = design switch { RoseVariant.Vesper => 35, RoseVariant.Kaf => 37, _ => 34 };
                     int Bead() => Light(n - .5, side - 1, side + 1);
                     var contact = Bead();
                     Render((n - .501) / 12d);
@@ -3735,7 +3787,7 @@ public static class LyricEffectsTests
                 checkedRays++;
             }
         }
-        return (checkedRays == 60 && cathedralPanes == 12, $"verified {checkedRays} arrival angles and {cathedralPanes} cathedral panes");
+        return (checkedRays == 72 && cathedralPanes == 12, $"verified {checkedRays} arrival angles and {cathedralPanes} cathedral panes");
     }
 
     private static (bool ok, string detail) CheckRoseExitColors(string? shotDir)
@@ -3787,7 +3839,7 @@ public static class LyricEffectsTests
             using var file = File.Create(Path.Combine(shotDir, "rose-exit-palettes.png"));
             encoder.Save(file);
         }
-        return (colors.Count == 12, $"unique theme colors={colors.Count}/12");
+        return (colors.Count == 14, $"unique theme colors={colors.Count}/14");
     }
 
     private static (bool ok, string detail) CheckRoseGlass(string? shotDir)
@@ -3847,8 +3899,8 @@ public static class LyricEffectsTests
             using var file = File.Create(Path.Combine(shotDir, "rose-five-phases.png"));
             encoder.Save(file);
         }
-        return (signatures.Count == 30 && brightened == 6 && stable,
-            $"distinct={signatures.Count}/30, brightened={brightened}/6, seekStable={stable}");
+        return (signatures.Count == 35 && brightened == 7 && stable,
+            $"distinct={signatures.Count}/35, brightened={brightened}/7, seekStable={stable}");
     }
 
 
