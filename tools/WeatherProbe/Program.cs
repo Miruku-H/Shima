@@ -465,6 +465,20 @@ if (args.Contains("--clock-chime") || args.Contains("--clock-chime-shots"))
     return WeatherProbe.ClockChimeTests.Run(shotDir) ? 0 : 2;
 }
 
+if (args.Contains("--whats-new"))
+{
+    return WeatherProbe.WhatsNewTests.Run() ? 0 : 2;
+}
+
+if (args.Contains("--whats-new-shots"))
+{
+    var idx = Array.IndexOf(args, "--whats-new-shots");
+    var outDir = idx >= 0 && idx + 1 < args.Length && !args[idx + 1].StartsWith("--", StringComparison.Ordinal)
+        ? args[idx + 1]
+        : Path.Combine(Environment.CurrentDirectory, "whats-new-shots");
+    return WeatherProbe.WhatsNewTests.RenderWhatsNewShots(outDir) ? 0 : 2;
+}
+
 var greetingIndex = Array.IndexOf(args, "--greeting-shots");
 if (greetingIndex >= 0)
 {
@@ -599,6 +613,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("StartupEntranceTests", () => WeatherProbe.StartupEntranceTests.Run()),
         ("RightSplitAlertsTests", () => WeatherProbe.RightSplitAlertsTests.Run()),
         ("ClockChimeTests", () => WeatherProbe.ClockChimeTests.Run()),
+        ("WhatsNewTests", () => WeatherProbe.WhatsNewTests.Run()),
     };
 
     var realCfgPath = AppConfig.DefaultFilePath;

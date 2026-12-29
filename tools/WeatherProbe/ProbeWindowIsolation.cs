@@ -19,6 +19,7 @@ internal static class ProbeWindowIsolation
         Isolate(typeof(IslandWindow));
         Isolate(typeof(AgyContextPreviewWindow));
         Isolate(typeof(NetEaseSmtcGuideWindow));
+        Isolate(typeof(WhatsNewWindow));
     }
 
     private static void Isolate(Type type)
