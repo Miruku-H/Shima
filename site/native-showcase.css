@@ -126,12 +126,64 @@
 #native-rose img { width: 85.333%; }
 #native-rose .rose-loading {
   position: absolute;
-  bottom: 10px;
-  right: 16px;
-  z-index: 2;
-  color: #ebd8b5;
-  font: 12px var(--ui);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
+.rose-flaps {
+  position: absolute;
+  right: 16px;
+  top: 14px;
+  z-index: 2;
+  display: none;
+  pointer-events: none;
+  color: #e6cda0;
+  font: 600 12px/1 var(--mono);
+  letter-spacing: .34em;
+  perspective: 240px;
+}
+#native-rose[aria-busy=true] .rose-flaps { display: flex; }
+.rose-flaps::after {
+  content: '';
+  position: absolute;
+  inset: auto .34em -7px 0;
+  height: 1px;
+  background: linear-gradient(90deg, #e6cda080, #e6cda015);
+  transform-origin: left;
+}
+.rose-flaps b {
+  position: relative;
+  font-weight: inherit;
+  backface-visibility: hidden;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .rose-flaps { animation: rose-arrive .3s ease-out .14s both; }
+  .rose-flaps::after { animation: rose-line 1.4s ease-out .14s both; }
+  .rose-flaps b, .rose-flaps b::after {
+    animation: rose-flip 2.4s cubic-bezier(.45,0,.3,1) infinite;
+    animation-delay: calc(-1.25s + var(--i) * 70ms);
+  }
+  .rose-flaps b::after {
+    position: absolute;
+    left: 0;
+    top: 0;
+    content: attr(data-c);
+    color: #fff3d6;
+    text-shadow: 0 0 8px #ffd68ce6;
+    animation-name: rose-landing;
+  }
+}
+@keyframes rose-arrive { from { opacity: 0; transform: translateY(-4px); } }
+@keyframes rose-line { from { transform: scaleX(0); } }
+@keyframes rose-flip {
+  0%, 62%, 84%, 100% { transform: rotateX(0); opacity: 1; }
+  66% { transform: rotateX(88deg); opacity: .35; }
+  70% { transform: rotateX(-88deg); opacity: .35; }
+  74% { transform: rotateX(88deg); opacity: .5; }
+  78% { transform: rotateX(-88deg); opacity: .5; }
+}
+@keyframes rose-landing { 0%, 62%, 100% { opacity: 0; } 84% { opacity: 1; } }
 #native-rose .leaving { z-index: 1; }
 #native-rose .rose-index {
   position: absolute;

@@ -322,7 +322,8 @@
       const timeout = setTimeout(() => controller.abort(), 45000);
       entry = { controller, users: 0 };
       films.set(name, entry);
-      entry.promise = fetch(flow + name + '.webm', { signal: controller.signal })
+      const movie = name.startsWith('rose-') && !navigator.connection?.saveData ? name + '-hd' : name;
+      entry.promise = fetch(flow + movie + '.webm', { signal: controller.signal })
         .then((response) => {
           if (!response.ok) throw new Error('HTTP ' + response.status);
           return response.blob();
@@ -437,9 +438,9 @@
         // Give the compact demos the same immediate feedback as the gallery.
         // A late poster must never replace an already decoded movie.
         let presented = false;
-        const poster = bitmap(url(id));
+        const poster = bitmap(flow + id + '-hd.webp');
         poster.then((still) => {
-          if (!presented && !signal.aborted) present(still, null, 300);
+          if (!presented && !signal.aborted) present(still, null, 256);
         }).catch(() => {});
         filmSrc(id, signal)
           .then((src) => {
@@ -452,7 +453,7 @@
               video.onloadeddata = null;
               video.loop = true;
               presented = true;
-              present(video, () => video.play().catch(fallback));
+              present(video, () => video.play().catch(fallback), 300);
             };
           })
           .catch(fallback);
@@ -1096,7 +1097,7 @@
     slot.append(counter);
     // The first native still travels with the document, including on a cold visit.
     const firstPoster = $('img', slot)?.src || url('rose-5');
-    const posterSrc = (id) => Number(id) === 5 ? firstPoster : url('rose-' + id);
+    const posterSrc = (id) => Number(id) === 5 ? firstPoster : flow + 'rose-' + id + '-hd.webp';
     for (const tab of tabs) {
       const thumb = new Image();
       thumb.loading = 'lazy';
@@ -1108,7 +1109,16 @@
     const notice = document.createElement('span');
     notice.className = 'rose-loading';
     notice.setAttribute('role', 'status');
-    slot.append(notice);
+    const letters = document.createElement('span');
+    letters.className = 'rose-flaps';
+    letters.setAttribute('aria-hidden', 'true');
+    for (const [i, c] of [...'LOADING'].entries()) {
+      const letter = document.createElement('b');
+      letter.style.setProperty('--i', i);
+      letter.textContent = letter.dataset.c = c;
+      letters.append(letter);
+    }
+    slot.append(notice, letters);
     let current = $('img', slot), loading, loadingAbort, timer, warm;
     let due = 0, remainder = 0, fallback = false, jumpPending = false;
     const busy = () => !!loadingAbort;

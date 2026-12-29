@@ -267,3 +267,24 @@
     display: none;
   }
 }
+
+/* The ledge and its paint move in the same local coordinate system. */
+.winter-ledge:not(#scr, #privacy, .x-priv) { position: relative; }
+.winter-mount { min-width: 0; }
+.show-native > .winter-mount { display: none; }
+.winter-cap {
+  position: absolute;
+  inset: -24px 0 auto;
+  width: 100%;
+  height: 46px;
+  z-index: 5;
+  pointer-events: none;
+  display: none;
+}
+@media screen {
+  .winter-active .winter-cap { display: block; }
+}
+.winter-active #privacy,
+.winter-active #tilt .x-tilt__in { overflow: visible !important; }
+.winter-active #privacy::before { max-width: 100%; max-height: 90%; }
+.winter-active #tilt .x-set-stage { overflow: hidden; border-radius: 0 0 19px 19px; }

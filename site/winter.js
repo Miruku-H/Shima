@@ -465,12 +465,32 @@
 
     function register(selector, max, radius = 15) {
       for (const el of document.querySelectorAll(selector)) {
-        banks.set(el, { el, max, radius, depth: [], limit: [], stage: el.closest(".x-stage-item") });
+        // Attach snow to the actual moving surface. A viewport canvas can lag
+        // compositor scrolling, sticky positioning or a reveal transform by one frame.
+        let host = el;
+        if (el.classList.contains('x-desk')) {
+          // Keep the desk's own clipping intact for its contents and wallpaper.
+          host = document.createElement('div');
+          host.className = 'winter-mount';
+          el.before(host);
+          host.append(el);
+        }
+        const cap = document.createElement('canvas');
+        cap.className = 'winter-cap';
+        cap.setAttribute('aria-hidden', 'true');
+        host.classList.add('winter-ledge');
+        host.append(cap);
+        const pen = cap.getContext('2d');
+        const shade = pen.createLinearGradient(0, -6, 0, 4);
+        shade.addColorStop(0, '#ffffff');
+        shade.addColorStop(.6, '#f1faff');
+        shade.addColorStop(1, '#aec9db');
+        banks.set(el, { el, host, cap, pen, shade, max, radius, depth: [], limit: [], stage: el.closest(".x-stage-item") });
         ledges.observe(el);
       }
     }
     register("#scr", 18, 24);
-    register("#figs, .x-index, .x-table, .x-priv", 9, 0);
+    register("#figs, .x-index, .x-table-wrap, .x-priv > .x-rev", 9, 0);
     register(".x-desk, #craft .x-shot, #tilt .x-shot", 11);
     register("#privacy, .x-foot, #craft", 18, 0);
     register("#faq .x-narrow", 13, 24);
@@ -506,6 +526,11 @@
       bank.lip = lipShape;
       bank.drop = edgeDrop;
       bank.shape = null;
+      const capHeight = bank.el.id === 'privacy' ? 94 : 46;
+      bank.cap.width = Math.ceil(w * Math.min(2, devicePixelRatio || 1));
+      bank.cap.height = Math.round(capHeight * Math.min(2, devicePixelRatio || 1));
+      bank.cap.style.height = capHeight + 'px';
+      bank.pen.setTransform(bank.cap.width / w, 0, 0, bank.cap.height / capHeight, 0, 0);
     }
     function inView(list) {
       list.length = 0;
@@ -513,15 +538,19 @@
         const bank = banks.get(el);
         if (bank.stage?.inert) continue;
         const b = el.getBoundingClientRect();
-        if (b.top < -12 || b.top > height + 26 || b.width < 12) continue;
+        if (b.width < 12) continue;
 
-        if (Math.abs((bank.width || 0) - b.width) > 1) prep(bank, b.width);
+        const localWidth = bank.host.offsetWidth;
+        if (localWidth < 1) continue;
+        if (bank.width !== localWidth) prep(bank, localWidth);
         bank.x = b.left;
         bank.y = b.top;
         list.push(bank);
       }
     }
-    function ridge(b) {
+    function ridge(b, t) {
+      const bulbs = b.el.id === 'privacy';
+      if (b.shape && b.reduced === reduce.matches && !bulbs) return;
       // Geometry changes only when snow lands, is swept away, or the ledge
       // resizes. Draw the same local path on smooth and sticky scroll frames.
       if (!b.shape || b.reduced !== reduce.matches) {
@@ -546,19 +575,18 @@
         b.shape = path;
         b.reduced = reduce.matches;
       }
+      const ctx = b.pen;
+      ctx.clearRect(0, 0, b.width, 94);
       ctx.save();
-      ctx.translate(b.x, b.y);
-      ctx.fillStyle = snowShade;
+      ctx.translate(0, 24);
+      if (bulbs) garland(b, t, ctx);
+      ctx.fillStyle = b.shade;
       ctx.strokeStyle = "#7693ae50";
       ctx.lineWidth = .8;
       ctx.fill(b.shape);
       ctx.stroke(b.shape);
       ctx.restore();
     }
-    const snowShade = ctx.createLinearGradient(0, -6, 0, 4);
-    snowShade.addColorStop(0, "#ffffff");
-    snowShade.addColorStop(.6, "#f1faff");
-    snowShade.addColorStop(1, "#aec9db");
 
     function scatter(x, y, count, gold) {
       if (!moving()) return;
@@ -641,19 +669,19 @@
         s = Math.sin(a);
       crystal.addPath(new Path2D(arm), new DOMMatrix([c, s, -s, c, 0, 0]));
     }
-    function glint(x, y, size) {
-      ctx.save();
-      ctx.translate(x, y);
-      ctx.scale(size, size);
-      ctx.fillStyle = "#ffdc8a";
-      ctx.beginPath();
-      ctx.moveTo(0, -1.5);
-      ctx.quadraticCurveTo(0.1, -0.08, 1, 0);
-      ctx.quadraticCurveTo(0.1, 0.08, 0, 1.5);
-      ctx.quadraticCurveTo(-0.1, 0.08, -1, 0);
-      ctx.quadraticCurveTo(-0.1, -0.08, 0, -1.5);
-      ctx.fill();
-      ctx.restore();
+    function glint(x, y, size, brush = ctx) {
+      brush.save();
+      brush.translate(x, y);
+      brush.scale(size, size);
+      brush.fillStyle = "#ffdc8a";
+      brush.beginPath();
+      brush.moveTo(0, -1.5);
+      brush.quadraticCurveTo(0.1, -0.08, 1, 0);
+      brush.quadraticCurveTo(0.1, 0.08, 0, 1.5);
+      brush.quadraticCurveTo(-0.1, 0.08, -1, 0);
+      brush.quadraticCurveTo(-0.1, -0.08, 0, -1.5);
+      brush.fill();
+      brush.restore();
     }
     // Rasterize the two tiny snow textures once. Reuse the same backing store
     // for the whole spray rather than tessellating hundreds of circles per frame.
@@ -737,9 +765,9 @@
     light.addColorStop(0.28, "#ffbd4f61");
     light.addColorStop(1, "#ffa33100");
     circle(glowCtx, 32, 32, 32, light);
-    function garland(b, t) {
+    function garland(b, t, ctx) {
       const w = b.width,
-        y = b.y;
+        y = 0;
       const pitch = w / Math.max(2, Math.round(w / 230));
       const offset = (u) => y + 2 + Math.abs(Math.sin((pi * u) / pitch)) * (w < 620 ? 17 : 30);
       ctx.strokeStyle = "#ab865e";
@@ -749,12 +777,12 @@
       ctx.stroke();
       for (let x = pitch / 10; x < w; x += pitch / 5) {
         const v = offset(x) + 5;
-        const near = clamp(1 - Math.hypot(x - pointer.x, v - pointer.y) / 108, 0, 1);
+        const near = clamp(1 - Math.hypot(x + b.x - pointer.x, v + b.y - pointer.y) / 108, 0, 1);
         const strength = reduce.matches ? 0.7 : 0.63 + 0.21 * Math.sin(x * 0.06 + t * 0.0019) + near * 0.85;
         const radius = 20 * strength;
         stroke(ctx, "#b49263", 1.4, x, v - 6, x, v);
         ctx.drawImage(glow, x - radius, v - radius, radius * 2, radius * 2);
-        if (near > 0.1 && !reduce.matches) glint(x, v, near * 11);
+        if (near > 0.1 && !reduce.matches) glint(x, v, near * 11, ctx);
         circle(ctx, x, v, 2 + strength, "#fff0be");
       }
     }
@@ -779,9 +807,9 @@
     }
 
     const surfaces = [];
-    let pixelBudget = 1500000, frames = 0, cost = 0;
+    let pixelBudget = 1000000, frames = 0, cost = 0;
     function fitCanvas() {
-      const ratio = Math.min(devicePixelRatio || 1, 1.5,
+      const ratio = Math.min(devicePixelRatio || 1, 1.25,
         Math.max(.55, Math.sqrt(pixelBudget / (width * height))));
       const w = Math.round(width * ratio), h = Math.round(height * ratio);
       if (sky.width !== w) sky.width = w;
@@ -795,8 +823,8 @@
       cost += elapsed;
       if (++frames < 48) return;
       const avg = cost / frames;
-      const next = avg > 18 ? Math.max(490000, pixelBudget * .65)
-        : avg < 10 ? Math.min(1500000, pixelBudget * 1.1) : pixelBudget;
+      const next = avg > 13 ? Math.max(350000, pixelBudget * .72)
+        : avg < 10 ? Math.min(1000000, pixelBudget * 1.1) : pixelBudget;
       frames = cost = 0;
       if (next !== pixelBudget) { pixelBudget = next; fitCanvas(); }
     }
@@ -816,15 +844,18 @@
       const speed = clamp(delta / Math.max(0.004, dt), -1600, 1600);
       wind += (speed * 0.09 - wind) * Math.min(1, dt * 4);
       lift += (speed - lift) * Math.min(1, dt * 7);
-      if (geometryDirty || delta) {
+      if (geometryDirty) {
         geometryDirty = false;
         inView(surfaces);
+      } else if (delta) {
+        // Snow is attached to the panels. Only collision coordinates need updating.
+        for (const b of surfaces) {
+          if (b.stage) b.y = b.el.getBoundingClientRect().top;
+          else b.y -= delta;
+        }
       }
       ctx.clearRect(0, 0, width, height);
-      for (const b of surfaces) {
-        if (b.el.id === "privacy") garland(b, t);
-        ridge(b);
-      }
+      for (const b of surfaces) if (b.y >= -90 && b.y < height + 30) ridge(b, t);
       if (moving()) {
         snowfall(t, dt);
         scrollStars(t);
@@ -849,9 +880,10 @@
       width = document.documentElement.clientWidth;
       height = innerHeight;
       frames = cost = 0;
+      for (const bank of banks.values()) bank.width = 0;
       fitCanvas();
       flakes.length = 0;
-      for (let i = 0; i < clamp((width * height) / 7700, 70, 240); i++) flakes.push(flake(true));
+      for (let i = 0; i < clamp((width * height) / 9400, 60, 205); i++) flakes.push(flake(true));
       invalidateVillage();
       remeasure();
     }
@@ -889,7 +921,7 @@
       if (e.detail && !window.getSelection()?.toString()) scatter(e.clientX, e.clientY, 14, true);
     });
     window.addEventListener("resize", resize);
-    window.addEventListener("scroll", remeasure, { passive: true });
+    window.addEventListener("scroll", schedule, { passive: true });
     document.addEventListener("transitionend", remeasure, true);
     document.addEventListener("shima:lang", remeasure);
     const stages = new MutationObserver(remeasure);
