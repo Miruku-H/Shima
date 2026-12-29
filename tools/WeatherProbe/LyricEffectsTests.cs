@@ -1765,6 +1765,9 @@ public static class LyricEffectsTests
                             Cue = null,
                             IsInstrumental = false,
                         };
+                        var normalPicker = win.PickKafIntro;
+                        var picks = 0;
+                        win.PickKafIntro = () => ++picks == 1 ? KafIntroVariant.Sakura : KafIntroVariant.Butterfly;
                         win.SetActivityForTest(kafCn);
                         var startedKaf = win.IsKafIntroActiveForTest
                             && !win.IsAlanWalkerIntroActiveForTest
@@ -1893,6 +1896,42 @@ public static class LyricEffectsTests
                         win.SetActivityForTest(kafCn with { Subtitle = "花譜 / KAF", IsPlaying = true });
                         var noRetriggerOnSubtitleRefine = !win.IsKafIntroActiveForTest;
 
+                        var sakuraStable = picks == 1 && win.KafIntro.Variant == KafIntroVariant.Sakura;
+                        var butterfly = kafCn with { Title = "過去を喰らう", Subtitle = "花譜" };
+                        win.SetActivityForTest(butterfly);
+                        StepFrames(win, ref nowMs, 48);
+                        var butterflyStarted = picks == 2 && win.IsKafIntroActiveForTest
+                            && win.KafIntro.Variant == KafIntroVariant.Butterfly
+                            && win.KafIntro.GetLockupLocalHorizontalBounds(1) == KafButterfly.Bounds;
+                        if (!string.IsNullOrWhiteSpace(shotDir))
+                            SaveShot(win, Path.Combine(shotDir, "kaf-flight.png"));
+                        win.SetActivityForTest(butterfly with { Progress = .01, Subtitle = "花譜 / KAF" });
+                        StepFrames(win, ref nowMs, 88);
+                        if (!string.IsNullOrWhiteSpace(shotDir))
+                        {
+                            SaveShot(win, Path.Combine(shotDir, "kaf-butterfly-dark.png"));
+                            win.SetLightSurfaceForTest(light: true, immediate: true);
+                            StepFrames(win, ref nowMs, 1);
+                            SaveShot(win, Path.Combine(shotDir, "kaf-butterfly-light.png"));
+                            win.SetLightSurfaceForTest(light: false, immediate: true);
+                        }
+                        StepFrames(win, ref nowMs, 122);
+                        var butterflyH1 = win.ArtistIntroH1FrameForTest.InDwell
+                            && win.ArtistIntroH1FrameForTest.RightClearance > 12
+                            && win.KafIntro.Variant == KafIntroVariant.Butterfly;
+                        if (!string.IsNullOrWhiteSpace(shotDir))
+                            SaveShot(win, Path.Combine(shotDir, "kaf-butterfly-title.png"));
+                        StepFrames(win, ref nowMs, 143);
+                        var butterflyDone = !win.IsKafIntroActiveForTest && win.KafIntro.Visibility == Visibility.Collapsed;
+                        win.SetActivityForTest(butterfly with { IsPlaying = false });
+                        win.SetActivityForTest(butterfly);
+                        StepFrames(win, ref nowMs, 4);
+                        var butterflyStable = picks == 2 && !win.IsKafIntroActiveForTest
+                            && win.ExpandedArtistEmblem.KafVariant == KafIntroVariant.Butterfly;
+                        results.Add(("STA 4i-2. 花譜双开场按曲目抽取，同曲保持、徽章同步、H1 和退场",
+                            sakuraStable && butterflyStarted && butterflyH1 && butterflyDone && butterflyStable,
+                            $"picks={picks}, sakura={sakuraStable}, start={butterflyStarted}, h1={butterflyH1}, done={butterflyDone}, stable={butterflyStable}"));
+
                         // 切到英文 KAF 与日文 かふ 新歌均可再次触发
                         win.SetActivityForTest(kafCn with { Title = "Past-Eating", Subtitle = "KAF" });
                         StepFrames(win, ref nowMs, 10);
@@ -1916,13 +1955,18 @@ public static class LyricEffectsTests
                         var beforeExpandActive = win.IsKafIntroActiveForTest;
                         win.ToggleExpanded();
                         StepFrames(win, ref nowMs, 55);
-                        var expandInterruptClean = !win.IsKafIntroActiveForTest
+                        if (!string.IsNullOrWhiteSpace(shotDir))
+                            SaveExpandedShot(win, Path.Combine(shotDir, "kaf-butterfly-expanded.png"), Colors.Gray);
+                        var expandInterruptClean = picks == 5
+                            && win.ExpandedArtistEmblem.KafVariant == KafIntroVariant.Butterfly
+                            && !win.IsKafIntroActiveForTest
                             && win.KafIntro.Visibility == Visibility.Collapsed
                             && win.ExpandedContent.Opacity > 0.9;
                         win.ToggleExpanded();
                         StepFrames(win, ref nowMs, 45);
 
-                        // 减少动画模式下静默跳过 K01 绯樱星轨
+                        win.PickKafIntro = normalPicker;
+                        // 减少动画模式下跳过花譜开场
                         var prevReducedKaf = MotionPreferences.ReducedMotionOverrideForTest;
                         var kafReducedSkipped = false;
                         try
