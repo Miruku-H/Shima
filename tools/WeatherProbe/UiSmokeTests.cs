@@ -296,6 +296,16 @@ public static class UiSmokeTests
                                     var (tOk, tInfo) = RenderElementToPng(win.RenderRoot, timingPath, win.Width, win.Height, pad: 20, scale: 2.0);
                                     results.Add((timingFile, tOk, tInfo));
                                 }
+
+                                if (tab == 4)
+                                {
+                                    win.ContentScroll.ScrollToBottom();
+                                    FlushDispatcher(DispatcherPriority.Loaded);
+                                    var aboutBottomFile = $"settings-tab4-about-bottom{suffix}.png";
+                                    var aboutBottomPath = Path.Combine(outDir, aboutBottomFile);
+                                    var (aOk, aInfo) = RenderElementToPng(win.RenderRoot, aboutBottomPath, win.Width, win.Height, pad: 20, scale: 2.0);
+                                    results.Add((aboutBottomFile, aOk, aInfo));
+                                }
                             }
 
                             // 设置模糊搜索结果覆盖层 2x 截图（中文「挡浏览器」/ 英文「lyrics」）
@@ -348,7 +358,7 @@ public static class UiSmokeTests
             else { fail++; Console.WriteLine($"  ✗ {name} — {info}"); }
         }
         Console.WriteLine($"截图渲染结果：{pass} 成功，{fail} 失败");
-        return fail == 0 && pass == 20;
+        return fail == 0 && pass == 22;
     }
 
     private static List<(string Name, bool Ok, string Detail)> RunStaSmokeChecks()
@@ -936,6 +946,10 @@ public static class UiSmokeTests
                             && IsInteractiveReady(win.FeedbackContactBox)
                             && IsInteractiveReady(win.FeedbackIncludeEnvBox)
                             && IsInteractiveReady(win.FeedbackSubmitButton)
+                            && IsInteractiveReady(win.AboutStarButton)
+                            && string.Equals(win.AboutStarButton.Tag as string, "https://github.com/Miruku-H/Shima", StringComparison.Ordinal)
+                            && win.AboutStarTitleText.Text == Loc.Settings.AboutStarTitle
+                            && win.AboutStarSubtitleText.Text == Loc.Settings.AboutStarSubtitle
                             && IsInteractiveReady(win.AboutMyRepoButton)
                             && IsInteractiveReady(win.AboutWebsiteButton)
                             && IsInteractiveReady(win.AboutLicenseButton);
@@ -951,6 +965,9 @@ public static class UiSmokeTests
                         var zhThemeFirst = AutomationProperties.GetName(win.GetSegmentButtonsForTest(win.ThemeSegRoot)[0]);
                         var zhNamesOk = AutomationProperties.GetName(win) == "Shima 设置"
                             && AutomationProperties.GetName(win.NavGeneral) == Loc.Settings.NavGeneral
+                            && AutomationProperties.GetName(win.AboutStarButton) == Loc.Settings.AboutStarButton
+                            && win.AboutStarTitleText.Text == Loc.Settings.AboutStarTitle
+                            && win.AboutStarSubtitleText.Text == Loc.Settings.AboutStarSubtitle
                             && AutomationProperties.GetName(win.ClearClipboardButton) == Loc.Settings.ClearClipboardButton
                             && !string.IsNullOrWhiteSpace(zhPreviewName)
                             && !string.Equals(enPreviewName, zhPreviewName, StringComparison.Ordinal)

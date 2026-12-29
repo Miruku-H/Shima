@@ -859,6 +859,9 @@ internal static class ShimaCoreTests
                     && !Loc.Settings.AboutAuthorCopyright.Contains(LegacyIdentity.Name, StringComparison.OrdinalIgnoreCase)
                     && !Loc.Settings.AboutAuthorCopyright.Contains("WinIsland", StringComparison.OrdinalIgnoreCase)
                     && Loc.Settings.AboutContributorsCredit.Contains("@the-snowpear", StringComparison.Ordinal)
+                    && Loc.Settings.AboutStarTitle.Contains("star on GitHub", StringComparison.OrdinalIgnoreCase)
+                    && Loc.Settings.AboutStarSubtitle.Contains("motivation", StringComparison.OrdinalIgnoreCase)
+                    && Loc.Settings.AboutStarButton == "Star on GitHub"
                     && Loc.Settings.AboutPrivacyPromise.Contains("Submit", StringComparison.Ordinal)
                     && Loc.Settings.FeedbackSectionTitle == "Send Feedback"
                     && Loc.Settings.FeedbackSubmitButton == "Submit Feedback"
@@ -876,6 +879,11 @@ internal static class ShimaCoreTests
                     && Loc.Settings.NavAbout == "关于与数据"
                     && Loc.Settings.PageMeta(4).Title == "关于与数据"
                     && Loc.Settings.AboutContributorsCredit.Contains("@the-snowpear", StringComparison.Ordinal)
+                    && Loc.Settings.AboutStarTitle.Contains("如果你很喜欢 Shima", StringComparison.Ordinal)
+                    && Loc.Settings.AboutStarTitle.Contains("GitHub", StringComparison.Ordinal)
+                    && Loc.Settings.AboutStarTitle.Contains("Star", StringComparison.Ordinal)
+                    && Loc.Settings.AboutStarSubtitle.Contains("很大的动力", StringComparison.Ordinal)
+                    && Loc.Settings.AboutStarButton == "点个 Star"
                     && Loc.Settings.AboutPrivacyPromise.Contains("意见反馈", StringComparison.Ordinal)
                     && Loc.Settings.FeedbackSectionTitle == "意见反馈"
                     && Loc.Settings.FeedbackSubmitButton == "提交反馈"

@@ -157,6 +157,14 @@ public static class SettingsSearchTests
                 Check("口语查询「自动隐藏」命中 FullscreenBehaviorSegRoot",
                     HasTarget(autoHide, "FullscreenBehaviorSegRoot", 2),
                     FormatHits(autoHide));
+
+                var starZh = SettingsSearchEngine.Search("动力", ChristmasDay2026);
+                Loc.SetLanguage(UiLanguage.En, notify: false);
+                var starEn = SettingsSearchEngine.Search("star", ChristmasDay2026);
+                Loc.SetLanguage(UiLanguage.Zh, notify: false);
+                Check("查询「动力」与「star」命中 AboutStarButton",
+                    HasTarget(starZh, "AboutStarButton", 2) && HasTarget(starEn, "AboutStarButton", 2),
+                    $"starZh={FormatHits(starZh)} | starEn={FormatHits(starEn)}");
             }
 
             // ---- 4. 拼音首字母与全拼查询 ----
