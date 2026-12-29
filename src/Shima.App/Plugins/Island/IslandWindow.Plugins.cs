@@ -1233,6 +1233,7 @@ public partial class IslandWindow
             : CompactSubGap + Math.Min(subBudget, MeasureText(chosenSubtitle, 12, FontWeights.Normal, ppd));
         var totalTextW = Math.Min(availableTextWidth, prefixWidth + chosenSubW);
         _pluginPeekWidth = Math.Clamp(Math.Ceiling(leftInset + totalTextW + rightInset), PillMinWidth, cap);
+        SyncModelTierFxState();
     }
 
     private void UnsubscribePluginCard()

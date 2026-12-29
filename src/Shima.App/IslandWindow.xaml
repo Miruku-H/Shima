@@ -203,6 +203,23 @@
                     <Path x:Name="RoseWingLights" Fill="#FFDB91"/>
                 </Grid>
 
+                <!-- Split 态右侧悬浮气泡内高阶模型流光层（严格 1px 内缩裁切，零边缘/外发光，与主胶囊和浮层行 4.4s 主时钟同步）。 -->
+                <r:ModelTierFxLayer x:Name="AgyOrbModelFx"
+                                    Role="Orb"
+                                    Width="260" Height="32"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Top"
+                                    Opacity="0"
+                                    Visibility="Collapsed"
+                                    IsHitTestVisible="False">
+                    <r:ModelTierFxLayer.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="AgyOrbModelFxScale"/>
+                            <TranslateTransform x:Name="AgyOrbModelFxShift"/>
+                        </TransformGroup>
+                    </r:ModelTierFxLayer.RenderTransform>
+                </r:ModelTierFxLayer>
+
                 <!-- Split 态右侧悬浮气泡内的音乐律动融合层（琉璃光球 + 环轨共振丝弦，位于 BodyShape 上方、全部右侧前景下方并裁切于气泡内腔）。 -->
                 <r:AgyOrbMusicAura x:Name="AgyOrbMusicAura"
                                    Width="260" Height="32"
@@ -632,6 +649,14 @@
 
                 <!-- ContentHost 的 Clip 每帧跟随岛体的 G3 轮廓，形变时内容不会溢出边缘 -->
                 <Grid x:Name="ContentHost">
+            <!-- 主收起胶囊高阶模型内腔流光与随机微粒子层（AGY 与 Codex PluginPeek 共用，严格 G3 Squircle 1px 内缩裁切，零外发光，空闲/减弱动态 0% CPU） -->
+            <r:ModelTierFxLayer x:Name="CompactModelTierFx"
+                                Role="Pill"
+                                HorizontalAlignment="Stretch"
+                                VerticalAlignment="Stretch"
+                                Opacity="0"
+                                Visibility="Collapsed"
+                                IsHitTestVisible="False"/>
             <!-- ===== 中转卡（剪贴板 / 文件）=====
                  与天气展开卡同一套版式：左右 20 内边距（内容宽 380）、
                  17 号 SemiBold 标题 + 12 号副标题、中间内容区、11 号说明行。
@@ -2254,14 +2279,22 @@
                                    FontWeight="SemiBold"
                                    Foreground="#99FFFFFF"
                                    VerticalAlignment="Center"/>
-                        <TextBlock x:Name="AgyTasksPopoverPinState"
-                                   Grid.Column="1"
-                                   FontFamily="{StaticResource UiFont}"
-                                   FontSize="9.5"
-                                   Foreground="#66FFFFFF"
-                                   HorizontalAlignment="Right"
-                                   VerticalAlignment="Center"
-                                   Margin="8,0,0,0"/>
+                        <Border x:Name="AgyTasksPopoverPinBadge"
+                                Grid.Column="1"
+                                CornerRadius="6"
+                                BorderThickness="0"
+                                Background="Transparent"
+                                Padding="0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Center"
+                                Margin="8,0,0,0">
+                            <TextBlock x:Name="AgyTasksPopoverPinState"
+                                       FontFamily="{StaticResource UiFont}"
+                                       FontSize="9.5"
+                                       Foreground="#66FFFFFF"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Center"/>
+                        </Border>
                     </Grid>
                     <StackPanel x:Name="AgyTasksPopoverRows"/>
                     <TextBlock x:Name="AgyTasksPopoverMoreText"

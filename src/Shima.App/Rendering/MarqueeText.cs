@@ -95,6 +95,13 @@ internal sealed class MarqueeText : FrameworkElement
     private double _cycleTime;
     private double _lastRenderSec;
     private EdgeMaskCache _maskCache;
+    private int _sepStart = -1;
+    private int _sepLength;
+    private Brush? _sepBrush;
+    private int _effortStart = -1;
+    private int _effortLength;
+    private Brush? _effortBrush;
+    private bool _segmentTintDirty;
 
     public MarqueeText()
     {
@@ -212,6 +219,49 @@ internal sealed class MarqueeText : FrameworkElement
     }
 
     private double LoopPeriod => _overflows && _lineExtent > 0.0 ? _lineExtent + LoopGapDip : 0.0;
+
+    /// <summary>
+    /// Applies optional per-range separator and effort foreground brushes (plus SemiBold weight on the effort tag)
+    /// for high-tier AI model titles without mutating text layout or scrolling phase.
+    /// </summary>
+    internal void SetEffortSegmentTint(
+        int sepStart,
+        int sepLength,
+        Brush? sepBrush,
+        int effortStart,
+        int effortLength,
+        Brush? effortBrush)
+    {
+        if (_sepStart == sepStart
+            && _sepLength == sepLength
+            && ReferenceEquals(_sepBrush, sepBrush)
+            && _effortStart == effortStart
+            && _effortLength == effortLength
+            && ReferenceEquals(_effortBrush, effortBrush))
+        {
+            return;
+        }
+
+        _sepStart = sepStart;
+        _sepLength = sepLength;
+        _sepBrush = sepBrush;
+        _effortStart = effortStart;
+        _effortLength = effortLength;
+        _effortBrush = effortBrush;
+        _segmentTintDirty = true;
+        // Weight change can slightly alter advance width -> rebuild FormattedText cleanly once on tier/text change
+        _formatted = null;
+        EnsureFormatted();
+        EvaluateOverflowState(resetPhase: false);
+        UpdateRenderHook();
+        InvalidateMeasure();
+        InvalidateVisual();
+    }
+
+    internal void ClearEffortSegmentTint() => SetEffortSegmentTint(-1, 0, null, -1, 0, null);
+
+    /// <summary>Repaints when an attached flowing gradient brush updates its transform without re-laying out text.</summary>
+    internal void NotifyForegroundVisualChanged() => InvalidateVisual();
 
     public void Pause()
     {
@@ -489,10 +539,12 @@ internal sealed class MarqueeText : FrameworkElement
         // 换色只改已有文字的绘制属性，保留排版、滚动相位与羽化遮罩。
         if (_formatted is not null && string.Equals(_cachedText, text, StringComparison.Ordinal))
         {
-            if (!ReferenceEquals(_cachedBrush, brush))
+            if (!ReferenceEquals(_cachedBrush, brush) || _segmentTintDirty)
             {
                 _formatted.SetForegroundBrush(brush);
+                ApplyEffortSegmentBrushes(_formatted, text.Length);
                 _cachedBrush = brush;
+                _segmentTintDirty = false;
             }
             return;
         }
@@ -525,11 +577,26 @@ internal sealed class MarqueeText : FrameworkElement
             brush,
             ppd);
 
+        ApplyEffortSegmentBrushes(ft, text.Length);
+        _segmentTintDirty = false;
+
         _formatted = ft;
         _cachedBrush = brush;
         _textWidth = ft.WidthIncludingTrailingWhitespace;
         _lineExtent = ft.Width + Math.Max(0.0, -ft.OverhangTrailing) + 0.5;
         _lineHeight = ft.Height;
+    }
+
+    private void ApplyEffortSegmentBrushes(FormattedText ft, int textLength)
+    {
+        if (_sepBrush is not null && _sepStart >= 0 && _sepLength > 0 && _sepStart + _sepLength <= textLength)
+            ft.SetForegroundBrush(_sepBrush, _sepStart, _sepLength);
+
+        if (_effortBrush is not null && _effortStart >= 0 && _effortLength > 0 && _effortStart + _effortLength <= textLength)
+        {
+            ft.SetForegroundBrush(_effortBrush, _effortStart, _effortLength);
+            ft.SetFontWeight(FontWeights.SemiBold, _effortStart, _effortLength);
+        }
     }
 
     protected override void OnRender(DrawingContext dc)

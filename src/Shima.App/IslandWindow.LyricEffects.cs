@@ -2482,6 +2482,7 @@ public partial class IslandWindow
             }
         }
 
+        RefreshPopoverModelTierMotionState();
         ApplyState(animate: false);
         ApplyVisuals(0.0);
         if (!AnyAnimationActive()) UnhookRender();

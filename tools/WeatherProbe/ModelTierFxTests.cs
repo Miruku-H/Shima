@@ -1,0 +1,916 @@
+using System.Globalization;
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Media;
+using System.Windows.Media.Imaging;
+using System.Windows.Threading;
+using Shima;
+using Shima.Contracts;
+using Shima.Core;
+using Shima.Plugins;
+using Shima.Providers;
+using Shima.Rendering;
+
+namespace WeatherProbe;
+
+/// <summary>
+/// Unit, integration, 0% idle/reduced-motion CPU, and 2× real WPF visual screenshot verification
+/// for Shima's native 120fps Model Tier Flowing-Light FX (Rev 4 + Rev 5 randomized 4-variant particles).
+/// Strictly respects <c>AppConfig.BlockDefaultPathWritesForTests</c> (zero real config pollution).
+/// </summary>
+internal static class ModelTierFxTests
+{
+    public static bool Run(string? shotDir = null)
+    {
+        Console.WriteLine("=== 高阶模型内腔流光与随机微粒子 FX（ModelTierFx · 120fps / 零外发光 / 4.4s 同步）自检 ===");
+
+        var pass = 0;
+        var fail = 0;
+
+        void Check(string name, bool ok, string detail)
+        {
+            if (ok)
+            {
+                pass++;
+                Console.WriteLine($"  ✓ {name}");
+            }
+            else
+            {
+                fail++;
+                Console.WriteLine($"  ✗ {name} — {detail}");
+            }
+        }
+
+        RunClassificationAndClockTests(Check);
+        RunParticleAndSpinnerTests(Check);
+        RunIslandIntegrationAndShotTests(Check, shotDir);
+
+        Console.WriteLine($"  汇总：{pass}/{pass + fail} 通过");
+        return fail == 0;
+    }
+
+    private static void RunClassificationAndClockTests(Action<string, bool, string> check)
+    {
+        // 1. Exact 4-tier classification + Continuous normalization + strict Normal/non-AI rejection
+        var xhighOk =
+            ModelTierClassifier.ClassifyModel("Gemini 4 Neon (XHigh)") == ModelTierKind.GeminiXHigh
+            && ModelTierClassifier.ClassifyModel("GNeon · XHigh") == ModelTierKind.GeminiXHigh
+            && ModelTierClassifier.ClassifyModel("GHelium · XHigh") == ModelTierKind.GeminiXHigh
+            && ModelTierClassifier.ClassifyModel("GCarbon · XHigh") == ModelTierKind.GeminiXHigh
+            && ModelTierClassifier.ClassifyModel("Gemini 4 Neon (Extra High)") == ModelTierKind.GeminiXHigh
+            && ModelTierClassifier.ClassifyModel("gemini-4-neon-xhigh") == ModelTierKind.GeminiXHigh
+            && ModelTierClassifier.ClassifyModel("Orchestrator (Gemini 4 Neon (XHigh))") == ModelTierKind.GeminiXHigh
+            && ModelTierClassifier.ClassifyTitle("GNeon · XHigh + GNeon · High") == ModelTierKind.GeminiXHigh
+            && ModelTierClassifier.ClassifyTitle("G4 Neon · XHigh ×2") == ModelTierKind.GeminiXHigh;
+
+        var persistOk =
+            ModelTierClassifier.ClassifyModel("GPT-6.3 Astra · Persist") == ModelTierKind.GptPersist
+            && ModelTierClassifier.ClassifyModel("GPT-6.3 Astra (Persistent)") == ModelTierKind.GptPersist
+            && ModelTierClassifier.ClassifyModel("GPT-6.3 Astra (Continuous)") == ModelTierKind.GptPersist
+            && ModelTierClassifier.ClassifyModel("gpt-6.3-astra-continuous") == ModelTierKind.GptPersist
+            && ModelTierClassifier.ClassifyModel("Codex · Persist") == ModelTierKind.GptPersist
+            && AgyQuotaFormat.ShortenModelName("GPT-6.3 Astra (Continuous)") == "GPT-6.3 Astra · Persist"
+            && CodexUsageReader.FormatCodexModelDisplay("gpt-6.3-astra", "continuous") == ("GPT-6.3 Astra (Persistent)", "GPT-6.3 Astra · Persist");
+
+        var ultraOk =
+            ModelTierClassifier.ClassifyModel("GPT-6.3 Astra · Ultra") == ModelTierKind.GptUltra
+            && ModelTierClassifier.ClassifyModel("GPT-6.3 Astra (Ultra)") == ModelTierKind.GptUltra
+            && ModelTierClassifier.ClassifyModel("gpt-6.3-astra-ultra") == ModelTierKind.GptUltra
+            && ModelTierClassifier.ClassifyModel("o3 · Ultra") == ModelTierKind.GptUltra;
+
+        var maxOk =
+            ModelTierClassifier.ClassifyModel("GPT-6.3 Astra · Max") == ModelTierKind.GptMax
+            && ModelTierClassifier.ClassifyModel("GPT-6.3 Astra (Max)") == ModelTierKind.GptMax
+            && ModelTierClassifier.ClassifyModel("gpt-6.3-astra-max") == ModelTierKind.GptMax
+            && ModelTierClassifier.ClassifyModel("Codex · Max") == ModelTierKind.GptMax;
+
+        var noneOk =
+            ModelTierClassifier.ClassifyModel("Gemini 4 Neon (High)") == ModelTierKind.None
+            && ModelTierClassifier.ClassifyModel("GNeon · High") == ModelTierKind.None
+            && ModelTierClassifier.ClassifyModel("G4 Neon · Med") == ModelTierKind.None
+            && ModelTierClassifier.ClassifyModel("GPT-5.4 · High") == ModelTierKind.None
+            && ModelTierClassifier.ClassifyModel("GPT-5.3 Codex (XHigh)") == ModelTierKind.None
+            && ModelTierClassifier.ClassifyModel("Claude Opus 5.5 (High)") == ModelTierKind.None
+            && ModelTierClassifier.ClassifyModel("Claude Opus 5.5 (Max)") == ModelTierKind.None
+            && ModelTierClassifier.ClassifyModel("Codex") == ModelTierKind.None
+            && ModelTierClassifier.ClassifyModel("AGY Quota") == ModelTierKind.None
+            && ModelTierClassifier.ClassifyTitle("10:42") == ModelTierKind.None
+            && ModelTierClassifier.ClassifyTitle("Cathedral of Light") == ModelTierKind.None;
+
+        var priorityOk =
+            ModelTierClassifier.ClassifyTitle("GNeon · XHigh + GPT-6.3 Astra · Max") == ModelTierKind.GptMax
+            && ModelTierClassifier.ClassifyTitle("GNeon · High + GPT-6.3 Astra · Ultra") == ModelTierKind.GptUltra
+            && ModelTierClassifier.ClassifyTitle("GNeon · High + GPT-6.3 Astra · Persist") == ModelTierKind.GptPersist;
+
+        var seg = ModelTierClassifier.FindEffortSegment("GNeon · XHigh + GNeon · High", ModelTierKind.GeminiXHigh);
+        var segOk = seg.HasEffort
+            && "GNeon · XHigh + GNeon · High".Substring(seg.EffortStart, seg.EffortLength) == "XHigh"
+            && "GNeon · XHigh + GNeon · High".Substring(seg.SepStart, seg.SepLength) == " · ";
+
+        check(
+            "模型分级器与 Continuous/Persist 规范化：4 档高阶精确命中，High/Med/Low/Claude/非AI 严格归 None",
+            xhighOk && persistOk && ultraOk && maxOk && noneOk && priorityOk && segOk,
+            $"xhigh={xhighOk}, persist={persistOk}, ultra={ultraOk}, max={maxOk}, none={noneOk}, prio={priorityOk}, seg={segOk}");
+
+        // 2. Unified 4.4s Master Clock phase wrap & 0.00ms sync invariant
+        var prevClock = ModelTierFxClock.OverrideElapsedSecondsForTest;
+        try
+        {
+            ModelTierFxClock.OverrideElapsedSecondsForTest = 0.0;
+            var p0 = ModelTierFxClock.NormalizedPhase;
+            ModelTierFxClock.OverrideElapsedSecondsForTest = 2.2;
+            var pHalf = ModelTierFxClock.NormalizedPhase;
+            ModelTierFxClock.OverrideElapsedSecondsForTest = 4.4;
+            var pWrap = ModelTierFxClock.NormalizedPhase;
+            ModelTierFxClock.OverrideElapsedSecondsForTest = 6.6;
+            var pHalf2 = ModelTierFxClock.NormalizedPhase;
+            var pStatic = ModelTierFxClock.EffectivePhase(isStatic: true);
+
+            check(
+                "统一 4.4s 主时钟相位：循环取模零跳变且 ReducedMotion 稳定停泊于 0.42 静态帧",
+                Math.Abs(p0) < 1e-6
+                && Math.Abs(pHalf - 0.5) < 1e-6
+                && Math.Abs(pWrap) < 1e-6
+                && Math.Abs(pHalf2 - 0.5) < 1e-6
+                && Math.Abs(pStatic - 0.42) < 1e-6,
+                $"p0={p0:F4}, pHalf={pHalf:F4}, pWrap={pWrap:F4}, pHalf2={pHalf2:F4}, pStatic={pStatic:F4}");
+        }
+        finally
+        {
+            ModelTierFxClock.OverrideElapsedSecondsForTest = prevClock;
+        }
+    }
+
+    private static void RunParticleAndSpinnerTests(Action<string, bool, string> check)
+    {
+        var ok = RunSta(() =>
+        {
+            var prevClock = ModelTierFxClock.OverrideElapsedSecondsForTest;
+            var prevReduced = MotionPreferences.ReducedMotionOverrideForTest;
+            try
+            {
+                ModelTierFxClock.OverrideElapsedSecondsForTest = 1.92;
+                MotionPreferences.ReducedMotionOverrideForTest = false;
+
+                // 1. All 4 tiers render non-zero pixels in Dark & Light AND guarantee all 4 randomized particle styles
+                ModelTierKind[] tiers =
+                [
+                    ModelTierKind.GeminiXHigh,
+                    ModelTierKind.GptPersist,
+                    ModelTierKind.GptUltra,
+                    ModelTierKind.GptMax,
+                ];
+
+                var allFourStylesCovered = true;
+                var allRenderedDarkLight = true;
+                var respawnVaried = false;
+                var diag = string.Empty;
+
+                foreach (var tier in tiers)
+                {
+                    var layer = new ModelTierFxLayer { Role = ModelTierFxRole.Pill, Width = 320, Height = 40 };
+                    layer.SetPillBounds(new Rect(1, 1, 318, 38), 19.0);
+
+                    foreach (var light in new[] { false, true })
+                    {
+                        layer.Configure(tier, lightSurface: light, staticOnly: false);
+                        var hist = layer.GetParticleStyleHistogramForTest();
+                        if (hist[0] < 1 || hist[1] < 1 || hist[2] < 1 || hist[3] < 1)
+                        {
+                            allFourStylesCovered = false;
+                            diag += $"[{tier}/L={light} hist={string.Join(',', hist)}] ";
+                        }
+
+                        var nz = RenderAndCountAlpha(layer, 320, 40, scale: 1.0);
+                        if (nz < 500)
+                        {
+                            allRenderedDarkLight = false;
+                            diag += $"[{tier}/L={light} nz={nz}] ";
+                        }
+                    }
+
+                    // Verify randomized respawn genuinely re-rolls styles
+                    var before = layer.GetParticleStyleHistogramForTest();
+                    for (var trial = 0; trial < 8 && !respawnVaried; trial++)
+                    {
+                        layer.ForceRespawnAllForTest();
+                        var after = layer.GetParticleStyleHistogramForTest();
+                        if (after[0] != before[0] || after[1] != before[1] || after[2] != before[2] || after[3] != before[3])
+                            respawnVaried = true;
+                    }
+                }
+
+                check(
+                    "4 档随机微粒子引擎：每档 4 种独立样式全覆盖、Dark/Light 均有效实绘且重生随机切换样式",
+                    allFourStylesCovered && allRenderedDarkLight && respawnVaried,
+                    $"4styles={allFourStylesCovered}, render={allRenderedDarkLight}, respawn={respawnVaried} {diag}");
+
+                // 2. AgySplitSpinner vivid tier tinting + Warning/Critical severity override + neutral None restore
+                var sp = new AgySplitSpinner();
+                sp.SetRunningCount(3);
+                sp.SetLightSurface(false);
+
+                sp.SetModelTier(ModelTierKind.None);
+                var neutralColor = SampleDominantRgb(sp, 48, 48, 192.0);
+
+                sp.SetModelTier(ModelTierKind.GeminiXHigh);
+                var xhighColor = SampleDominantRgb(sp, 48, 48, 192.0);
+
+                sp.SetModelTier(ModelTierKind.GptPersist);
+                var persistColor = SampleDominantRgb(sp, 48, 48, 192.0);
+
+                sp.SetModelTier(ModelTierKind.GptUltra);
+                var ultraColor = SampleDominantRgb(sp, 48, 48, 192.0);
+
+                sp.SetModelTier(ModelTierKind.GptMax);
+                var maxColor = SampleDominantRgb(sp, 48, 48, 192.0);
+
+                // Warning/Critical MUST override tier color
+                sp.SetAlertTone(AgyContextTone.Warning);
+                var warnOverridesTier = sp.EffectiveModelTier == ModelTierKind.None;
+                sp.SetAlertTone(AgyContextTone.Critical);
+                var critOverridesTier = sp.EffectiveModelTier == ModelTierKind.None;
+                sp.SetAlertTone(AgyContextTone.Unknown);
+                var restoredTier = sp.EffectiveModelTier == ModelTierKind.GptMax;
+
+                var neutralIsWhite = neutralColor.R > 220 && neutralColor.G > 220 && neutralColor.B > 220;
+                var xhighIsBlueCyan = xhighColor.B > xhighColor.R + 40;
+                var persistIsAquaEmerald = persistColor.G > persistColor.R + 40 && persistColor.B > persistColor.R + 20;
+                var ultraIsViolet = ultraColor.B > ultraColor.G + 30 && ultraColor.R > ultraColor.G;
+                var maxIsWarmGoldRose = maxColor.R > maxColor.B + 50 && maxColor.G > maxColor.B + 15;
+
+                check(
+                    "AgySplitSpinner 主题色光弧：4 档鲜明区分、None 保持纯白、Warning/Critical 上下文告警优先覆盖",
+                    neutralIsWhite && xhighIsBlueCyan && persistIsAquaEmerald && ultraIsViolet && maxIsWarmGoldRose
+                    && warnOverridesTier && critOverridesTier && restoredTier,
+                    $"none={neutralColor}, xhigh={xhighColor}, persist={persistColor}, ultra={ultraColor}, max={maxColor}, overrides=({warnOverridesTier},{critOverridesTier},{restoredTier})");
+
+                return true;
+            }
+            finally
+            {
+                ModelTierFxClock.OverrideElapsedSecondsForTest = prevClock;
+                MotionPreferences.ReducedMotionOverrideForTest = prevReduced;
+            }
+        });
+
+        if (!ok)
+            check("ModelTierFx STA 粒子与旋转环环境", false, "STA 线程执行异常");
+    }
+
+    private static void RunIslandIntegrationAndShotTests(Action<string, bool, string> check, string? shotDir)
+    {
+        var ok = RunSta(() =>
+        {
+            var prevClock = ModelTierFxClock.OverrideElapsedSecondsForTest;
+            var prevReduced = MotionPreferences.ReducedMotionOverrideForTest;
+            var prevLang = Loc.Current;
+            var tmpPluginDir = Path.Combine(Path.GetTempPath(), $"shima-modelfx-test-{Guid.NewGuid():N}");
+            Directory.CreateDirectory(tmpPluginDir);
+
+            var win = new IslandWindow();
+            using var pluginHost = new PluginHost(Dispatcher.CurrentDispatcher, tmpPluginDir);
+
+            try
+            {
+                Loc.SetLanguage(UiLanguage.En, notify: false);
+                MotionPreferences.ReducedMotionOverrideForTest = false;
+                ModelTierFxClock.OverrideElapsedSecondsForTest = 1.92; // mid-sweep peak across all surfaces
+
+                win.AttachPlugins(pluginHost);
+                win.SetSurfaceThemeMode(SurfaceThemeMode.Dark);
+                win.SetDotMode(false);
+                win.Show();
+                FlushUi(DispatcherPriority.Loaded);
+
+                var baseNow = new DateTimeOffset(2026, 12, 29, 14, 30, 0, TimeSpan.FromHours(8));
+                var baseNowMs = baseNow.ToUnixTimeMilliseconds();
+                win.PluginClockOverrideForTest = () => baseNow.ToUniversalTime();
+
+                // Build realistic 5-row mixed-tier tasks list for Location B popover
+                var mixedTasks = BuildFiveMixedTierTasks(baseNowMs);
+
+                // --- 1. Location A1 (AGY Compact Pill) + Location A2 (Detached (N) Orb) + Location B (Popover) ---
+                var xhighAct = MakeAgyCompactActivity("GNeon · XHigh", "G 5h 79% · 4h 41m (23:11)");
+                win.SetAgyRunningTasksOverrideForTest(mixedTasks);
+                win.SetActivityForTest(xhighAct, agyRunningOverride: true, agyRunningCountOverride: 5);
+                SnapIsland(win);
+
+                var pillAndOrbActiveOk =
+                    win.ActiveCompactModelTierForTest == ModelTierKind.GeminiXHigh
+                    && win.ActiveOrbModelTierForTest == ModelTierKind.GeminiXHigh
+                    && win.CompactModelTierFxView.Visibility == Visibility.Visible
+                    && win.CompactModelTierFxView.Opacity > 0.95
+                    && win.AgyOrbModelFxView.Visibility == Visibility.Visible
+                    && win.AgyOrbModelFxView.Opacity > 0.95
+                    && win.AgySpinner.ModelTier == ModelTierKind.GeminiXHigh
+                    && win.IsModelTierFxAnimating
+                    && win.IsRenderHooked
+                    && win.CompactModelTierFxView.Effect is null
+                    && win.AgyOrbModelFxView.Effect is null;
+
+                // Open Popover -> inspect all 5 rows + borderless header badge + zero edge glows
+                win.OpenAgyTasksPopoverForTest(pinnedByClick: true, animate: false, overrideTasks: mixedTasks);
+                win.UpdateLayout();
+                FlushUi(DispatcherPriority.Render);
+
+                var row0Tier = win.GetAgyTaskRowTierForTest(0);
+                var row1Tier = win.GetAgyTaskRowTierForTest(1);
+                var row2Tier = win.GetAgyTaskRowTierForTest(2);
+                var row3Tier = win.GetAgyTaskRowTierForTest(3);
+                var row4Tier = win.GetAgyTaskRowTierForTest(4);
+
+                var row0Fx = win.GetAgyTaskRowFxLayerForTest(0);
+                var row4Fx = win.GetAgyTaskRowFxLayerForTest(4);
+                var row0Phase = win.GetAgyTaskRowPhasePillForTest(0);
+                var row4Phase = win.GetAgyTaskRowPhasePillForTest(4);
+                var row0Tube = win.GetAgyTaskRowTubeFillForTest(0);
+                var row3Tube = win.GetAgyTaskRowTubeFillForTest(3); // 85% warning context row!
+                var row3TubeColor = (row3Tube?.Background as SolidColorBrush)?.Color;
+
+                var popoverOk =
+                    row0Tier == ModelTierKind.GeminiXHigh
+                    && row1Tier == ModelTierKind.GptPersist
+                    && row2Tier == ModelTierKind.GptUltra
+                    && row3Tier == ModelTierKind.GptMax
+                    && row4Tier == ModelTierKind.None
+                    && row0Fx?.Visibility == Visibility.Visible
+                    && row4Fx?.Visibility == Visibility.Collapsed
+                    && row0Phase is { BorderThickness: { Left: 0, Top: 0, Right: 0, Bottom: 0 }, Background: LinearGradientBrush }
+                    && row4Phase is { Background: SolidColorBrush }
+                    && row0Tube?.Background is LinearGradientBrush
+                    && row3TubeColor == Color.FromRgb(0xFF, 0xD6, 0x0A) // >=80% Warning preserved!
+                    && win.AgyTasksPopoverPinBadge.BorderThickness == new Thickness(0)
+                    && win.AgyTasksPopoverPinBadge.Background is LinearGradientBrush
+                    && win.AgyTasksPopoverBorder.Effect is null;
+
+                check(
+                    "三端全链路联动（主胶囊 + (N) 展开球 + Popover 5 行）：零外发光、独立分档、无边框主题徽章且保留 85% 预警色",
+                    pillAndOrbActiveOk && popoverOk,
+                    $"pillOrb={pillAndOrbActiveOk}(ct={win.ActiveCompactModelTierForTest},ot={win.ActiveOrbModelTierForTest},anim={win.IsModelTierFxAnimating},hook={win.IsRenderHooked}), "
+                    + $"pop={popoverOk}(tiers={row0Tier}/{row1Tier}/{row2Tier}/{row3Tier}/{row4Tier}, warnTube={row3TubeColor})");
+
+                // --- 2. ReducedMotion 0% CPU + crisp static frame ---
+                MotionPreferences.ReducedMotionOverrideForTest = true;
+                win.OnReducedMotionChanged();
+                var reducedStaticOk =
+                    !win.IsModelTierFxAnimating
+                    && win.CompactModelTierFxView.Visibility == Visibility.Visible
+                    && win.CompactModelTierFxView.IsStaticOnly;
+
+                // Stop running while ReducedMotion -> full unhook (0% CPU)
+                win.CloseAgyTasksPopoverForTest(animate: false);
+                win.SetAgyRunningForTest(false);
+                SnapIsland(win);
+                var reducedUnhookedOk = !win.IsModelTierFxAnimating && !win.IsRenderHooked;
+                MotionPreferences.ReducedMotionOverrideForTest = false;
+                win.OnReducedMotionChanged();
+
+                // Idle (!ResolveAgyRunning) even with ReducedMotion=false -> 0% idle CPU (!IsRenderHooked)
+                SnapIsland(win);
+                var idleUnhookedOk = !win.IsModelTierFxAnimating
+                    && !win.IsRenderHooked
+                    && win.CompactModelTierFxView.Visibility == Visibility.Visible
+                    && win.CompactModelTierFxView.IsStaticOnly;
+
+                check(
+                    "减弱动态效果与空闲 0% CPU：ReducedMotion 与任务停止后均立即摘除渲染循环并保留静态结晶帧",
+                    reducedStaticOk && reducedUnhookedOk && idleUnhookedOk,
+                    $"reducedStatic={reducedStaticOk}, reducedUnhook={reducedUnhookedOk}, idleUnhook={idleUnhookedOk}(hook={win.IsRenderHooked})");
+
+                // --- 3. Switching to High baseline / Clock / Hidden immediately disables FX & unhooks ---
+                win.SetActivityForTest(MakeAgyCompactActivity("GNeon · High", "G 5h 91% · 3h 12m"), agyRunningOverride: false);
+                SnapIsland(win);
+                var normalBaselineOffOk =
+                    win.ActiveCompactModelTierForTest == ModelTierKind.None
+                    && win.CompactModelTierFxView.Visibility == Visibility.Collapsed
+                    && !win.IsModelTierFxAnimating
+                    && !win.IsRenderHooked;
+
+                win.SetActivityForTest(new IslandActivity
+                {
+                    Id = "clock:now",
+                    ProviderId = "clock",
+                    Priority = ActivityPriority.Low,
+                    Glyph = "\uE823",
+                    Title = "14:30",
+                    Subtitle = "Tue",
+                }, agyRunningOverride: false);
+                SnapIsland(win);
+                var clockUntouchedOk =
+                    win.ActiveCompactModelTierForTest == ModelTierKind.None
+                    && win.CompactModelTierFxView.Visibility == Visibility.Collapsed
+                    && !win.IsRenderHooked;
+
+                // Pause/Hidden -> 0% CPU
+                win.SetActivityForTest(xhighAct, agyRunningOverride: true, agyRunningCountOverride: 3);
+                SnapIsland(win);
+                var activeBeforePause = win.IsModelTierFxAnimating && win.IsRenderHooked;
+                win.SetVisualPauseForTest(VisualPauseReason.Hidden, true);
+                var pausedOffOk = !win.IsModelTierFxAnimating && !win.IsRenderHooked;
+                win.SetVisualPauseForTest(VisualPauseReason.Hidden, false);
+                SnapIsland(win);
+
+                check(
+                    "非高阶与隐藏隔离：High 基线 / 时钟 / Hidden 挂起时立即关闭流光层并摘除渲染（0% CPU）",
+                    normalBaselineOffOk && clockUntouchedOk && activeBeforePause && pausedOffOk,
+                    $"highOff={normalBaselineOffOk}, clockOff={clockUntouchedOk}, beforePause={activeBeforePause}, pausedOff={pausedOffOk}");
+
+                // --- 4. Codex PluginPeek compact pill support across Persist / Ultra / Max ---
+                var codexView = BuildLiveCodexView(baseNow.ToUniversalTime(), 86, 72);
+                pluginHost.Store.Upsert(codexView);
+                win.CodexParitySnapshotOverrideForTest = BuildCodexParityWithModel(baseNow.ToUniversalTime(), "gpt-6.3-astra", "ultra");
+                win.ToggleDedicatedPluginFromToolbar(CodexPackage.Id, preferPeek: true);
+                win.ApplyCodexTelemetryForTest(win.CodexParitySnapshotOverrideForTest.Telemetry, isRunning: true);
+                win.ExpireAgyBannerForTest();
+                SnapIsland(win);
+
+                var codexUltraOk =
+                    win.PluginPeekActive
+                    && win.PluginPeekTitleForTest == "GPT-6.3 Astra · Ultra ×2"
+                    && win.ActiveCompactModelTierForTest == ModelTierKind.GptUltra
+                    && win.ActiveOrbModelTierForTest == ModelTierKind.GptUltra
+                    && win.CompactModelTierFxView.Visibility == Visibility.Visible
+                    && win.IsModelTierFxAnimating;
+
+                win.CodexParitySnapshotOverrideForTest = BuildCodexParityWithModel(baseNow.ToUniversalTime(), "gpt-6.3-astra", "continuous");
+                win.ApplyCodexTelemetryForTest(win.CodexParitySnapshotOverrideForTest.Telemetry, isRunning: true);
+                win.RenderPluginPeekForTest(480);
+                win.ExpireAgyBannerForTest();
+                SnapIsland(win);
+
+                var codexPersistOk =
+                    win.PluginPeekTitleForTest == "GPT-6.3 Astra · Persist ×2"
+                    && win.ActiveCompactModelTierForTest == ModelTierKind.GptPersist
+                    && win.ActiveOrbModelTierForTest == ModelTierKind.GptPersist;
+
+                win.CodexParitySnapshotOverrideForTest = BuildCodexParityWithModel(baseNow.ToUniversalTime(), "gpt-6.3-astra", "max");
+                win.ApplyCodexTelemetryForTest(win.CodexParitySnapshotOverrideForTest.Telemetry, isRunning: true);
+                win.RenderPluginPeekForTest(480);
+                win.ExpireAgyBannerForTest();
+                SnapIsland(win);
+
+                var codexMaxOk =
+                    win.PluginPeekTitleForTest == "GPT-6.3 Astra · Max ×2"
+                    && win.ActiveCompactModelTierForTest == ModelTierKind.GptMax
+                    && win.ActiveOrbModelTierForTest == ModelTierKind.GptMax;
+
+                check(
+                    "Codex PluginPeek 主胶囊联动：Ultra / Persist(Continuous) / Max 三档均自动激活对应流光与同步 (N) 球",
+                    codexUltraOk && codexPersistOk && codexMaxOk,
+                    $"ultra={codexUltraOk}('{win.PluginPeekTitleForTest}'), persist={codexPersistOk}, max={codexMaxOk}");
+
+                // --- 5. Optional 2× Real WPF Visual Verification Screenshots ---
+                if (!string.IsNullOrWhiteSpace(shotDir))
+                {
+                    Directory.CreateDirectory(shotDir);
+                    RenderShowcaseSheets(win, pluginHost, baseNow, mixedTasks, shotDir, check);
+                }
+
+                return true;
+            }
+            finally
+            {
+                ModelTierFxClock.OverrideElapsedSecondsForTest = prevClock;
+                MotionPreferences.ReducedMotionOverrideForTest = prevReduced;
+                Loc.SetLanguage(prevLang, notify: false);
+                try { win.Close(); } catch { }
+                try { Directory.Delete(tmpPluginDir, recursive: true); } catch { }
+            }
+        });
+
+        if (!ok)
+            check("ModelTierFx IslandWindow STA 集成环境", false, "STA 线程执行异常");
+    }
+
+    private static void RenderShowcaseSheets(
+        IslandWindow win,
+        PluginHost pluginHost,
+        DateTimeOffset baseNow,
+        IReadOnlyList<AgyRunningTaskInfo> mixedTasks,
+        string shotDir,
+        Action<string, bool, string> check)
+    {
+        var baseNowMs = baseNow.ToUnixTimeMilliseconds();
+        var rootGrid = (FrameworkElement)win.Content;
+        win.ExitPluginPeek(unlockToolbar: true, applyState: false);
+        win.ApplyCodexTelemetryForTest(null, isRunning: false);
+
+        // Helper: capture real WPF compact pill + (N) orb cropped cleanly around the island
+        BitmapSource CapturePillAndOrb(string title, string sub, IReadOnlyList<AgyRunningTaskInfo> orbTasks, bool light, bool reducedMotion = false)
+        {
+            MotionPreferences.ReducedMotionOverrideForTest = reducedMotion;
+            win.OnReducedMotionChanged();
+            win.SetLightSurfaceForTest(light, immediate: true);
+            win.CloseAgyTasksPopoverForTest(animate: false);
+            win.SetAgyRunningTasksOverrideForTest(orbTasks);
+            win.SetActivityForTest(MakeAgyCompactActivity(title, sub), agyRunningOverride: orbTasks.Count > 0, agyRunningCountOverride: orbTasks.Count);
+            SnapIsland(win);
+            if (!reducedMotion)
+                win.StepRenderFrameForTest(0.016);
+            win.UpdateLayout();
+            FlushUi(DispatcherPriority.Render);
+            return CaptureCrop(win.IslandBody, 560, 140, new Rect(55, 36, 480, 68), scale: 2.0);
+        }
+
+        // === Sheet 1: Dark Surface — All 4 Special Tiers + High Baseline + Expanded 5-Row Popover ===
+        ModelTierFxClock.OverrideElapsedSecondsForTest = 1.92; // Unified master-clock peak across every surface!
+        var darkPills = new (string Label, BitmapSource Image)[]
+        {
+            ("1. Gemini XHigh (GNeon · XHigh) + (3) Sapphire Orb",
+                CapturePillAndOrb("GNeon · XHigh", "G 5h 79% · 4h 41m (23:11)", MakeSingleTierTasks(baseNowMs, "Gemini 4 Neon (XHigh)", 3), light: false)),
+            ("2. GPT Persist (GPT-6.3 Astra · Persist) + (2) Emerald-Aqua ∞ Orb",
+                CapturePillAndOrb("GPT-6.3 Astra · Persist", "5h 88% · 3h 20m (17:50)", MakeSingleTierTasks(baseNowMs, "GPT-6.3 Astra (Persistent)", 2), light: false)),
+            ("3. GPT Ultra (GPT-6.3 Astra · Ultra) + (4) Cosmic Indigo-Violet Orb",
+                CapturePillAndOrb("GPT-6.3 Astra · Ultra", "5h 74% · 2h 15m (16:45)", MakeSingleTierTasks(baseNowMs, "GPT-6.3 Astra (Ultra)", 4), light: false)),
+            ("4. GPT Max (GPT-6.3 Astra · Max) + (2) Molten Champagne-Gold Orb",
+                CapturePillAndOrb("GPT-6.3 Astra · Max", "5h 62% · 1h 50m (16:20)", MakeSingleTierTasks(baseNowMs, "GPT-6.3 Astra (Max)", 2), light: false)),
+            ("5. Normal Baseline (GNeon · High) + Neutral White (2) Orb — 100% Untouched",
+                CapturePillAndOrb("GNeon · High", "G 5h 91% · 4h 10m (18:40)", MakeSingleTierTasks(baseNowMs, "Gemini 4 Neon (High)", 2), light: false)),
+        };
+
+        // Capture real WPF Pill + (5) Orb + Expanded Running tasks Popover (5 mixed rows: XHigh / Persist / Ultra / Max(85% Warn) / High)
+        MotionPreferences.ReducedMotionOverrideForTest = false;
+        win.OnReducedMotionChanged();
+        win.SetLightSurfaceForTest(false, immediate: true);
+        win.SetAgyRunningTasksOverrideForTest(mixedTasks);
+        win.SetActivityForTest(MakeAgyCompactActivity("GNeon · XHigh", "G 5h 79% · 4h 41m (23:11)"), agyRunningOverride: true, agyRunningCountOverride: 5);
+        SnapIsland(win);
+        win.OpenAgyTasksPopoverForTest(pinnedByClick: true, animate: false, overrideTasks: mixedTasks);
+        win.StepRenderFrameForTest(0.016);
+        win.UpdateLayout();
+        FlushUi(DispatcherPriority.Render);
+        var popWinH = Math.Max(260, Math.Ceiling(win.Height));
+        var darkPopoverComposite = CaptureCrop(rootGrid, 880, popWinH, new Rect(220, 0, 656, Math.Min(popWinH, 260)), scale: 2.0);
+
+        var sheet1Path = Path.Combine(shotDir, "wpf-model-tier-fx-dark-showcase.png");
+        SaveCompositeSheet(
+            sheet1Path,
+            "Shima Native WPF 120fps Model Tier Flowing-Light FX — Dark Surface (2x Real WPF RenderTargetBitmap)",
+            "Zero Outer/Edge Glows · 4.4s Master-Clock Sync · Randomized 4-Variant Particles · Borderless Themed Orb & Badges",
+            darkBackdrop: true,
+            darkPills,
+            ("Location A1 + A2 + Location B Live Expanded Popover (XHigh / Persist / Ultra / Max+85%Warn / High Baseline)", darkPopoverComposite));
+
+        check("2× 真实 WPF 截图 1 导出（深色全 5 档胶囊 + 旋转球 + 5 行混排展开浮层）",
+            File.Exists(sheet1Path) && new FileInfo(sheet1Path).Length > 20_000,
+            sheet1Path);
+
+        // === Sheet 2: Adaptive Light Surface + Codex PluginPeek + ReducedMotion Static Snapshot ===
+        var lightPills = new (string Label, BitmapSource Image)[]
+        {
+            ("1. Adaptive Light · Gemini XHigh + (3) Sapphire Orb",
+                CapturePillAndOrb("GNeon · XHigh", "G 5h 79% · 4h 41m", MakeSingleTierTasks(baseNowMs, "Gemini 4 Neon (XHigh)", 3), light: true)),
+            ("2. Adaptive Light · GPT Persist + (2) Emerald-Teal Orb",
+                CapturePillAndOrb("GPT-6.3 Astra · Persist", "5h 88% · 3h 20m", MakeSingleTierTasks(baseNowMs, "GPT-6.3 Astra (Persistent)", 2), light: true)),
+            ("3. Adaptive Light · GPT Ultra + (4) Royal-Violet Orb",
+                CapturePillAndOrb("GPT-6.3 Astra · Ultra", "5h 74% · 2h 15m", MakeSingleTierTasks(baseNowMs, "GPT-6.3 Astra (Ultra)", 4), light: true)),
+            ("4. Adaptive Light · GPT Max + (2) Amber-Rose Orb",
+                CapturePillAndOrb("GPT-6.3 Astra · Max", "5h 62% · 1h 50m", MakeSingleTierTasks(baseNowMs, "GPT-6.3 Astra (Max)", 2), light: true)),
+            ("5. ReducedMotion Static Snapshot (Dark · 0% CPU · All 4 Particle Styles)",
+                CapturePillAndOrb("GNeon · XHigh", "ReducedMotion · 0% Idle CPU", MakeSingleTierTasks(baseNowMs, "Gemini 4 Neon (XHigh)", 3), light: false, reducedMotion: true)),
+        };
+
+        // Light surface expanded popover with all 5 mixed rows
+        MotionPreferences.ReducedMotionOverrideForTest = false;
+        win.OnReducedMotionChanged();
+        win.SetLightSurfaceForTest(true, immediate: true);
+        win.SetAgyRunningTasksOverrideForTest(mixedTasks);
+        win.SetActivityForTest(MakeAgyCompactActivity("GPT-6.3 Astra · Ultra", "5h 74% · 2h 15m"), agyRunningOverride: true, agyRunningCountOverride: 5);
+        SnapIsland(win);
+        win.OpenAgyTasksPopoverForTest(pinnedByClick: true, animate: false, overrideTasks: mixedTasks);
+        win.StepRenderFrameForTest(0.016);
+        win.UpdateLayout();
+        FlushUi(DispatcherPriority.Render);
+        var lightPopH = Math.Max(260, Math.Ceiling(win.Height));
+        var lightPopoverComposite = CaptureCrop(rootGrid, 880, lightPopH, new Rect(220, 0, 656, Math.Min(lightPopH, 260)), scale: 2.0);
+
+        // Codex PluginPeek real compact pill capture (Dark surface · GPT-6.3 Astra · Ultra)
+        win.CloseAgyTasksPopoverForTest(animate: false);
+        win.SetLightSurfaceForTest(false, immediate: true);
+        win.SetAgyRunningTasksOverrideForTest(null);
+        win.SetAgyRunningForTest(false);
+        var codexView = BuildLiveCodexView(baseNow.ToUniversalTime(), 82, 68);
+        pluginHost.Store.Upsert(codexView);
+        win.CodexParitySnapshotOverrideForTest = BuildCodexParityWithModel(baseNow.ToUniversalTime(), "gpt-6.3-astra", "ultra", singleRunning: true);
+        win.ToggleDedicatedPluginFromToolbar(CodexPackage.Id, preferPeek: true);
+        win.ApplyCodexTelemetryForTest(win.CodexParitySnapshotOverrideForTest.Telemetry, isRunning: true);
+        win.RenderPluginPeekForTest(480);
+        win.ExpireAgyBannerForTest();
+        SnapIsland(win);
+        win.StepRenderFrameForTest(0.016);
+        win.UpdateLayout();
+        FlushUi(DispatcherPriority.Render);
+        var codexPeekBmp = CaptureCrop(win.IslandBody, 560, 140, new Rect(55, 36, 480, 68), scale: 2.0);
+
+        var sheet2Path = Path.Combine(shotDir, "wpf-model-tier-fx-light-and-codex-showcase.png");
+        SaveCompositeSheet(
+            sheet2Path,
+            "Shima Native WPF Model Tier FX — Adaptive Light + Codex PluginPeek + ReducedMotion (2x Real WPF)",
+            "Adaptive Light Jewel Palette · Real Codex PluginPeek Pill · Crisp 0% CPU ReducedMotion Snapshot",
+            darkBackdrop: false,
+            [.. lightPills, ("6. Real Codex PluginPeek Pill (Dark · GPT-6.3 Astra · Ultra) + Synchronized Orb", codexPeekBmp)],
+            ("Adaptive Light Expanded Running tasks Popover (Ultra Active Header + 5 Mixed Rows)", lightPopoverComposite));
+
+        check("2× 真实 WPF 截图 2 导出（浅色自适应全档 + Codex PluginPeek 实绘 + 减弱动态静态帧 + 浅色 5 行浮层）",
+            File.Exists(sheet2Path) && new FileInfo(sheet2Path).Length > 20_000,
+            sheet2Path);
+    }
+
+    private static IReadOnlyList<AgyRunningTaskInfo> BuildFiveMixedTierTasks(long nowMs)
+    {
+        AgyContextWindowSnapshot Ctx(double frac)
+        {
+            const long max = 512_000L;
+            var used = (long)Math.Round(max * frac);
+            return new AgyContextWindowSnapshot(
+                used, max,
+                [new AgyContextCategorySlice(AgyContextCategoryKind.ChatMessages, false, used)],
+                nowMs)
+            { IsProviderReported = true };
+        }
+
+        return
+        [
+            new AgyRunningTaskInfo("#fx-1", "Generating", TimeSpan.FromMinutes(2).Add(TimeSpan.FromSeconds(14)), "Gemini 4 Neon (XHigh)", Ctx(0.46), new AgyTaskChecklistProgress(3, 1, 1, 0, 0, 5, 1)),
+            new AgyRunningTaskInfo("codex:#fx-2", "Generating", TimeSpan.FromMinutes(8).Add(TimeSpan.FromSeconds(42)), "GPT-6.3 Astra (Persistent)", Ctx(0.58)),
+            new AgyRunningTaskInfo("codex:#fx-3", "Thinking", TimeSpan.FromMinutes(1).Add(TimeSpan.FromSeconds(27)), "GPT-6.3 Astra (Ultra)", Ctx(0.64)),
+            new AgyRunningTaskInfo("codex:#fx-4", "Generating", TimeSpan.FromMinutes(4).Add(TimeSpan.FromSeconds(5)), "GPT-6.3 Astra (Max)", Ctx(0.85)), // >=80% Warning context preservation check!
+            new AgyRunningTaskInfo("#fx-5", "Tool", TimeSpan.FromSeconds(38), "Gemini 4 Neon (High)", Ctx(0.32)),
+        ];
+    }
+
+    private static IReadOnlyList<AgyRunningTaskInfo> MakeSingleTierTasks(long nowMs, string modelName, int count)
+    {
+        var list = new List<AgyRunningTaskInfo>(count);
+        for (var i = 0; i < count; i++)
+        {
+            var isCodex = modelName.Contains("GPT", StringComparison.OrdinalIgnoreCase);
+            list.Add(new AgyRunningTaskInfo(
+                (isCodex ? "codex:" : "") + $"#t-{i + 1}",
+                i == 0 ? "Generating" : "Thinking",
+                TimeSpan.FromSeconds(45 + (i * 19)),
+                modelName,
+                new AgyContextWindowSnapshot(220_000, 512_000, [], nowMs) { IsProviderReported = true }));
+        }
+        return list;
+    }
+
+    private static IslandActivity MakeAgyCompactActivity(string title, string subtitle) => new()
+    {
+        ProviderId = AgyQuotaProvider.ProviderKey,
+        Id = $"agy-fx-{title}",
+        Title = title,
+        Subtitle = subtitle,
+        Glyph = "\uE9D9",
+        AccentColor = Color.FromRgb(0x34, 0xC7, 0x59),
+        Priority = ActivityPriority.Normal,
+        WantsMainSlot = true,
+    };
+
+    private static PluginView BuildLiveCodexView(DateTimeOffset nowUtc, double pct5h, double pct7d)
+    {
+        var obs = nowUtc.AddSeconds(-15);
+        var quota = new QuotaCardData(
+            Status: QuotaStatus.Ok,
+            IsSample: false,
+            SyncedAtUtc: obs,
+            Windows:
+            [
+                new QuotaWindowData("primary", "5 hours", 300, pct5h, nowUtc.AddHours(2).AddMinutes(15), 10.0, null),
+                new QuotaWindowData("secondary", "7 days", 10080, pct7d, nowUtc.AddDays(4), null, null),
+            ],
+            AccountKey: "aaaa1111bbbb2222",
+            PlanType: "pro");
+        var snap = new PluginSnapshot("codex-fx", 1, obs, 900, "Codex", null, [], quota);
+        return new PluginView(CodexPackage.Id, CodexMonitor.Name, CodexMonitor.Attribution, snap, PluginFreshness.Fresh, LastObservedAt: obs);
+    }
+
+    private static CodexMultiAccountSnapshot BuildCodexParityWithModel(DateTimeOffset nowUtc, string rawModel, string effort, bool singleRunning = false)
+    {
+        var (full, shortName) = CodexUsageReader.FormatCodexModelDisplay(rawModel, effort);
+        var nowMs = nowUtc.ToUnixTimeMilliseconds();
+        var acct = new CodexAccountEntry(
+            "aaaa1111bbbb2222", 1, null, "pro", true, false, false, nowUtc,
+            [new CodexAccountWindowSnapshot("primary", 300, 82.0, nowUtc.AddHours(2).AddMinutes(15))]);
+        AgyRunningConversation[] running = singleRunning
+            ? [new AgyRunningConversation("s1", full, shortName, "codex", "generating")]
+            : [
+                new AgyRunningConversation("s1", full, shortName, "codex", "generating"),
+                new AgyRunningConversation("s2", full, shortName, "codex", "thinking"),
+            ];
+        AgyRunningTaskInfo[] tasks = singleRunning
+            ? [new AgyRunningTaskInfo("#c1", "Generating", TimeSpan.FromSeconds(54), full, new AgyContextWindowSnapshot(210_000, 512_000, [], nowMs) { IsProviderReported = true })]
+            : [
+                new AgyRunningTaskInfo("#c1", "Generating", TimeSpan.FromSeconds(54), full, new AgyContextWindowSnapshot(210_000, 512_000, [], nowMs) { IsProviderReported = true }),
+                new AgyRunningTaskInfo("#c2", "Thinking", TimeSpan.FromSeconds(22), full, new AgyContextWindowSnapshot(120_000, 512_000, [], nowMs) { IsProviderReported = true }),
+            ];
+        var telemetry = new CodexTelemetrySnapshot(full, shortName, [], running, tasks, nowMs);
+        return new CodexMultiAccountSnapshot(acct.AccountKey, [acct], [acct], telemetry);
+    }
+
+    private static int RenderAndCountAlpha(FrameworkElement el, int w, int h, double scale)
+    {
+        el.Measure(new Size(w, h));
+        el.Arrange(new Rect(0, 0, w, h));
+        el.UpdateLayout();
+        var pxW = Math.Max(1, (int)Math.Ceiling(w * scale));
+        var pxH = Math.Max(1, (int)Math.Ceiling(h * scale));
+        var rtb = new RenderTargetBitmap(pxW, pxH, 96.0 * scale, 96.0 * scale, PixelFormats.Pbgra32);
+        rtb.Render(el);
+        var buf = new byte[pxW * pxH * 4];
+        rtb.CopyPixels(buf, pxW * 4, 0);
+        var nz = 0;
+        for (var i = 3; i < buf.Length; i += 4)
+            if (buf[i] > 8) nz++;
+        return nz;
+    }
+
+    private static Color SampleDominantRgb(AgySplitSpinner sp, int pxW, int pxH, double dpi)
+    {
+        sp.Measure(new Size(AgySplitSpinner.CanvasSize, AgySplitSpinner.CanvasSize));
+        sp.Arrange(new Rect(0, 0, AgySplitSpinner.CanvasSize, AgySplitSpinner.CanvasSize));
+        sp.UpdateLayout();
+        var rtb = new RenderTargetBitmap(pxW, pxH, dpi, dpi, PixelFormats.Pbgra32);
+        rtb.Render(sp);
+        var buf = new byte[pxW * pxH * 4];
+        rtb.CopyPixels(buf, pxW * 4, 0);
+        long rSum = 0, gSum = 0, bSum = 0, count = 0;
+        for (var i = 0; i < buf.Length; i += 4)
+        {
+            var a = buf[i + 3];
+            if (a < 180) continue;
+            // Ignore inner center pixels where count numeral sits
+            var idx = i / 4;
+            var x = (idx % pxW) - (pxW * 0.5);
+            var y = (idx / pxW) - (pxH * 0.5);
+            var dist = Math.Sqrt((x * x) + (y * y));
+            if (dist < pxW * 0.28) continue;
+
+            // Un-premultiply
+            var r = Math.Min(255, (buf[i + 2] * 255) / a);
+            var g = Math.Min(255, (buf[i + 1] * 255) / a);
+            var b = Math.Min(255, (buf[i] * 255) / a);
+            rSum += r;
+            gSum += g;
+            bSum += b;
+            count++;
+        }
+        return count == 0
+            ? Colors.Black
+            : Color.FromRgb((byte)(rSum / count), (byte)(gSum / count), (byte)(bSum / count));
+    }
+
+    private static BitmapSource CaptureCrop(FrameworkElement el, double fullW, double fullH, Rect cropDip, double scale)
+    {
+        var rtb = new RenderTargetBitmap(
+            Math.Max(1, (int)Math.Ceiling(fullW * scale)),
+            Math.Max(1, (int)Math.Ceiling(fullH * scale)),
+            96.0 * scale,
+            96.0 * scale,
+            PixelFormats.Pbgra32);
+        rtb.Render(el);
+
+        var x = Math.Clamp((int)Math.Floor(cropDip.X * scale), 0, rtb.PixelWidth - 1);
+        var y = Math.Clamp((int)Math.Floor(cropDip.Y * scale), 0, rtb.PixelHeight - 1);
+        var w = Math.Clamp((int)Math.Ceiling(cropDip.Width * scale), 1, rtb.PixelWidth - x);
+        var h = Math.Clamp((int)Math.Ceiling(cropDip.Height * scale), 1, rtb.PixelHeight - y);
+        var cropped = new CroppedBitmap(rtb, new Int32Rect(x, y, w, h));
+        cropped.Freeze();
+        return cropped;
+    }
+
+    private static void SaveCompositeSheet(
+        string outPath,
+        string title,
+        string subtitle,
+        bool darkBackdrop,
+        (string Label, BitmapSource Image)[] rows,
+        (string Label, BitmapSource Image) popoverPanel)
+    {
+        const double scale = 2.0;
+        const double pad = 26.0;
+        const double headerH = 54.0;
+        const double leftColW = 500.0;
+        const double rightColW = 656.0;
+        const double colGap = 24.0;
+        const double rowSlotH = 92.0;
+
+        var sheetW = (pad * 2) + leftColW + colGap + rightColW;
+        var leftH = rows.Length * rowSlotH;
+        var rightH = 30.0 + (popoverPanel.Image.PixelHeight / scale);
+        var sheetH = pad + headerH + Math.Max(leftH, rightH) + pad;
+
+        var titleFace = new Typeface(new FontFamily("Segoe UI, Microsoft YaHei UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var bodyFace = new Typeface(new FontFamily("Segoe UI, Microsoft YaHei UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        var bgBrush = darkBackdrop
+            ? new LinearGradientBrush(Color.FromRgb(0x14, 0x17, 0x20), Color.FromRgb(0x0B, 0x0E, 0x15), 90.0)
+            : new LinearGradientBrush(Color.FromRgb(0xD8, 0xDF, 0xEB), Color.FromRgb(0xC7, 0xD1, 0xE2), 90.0);
+        var cardBg = darkBackdrop
+            ? new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF))
+            : new SolidColorBrush(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF));
+        var headingFg = darkBackdrop ? Brushes.White : new SolidColorBrush(Color.FromRgb(0x14, 0x18, 0x22));
+        var subFg = darkBackdrop
+            ? new SolidColorBrush(Color.FromArgb(0xB8, 0xE2, 0xE8, 0xF0))
+            : new SolidColorBrush(Color.FromArgb(0xC8, 0x1E, 0x29, 0x3B));
+
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.DrawRectangle(bgBrush, null, new Rect(0, 0, sheetW, sheetH));
+
+            var tFt = new FormattedText(title, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, titleFace, 16, headingFg, scale);
+            dc.DrawText(tFt, new Point(pad, pad));
+            var sFt = new FormattedText(subtitle, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, bodyFace, 11.5, subFg, scale);
+            dc.DrawText(sFt, new Point(pad, pad + 24));
+
+            var y = pad + headerH;
+            for (var i = 0; i < rows.Length; i++)
+            {
+                var (label, img) = rows[i];
+                dc.DrawRoundedRectangle(cardBg, null, new Rect(pad, y, leftColW, rowSlotH - 8), 12, 12);
+                var lFt = new FormattedText(label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, bodyFace, 11, subFg, scale);
+                dc.DrawText(lFt, new Point(pad + 12, y + 7));
+                var imgW = img.PixelWidth / scale;
+                var imgH = img.PixelHeight / scale;
+                dc.DrawImage(img, new Rect(pad + 10, y + 22, Math.Min(leftColW - 20, imgW), Math.Min(64, imgH)));
+                y += rowSlotH;
+            }
+
+            // Right column: Expanded Popover live capture
+            var rx = pad + leftColW + colGap;
+            var ry = pad + headerH;
+            var popH = popoverPanel.Image.PixelHeight / scale;
+            dc.DrawRoundedRectangle(cardBg, null, new Rect(rx, ry, rightColW, popH + 38), 14, 14);
+            var pFt = new FormattedText(popoverPanel.Label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, bodyFace, 11, subFg, scale);
+            dc.DrawText(pFt, new Point(rx + 14, ry + 10));
+            dc.DrawImage(popoverPanel.Image, new Rect(rx, ry + 30, popoverPanel.Image.PixelWidth / scale, popH));
+        }
+
+        var rtb = new RenderTargetBitmap(
+            (int)Math.Ceiling(sheetW * scale),
+            (int)Math.Ceiling(sheetH * scale),
+            96.0 * scale,
+            96.0 * scale,
+            PixelFormats.Pbgra32);
+        rtb.Render(dv);
+        rtb.Freeze();
+
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(outPath);
+        enc.Save(fs);
+    }
+
+    private static void SnapIsland(IslandWindow win)
+    {
+        for (var i = 0; i < 180; i++)
+            win.StepRenderFrameForTest(0.016);
+        win.StepRenderFrameForTest(0.0);
+        FlushUi(DispatcherPriority.Background);
+    }
+
+    private static void FlushUi(DispatcherPriority priority)
+    {
+        var frame = new DispatcherFrame();
+        Dispatcher.CurrentDispatcher.BeginInvoke(priority, new Action(() => frame.Continue = false));
+        Dispatcher.PushFrame(frame);
+    }
+
+    private static bool RunSta(Func<bool> body)
+    {
+        var result = false;
+        Exception? error = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                if (Application.Current is null)
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    app.Resources["IconFont"] = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+                    app.Resources["UiFont"] = new FontFamily("Microsoft YaHei UI, Segoe UI");
+                }
+                result = body();
+            }
+            catch (Exception ex)
+            {
+                error = ex;
+            }
+            finally
+            {
+                Dispatcher.CurrentDispatcher.InvokeShutdown();
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join(TimeSpan.FromSeconds(45));
+        if (error is not null)
+        {
+            Console.WriteLine($"  ✗ STA 异常：{error}");
+            return false;
+        }
+        return result;
+    }
+}

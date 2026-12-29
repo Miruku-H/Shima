@@ -5137,6 +5137,8 @@ public partial class IslandWindow : Window
         if (wantSplitAura)
             ApplyAgyOrbMusicAuraPalette();
 
+        SyncModelTierFxState();
+
         // Demand cannot depend on AudioPulse.IsAvailable: the capture thread may still be stopped.
         var wantMain = !specialBanner && !showPluginPeek && !PluginCardOpen && state == IslandVisualState.Pill && _activity is { HasTransportControls: true };
         var wantBgAudio = wantMediaPulse || wantSplitAura;
@@ -5942,9 +5944,13 @@ public partial class IslandWindow : Window
         {
             ApplyState(animate: true);
         }
-        else if ((wantSpinner && IsAgyAnimating) || (wantMediaPulse && IsMediaSplitPulsing) || (wantSplitAura && IsSplitMusicAuraAnimating))
+        else
         {
-            if (!_renderHooked) HookRender();
+            SyncModelTierFxState();
+            if ((wantSpinner && IsAgyAnimating) || (wantMediaPulse && IsMediaSplitPulsing) || (wantSplitAura && IsSplitMusicAuraAnimating) || IsModelTierFxAnimating)
+            {
+                if (!_renderHooked) HookRender();
+            }
         }
     }
 
@@ -5992,6 +5998,7 @@ public partial class IslandWindow : Window
         || IsWifiLiquidAnimating
         || IsAgyAnimating
         || IsAgyTaskSheenAnimating
+        || IsModelTierFxAnimating
         || IsMarqueeScrolling
         || IsChartAnimating;
 
@@ -6266,6 +6273,7 @@ public partial class IslandWindow : Window
         }
         if (!_renderingSuspended && !_isClosed && !_manuallyHidden && IsVisible)
             _renderHealth?.OnDesktopResumed();
+        SyncModelTierFxState();
         if (AnyAnimationActive()) HookRender();
     }
 
@@ -6371,7 +6379,7 @@ public partial class IslandWindow : Window
             IsLyricScrolling,
             _kineticActive || IsArtistIntroActive || IsRrharilShowAnimating || _roseExitActive || IsWifiLiquidAnimating,
             IsAgyAnimating,
-            IsAgyTaskSheenAnimating,
+            IsAgyTaskSheenAnimating || IsModelTierFxAnimating,
             IsMarqueeScrolling);
 #if DEBUG
         if (FpsOverride == 0) target = 0;                  // 0 = 不限帧，做 A/B 用
@@ -6427,6 +6435,7 @@ public partial class IslandWindow : Window
         StepMarquees(dt);
         if (IsChartAnimating) Chart.Step(dt);
         if (IsAgyTaskSheenAnimating) StepAgyTaskSheen(dt);
+        if (IsPopoverModelTierFxAnimating) StepPopoverModelTierFx(dt);
 
         if (morphing)
         {
@@ -6820,6 +6829,15 @@ public partial class IslandWindow : Window
             ApplyArtistIntro(w, _height.Current, compact * oldGate);
             ApplyRrharilShow(compact * oldGate);
             ApplyIntroLiquidTide(w, _height.Current, compact * oldGate, frameDt);
+            ApplyCompactModelTierVisuals(
+                w,
+                _height.Current,
+                _radius.Current,
+                (BodyCanvasWidth - w) / 2.0,
+                offsetY,
+                compact * oldGate,
+                pluginPeek * Math.Clamp(1 - ShelfCrossGate * competingPeek, 0, 1),
+                frameDt);
         }
 
         SetHitTestIfChanged(CompactContent, !PluginCardOpen && !_pluginPeekActive && compact > 0.5 && !_welcomeActive && !_updateBannerActive && !_bootGreetingActive && !_whatsNewPromptActive && _shelfMode is null && !_airpodsActive && !IsAgyQuotaCardVisible && !IsRecentMediaCardVisible);
@@ -7027,6 +7045,9 @@ public partial class IslandWindow : Window
         {
             WifiLiquidPill.Opacity = 0;
         }
+
+        // 右侧悬浮气泡高阶模型流光层（位于 BodyShape 上方、AgyOrbMusicAura 与 AgySplitSpinner 下方，严格 1px 内缩无外发光）
+        ApplyOrbModelTierVisuals(bubbleCenter, bubbleW, split, agySpinnerOp, frameDt);
 
         // 右侧全部悬浮气泡统一音乐融合层（始终生效，覆盖 Pill / Expanded / Dot 与 Wi-Fi/U盘/蓝牙摘戴/音量/隐私/通知/插件/Agent 全气泡，位于 BodyShape 上方、全部前景下方）
         if (split > 0.01 && AgyOrbMusicAura.IsVisualActive && splitReveal > 0.001)
@@ -7412,6 +7433,9 @@ public partial class IslandWindow : Window
                 AgySplitSpinner.SetSpinning(false);
                 AgySplitSpinner.SetRunningCount(0);
                 AgySplitSpinner.SetAlertTone(AgyContextTone.Unknown);
+                AgySplitSpinner.SetModelTier(ModelTierKind.None);
+                AgyOrbModelFx.Opacity = 0;
+                AgyOrbModelFx.Visibility = Visibility.Collapsed;
                 AgyOrbMusicAura.SetAlertTone(AgyContextTone.Unknown);
                 AgySplitContextPctText.Opacity = 0;
                 SetSenseHitTargetActive(AgySplitSpinnerHitTarget, false);
@@ -7955,6 +7979,12 @@ public partial class IslandWindow : Window
             ApplyShelfTheme(rebuildRowsIfVisible: true);
             ApplyRecentMediaTheme(rebuildRowsIfVisible: true);
             ApplyAirPodsTheme();
+            SyncModelTierFxState();
+        }
+        else if (_compactModelTier != ModelTierKind.None)
+        {
+            // Keep special-tier compact title/subtitle/icon-well locked on top during surface fade
+            ApplyCompactModelTierTypographyAndWell(isLight);
         }
     }
 

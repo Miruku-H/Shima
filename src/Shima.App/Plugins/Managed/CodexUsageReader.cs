@@ -1770,7 +1770,7 @@ internal sealed partial class CodexUsageReader : IDisposable
             "medium" or "med" => ("Medium", "Med"),
             "low" => ("Low", "Low"),
             "minimal" or "min" => ("Minimal", "Min"),
-            "persistent" => ("Persistent", "Persist"),
+            "persistent" or "persist" or "continuous" => ("Persistent", "Persist"),
             "max" => ("Max", "Max"),
             "none" or "off" or "disabled" or "default" => (string.Empty, string.Empty),
             _ => FormatFallbackEffortTag(normalized),

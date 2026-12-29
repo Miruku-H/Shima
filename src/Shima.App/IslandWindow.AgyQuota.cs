@@ -181,17 +181,30 @@ public partial class IslandWindow
         public required int RowIndex { get; init; }
         public required string PoolKey { get; init; }
         public required Grid Root { get; init; }
+        public required ModelTierFxLayer FxLayer { get; init; }
         public required Border ProgressHost { get; init; }
         public required Border ProgressFill { get; init; }
+        public required ModelTierDotFlare DotFlare { get; init; }
         public required Border PoolDot { get; init; }
         public required ScaleTransform ProgressScale { get; init; }
         public required TranslateTransform SheenShift { get; init; }
         public required TextBlock ModelText { get; init; }
+        public required TextBlock ModelSepText { get; init; }
+        public required TextBlock ModelEffortText { get; init; }
+        public required Border PhasePill { get; init; }
+        public required ModelTierPhaseGlint PhaseGlint { get; init; }
         public required TextBlock PhaseText { get; init; }
         public required Border ContextHitBox { get; init; }
         public required Border TubeFill { get; init; }
         public required TextBlock ContextPctText { get; init; }
         public required TextBlock ElapsedText { get; init; }
+        public string DisplayModelText { get; set; } = string.Empty;
+        public ModelTierKind Tier { get; set; }
+        public LinearGradientBrush? BaseFlowBrush { get; set; }
+        public TranslateTransform? BaseFlowTransform { get; set; }
+        public LinearGradientBrush? EffortFlowBrush { get; set; }
+        public TranslateTransform? EffortFlowTransform { get; set; }
+        public bool FlowLight { get; set; }
         public double ProgressFraction { get; set; }
         public double TargetProgressFraction { get; set; }
         public bool HasProgress { get; set; }
@@ -832,7 +845,7 @@ public partial class IslandWindow
         {
             _agyTasksPopoverProgress.SnapTo(1.0);
             ApplyAgyTasksPopoverAnimationVisuals();
-            if (IsAgyTaskSheenAnimating)
+            if (IsAgyTaskSheenAnimating || IsPopoverModelTierFxAnimating)
                 HookRender();
         }
 
@@ -848,6 +861,7 @@ public partial class IslandWindow
         _agyTasksPopoverCloseTimer?.Stop();
         _agyTasksPopoverRefreshTimer?.Stop();
         _agyHasTaskProgressFill = false;
+        _agyHasModelTierFxRow = false;
 
         var shouldAnimate = animate && !MotionPreferences.IsReducedMotion && IsVisible;
         HideAgyContextPreview(animate: shouldAnimate);
@@ -1005,6 +1019,7 @@ public partial class IslandWindow
             && AgyTaskRowKeysMatch(tasks, count))
         {
             var anyProgress = false;
+            var anyModelFx = false;
             for (var i = 0; i < count; i++)
             {
                 var row = _agyTaskRows[i];
@@ -1012,11 +1027,14 @@ public partial class IslandWindow
                 if (UpdateAgyTaskRowInPlace(row, task, light, snapProgress: false))
                     contentChanged = true;
                 if (row.HasProgress) anyProgress = true;
+                if (row.Tier != ModelTierKind.None) anyModelFx = true;
             }
             if (contentChanged)
                 _agyTasksPopoverContentVersion++;
             _agyHasTaskProgressFill = anyProgress;
-            if (IsAgyTaskSheenAnimating) HookRender();
+            _agyHasModelTierFxRow = anyModelFx;
+            SyncModelTierFxState();
+            if (IsAgyTaskSheenAnimating || IsPopoverModelTierFxAnimating) HookRender();
             RefreshOpenContextPreviewIfNeeded(light);
             return;
         }
@@ -1028,20 +1046,25 @@ public partial class IslandWindow
         _agyTaskRowsBuiltLight = light;
         _agyTaskRowsBuiltZh = Loc.IsZh;
         _agyHasTaskProgressFill = false;
+        _agyHasModelTierFxRow = false;
 
         var uiFont = ResolveUiFont();
 
         var hasAnyProgress = false;
+        var hasAnyModelFx = false;
         for (var i = 0; i < count; i++)
         {
             var rowVisual = BuildAgyTaskRowVisual(tasks[i], i, light, uiFont);
             _agyTaskRows.Add(rowVisual);
             AgyTasksPopoverRows.Children.Add(rowVisual.Root);
             if (rowVisual.HasProgress) hasAnyProgress = true;
+            if (rowVisual.Tier != ModelTierKind.None) hasAnyModelFx = true;
         }
 
         _agyHasTaskProgressFill = hasAnyProgress;
-        if (IsAgyTaskSheenAnimating) HookRender();
+        _agyHasModelTierFxRow = hasAnyModelFx;
+        SyncModelTierFxState();
+        if (IsAgyTaskSheenAnimating || IsPopoverModelTierFxAnimating) HookRender();
         RefreshOpenContextPreviewIfNeeded(light);
     }
 
@@ -1087,7 +1110,18 @@ public partial class IslandWindow
             Tag = task.TaskKey,
         };
 
-        // Layer 0: Pool-tinted checklist progress fill + subtle top/bottom bevel + sweeping sheen
+        // Layer 0a: Frameless high-tier flowing-light wash + synced sweep + randomized particles (r=6 clip, zero edge glow)
+        var fxLayer = new ModelTierFxLayer
+        {
+            Role = ModelTierFxRole.Row,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            IsHitTestVisible = false,
+            Visibility = Visibility.Collapsed,
+        };
+        root.Children.Add(fxLayer);
+
+        // Layer 0b: Pool-tinted checklist progress fill + subtle top/bottom bevel + sweeping sheen
         var poolColor = ResolveAgyPoolRgbColor(poolKey, light);
         var sheenShift = new TranslateTransform();
         var sheenOverlay = new Border
@@ -1152,17 +1186,38 @@ public partial class IslandWindow
         fg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         fg.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
+        var dotFlare = new ModelTierDotFlare
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+        };
         var dot = new Border
         {
             Width = 5.5,
             Height = 5.5,
             CornerRadius = new CornerRadius(2.75),
             Background = GetAgyQuotaPoolDotBrush(poolKey),
+            HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0),
         };
-        Grid.SetColumn(dot, 0);
-        fg.Children.Add(dot);
+        var dotWrap = new Grid
+        {
+            Width = ModelTierDotFlare.CanvasSize,
+            Height = ModelTierDotFlare.CanvasSize,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(-4.75, 0, 1.25, 0),
+        };
+        dotWrap.Children.Add(dotFlare);
+        dotWrap.Children.Add(dot);
+        Grid.SetColumn(dotWrap, 0);
+        fg.Children.Add(dotWrap);
+
+        var modelGroup = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        modelGroup.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        modelGroup.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        modelGroup.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        modelGroup.HorizontalAlignment = HorizontalAlignment.Left;
 
         var modelTb = new TextBlock
         {
@@ -1174,25 +1229,61 @@ public partial class IslandWindow
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        Grid.SetColumn(modelTb, 1);
-        fg.Children.Add(modelTb);
+        Grid.SetColumn(modelTb, 0);
+        modelGroup.Children.Add(modelTb);
 
+        var modelSepTb = new TextBlock
+        {
+            FontFamily = uiFont,
+            FontSize = 11.5,
+            FontWeight = FontWeights.Medium,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+        };
+        Grid.SetColumn(modelSepTb, 1);
+        modelGroup.Children.Add(modelSepTb);
+
+        var modelEffortTb = new TextBlock
+        {
+            FontFamily = uiFont,
+            FontSize = 11.5,
+            FontWeight = FontWeights.SemiBold,
+            VerticalAlignment = VerticalAlignment.Center,
+            Visibility = Visibility.Collapsed,
+        };
+        Grid.SetColumn(modelEffortTb, 2);
+        modelGroup.Children.Add(modelEffortTb);
+
+        Grid.SetColumn(modelGroup, 1);
+        fg.Children.Add(modelGroup);
+
+        var phaseGlint = new ModelTierPhaseGlint
+        {
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            VerticalAlignment = VerticalAlignment.Stretch,
+            Visibility = Visibility.Collapsed,
+        };
         var phaseTb = new TextBlock
         {
             Text = Loc.Island.AgyPhaseLabel(task.Phase),
             FontFamily = uiFont,
             FontSize = 10,
             Foreground = phaseFg,
+            Margin = new Thickness(5, 1, 5, 1.5),
             VerticalAlignment = VerticalAlignment.Center,
         };
+        var phaseGrid = new Grid { ClipToBounds = true };
+        phaseGrid.Children.Add(phaseGlint);
+        phaseGrid.Children.Add(phaseTb);
         var phasePill = new Border
         {
             Background = phaseBg,
+            BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(5, 1, 5, 1.5),
             Margin = new Thickness(6, 0, 5, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = phaseTb,
+            ClipToBounds = true,
+            Child = phaseGrid,
         };
         Grid.SetColumn(phasePill, 2);
         fg.Children.Add(phasePill);
@@ -1271,17 +1362,24 @@ public partial class IslandWindow
             RowIndex = index,
             PoolKey = poolKey,
             Root = root,
+            FxLayer = fxLayer,
             ProgressHost = progressHost,
             ProgressFill = progressFill,
+            DotFlare = dotFlare,
             PoolDot = dot,
             ProgressScale = progressScale,
             SheenShift = sheenShift,
             ModelText = modelTb,
+            ModelSepText = modelSepTb,
+            ModelEffortText = modelEffortTb,
+            PhasePill = phasePill,
+            PhaseGlint = phaseGlint,
             PhaseText = phaseTb,
             ContextHitBox = ctxHitBox,
             TubeFill = tubeFill,
             ContextPctText = pctTb,
             ElapsedText = elapsedTb,
+            DisplayModelText = shortModel,
             CurrentTask = task,
         };
 
@@ -1330,11 +1428,8 @@ public partial class IslandWindow
         row.CurrentTask = task;
 
         var nextModel = FormatShortTaskModelName(task);
-        if (!string.Equals(row.ModelText.Text, nextModel, StringComparison.Ordinal))
-        {
-            row.ModelText.Text = nextModel;
+        if (ApplyAgyTaskRowModelTierInPlace(row, task, nextModel, light))
             layoutChanged = true;
-        }
 
         var nextPhase = Loc.Island.AgyPhaseLabel(task.Phase);
         if (!string.Equals(row.PhaseText.Text, nextPhase, StringComparison.Ordinal))
@@ -1374,7 +1469,11 @@ public partial class IslandWindow
         {
             var clamped = Math.Clamp(ctx.ClampedFraction, 0.0, 1.0);
             row.TubeFill.Height = Math.Max(clamped > 0.0 ? 1.5 : 0.0, AgyTaskTubeHeight * clamped);
-            row.TubeFill.Background = ResolveContextTubeBrush(ctx.Tone, light);
+            row.TubeFill.Background = ctx.Tone == AgyContextTone.Normal
+                && row.Tier != ModelTierKind.None
+                && ModelTierPalette.Get(row.Tier, light) is { } tierPal
+                ? tierPal.ContextTubeBrush
+                : ResolveContextTubeBrush(ctx.Tone, light);
             var roundedPct = Math.Clamp((int)Math.Round(clamped * 100.0, MidpointRounding.AwayFromZero), 0, 100);
             var nextPct = $"{roundedPct}%";
             if (!string.Equals(row.ContextPctText.Text, nextPct, StringComparison.Ordinal))
@@ -1838,7 +1937,7 @@ public partial class IslandWindow
         AgyTasksPopoverBorder.Background = ThemeShellFillBrush;
         AgyTasksPopoverBorder.BorderBrush = light ? LightAgyTrackOuterBorderBrush : DarkAgyTrackOuterBorderBrush;
         AgyTasksPopoverHeader.Foreground = ThemeSecondaryBrush;
-        AgyTasksPopoverPinState.Foreground = light ? LightAgyMutedBrush : AgyMutedBrush;
+        ApplyAgyTasksPopoverHeaderBadgeTheme(light);
         AgyTasksPopoverMoreText.Foreground = light ? LightAgyMutedBrush : AgyMutedBrush;
         _agyContextPreviewWindow?.ApplyTheme(light);
         _agyTasksPopoverContentVersion++;
@@ -2076,7 +2175,7 @@ public partial class IslandWindow
     }
 
     internal string? GetAgyTaskRowModelTextForTest(int rowIndex) =>
-        rowIndex >= 0 && rowIndex < _agyTaskRows.Count ? _agyTaskRows[rowIndex].ModelText.Text : null;
+        rowIndex >= 0 && rowIndex < _agyTaskRows.Count ? _agyTaskRows[rowIndex].DisplayModelText : null;
 
     internal Brush? GetAgyTaskRowDotBrushForTest(int rowIndex) =>
         rowIndex >= 0 && rowIndex < _agyTaskRows.Count ? _agyTaskRows[rowIndex].PoolDot.Background : null;

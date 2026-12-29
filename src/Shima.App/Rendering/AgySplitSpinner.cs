@@ -23,6 +23,7 @@ public sealed class AgySplitSpinner : FrameworkElement
     private sealed record SpinnerPalette(
         Pen TrackPen,
         Brush HeadCapBrush,
+        Brush CountBrush,
         (StreamGeometry Geometry, Pen Pen)[] Arcs);
 
     private static readonly Lazy<StreamGeometry[]> ArcGeometries = new(
@@ -37,7 +38,7 @@ public sealed class AgySplitSpinner : FrameworkElement
         () => CreateFrozenBrush(Color.FromArgb(0xFA, 0x1D, 0x1D, 0x1F)),
         LazyThreadSafetyMode.ExecutionAndPublication);
 
-    private static readonly Dictionary<(bool Light, Core.AgyContextTone Tone), SpinnerPalette> Palettes = new();
+    private static readonly Dictionary<(bool Light, Core.AgyContextTone Tone, Core.ModelTierKind Tier), SpinnerPalette> Palettes = new();
     private static readonly Lock PaletteLock = new();
 
     private static readonly Point HeadCapCenter = new(Center, Center - RingRadius);
@@ -49,7 +50,7 @@ public sealed class AgySplitSpinner : FrameworkElement
             FontWeights.SemiBold,
             FontStretches.Normal),
         LazyThreadSafetyMode.ExecutionAndPublication);
-    private static readonly Dictionary<(bool Light, Core.AgyContextTone Tone, int DpiKey), ImageSource> CachedRingBitmaps = new();
+    private static readonly Dictionary<(bool Light, Core.AgyContextTone Tone, Core.ModelTierKind Tier, int DpiKey), ImageSource> CachedRingBitmaps = new();
 
     internal static int BuiltPaletteCountForTest
     {
@@ -90,7 +91,7 @@ public sealed class AgySplitSpinner : FrameworkElement
     }
 
     private static SpinnerPalette BuildPalette(
-        byte r, byte g, byte b, StreamGeometry[] arcGeometries)
+        byte r, byte g, byte b, Brush countBrush, StreamGeometry[] arcGeometries)
     {
         var headBrush = CreateFrozenBrush(Color.FromArgb(0xFF, r, g, b));
 
@@ -116,7 +117,51 @@ public sealed class AgySplitSpinner : FrameworkElement
             arcs[i] = (arcGeometries[i], pen);
         }
 
-        return new SpinnerPalette(trackPen, headBrush, arcs);
+        return new SpinnerPalette(trackPen, headBrush, countBrush, arcs);
+    }
+
+    private static SpinnerPalette BuildTierPalette(
+        Core.ModelTierPalette tierPalette, StreamGeometry[] arcGeometries)
+    {
+        var head = tierPalette.SpinnerHead;
+        var mid = tierPalette.SpinnerMid;
+        var tail = tierPalette.SpinnerTail;
+
+        var headBrush = CreateFrozenBrush(Color.FromArgb(0xFF, head.R, head.G, head.B));
+        var trackPen = new Pen(CreateFrozenBrush(tierPalette.SpinnerTrack), StrokeThickness);
+        trackPen.Freeze();
+        var countBrush = CreateFrozenBrush(Color.FromArgb(0xFA, tierPalette.SpinnerCount.R, tierPalette.SpinnerCount.G, tierPalette.SpinnerCount.B));
+
+        var arcs = new (StreamGeometry, Pen)[ArcSegments];
+        for (var i = 0; i < ArcSegments; i++)
+        {
+            var t = (i + 1.0) / ArcSegments;
+            var alpha = (byte)Math.Clamp((int)Math.Round(255.0 * Math.Pow(t, 1.85)), 10, 255);
+            var segColor = t < 0.5
+                ? LerpRgb(tail, mid, t * 2.0)
+                : LerpRgb(mid, head, (t - 0.5) * 2.0);
+            var brush = CreateFrozenBrush(Color.FromArgb(alpha, segColor.R, segColor.G, segColor.B));
+
+            var pen = new Pen(brush, StrokeThickness)
+            {
+                StartLineCap = PenLineCap.Flat,
+                EndLineCap = PenLineCap.Flat,
+            };
+            pen.Freeze();
+
+            arcs[i] = (arcGeometries[i], pen);
+        }
+
+        return new SpinnerPalette(trackPen, headBrush, countBrush, arcs);
+    }
+
+    private static Color LerpRgb(Color a, Color b, double t)
+    {
+        var f = Math.Clamp(t, 0.0, 1.0);
+        return Color.FromRgb(
+            (byte)Math.Round(a.R + ((b.R - a.R) * f)),
+            (byte)Math.Round(a.G + ((b.G - a.G) * f)),
+            (byte)Math.Round(a.B + ((b.B - a.B) * f)));
     }
 
     private readonly RotateTransform _rotate = new(0, Center, Center);
@@ -124,6 +169,7 @@ public sealed class AgySplitSpinner : FrameworkElement
     private bool _isSpinning;
     private bool _lightSurface;
     private Core.AgyContextTone _alertTone = Core.AgyContextTone.Unknown;
+    private Core.ModelTierKind _modelTier = Core.ModelTierKind.None;
     private int _runningCount;
     private string _countText = string.Empty;
     private Geometry? _cachedCountGeometry;
@@ -151,6 +197,15 @@ public sealed class AgySplitSpinner : FrameworkElement
 
     /// <summary>当前旋转环的上下文告警色调（<see cref="Core.AgyContextTone.Warning"/> / <see cref="Core.AgyContextTone.Critical"/>，其余为常规常态）。</summary>
     public Core.AgyContextTone AlertTone => _alertTone;
+
+    /// <summary>当前高阶模型主题色档位（仅在无 Warning/Critical 上下文告警时生效）。</summary>
+    public Core.ModelTierKind ModelTier => _modelTier;
+
+    /// <summary>当前实际生效的调色板档位（上下文告警存在时自动让位为 None）。</summary>
+    internal Core.ModelTierKind EffectiveModelTier =>
+        _alertTone is Core.AgyContextTone.Warning or Core.AgyContextTone.Critical
+            ? Core.ModelTierKind.None
+            : _modelTier;
 
     /// <summary>圆心当前显示的数字文本（运行数 ≤ 1 为空串，2..99 显示原数字，≥ 100 显示 99+）。</summary>
     public string CountDisplayText => _countText;
@@ -197,6 +252,14 @@ public sealed class AgySplitSpinner : FrameworkElement
         InvalidateVisual();
     }
 
+    /// <summary>切换高阶模型主题色档位（无 Warning/Critical 告警时采用主题渐变光弧与柔和主题轨道；None 回落纯白）。</summary>
+    public void SetModelTier(Core.ModelTierKind tier)
+    {
+        if (_modelTier == tier) return;
+        _modelTier = tier;
+        InvalidateVisual();
+    }
+
     public void SetSpinning(bool spinning)
     {
         if (_isSpinning == spinning) return;
@@ -220,6 +283,7 @@ public sealed class AgySplitSpinner : FrameworkElement
         _isSpinning = false;
         _angleDeg = 0.0;
         _alertTone = Core.AgyContextTone.Unknown;
+        _modelTier = Core.ModelTierKind.None;
         _runningCount = 0;
         _countText = string.Empty;
         _cachedCountGeometry = null;
@@ -231,7 +295,7 @@ public sealed class AgySplitSpinner : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         var palette = ResolveActivePalette();
-        var countBrush = _lightSurface ? LightCountBrush.Value : DarkCountBrush.Value;
+        var countBrush = palette.CountBrush;
 
         dc.DrawEllipse(null, palette.TrackPen, new Point(Center, Center), RingRadius, RingRadius);
 
@@ -267,7 +331,10 @@ public sealed class AgySplitSpinner : FrameworkElement
         var normalizedTone = _alertTone is Core.AgyContextTone.Warning or Core.AgyContextTone.Critical
             ? _alertTone
             : Core.AgyContextTone.Unknown;
-        var key = (_lightSurface, normalizedTone);
+        var effectiveTier = normalizedTone == Core.AgyContextTone.Unknown
+            ? _modelTier
+            : Core.ModelTierKind.None;
+        var key = (_lightSurface, normalizedTone, effectiveTier);
 
         lock (PaletteLock)
         {
@@ -275,16 +342,26 @@ public sealed class AgySplitSpinner : FrameworkElement
                 return existing;
         }
 
-        var (r, g, b) = key switch
+        SpinnerPalette built;
+        if (effectiveTier != Core.ModelTierKind.None
+            && Core.ModelTierPalette.Get(effectiveTier, _lightSurface) is { } tierPalette)
         {
-            (false, Core.AgyContextTone.Critical) => ((byte)0xFF, (byte)0x45, (byte)0x3A),
-            (true, Core.AgyContextTone.Critical) => ((byte)0xD7, (byte)0x00, (byte)0x15),
-            (false, Core.AgyContextTone.Warning) => ((byte)0xFF, (byte)0xD6, (byte)0x0A),
-            (true, Core.AgyContextTone.Warning) => ((byte)0xB2, (byte)0x50, (byte)0x00),
-            (true, _) => ((byte)0x1D, (byte)0x1D, (byte)0x1F),
-            _ => ((byte)0xFF, (byte)0xFF, (byte)0xFF),
-        };
-        var built = BuildPalette(r, g, b, ArcGeometries.Value);
+            built = BuildTierPalette(tierPalette, ArcGeometries.Value);
+        }
+        else
+        {
+            var (r, g, b) = (key.Item1, key.Item2) switch
+            {
+                (false, Core.AgyContextTone.Critical) => ((byte)0xFF, (byte)0x45, (byte)0x3A),
+                (true, Core.AgyContextTone.Critical) => ((byte)0xD7, (byte)0x00, (byte)0x15),
+                (false, Core.AgyContextTone.Warning) => ((byte)0xFF, (byte)0xD6, (byte)0x0A),
+                (true, Core.AgyContextTone.Warning) => ((byte)0xB2, (byte)0x50, (byte)0x00),
+                (true, _) => ((byte)0x1D, (byte)0x1D, (byte)0x1F),
+                _ => ((byte)0xFF, (byte)0xFF, (byte)0xFF),
+            };
+            var defaultCount = _lightSurface ? LightCountBrush.Value : DarkCountBrush.Value;
+            built = BuildPalette(r, g, b, defaultCount, ArcGeometries.Value);
+        }
 
         lock (PaletteLock)
         {
@@ -301,7 +378,7 @@ public sealed class AgySplitSpinner : FrameworkElement
         if (ppd <= 0.0 || !double.IsFinite(ppd)) ppd = 1.0;
 
         var dpiKey = Math.Clamp((int)Math.Round(ppd * 100.0), 50, 400);
-        var cacheKey = (_lightSurface, _alertTone, dpiKey);
+        var cacheKey = (_lightSurface, _alertTone, EffectiveModelTier, dpiKey);
         lock (CachedRingBitmaps)
         {
             if (CachedRingBitmaps.TryGetValue(cacheKey, out var cached))
@@ -333,7 +410,7 @@ public sealed class AgySplitSpinner : FrameworkElement
 
             lock (CachedRingBitmaps)
             {
-                if (CachedRingBitmaps.Count >= 24) CachedRingBitmaps.Clear();
+                if (CachedRingBitmaps.Count >= 48) CachedRingBitmaps.Clear();
                 CachedRingBitmaps[cacheKey] = rtb;
             }
             return rtb;

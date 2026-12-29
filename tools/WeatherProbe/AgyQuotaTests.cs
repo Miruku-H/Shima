@@ -2668,13 +2668,15 @@ public static class AgyQuotaTests
                 try
                 {
                     var toneGreen = Color.FromRgb(0x34, 0xC7, 0x59);
+                    // Use baseline High tier here so the test isolates right-split spinner yield to Privacy
+                    // (XHigh compact pill flowing-light animation is covered in ModelTierFxTests).
                     var agyRunningPeek = new IslandActivity
                     {
                         Id = "agy-quota:peek",
                         ProviderId = AgyQuotaProvider.ProviderKey,
                         Priority = ActivityPriority.Normal,
                         Glyph = "\uE9D9",
-                        Title = "G4 Neon · XHigh",
+                        Title = "G4 Neon · High",
                         Subtitle = "G 5h 83% · 4h 57m",
                         Progress = 0.83,
                         AccentColor = toneGreen,
@@ -3277,13 +3279,15 @@ public static class AgyQuotaTests
                     var geminiDotColor = Color.FromRgb(0x60, 0xA5, 0xFA);
                     var threePDotColor = Color.FromRgb(0xC0, 0x84, 0xFC);
 
+                    // Use baseline High tier on the compact pill so right-split banner static 0-CPU assertions stay isolated
+                    // (XHigh compact pill flowing-light animation is tested in ModelTierFxTests).
                     var agyPillActivity = new IslandActivity
                     {
                         Id = "agy-quota:peek",
                         ProviderId = AgyQuotaProvider.ProviderKey,
                         Priority = ActivityPriority.Normal,
                         Glyph = "\uE9D9",
-                        Title = "G4 Neon · XHigh",
+                        Title = "G4 Neon · High",
                         Subtitle = "G 5h 83% · 4h 57m",
                         Progress = 0.83,
                         AccentColor = toneGreen,
