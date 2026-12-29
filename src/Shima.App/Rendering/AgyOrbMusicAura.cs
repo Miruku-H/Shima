@@ -7,37 +7,51 @@ namespace Shima.Rendering;
 /// <summary>
 /// 右侧悬浮气泡内音乐融合层的呈现模式：
 /// <list type="bullet">
-///   <item><see cref="FullOrb"/>：完整「琉璃光球 + 环轨共振丝弦」，用于 Agent 运行旋转圆球与上下文预警微胶囊；</item>
-///   <item><see cref="GlassCavity"/>：纯「琉璃光潮内腔」（平滑收起丝弦），用于右侧其他悬浮圆球/胶囊（独立频谱小球、隐私点、通知横幅与插件胶囊）。</item>
+///   <item><see cref="FullOrb"/>：完整「琉璃光球 + 内环共振丝弦（<c>r=8.6</c>）」，用于 Agent 运行旋转圆球与上下文预警微胶囊；</item>
+///   <item><see cref="OrbHalo"/>：「琉璃光球 + 外圈环轨共振丝弦（<c>r≈12.4–13.0</c>）」，用于其他 32×32 圆形悬浮球
+///   （AirPods/蓝牙摘戴提示、音量/静音、电源、剪贴板、受限网络、麦克风静音轻提示、单点隐私与 6 条频谱球），完整避让中心图标/圆点/频谱条；</item>
+///   <item><see cref="CapsulePerimeter"/>：「双翼琉璃光潮 + 跑道周缘共振丝弦（<c>inset≈2.8px</c>）」，用于全部右侧宽悬浮胶囊
+///   （Wi-Fi/No Wi-Fi、U 盘 <c>in/out</c>、整点/自定义报时、电量/大小写/麦克风/亮度/下载/省电/插件通知、后台切歌横幅、AGY/Codex 模型横幅、固定插件微胶囊与双/三点隐私胶囊），
+///   沿 32px 跑道内周等弧长闭合律动且与居中文本保留 ≥4px 净空。</item>
 /// </list>
 /// </summary>
 public enum AgyOrbMusicAuraMode
 {
     FullOrb = 0,
-    GlassCavity = 1,
+    OrbHalo = 1,
+    CapsulePerimeter = 2,
 }
 
 /// <summary>
-/// 右侧悬浮气泡（32×32 圆球至 250×32 胶囊）内的音乐律动融合层（方案 2 琉璃光球 + 方案 4 环轨共振丝弦）：
+/// 右侧全部悬浮气泡（32×32 圆球至 250×32 宽胶囊，覆盖 Pill / Expanded / Dot 三态）内的音乐律动融合层（方案 2 琉璃光球 + 方案 4 共振丝弦）：
 /// <list type="bullet">
 ///   <item>底层（琉璃光球）：裁切于气泡内腔的深景双色液态光潮（双径向色云对旋呼吸 + 顶缘表镜微反光 + 琉璃内缘细光边），
-///   宽胶囊自动展开双云分置左右，预警胶囊则保持色云聚焦左侧旋转球后方、绝不遮挡百分比；</item>
-///   <item>中层（共振丝弦）：<see cref="AgyOrbMusicAuraMode.FullOrb"/> 模式下紧贴 <see cref="AgySplitSpinner"/> <c>r=8.6</c> 轨道绘制两根极细声波丝弦与柔光丝带，
-///   振幅严格钳位在 <c>[5.6, 12.6]</c>，切往其他右侧悬浮气泡或音乐暂停时平滑收束归零；</item>
-///   <item>位于 <c>BodyShape</c> 上方、全部右侧前景控件下方，无论主岛体在歌词页还是其他栏，只要播歌且右侧有悬浮元素即始终在线。</item>
+///   宽胶囊平滑展开双云分置左右，Agent 预警胶囊保持色云聚焦左侧旋转球后方、绝不遮挡百分比；</item>
+///   <item>中层（共振丝弦）：<see cref="AgyOrbMusicAuraMode.FullOrb"/> 紧贴 <see cref="AgySplitSpinner"/> <c>r=8.6</c> 轨道，
+///   <see cref="AgyOrbMusicAuraMode.OrbHalo"/> 沿 32px 球体内壁外环律动，<see cref="AgyOrbMusicAuraMode.CapsulePerimeter"/> 沿 32px 跑道内周等弧长闭合律动；
+///   三模式共享同一连续跑道参数方程（<c>W → 32</c> 自然退化为正圆），气泡接力切态时丝弦无缝伸缩、零跳变，且中心两弦夹带采用 <c>EvenOdd</c> 填充保持正中完全通透；</item>
+///   <item>位于 <c>BodyShape</c> 上方、全部右侧前景控件下方，无论主岛体在歌词页、其他栏、展开卡片还是灵动点态，只要播歌且右侧有悬浮元素即始终在线。</item>
 /// </list>
-/// 全程零 <c>BlurEffect</c>、预计算 48 点单位三角表与原地复用的径向画刷，支持 120fps 丝滑渲染与静音/减动效 0% 额外开销。
+/// 全程零 <c>BlurEffect</c>、预计算 128 点单位谐波表与原地复用的径向画刷，支持 120fps 丝滑渲染与静音/减动效 0% 额外开销。
 /// </summary>
 public sealed class AgyOrbMusicAura : FrameworkElement
 {
     public const double CanvasWidth = 260.0;
     public const double CanvasHeight = 32.0;
+    public const double DefaultHaloRadius = 12.4;
+    public const double SpectrumHaloRadius = 13.0;
+    public const double PrivacyHaloRadius = 12.6;
+    public const double CapsulePerimeterRadius = 13.2;
+
     private const double OrbSize = 32.0;
     private const double Center = OrbSize * 0.5;
     private const double BaseOrbitRadius = 8.6;
     private const double MinSilkRadius = 5.6;
     private const double MaxSilkRadius = 12.6;
-    private const int SilkSamples = 48;
+    private const double MinHaloRadius = 11.2;
+    private const double MaxHaloRadius = 13.8;
+    private const double OuterWallSafeRadius = 14.88;
+    private const int SilkSamples = 128;
 
     private const double BandAttackRate = 32.0;
     private const double BandDecayRate = 13.0;
@@ -46,9 +60,13 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     private const double SilkAttackRate = 7.5;
     private const double SilkReleaseRate = 8.5;
     private const double IntensityFollowRate = 9.0;
+    private const double MorphFollowRate = 11.0;
     private const double SettleEpsilon = 0.002;
+    private const double RadiusSettleEpsilon = 0.01;
 
-    // 预计算 48 点极坐标与 2/4/6 倍谐波单位值，消除渲染热路径里的逐点三角函数调用
+    // 预计算 128 点极坐标与 2/4/6 倍谐波单位值：
+    // - 圆形路径（FullOrb / OrbHalo）完全零循环内三角函数；
+    // - 跑道周缘路径（CapsulePerimeter）沿等弧长共用同一 2/4/6 谐波表且起点对齐 3 点钟方向，W→32 无缝退化无相位扭转。
     private static readonly double[] UnitCos = new double[SilkSamples];
     private static readonly double[] UnitSin = new double[SilkSamples];
     private static readonly double[] Cos2 = new double[SilkSamples];
@@ -121,12 +139,15 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     private bool _lightSurface;
     private AgyContextTone _alertTone = AgyContextTone.Unknown;
     private AgyOrbMusicAuraMode _mode = AgyOrbMusicAuraMode.FullOrb;
+    private double _haloRadius = DefaultHaloRadius;
     private double _bubbleWidth = OrbSize;
     private double _lastClipWidth = -1.0;
 
     private bool _active;
     private double _presence;
     private double _silkPresence;
+    private double _perimeterBlend;
+    private double _orbitRadius = BaseOrbitRadius;
     private double _intensityScale = 1.0;
     private double _targetIntensityScale = 1.0;
     private double _phaseTime;
@@ -150,7 +171,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     /// <summary>当前音乐融合层是否仍在活跃显示或平滑淡出收敛中。</summary>
     public bool IsVisualActive => _active || _presence > SettleEpsilon || !_isSettled;
 
-    /// <summary>当前是否存在尚未收敛到稳态的淡入/淡出、模式切换、亮度过渡或频谱回落（静止无声时为 false 以确保 0% 空闲 CPU）。</summary>
+    /// <summary>当前是否存在尚未收敛到稳态的淡入/淡出、形态形变、亮度过渡或频谱回落（静止无声时为 false 以确保 0% 空闲 CPU）。</summary>
     public bool IsTransitioning
     {
         get
@@ -158,9 +179,14 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             if (MotionPreferences.IsReducedMotion) return false;
             var targetPresence = _active ? 1.0 : 0.0;
             if (Math.Abs(targetPresence - _presence) > SettleEpsilon) return true;
-            var targetSilk = _active && _mode == AgyOrbMusicAuraMode.FullOrb ? 1.0 : 0.0;
+            var targetSilk = _active ? 1.0 : 0.0;
             if (Math.Abs(targetSilk - _silkPresence) > SettleEpsilon) return true;
-            if (_presence > SettleEpsilon && Math.Abs(_targetIntensityScale - _intensityScale) > SettleEpsilon) return true;
+            if (_presence > SettleEpsilon)
+            {
+                if (Math.Abs(_targetIntensityScale - _intensityScale) > SettleEpsilon) return true;
+                if (Math.Abs(ResolveTargetPerimeterBlend() - _perimeterBlend) > SettleEpsilon) return true;
+                if (Math.Abs(ResolveTargetOrbitRadius() - _orbitRadius) > RadiusSettleEpsilon) return true;
+            }
             for (var i = 0; i < _bands.Length; i++)
             {
                 if (_bands[i] > SettleEpsilon) return true;
@@ -172,11 +198,20 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     /// <summary>当前平滑存在度（0–1），供单元测试验证淡入/淡出与归零。</summary>
     public double Presence => _presence;
 
-    /// <summary>当前环轨共振丝弦存在度（0–1，FullOrb 趋近 1，GlassCavity 平滑归 0）。</summary>
+    /// <summary>当前共振丝弦存在度（0–1，三模式均随播歌激活，暂停或减动效平滑归 0）。</summary>
     public double SilkPresence => _silkPresence;
 
-    /// <summary>当前呈现模式（FullOrb 完整琉璃+丝弦 / GlassCavity 纯琉璃内腔）。</summary>
+    /// <summary>当前周缘展开混合度（0 = FullOrb 内环聚焦，1 = OrbHalo / CapsulePerimeter 周缘贴壁展开）。</summary>
+    public double PerimeterBlend => _perimeterBlend;
+
+    /// <summary>当前丝弦基准半径（FullOrb 8.6，OrbHalo 12.4–13.0，CapsulePerimeter 13.2）。</summary>
+    public double OrbitRadius => _orbitRadius;
+
+    /// <summary>当前呈现模式（FullOrb / OrbHalo / CapsulePerimeter）。</summary>
     public AgyOrbMusicAuraMode Mode => _mode;
+
+    /// <summary>当前 OrbHalo 目标外环半径。</summary>
+    public double HaloRadius => _haloRadius;
 
     /// <summary>当前目标亮度系数（0.15–1.0）。</summary>
     public double IntensityScale => _targetIntensityScale;
@@ -195,7 +230,16 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         var effective = active && !MotionPreferences.IsReducedMotion;
         if (_active == effective) return;
         _active = effective;
-        if (effective) _isSettled = false;
+        if (effective)
+        {
+            if (_presence <= SettleEpsilon)
+            {
+                _perimeterBlend = ResolveTargetPerimeterBlend();
+                _orbitRadius = ResolveTargetOrbitRadius();
+                _intensityScale = _targetIntensityScale;
+            }
+            _isSettled = false;
+        }
         InvalidateVisual();
     }
 
@@ -203,7 +247,28 @@ public sealed class AgyOrbMusicAura : FrameworkElement
     {
         if (_mode == mode) return;
         _mode = mode;
+        if (_presence <= SettleEpsilon)
+        {
+            _perimeterBlend = ResolveTargetPerimeterBlend();
+            _orbitRadius = ResolveTargetOrbitRadius();
+        }
         if (_presence > SettleEpsilon || _active)
+        {
+            _isSettled = false;
+            InvalidateVisual();
+        }
+    }
+
+    public void SetHaloRadius(double radius)
+    {
+        var clamped = double.IsFinite(radius) ? Math.Clamp(radius, MinHaloRadius, MaxHaloRadius) : DefaultHaloRadius;
+        if (Math.Abs(_haloRadius - clamped) < 0.01) return;
+        _haloRadius = clamped;
+        if (_presence <= SettleEpsilon)
+        {
+            _orbitRadius = ResolveTargetOrbitRadius();
+        }
+        else if (_mode == AgyOrbMusicAuraMode.OrbHalo)
         {
             _isSettled = false;
             InvalidateVisual();
@@ -274,9 +339,12 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         double presence = 1.0,
         double phaseTime = 1.25,
         AgyOrbMusicAuraMode? mode = null,
-        double? intensityScale = null)
+        double? intensityScale = null,
+        double? haloRadius = null)
     {
         if (mode is { } m) _mode = m;
+        if (haloRadius is { } hr && double.IsFinite(hr))
+            _haloRadius = Math.Clamp(hr, MinHaloRadius, MaxHaloRadius);
         if (intensityScale is { } s && double.IsFinite(s))
         {
             _targetIntensityScale = Math.Clamp(s, 0.15, 1.0);
@@ -289,7 +357,9 @@ public sealed class AgyOrbMusicAura : FrameworkElement
 
         _active = active && !MotionPreferences.IsReducedMotion;
         _presence = _active ? Math.Clamp(presence, 0.0, 1.0) : 0.0;
-        _silkPresence = _active && _mode == AgyOrbMusicAuraMode.FullOrb ? _presence : 0.0;
+        _silkPresence = _presence;
+        _perimeterBlend = ResolveTargetPerimeterBlend();
+        _orbitRadius = ResolveTargetOrbitRadius();
         _phaseTime = double.IsFinite(phaseTime) ? phaseTime : 0.0;
         for (var i = 0; i < _bands.Length; i++)
         {
@@ -303,12 +373,55 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         InvalidateVisual();
     }
 
+    /// <summary>纯几何测试辅助：按当前状态计算双丝弦点列并返回边界与中部文字区净空信息。</summary>
+    internal (double MinX, double MaxX, double MinY, double MaxY, double MinCenterTextBandDist) MeasureSilkGeometryForTest()
+    {
+        var env = _presence * _silkPresence * (_alertTone == AgyContextTone.Unknown ? 1.0 : 0.72);
+        BuildSilkPoints(_silk1Points, phaseOffset: 0.0, freqScale: 1.0, ampScale: 1.06 * env);
+        BuildSilkPoints(_silk2Points, phaseOffset: 1.85, freqScale: 1.14, ampScale: 0.94 * env);
+
+        var minX = double.PositiveInfinity;
+        var maxX = double.NegativeInfinity;
+        var minY = double.PositiveInfinity;
+        var maxY = double.NegativeInfinity;
+        var minTextClearance = double.PositiveInfinity;
+
+        // 跑道胶囊居中 11.5px 文本区域大致占据 x ∈ [12, W-12], y ∈ [9.0, 23.0]（与全部右侧胶囊 12px 左右内边距对齐）
+        var textLeft = 12.0;
+        var textRight = Math.Max(textLeft, _bubbleWidth - 12.0);
+
+        void Inspect(Point[] pts)
+        {
+            for (var i = 0; i < pts.Length; i++)
+            {
+                var p = pts[i];
+                if (p.X < minX) minX = p.X;
+                if (p.X > maxX) maxX = p.X;
+                if (p.Y < minY) minY = p.Y;
+                if (p.Y > maxY) maxY = p.Y;
+
+                if (_bubbleWidth > OrbSize + 4.0 && p.X >= textLeft && p.X <= textRight)
+                {
+                    var d = p.Y < Center ? (9.0 - p.Y) : (p.Y - 23.0);
+                    if (d < minTextClearance) minTextClearance = d;
+                }
+            }
+        }
+
+        Inspect(_silk1Points);
+        Inspect(_silk2Points);
+        if (double.IsPositiveInfinity(minTextClearance)) minTextClearance = 0.0;
+        return (minX, maxX, minY, maxY, minTextClearance);
+    }
+
     /// <summary>立即归零并释放动态渲染需求（暂停、隐藏或开启减少动画时调用）。</summary>
     public void Reset()
     {
         _active = false;
         _presence = 0.0;
         _silkPresence = 0.0;
+        _perimeterBlend = ResolveTargetPerimeterBlend();
+        _orbitRadius = ResolveTargetOrbitRadius();
         _intensityScale = _targetIntensityScale;
         _phaseTime = 0.0;
         _bass = 0.0;
@@ -320,7 +433,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         InvalidateVisual();
     }
 
-    /// <summary>120fps 逐帧推进：更新频谱包络、存在度与丝弦淡入/淡出及轨道相位。</summary>
+    /// <summary>120fps 逐帧推进：更新频谱包络、存在度、丝弦形态形变与轨道相位。</summary>
     public void Step(ReadOnlySpan<float> spectrumTargets, double dtSeconds)
     {
         if (MotionPreferences.IsReducedMotion)
@@ -357,7 +470,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             anyStateMoved = true;
         }
 
-        var targetSilk = _active && _mode == AgyOrbMusicAuraMode.FullOrb ? 1.0 : 0.0;
+        var targetSilk = _active ? 1.0 : 0.0;
         if (Math.Abs(targetSilk - _silkPresence) > SettleEpsilon)
         {
             var silkRate = targetSilk > _silkPresence ? SilkAttackRate : SilkReleaseRate;
@@ -370,6 +483,36 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         else if (_silkPresence != targetSilk)
         {
             _silkPresence = targetSilk;
+            anyStateMoved = true;
+        }
+
+        var targetPerimeter = ResolveTargetPerimeterBlend();
+        if (Math.Abs(targetPerimeter - _perimeterBlend) > SettleEpsilon)
+        {
+            var mAlpha = 1.0 - Math.Exp(-MorphFollowRate * dt);
+            _perimeterBlend += (targetPerimeter - _perimeterBlend) * mAlpha;
+            if (Math.Abs(targetPerimeter - _perimeterBlend) <= SettleEpsilon)
+                _perimeterBlend = targetPerimeter;
+            anyStateMoved = true;
+        }
+        else if (_perimeterBlend != targetPerimeter)
+        {
+            _perimeterBlend = targetPerimeter;
+            anyStateMoved = true;
+        }
+
+        var targetRadius = ResolveTargetOrbitRadius();
+        if (Math.Abs(targetRadius - _orbitRadius) > RadiusSettleEpsilon)
+        {
+            var rAlpha = 1.0 - Math.Exp(-MorphFollowRate * dt);
+            _orbitRadius += (targetRadius - _orbitRadius) * rAlpha;
+            if (Math.Abs(targetRadius - _orbitRadius) <= RadiusSettleEpsilon)
+                _orbitRadius = targetRadius;
+            anyStateMoved = true;
+        }
+        else if (_orbitRadius != targetRadius)
+        {
+            _orbitRadius = targetRadius;
             anyStateMoved = true;
         }
 
@@ -433,6 +576,15 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         if (hasLiveTargets || anyBandAboveFloor || anyStateMoved)
             InvalidateVisual();
     }
+
+    private double ResolveTargetPerimeterBlend() => _mode == AgyOrbMusicAuraMode.FullOrb ? 0.0 : 1.0;
+
+    private double ResolveTargetOrbitRadius() => _mode switch
+    {
+        AgyOrbMusicAuraMode.FullOrb => BaseOrbitRadius,
+        AgyOrbMusicAuraMode.OrbHalo => _haloRadius,
+        _ => CapsulePerimeterRadius,
+    };
 
     /// <summary>
     /// 从主色确定性派生温润和谐的伴生双色（色相轻移 +28°，保证双色琉璃与双丝弦层次自然不发灰）。
@@ -553,34 +705,27 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         dc.PushClip(_cavityClip);
 
         var cavityRect = _cavityClip.Rect;
-        var wideGlassPill = _mode == AgyOrbMusicAuraMode.GlassCavity && _bubbleWidth > OrbSize + 4.0;
+        var extraW = Math.Max(0.0, _bubbleWidth - OrbSize);
+        var wideFactor = _perimeterBlend * Math.Clamp(extraW / 24.0, 0.0, 1.0);
 
-        // 1a. 低频主色云：圆球态居中 (16,16)；宽胶囊态柔展在左中段，营造均匀流光纵深
+        // 1a. 低频主色云：圆球态居中 (16,16)；宽胶囊态随 wideFactor 平滑展翼至左中段，Agent 预警态保持聚焦左侧不挡百分比
         var driftA = _phaseTime * 1.45;
-        double g1x, g1y, g1rx, g1ry;
-        if (wideGlassPill)
-        {
-            var cxA = _bubbleWidth * 0.34;
-            var spreadX = Math.Clamp(_bubbleWidth * 0.34, 15.0, 72.0);
-            g1x = cxA + (Math.Cos(driftA) * (4.0 + (_bass * 4.5)));
-            g1y = Center + (Math.Sin(driftA) * (3.2 + (_bass * 2.5)));
-            g1rx = spreadX + (_bass * 9.0);
-            g1ry = 17.0 + (_bass * 5.0);
-        }
-        else
-        {
-            var radiusLimit = _bubbleWidth > OrbSize + 1.0 ? 14.5 : 19.5;
-            g1x = Center + (Math.Cos(driftA) * (3.6 + (_bass * 3.1)));
-            g1y = Center + (Math.Sin(driftA) * (3.4 + (_bass * 2.8)));
-            var r1 = Math.Min(radiusLimit, 11.5 + (_bass * 6.2));
-            g1rx = r1;
-            g1ry = r1;
-        }
-        var g1Center = new Point(g1x, g1y);
+        var orbRadiusLimit = extraW > 1.0 && _perimeterBlend < 0.5 ? 14.5 : 19.5;
+        var orbG1X = Center + (Math.Cos(driftA) * (3.6 + (_bass * 3.1)));
+        var orbG1Y = Center + (Math.Sin(driftA) * (3.4 + (_bass * 2.8)));
+        var orbR1 = Math.Min(orbRadiusLimit, 11.5 + (_bass * 6.2));
+
+        var wideSpreadX = Math.Clamp(_bubbleWidth * 0.36, 16.0, 76.0);
+        var wideG1X = (_bubbleWidth * 0.30) + (Math.Cos(driftA) * (4.0 + (_bass * 4.5)));
+        var wideG1Y = Center + (Math.Sin(driftA) * (3.2 + (_bass * 2.5)));
+        var wideR1X = wideSpreadX + (_bass * 9.0);
+        var wideR1Y = 17.0 + (_bass * 5.0);
+
+        var g1Center = new Point(Lerp(orbG1X, wideG1X, wideFactor), Lerp(orbG1Y, wideG1Y, wideFactor));
         _cloudABrush.Center = g1Center;
         _cloudABrush.GradientOrigin = g1Center;
-        _cloudABrush.RadiusX = g1rx;
-        _cloudABrush.RadiusY = g1ry;
+        _cloudABrush.RadiusX = Lerp(orbR1, wideR1X, wideFactor);
+        _cloudABrush.RadiusY = Lerp(orbR1, wideR1Y, wideFactor);
 
         var cloudAOpacity = Math.Clamp((0.34 + (_bass * 0.66)) * baseVis, 0.0, 1.0);
         if (cloudAOpacity > 0.005)
@@ -592,30 +737,20 @@ public sealed class AgyOrbMusicAura : FrameworkElement
 
         // 1b. 中频伴生色云：逆向错峰缓旋，宽胶囊态分布在右中段平衡双色流光
         var driftB = (-_phaseTime * 1.15) + 1.8;
-        double g2x, g2y, g2rx, g2ry;
-        if (wideGlassPill)
-        {
-            var cxB = _bubbleWidth * 0.66;
-            var spreadX = Math.Clamp(_bubbleWidth * 0.34, 15.0, 72.0);
-            g2x = cxB + (Math.Cos(driftB) * (4.5 + (_mid * 4.0)));
-            g2y = Center + (Math.Sin(driftB) * (3.6 + (_mid * 2.2)));
-            g2rx = spreadX + (_mid * 8.0);
-            g2ry = 16.0 + (_mid * 4.5);
-        }
-        else
-        {
-            var radiusLimit = _bubbleWidth > OrbSize + 1.0 ? 14.5 : 19.5;
-            g2x = Center + (Math.Cos(driftB) * (4.4 + (_mid * 2.6)));
-            g2y = Center + (Math.Sin(driftB) * (4.0 + (_mid * 2.3)));
-            var r2 = Math.Min(radiusLimit, 10.8 + (_mid * 5.8));
-            g2rx = r2;
-            g2ry = r2;
-        }
-        var g2Center = new Point(g2x, g2y);
+        var orbG2X = Center + (Math.Cos(driftB) * (4.4 + (_mid * 2.6)));
+        var orbG2Y = Center + (Math.Sin(driftB) * (4.0 + (_mid * 2.3)));
+        var orbR2 = Math.Min(orbRadiusLimit, 10.8 + (_mid * 5.8));
+
+        var wideG2X = (_bubbleWidth * 0.70) + (Math.Cos(driftB) * (4.5 + (_mid * 4.0)));
+        var wideG2Y = Center + (Math.Sin(driftB) * (3.6 + (_mid * 2.2)));
+        var wideR2X = wideSpreadX + (_mid * 8.0);
+        var wideR2Y = 16.0 + (_mid * 4.5);
+
+        var g2Center = new Point(Lerp(orbG2X, wideG2X, wideFactor), Lerp(orbG2Y, wideG2Y, wideFactor));
         _cloudBBrush.Center = g2Center;
         _cloudBBrush.GradientOrigin = g2Center;
-        _cloudBBrush.RadiusX = g2rx;
-        _cloudBBrush.RadiusY = g2ry;
+        _cloudBBrush.RadiusX = Lerp(orbR2, wideR2X, wideFactor);
+        _cloudBBrush.RadiusY = Lerp(orbR2, wideR2Y, wideFactor);
 
         var cloudBOpacity = Math.Clamp((0.28 + (_mid * 0.72)) * baseVis, 0.0, 1.0);
         if (cloudBOpacity > 0.005)
@@ -634,7 +769,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             dc.Pop();
         }
 
-        // ===== 2. 方案 4 · 环轨共振丝弦（仅 FullOrb 激活，切往其他气泡时随 _silkPresence 平滑收束隐去） =====
+        // ===== 2. 方案 4 · 共振丝弦（FullOrb 内环 / OrbHalo 外环 / CapsulePerimeter 跑道内周连续形态） =====
         var silkBase = baseVis * _silkPresence;
         var silkVis = Math.Clamp((0.28 + (_energy * 0.72)) * silkBase, 0.0, 1.0);
         if (_silkPresence > SettleEpsilon && silkVis > 0.01 && (_energy > 0.004 || _presence > 0.02))
@@ -643,7 +778,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
             BuildSilkPoints(_silk1Points, phaseOffset: 0.0, freqScale: 1.0, ampScale: 1.06 * env);
             BuildSilkPoints(_silk2Points, phaseOffset: 1.85, freqScale: 1.14, ampScale: 0.94 * env);
 
-            // 2a. 两弦之间的柔光丝带（EvenOdd 填充，极低透明提升层次）
+            // 2a. 两弦之间的柔光丝带（EvenOdd 填充：仅填两弦夹缝，气泡正中保持 100% 透明不遮挡文字与图标）
             var ribbonAlpha = Math.Clamp((0.06 + (_energy * 0.14)) * silkBase, 0.0, 0.24);
             if (ribbonAlpha > 0.005 && _ribbonFillBrush is not null)
             {
@@ -688,7 +823,7 @@ public sealed class AgyOrbMusicAura : FrameworkElement
 
     private void BuildSilkPoints(Point[] dst, double phaseOffset, double freqScale, double ampScale)
     {
-        // 利用和角公式把每帧每曲线的三角函数压缩至 6 次
+        // 利用和角公式把每帧每曲线的谐波三角函数压缩至 6 次
         var p2 = (_phaseTime * 4.2) + phaseOffset;
         var p4 = (-_phaseTime * 5.8) + (phaseOffset * 1.4);
         var p6 = _phaseTime * 7.6 * freqScale;
@@ -700,19 +835,94 @@ public sealed class AgyOrbMusicAura : FrameworkElement
         var c6 = Math.Cos(p6);
         var s6 = Math.Sin(p6);
 
+        var r0 = _orbitRadius;
+        var ampMult = Lerp(1.0, 0.72, _perimeterBlend) * ampScale;
         var wBass = _bass * 1.65;
         var wMid = _mid * 1.05;
         var wHigh = _high * 0.58;
+
+        var minDelta = Lerp(MinSilkRadius - BaseOrbitRadius, -1.80, _perimeterBlend);
+        var maxDelta = Math.Min(Lerp(MaxSilkRadius - BaseOrbitRadius, 1.85, _perimeterBlend), OuterWallSafeRadius - r0);
+
+        var straightLen = Math.Max(0.0, _bubbleWidth - OrbSize) * _perimeterBlend;
+        if (straightLen <= 0.01)
+        {
+            // 纯圆形快速路径（FullOrb 与 32px OrbHalo）：零循环内三角函数
+            for (var i = 0; i < SilkSamples; i++)
+            {
+                var term2 = ((Sin2[i] * c2) + (Cos2[i] * s2)) * wBass;
+                var term4 = ((Sin4[i] * c4) + (Cos4[i] * s4)) * wMid;
+                var term6 = ((Cos6[i] * c6) - (Sin6[i] * s6)) * wHigh;
+                var delta = Math.Clamp((term2 + term4 + term6) * ampMult, minDelta, maxDelta);
+                var r = r0 + delta;
+                dst[i] = new Point(Center + (UnitCos[i] * r), Center + (UnitSin[i] * r));
+            }
+            return;
+        }
+
+        // 跑道胶囊等弧长闭合路径：起点位于右侧 3 点钟方向，顺时针绕行，L→0 时与圆形路径逐点连续重合
+        var leftCx = Center;
+        var rightCx = Center + straightLen;
+        var arcQuarter = (Math.PI * 0.5) * r0;
+        var arcHalf = Math.PI * r0;
+        var totalPerimeter = (2.0 * straightLen) + (Math.Tau * r0);
+        var invR0 = 1.0 / r0;
+
+        var seg1End = arcQuarter;
+        var seg2End = seg1End + straightLen;
+        var seg3End = seg2End + arcHalf;
+        var seg4End = seg3End + straightLen;
 
         for (var i = 0; i < SilkSamples; i++)
         {
             var term2 = ((Sin2[i] * c2) + (Cos2[i] * s2)) * wBass;
             var term4 = ((Sin4[i] * c4) + (Cos4[i] * s4)) * wMid;
             var term6 = ((Cos6[i] * c6) - (Sin6[i] * s6)) * wHigh;
-            var r = Math.Clamp(BaseOrbitRadius + ((term2 + term4 + term6) * ampScale), MinSilkRadius, MaxSilkRadius);
-            dst[i] = new Point(Center + (UnitCos[i] * r), Center + (UnitSin[i] * r));
+            var delta = Math.Clamp((term2 + term4 + term6) * ampMult, minDelta, maxDelta);
+
+            var s = (i * totalPerimeter) / SilkSamples;
+            double bx, by, nx, ny;
+            if (s < seg1End)
+            {
+                var theta = s * invR0;
+                (ny, nx) = Math.SinCos(theta);
+                bx = rightCx + (r0 * nx);
+                by = Center + (r0 * ny);
+            }
+            else if (s < seg2End)
+            {
+                bx = rightCx - (s - seg1End);
+                by = Center + r0;
+                nx = 0.0;
+                ny = 1.0;
+            }
+            else if (s < seg3End)
+            {
+                var theta = (Math.PI * 0.5) + ((s - seg2End) * invR0);
+                (ny, nx) = Math.SinCos(theta);
+                bx = leftCx + (r0 * nx);
+                by = Center + (r0 * ny);
+            }
+            else if (s < seg4End)
+            {
+                bx = leftCx + (s - seg3End);
+                by = Center - r0;
+                nx = 0.0;
+                ny = -1.0;
+            }
+            else
+            {
+                var theta = (Math.PI * 1.5) + ((s - seg4End) * invR0);
+                (ny, nx) = Math.SinCos(theta);
+                bx = rightCx + (r0 * nx);
+                by = Center + (r0 * ny);
+            }
+
+            dst[i] = new Point(bx + (nx * delta), by + (ny * delta));
         }
     }
+
+    private static double Lerp(double a, double b, double t) => a + ((b - a) * t);
 
     private static StreamGeometry BuildClosedCurveGeometry(Point[] pts)
     {
