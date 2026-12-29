@@ -944,6 +944,8 @@ public static class Loc
         public static string AboutSkipVersionButton => Pick("Skip", "跳过此版本");
         public static string AboutPreviewAnimButton => Pick("Preview", "预览动画");
         public static string AboutOpenReleaseButton => Pick("Release Page", "打开下载页");
+        public static string AboutWhatsNewButton => Pick("What's New", "查看更新了什么");
+        public static string AboutWhatsNewHint => Pick("See visual highlights of what changed in this version.", "直观浏览本版本的更新亮点对比");
         public static string AboutUpdateCurrentLabel(string currentVer) => Pick($"Current v{currentVer}", $"当前 v{currentVer}");
         public static string AboutUpdateAvailableBadge(string currentVer, string newTag) => $"v{currentVer} → {newTag}";
         public static string AboutUpdateUpToDate(string currentVer) => Pick($"Up to date (v{currentVer})", $"已是最新版本 (v{currentVer})");
@@ -1415,6 +1417,8 @@ public static class Loc
         public static string UpdateAvailableSubtitle(string versionTag) => Pick(
             $"{versionTag} · Click to update",
             $"{versionTag} · 点击查看更新");
+        public static string WhatsNewPromptLabel => Pick("What's New", "查看更新");
+        public static string WhatsNewPromptDismissTooltip => Pick("Dismiss", "关闭");
 
         // 中转站一键清空
         public static string ShelfClearButton => Pick("Clear", "清空");
@@ -1467,5 +1471,18 @@ public static class Loc
             "开启后在灵动岛下方显示专属图标格子；关闭则归入统一的「插件」合集格子。");
 
         public static string ToolbarPluginBadge => Settings.ToolbarPluginBadge;
+    }
+
+    /// <summary>版本更新 2×4 原样/新版视觉对比窗文案。</summary>
+    public static class WhatsNew
+    {
+        public static string WindowTitle(string version) => $"Shima v{version}";
+        public static string ColumnBefore => Pick("Before", "原样");
+        public static string ColumnAfter => Pick("After", "新版");
+        public static string PrevButton => Pick("Prev", "上一页");
+        public static string NextButton => Pick("Next", "下一页");
+        public static string DoneButton => Pick("Done", "结束");
+        public static string ReplayTooltip => Pick("Replay", "重播");
+        public static string CloseTooltip => Pick("Close", "关闭");
     }
 }

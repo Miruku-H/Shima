@@ -726,6 +726,9 @@ public sealed class SettingsBridge
     public Action? OpenAboutSettings { get; set; }
     public void ApplyOpenAboutSettings() => OpenAboutSettings?.Invoke();
 
+    public Action? OpenWhatsNew { get; set; }
+    public void ShowWhatsNew() => OpenWhatsNew?.Invoke();
+
     private static readonly Lazy<FeedbackService> SharedFeedbackService = new(() => new FeedbackService());
 
     /// <summary>提交用户意见反馈（默认走 <see cref="FeedbackService"/> 匿名发往开发者邮箱，测试可注入桩实现）。</summary>
