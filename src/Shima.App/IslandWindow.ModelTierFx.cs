@@ -26,31 +26,32 @@ public partial class IslandWindow
     private ModelTierKind _orbModelTier;
     private bool _agyHasModelTierFxRow;
 
-    // Reusable flowing title brushes for compact pill (rebuilt only on tier/light change, zero per-frame alloc)
+    // Reusable flowing effort-tier brush for compact pill (rebuilt only on tier/light change, zero per-frame alloc).
+    // Main compact pill keeps 100% normal Shima surface, base title, separator, subtitle, and icon well;
+    // ONLY the thinking/effort tag (XHigh / Persist / Ultra / Max) receives flowing-light iridescence.
     private ModelTierKind _compactFlowTier;
     private bool _compactFlowLight;
-    private LinearGradientBrush? _compactBaseFlowBrush;
-    private TranslateTransform? _compactBaseFlowTransform;
     private LinearGradientBrush? _compactEffortFlowBrush;
     private TranslateTransform? _compactEffortFlowTransform;
     private bool _compactAgyTitleFxApplied;
     private bool _pluginPeekTitleFxApplied;
-    private bool _compactIconWellProtected;
-    private bool _pluginPeekIconWellProtected;
 
     internal ModelTierKind ActiveCompactModelTierForTest => _compactModelTier;
     internal ModelTierKind ActiveOrbModelTierForTest => _orbModelTier;
     internal bool IsCompactModelTierRunningForTest => _compactModelTierRunning;
     internal ModelTierFxLayer CompactModelTierFxView => CompactModelTierFx;
     internal ModelTierFxLayer AgyOrbModelFxView => AgyOrbModelFx;
+    internal double CompactEffortFlowShiftForTest => _compactEffortFlowTransform?.X ?? double.NaN;
+    internal MarqueeText PluginPeekTitleViewForTest => PluginPeekTitle;
+    internal TextBlock CompactSubtitleViewForTest => CompactSubtitle;
+    internal Border CompactArtBackdropViewForTest => CompactArtBackdrop;
 
     private bool IsCompactModelTierFxAnimating =>
         !_renderingSuspended
         && !MotionPreferences.IsReducedMotion
         && _compactModelTier != ModelTierKind.None
         && _compactModelTierRunning
-        && CompactModelTierFx.Visibility == Visibility.Visible
-        && CompactModelTierFx.Opacity > 0.005;
+        && (_compactModelTierIsCodexPeek ? _pluginPeekOpacity.Current : _compactOpacity.Current) > 0.005;
 
     private bool IsOrbModelTierFxAnimating =>
         !_renderingSuspended
@@ -133,22 +134,12 @@ public partial class IslandWindow
         // 1. Detached (N) spinner arc & track tinting (automatically yields to Warning/Critical context tones!)
         AgySplitSpinner.SetModelTier(nextOrbTier);
 
-        // 2. Compact pill FX layer configuration
-        if (nextCompactTier == ModelTierKind.None)
-        {
-            CompactModelTierFx.Configure(ModelTierKind.None, isLight, staticOnly: true);
-            if (CompactModelTierFx.Opacity != 0.0) CompactModelTierFx.Opacity = 0.0;
-            if (CompactModelTierFx.Visibility != Visibility.Collapsed) CompactModelTierFx.Visibility = Visibility.Collapsed;
-        }
-        else
-        {
-            CompactModelTierFx.Configure(
-                nextCompactTier,
-                isLight,
-                staticOnly: !nextCompactRunning || MotionPreferences.IsReducedMotion);
-        }
+        // 2. Main compact pill background stays 100% normal Shima default (zero wash, sweep, or particles)
+        CompactModelTierFx.Configure(ModelTierKind.None, isLight, staticOnly: true);
+        if (CompactModelTierFx.Opacity != 0.0) CompactModelTierFx.Opacity = 0.0;
+        if (CompactModelTierFx.Visibility != Visibility.Collapsed) CompactModelTierFx.Visibility = Visibility.Collapsed;
 
-        // 3. Compact title iridescence, subtitle harmony & clean dark-well icon protection
+        // 3. Effort-only flowing-light iridescence on main compact pill (base name, separator, subtitle & icon well stay normal)
         ApplyCompactModelTierTypographyAndWell(isLight);
 
         // 4. Popover header Hover/Pinned borderless badge tinting
@@ -252,7 +243,7 @@ public partial class IslandWindow
     {
         if (tier == ModelTierKind.None) return;
         if (_compactFlowTier == tier && _compactFlowLight == isLight
-            && _compactBaseFlowBrush is not null && _compactEffortFlowBrush is not null)
+            && _compactEffortFlowBrush is not null)
         {
             return;
         }
@@ -260,8 +251,7 @@ public partial class IslandWindow
         var pal = ModelTierPalette.Get(tier, isLight);
         if (pal is null) return;
 
-        (_compactBaseFlowBrush, _compactBaseFlowTransform) = ModelTierPalette.CreateFlowingTextBrush(pal.TextBaseStops, angleTiltY: 0.06);
-        (_compactEffortFlowBrush, _compactEffortFlowTransform) = ModelTierPalette.CreateFlowingTextBrush(pal.TextEffortStops, angleTiltY: 0.08);
+        (_compactEffortFlowBrush, _compactEffortFlowTransform) = ModelTierPalette.CreateFlowingTextBrush(pal.TextEffortStops, angleTiltY: 0.0);
         _compactFlowTier = tier;
         _compactFlowLight = isLight;
         UpdateCompactFlowPhase(isStatic: !_compactModelTierRunning || MotionPreferences.IsReducedMotion);
@@ -271,95 +261,63 @@ public partial class IslandWindow
     {
         var phase = isStatic ? 0.38 : ModelTierFxClock.NormalizedPhase;
         var shift = -phase;
-        if (_compactBaseFlowTransform is not null && Math.Abs(_compactBaseFlowTransform.X - shift) > 1e-4)
-            _compactBaseFlowTransform.X = shift;
         if (_compactEffortFlowTransform is not null && Math.Abs(_compactEffortFlowTransform.X - shift) > 1e-4)
             _compactEffortFlowTransform.X = shift;
     }
 
     private void ApplyCompactModelTierTypographyAndWell(bool isLight)
     {
-        var t = Math.Clamp(_lightSurface.Current, 0.0, 1.0);
-        var defaultSubBrush = LerpFrozenBrush(Color.FromArgb(0x8F, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x8F, 0x1D, 0x1D, 0x1F), t);
-        var defaultArtWell = LerpFrozenBrush(Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x12, 0x00, 0x00, 0x00), t);
-
         var applyAgy = _compactModelTier != ModelTierKind.None && !_compactModelTierIsCodexPeek;
         var applyCodex = _compactModelTier != ModelTierKind.None && _compactModelTierIsCodexPeek;
 
         if (applyAgy)
         {
-            var pal = ModelTierPalette.Get(_compactModelTier, isLight);
-            if (pal is not null)
+            EnsureCompactFlowBrushes(_compactModelTier, isLight);
+            CompactAgyMarquee.Foreground = ThemeCompactPrimaryBrush;
+            var seg = ModelTierClassifier.FindEffortSegment(CompactAgyMarquee.Text, _compactModelTier);
+            if (seg.HasEffort && _compactEffortFlowBrush is not null)
             {
-                EnsureCompactFlowBrushes(_compactModelTier, isLight);
-                CompactAgyMarquee.Foreground = _compactBaseFlowBrush ?? ThemeCompactPrimaryBrush;
-                var seg = ModelTierClassifier.FindEffortSegment(CompactAgyMarquee.Text, _compactModelTier);
-                if (seg.HasEffort)
-                {
-                    CompactAgyMarquee.SetEffortSegmentTint(
-                        seg.SepStart, seg.SepLength, seg.SepStart >= 0 ? pal.SeparatorBrush : null,
-                        seg.EffortStart, seg.EffortLength, _compactEffortFlowBrush);
-                }
-                else
-                {
-                    CompactAgyMarquee.ClearEffortSegmentTint();
-                }
-
-                CompactSubtitle.Foreground = pal.SubtitleBrush;
-                CompactSubtitleMarquee.Foreground = pal.SubtitleBrush;
-                CompactArtBackdrop.Background = pal.IconWellBackground;
+                // Apply flowing-light ONLY to the thinking/effort word (leave base name, ' · ' separator,
+                // subtitle, and icon backdrop at 100% normal Shima default).
+                CompactAgyMarquee.SetEffortSegmentTint(
+                    -1, 0, null,
+                    seg.EffortStart, seg.EffortLength, _compactEffortFlowBrush);
                 _compactAgyTitleFxApplied = true;
-                _compactIconWellProtected = true;
+            }
+            else if (_compactAgyTitleFxApplied)
+            {
+                _compactAgyTitleFxApplied = false;
+                CompactAgyMarquee.ClearEffortSegmentTint();
             }
         }
-        else if (_compactAgyTitleFxApplied || _compactIconWellProtected)
+        else if (_compactAgyTitleFxApplied)
         {
             _compactAgyTitleFxApplied = false;
-            _compactIconWellProtected = false;
             CompactAgyMarquee.ClearEffortSegmentTint();
-            // Only restore neutral theme brushes when not owned by media artist-special styling
-            if (!string.Equals(_activity?.ProviderId, MediaViewId, StringComparison.Ordinal))
-            {
-                CompactAgyMarquee.Foreground = ThemeCompactPrimaryBrush;
-                CompactSubtitle.Foreground = defaultSubBrush;
-                CompactSubtitleMarquee.Foreground = defaultSubBrush;
-            }
-            CompactArtBackdrop.Background = defaultArtWell;
         }
 
         if (applyCodex)
         {
-            var pal = ModelTierPalette.Get(_compactModelTier, isLight);
-            if (pal is not null)
+            EnsureCompactFlowBrushes(_compactModelTier, isLight);
+            PluginPeekTitle.Foreground = ThemeCompactPrimaryBrush;
+            var seg = ModelTierClassifier.FindEffortSegment(PluginPeekTitle.Text, _compactModelTier);
+            if (seg.HasEffort && _compactEffortFlowBrush is not null)
             {
-                EnsureCompactFlowBrushes(_compactModelTier, isLight);
-                PluginPeekTitle.Foreground = _compactBaseFlowBrush ?? ThemeCompactPrimaryBrush;
-                var seg = ModelTierClassifier.FindEffortSegment(PluginPeekTitle.Text, _compactModelTier);
-                if (seg.HasEffort)
-                {
-                    PluginPeekTitle.SetEffortSegmentTint(
-                        seg.SepStart, seg.SepLength, seg.SepStart >= 0 ? pal.SeparatorBrush : null,
-                        seg.EffortStart, seg.EffortLength, _compactEffortFlowBrush);
-                }
-                else
-                {
-                    PluginPeekTitle.ClearEffortSegmentTint();
-                }
-
-                PluginPeekSubtitle.Foreground = pal.SubtitleBrush;
-                PluginPeekArtBackdrop.Background = pal.IconWellBackground;
+                PluginPeekTitle.SetEffortSegmentTint(
+                    -1, 0, null,
+                    seg.EffortStart, seg.EffortLength, _compactEffortFlowBrush);
                 _pluginPeekTitleFxApplied = true;
-                _pluginPeekIconWellProtected = true;
+            }
+            else if (_pluginPeekTitleFxApplied)
+            {
+                _pluginPeekTitleFxApplied = false;
+                PluginPeekTitle.ClearEffortSegmentTint();
             }
         }
-        else if (_pluginPeekTitleFxApplied || _pluginPeekIconWellProtected)
+        else if (_pluginPeekTitleFxApplied)
         {
             _pluginPeekTitleFxApplied = false;
-            _pluginPeekIconWellProtected = false;
             PluginPeekTitle.ClearEffortSegmentTint();
-            PluginPeekTitle.Foreground = ThemeCompactPrimaryBrush;
-            PluginPeekSubtitle.Foreground = defaultSubBrush;
-            PluginPeekArtBackdrop.Background = defaultArtWell;
         }
     }
 
@@ -387,7 +345,8 @@ public partial class IslandWindow
     }
 
     /// <summary>
-    /// Updates Location A1 (main compact pill) internal clipped flowing-light layer and live iridescent text phase.
+    /// Updates Location A1 (main compact pill) effort-only flowing gradient phase while keeping the
+    /// pill background layer collapsed (100% normal Shima surface, base title, separator, subtitle, and icon well).
     /// Called every render tick inside <c>ApplyOverlayLayerOpacitiesAndTransforms</c>.
     /// </summary>
     private void ApplyCompactModelTierVisuals(
@@ -400,37 +359,20 @@ public partial class IslandWindow
         double pluginPeekReveal,
         double frameDt)
     {
+        _ = (r, offsetX, offsetY);
+        if (CompactModelTierFx.Opacity != 0.0) CompactModelTierFx.Opacity = 0.0;
+        if (CompactModelTierFx.Visibility != Visibility.Collapsed) CompactModelTierFx.Visibility = Visibility.Collapsed;
+
         if (_compactModelTier == ModelTierKind.None)
-        {
-            if (CompactModelTierFx.Opacity != 0.0) CompactModelTierFx.Opacity = 0.0;
-            if (CompactModelTierFx.Visibility != Visibility.Collapsed) CompactModelTierFx.Visibility = Visibility.Collapsed;
             return;
-        }
 
         var reveal = _compactModelTierIsCodexPeek ? pluginPeekReveal : compactReveal;
         if (reveal <= 0.004 || w <= 4.0 || h <= 4.0)
-        {
-            if (CompactModelTierFx.Opacity != 0.0) CompactModelTierFx.Opacity = 0.0;
-            if (CompactModelTierFx.Visibility != Visibility.Collapsed) CompactModelTierFx.Visibility = Visibility.Collapsed;
             return;
-        }
-
-        if (CompactModelTierFx.Visibility != Visibility.Visible)
-            CompactModelTierFx.Visibility = Visibility.Visible;
-
-        SetOpacityIfChanged(CompactModelTierFx, reveal);
-        // Strictly 1px inset inside BodyShape's neutral 1px border (ZERO outer/edge glow!)
-        CompactModelTierFx.SetPillBounds(
-            new Rect(offsetX + 1.0, offsetY + 1.0, Math.Max(2.0, w - 2.0), Math.Max(2.0, h - 2.0)),
-            Math.Max(0.0, r - 1.0));
 
         var isLight = _lightSurface.Current > 0.5;
         var isStatic = !_compactModelTierRunning || MotionPreferences.IsReducedMotion;
-        CompactModelTierFx.Configure(_compactModelTier, isLight, staticOnly: isStatic);
-
-        if (frameDt > 0.0 && IsCompactModelTierFxAnimating)
-            CompactModelTierFx.Step(frameDt);
-
+        EnsureCompactFlowBrushes(_compactModelTier, isLight);
         UpdateCompactFlowPhase(isStatic);
         if (!isStatic && frameDt > 0.0)
         {

@@ -179,6 +179,9 @@ internal sealed class MarqueeText : FrameworkElement
     internal bool IsRenderHookedForTest => _renderHooked;
     internal int TextLayoutsForTest { get; private set; }
     internal int EmptyLayoutsForTest { get; private set; }
+    internal Brush? EffortBrushForTest => _effortBrush;
+    internal Brush? SepBrushForTest => _sepBrush;
+    internal (int Start, int Length) EffortSpanForTest => (_effortStart, _effortLength);
 
     /// <summary>
     /// 由宿主渲染循环外部驱动：为 true 时不再自挂 <see cref="CompositionTarget.Rendering"/>，

@@ -667,8 +667,14 @@ internal static class ModelTierFxTests
                 var pillAndOrbActiveOk =
                     win.ActiveCompactModelTierForTest == ModelTierKind.GeminiXHigh
                     && win.ActiveOrbModelTierForTest == ModelTierKind.GeminiXHigh
-                    && win.CompactModelTierFxView.Visibility == Visibility.Visible
-                    && win.CompactModelTierFxView.Opacity > 0.95
+                    && win.CompactModelTierFxView.Visibility == Visibility.Collapsed
+                    && win.CompactModelTierFxView.Opacity == 0.0
+                    && win.CompactAgyMarquee.Foreground is SolidColorBrush
+                    && win.CompactAgyMarquee.SepBrushForTest is null
+                    && win.CompactAgyMarquee.EffortBrushForTest is LinearGradientBrush
+                    && win.CompactAgyMarquee.EffortSpanForTest == (8, 5) // "XHigh" in "GNeon · XHigh"
+                    && (win.CompactSubtitleViewForTest.Foreground as SolidColorBrush)?.Color == Color.FromArgb(0x8F, 0xFF, 0xFF, 0xFF)
+                    && (win.CompactArtBackdropViewForTest.Background as SolidColorBrush)?.Color == Color.FromArgb(0x1F, 0xFF, 0xFF, 0xFF)
                     && win.AgyOrbModelFxView.Visibility == Visibility.Visible
                     && win.AgyOrbModelFxView.Opacity > 0.95
                     && win.AgySpinner.ModelTier == ModelTierKind.GeminiXHigh
@@ -676,6 +682,18 @@ internal static class ModelTierFxTests
                     && win.IsRenderHooked
                     && win.CompactModelTierFxView.Effect is null
                     && win.AgyOrbModelFxView.Effect is null;
+
+                // Verify effort-only gradient animates live across 4.4s clock even with CompactModelTierFx collapsed
+                var shiftAt192 = win.CompactEffortFlowShiftForTest;
+                ModelTierFxClock.OverrideElapsedSecondsForTest = 2.64;
+                win.StepRenderFrameForTest(0.016);
+                var shiftAt264 = win.CompactEffortFlowShiftForTest;
+                ModelTierFxClock.OverrideElapsedSecondsForTest = 1.92;
+                win.StepRenderFrameForTest(0.016);
+                var effortFlowAnimatesOk =
+                    Math.Abs(shiftAt192 - (-1.92 / 4.4)) < 1e-3
+                    && Math.Abs(shiftAt264 - (-2.64 / 4.4)) < 1e-3
+                    && Math.Abs(shiftAt264 - shiftAt192) > 0.1;
 
                 // Open Popover -> inspect all 5 rows + borderless header badge + zero edge glows
                 win.OpenAgyTasksPopoverForTest(pinnedByClick: true, animate: false, overrideTasks: mixedTasks);
@@ -730,22 +748,26 @@ internal static class ModelTierFxTests
                     && win.AgyOrbModelFxView.SeedCountForTest == orbSeedsBeforeReopen
                     && win.CompactModelTierFxView.SweepRenderCountForTest == 0
                     && win.AgyOrbModelFxView.SweepRenderCountForTest == 0
-                    && win.CompactAgyMarquee.Foreground is LinearGradientBrush;
+                    && win.CompactAgyMarquee.Foreground is SolidColorBrush
+                    && win.CompactAgyMarquee.EffortBrushForTest is LinearGradientBrush;
 
                 check(
-                    "三端全链路联动（主胶囊 + (N) 展开球 + Popover 5 行）：零外发光、独立分档、无边框主题徽章、保留 85% 预警色且开合零重随",
-                    pillAndOrbActiveOk && popoverOk && popoverReopenPreservedOk,
-                    $"pillOrb={pillAndOrbActiveOk}(ct={win.ActiveCompactModelTierForTest},ot={win.ActiveOrbModelTierForTest},anim={win.IsModelTierFxAnimating},hook={win.IsRenderHooked}), "
+                    "三端全链路联动（主岛仅思考等级流光 + (N) 展开球完整特效 + Popover 5 行）：零外发光、独立分档、无边框主题徽章、保留 85% 预警色且开合零重随",
+                    pillAndOrbActiveOk && effortFlowAnimatesOk && popoverOk && popoverReopenPreservedOk,
+                    $"pillOrb={pillAndOrbActiveOk}(ct={win.ActiveCompactModelTierForTest},ot={win.ActiveOrbModelTierForTest},pillVis={win.CompactModelTierFxView.Visibility},effSpan={win.CompactAgyMarquee.EffortSpanForTest},anim={win.IsModelTierFxAnimating},hook={win.IsRenderHooked}), "
+                    + $"flow={effortFlowAnimatesOk}({shiftAt192:F3}->{shiftAt264:F3}), "
                     + $"pop={popoverOk}(tiers={row0Tier}/{row1Tier}/{row2Tier}/{row3Tier}/{row4Tier}, warnTube={row3TubeColor}), "
-                    + $"reopenPreserved={popoverReopenPreservedOk}(rowRef={ReferenceEquals(row0Fx, row0FxAfterReopen)}, rowSeeds={row0FxAfterReopen?.SeedCountForTest}/{row0SeedsBeforeReopen}, pillSeeds={win.CompactModelTierFxView.SeedCountForTest}/{pillSeedsBeforeReopen}, orbSeeds={win.AgyOrbModelFxView.SeedCountForTest}/{orbSeedsBeforeReopen})");
+                    + $"reopenPreserved={popoverReopenPreservedOk}(rowRef={ReferenceEquals(row0Fx, row0FxAfterReopen)}, rowSeeds={row0FxAfterReopen?.SeedCountForTest}/{row0SeedsBeforeReopen}, orbSeeds={win.AgyOrbModelFxView.SeedCountForTest}/{orbSeedsBeforeReopen})");
 
-                // --- 2. ReducedMotion 0% CPU + crisp static frame ---
+                // --- 2. ReducedMotion 0% CPU + crisp static effort gradient ---
                 MotionPreferences.ReducedMotionOverrideForTest = true;
                 win.OnReducedMotionChanged();
                 var reducedStaticOk =
                     !win.IsModelTierFxAnimating
-                    && win.CompactModelTierFxView.Visibility == Visibility.Visible
-                    && win.CompactModelTierFxView.IsStaticOnly;
+                    && win.CompactModelTierFxView.Visibility == Visibility.Collapsed
+                    && win.CompactAgyMarquee.EffortBrushForTest is LinearGradientBrush
+                    && win.AgyOrbModelFxView.Visibility == Visibility.Visible
+                    && win.AgyOrbModelFxView.IsStaticOnly;
 
                 // Stop running while ReducedMotion -> full unhook (0% CPU)
                 win.CloseAgyTasksPopoverForTest(animate: false);
@@ -755,17 +777,18 @@ internal static class ModelTierFxTests
                 MotionPreferences.ReducedMotionOverrideForTest = false;
                 win.OnReducedMotionChanged();
 
-                // Idle (!ResolveAgyRunning) even with ReducedMotion=false -> 0% idle CPU (!IsRenderHooked)
+                // Idle (!ResolveAgyRunning) even with ReducedMotion=false -> 0% idle CPU (!IsRenderHooked), static effort gradient kept
                 SnapIsland(win);
                 var idleUnhookedOk = !win.IsModelTierFxAnimating
                     && !win.IsRenderHooked
-                    && win.CompactModelTierFxView.Visibility == Visibility.Visible
-                    && win.CompactModelTierFxView.IsStaticOnly;
+                    && win.CompactModelTierFxView.Visibility == Visibility.Collapsed
+                    && win.CompactAgyMarquee.EffortBrushForTest is LinearGradientBrush
+                    && Math.Abs(win.CompactEffortFlowShiftForTest - (-0.38)) < 1e-3;
 
                 check(
-                    "减弱动态效果与空闲 0% CPU：ReducedMotion 与任务停止后均立即摘除渲染循环并保留静态结晶帧",
+                    "减弱动态效果与空闲 0% CPU：ReducedMotion 与任务停止后均立即摘除渲染循环并保留静态思考等级流光",
                     reducedStaticOk && reducedUnhookedOk && idleUnhookedOk,
-                    $"reducedStatic={reducedStaticOk}, reducedUnhook={reducedUnhookedOk}, idleUnhook={idleUnhookedOk}(hook={win.IsRenderHooked})");
+                    $"reducedStatic={reducedStaticOk}, reducedUnhook={reducedUnhookedOk}, idleUnhook={idleUnhookedOk}(hook={win.IsRenderHooked}, shift={win.CompactEffortFlowShiftForTest:F3})");
 
                 // --- 3. Switching to High baseline / Clock / Hidden immediately disables FX & unhooks ---
                 win.SetActivityForTest(MakeAgyCompactActivity("GNeon · High", "G 5h 91% · 3h 12m"), agyRunningOverride: false);
@@ -773,6 +796,7 @@ internal static class ModelTierFxTests
                 var normalBaselineOffOk =
                     win.ActiveCompactModelTierForTest == ModelTierKind.None
                     && win.CompactModelTierFxView.Visibility == Visibility.Collapsed
+                    && win.CompactAgyMarquee.EffortBrushForTest is null
                     && !win.IsModelTierFxAnimating
                     && !win.IsRenderHooked;
 
@@ -819,7 +843,11 @@ internal static class ModelTierFxTests
                     && win.PluginPeekTitleForTest == "GPT-6.3 Astra · Ultra ×2"
                     && win.ActiveCompactModelTierForTest == ModelTierKind.GptUltra
                     && win.ActiveOrbModelTierForTest == ModelTierKind.GptUltra
-                    && win.CompactModelTierFxView.Visibility == Visibility.Visible
+                    && win.CompactModelTierFxView.Visibility == Visibility.Collapsed
+                    && win.PluginPeekTitleViewForTest.Foreground is SolidColorBrush
+                    && win.PluginPeekTitleViewForTest.SepBrushForTest is null
+                    && win.PluginPeekTitleViewForTest.EffortBrushForTest is LinearGradientBrush
+                    && win.AgyOrbModelFxView.Visibility == Visibility.Visible
                     && win.IsModelTierFxAnimating;
 
                 win.CodexParitySnapshotOverrideForTest = BuildCodexParityWithModel(baseNow.ToUniversalTime(), "gpt-6.3-astra", "continuous");
