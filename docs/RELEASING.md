@@ -2,7 +2,7 @@
 
 推送版本标签会构建 GitHub Release 草稿。已公开的附件和已签名的草稿均不会被工作流覆盖。网站日常更新和应用正式发版分开执行。
 
-1. 在本地完成 Release、Debug、ARM64 构建与 WeatherProbe、AirPodsProbe。确认标签与项目版本相同，检查 CI 结果和更新日志。发布工作流会基于同一个免安装单文件 `dist/Shima.exe` 一并构建双语当前用户安装包 `Shima-Setup.exe` 与 Brotli 压缩更新包 `Shima.exe.br`，在干净 Runner 中运行 `tools/test-installer.ps1` 与 `node tools/check-distribution.mjs dist`，并为三份二进制均生成 Sigstore 构建来源证明。
+1. 先按当期实际功能核对中英文更新亮点、发布说明与更新摘要。审核通过后，将更新日志的待发布标记换为发布日期，确认标签与项目版本相同。Release、Debug 两种配置分别用 `-warnaserror` 构建解决方案，再运行对应配置的 `dotnet test tests/Shima.Tests --no-build`（兼容入口 `WeatherProbe --selftest`）、完整 PluginProbe 与 AirPodsProbe。另对主程序执行 Release 版 win-arm64 交叉构建，检查 CI 结果。发布工作流会基于同一个免安装单文件 `dist/Shima.exe` 一并构建双语当前用户安装包 `Shima-Setup.exe` 与 Brotli 压缩更新包 `Shima.exe.br`，在干净 Runner 中运行 `tools/test-installer.ps1` 与 `node tools/check-distribution.mjs dist`，并为三份二进制均生成 Sigstore 构建来源证明。
 2. **零大文件下载离线签名（推荐，本机仅耗约 6 KB 流量）**：仅从草稿拉取 `update.json` 与 `SHA256SUMS.txt`（无需下载 `Shima.exe` / `Shima.exe.br` / `Shima-Setup.exe`），对照 GitHub Releases API 返回的服务端三件产物大小与 `sha256` 摘要无误后，使用维护者的离线私钥为 `update.json` 原始字节生成 `update.json.sig` 并上传至草稿，再将两份清单按原字节同步到 `site/` 目录并推上 `main`。不要在编辑器里重排 JSON 或转换换行。
 
 ~~~powershell

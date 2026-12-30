@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.IO;
 using System.Net.Http;
+using System.Reflection;
 using System.Text.Json;
 using Shima.Core;
 using Windows.Devices.Geolocation;
@@ -22,11 +23,31 @@ Console.OutputEncoding = System.Text.Encoding.UTF8;
 AppConfig.BlockDefaultPathWritesForTests = true;
 MotionPreferences.ReducedMotionOverrideForTest = false;
 
+// 兼容旧版发版脚本。实际测试只有 Shima.Tests 一份，沿用刚构建的同配置产物。
 if (args.Contains("--selftest"))
 {
-    Console.Error.WriteLine("自动化自检套件已迁移至 xUnit（tests/Shima.Tests）。请改用：");
-    Console.Error.WriteLine("  dotnet test tests/Shima.Tests/Shima.Tests.csproj -c Release");
-    return 1;
+    var root = new DirectoryInfo(AppContext.BaseDirectory);
+    while (root is not null && !File.Exists(Path.Combine(root.FullName, "Shima.slnx")))
+        root = root.Parent;
+    if (root is null)
+    {
+        Console.Error.WriteLine("Run --selftest from a solution build, or use dotnet test tests/Shima.Tests.");
+        return 1;
+    }
+    var config = typeof(AppConfig).Assembly.GetCustomAttribute<AssemblyConfigurationAttribute>()?.Configuration
+        ?? throw new InvalidOperationException("Unknown build configuration.");
+    var sdkRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+    var start = new System.Diagnostics.ProcessStartInfo
+    {
+        FileName = string.IsNullOrEmpty(sdkRoot) ? "dotnet" : Path.Combine(sdkRoot, "dotnet.exe"),
+        UseShellExecute = false,
+        WorkingDirectory = root.FullName,
+        ArgumentList = { "test", "tests/Shima.Tests/Shima.Tests.csproj", "-c", config, "--no-build" }
+    };
+    using var tests = System.Diagnostics.Process.Start(start)
+        ?? throw new InvalidOperationException("Could not launch dotnet test.");
+    await tests.WaitForExitAsync();
+    return tests.ExitCode;
 }
 
 var greetingIndex = Array.IndexOf(args, "--greeting-shots");
