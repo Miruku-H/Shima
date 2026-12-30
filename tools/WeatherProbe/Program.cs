@@ -499,6 +499,21 @@ if (greetingIndex >= 0)
     return WeatherProbe.ShowcaseShotsExporter.RunGreetingShots(output) ? 0 : 2;
 }
 
+if (args.Contains("--showcase-motion"))
+{
+    var dirIdx = Array.IndexOf(args, "--showcase-motion");
+    var outDir = dirIdx >= 0 && dirIdx + 1 < args.Length && !args[dirIdx + 1].StartsWith("--", StringComparison.Ordinal)
+        ? args[dirIdx + 1]
+        : Path.Combine(Environment.CurrentDirectory, "showcase-motion");
+    var repoRoot = dirIdx >= 0 && dirIdx + 2 < args.Length && !args[dirIdx + 2].StartsWith("--", StringComparison.Ordinal)
+        ? args[dirIdx + 2]
+        : Environment.CurrentDirectory;
+    var filter = dirIdx >= 0 && dirIdx + 3 < args.Length && !args[dirIdx + 3].StartsWith("--", StringComparison.Ordinal)
+        ? args[dirIdx + 3]
+        : null;
+    return WeatherProbe.ShowcaseShotsExporter.RunMotionCaptures(outDir, repoRoot, filter) ? 0 : 2;
+}
+
 if (args.Contains("--showcase-shots"))
 {
     var dirIdx = Array.IndexOf(args, "--showcase-shots");

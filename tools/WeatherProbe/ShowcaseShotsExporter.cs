@@ -20,7 +20,7 @@ namespace WeatherProbe;
 /// 导出 Shima 公开展示用 2x HiDPI 高清截图与设计工艺图（严格遵守彩蛋防剧透约定）。
 /// 全程使用离屏 RenderTargetBitmap 与 ProbeWindowIsolation，不干扰桌面且零污染用户配置。
 /// </summary>
-internal static class ShowcaseShotsExporter
+internal static partial class ShowcaseShotsExporter
 {
     private const double Scale = 2.0;
 
@@ -1447,7 +1447,7 @@ internal static class ShowcaseShotsExporter
         Dispatcher.PushFrame(frame);
     }
 
-    private static T RunSta<T>(Func<T> action)
+    private static T RunSta<T>(Func<T> action, int timeoutMs = 60_000)
     {
         T? result = default;
         Exception? error = null;
@@ -1470,8 +1470,8 @@ internal static class ShowcaseShotsExporter
         });
         sta.SetApartmentState(ApartmentState.STA);
         sta.Start();
-        if (!sta.Join(60_000))
-            throw new TimeoutException("STA thread timed out (60s)");
+        if (!sta.Join(timeoutMs))
+            throw new TimeoutException($"STA thread timed out ({timeoutMs / 1000}s)");
         if (error is not null)
             throw error;
         return result!;

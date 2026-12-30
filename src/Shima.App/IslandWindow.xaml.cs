@@ -6063,6 +6063,9 @@ public partial class IslandWindow : Window
         StepFrame(dtSeconds, morphing, slowTail: false);
     }
 
+    internal bool HasMovingSpringsForTest => HasMovingSprings();
+    internal void DetachRenderClockForTest() => UnhookRender();
+
     private volatile bool _renderingSuspended;
     private bool _restoringVisuals;
     private bool _hiddenForFullscreen;
