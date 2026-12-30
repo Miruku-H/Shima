@@ -24,13 +24,14 @@
 提 PR 前请依次运行以下三条命令，确保 **0 Warning / 0 Error** 且全部自检通过：
 
 ```powershell
-# 1. Release 全量编译（所有 6 个项目）
+# 1. Release 全量编译
 dotnet build Shima.slnx -c Release --nologo
 
-# 2. 核心逻辑、UI 冒烟与配置零污染自检
-dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release --no-build -- --selftest
+# 2. xUnit 核心逻辑、UI 冒烟与配置零污染测试套件
+dotnet test tests/Shima.Tests/Shima.Tests.csproj -c Release --no-build
 
-# 3. AirPods / BLE 解析与图标回归测试
+# 3. 插件与 AirPods / BLE 解析回归探针
+dotnet run --project tools/PluginProbe/PluginProbe.csproj -c Release --no-build
 dotnet run --project tools/AirPodsProbe/AirPodsProbe.csproj -c Release --no-build
 ```
 
@@ -67,7 +68,8 @@ dotnet run --project tools/AirPodsProbe/AirPodsProbe.csproj -c Release --no-buil
 | `src/Shima.App/Core/SpringValue.cs` | 核心弹簧物理求解器 |
 | `src/Shima.App/Core/Loc.cs` | 全应用中英文双语词条 |
 | `src/Shima.App/Settings/SettingsWindow.xaml(.cs)` | 设置中心窗口 |
-| `tools/WeatherProbe/` | 全量离线自检与离屏 2× DPI 截图测试套件（含 `AgyQuotaTests.cs`、`V12FeaturesTests.cs`） |
+| `tests/Shima.Tests/` | xUnit 全量离线单元测试、UI 回归与配置零污染测试套件（`dotnet test`） |
+| `tools/WeatherProbe/` | 实机天气/定位探针与官网 2× HiDPI 展示图导出器 |
 
 ---
 

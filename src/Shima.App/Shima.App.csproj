@@ -61,8 +61,12 @@
       <_Parameter1>BridgeViz</_Parameter1>
     </AssemblyAttribute>
 
-    <!-- WeatherProbe 要调 internal 的 GeoLocation.ParseRegion（喂一段 Nominatim
-         响应、断言行政区层级排序）。同上：验产品代码本身，不复制一份到工具里。 -->
+    <!-- xUnit 单元测试项目直接测产品代码 internal 成员，避免把仅测试用成员改成 public。 -->
+    <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
+      <_Parameter1>Shima.Tests</_Parameter1>
+    </AssemblyAttribute>
+
+    <!-- WeatherProbe 保留为交互式探针与官网展示截图导出器，需调 internal 的测试/预览辅助。 -->
     <AssemblyAttribute Include="System.Runtime.CompilerServices.InternalsVisibleTo">
       <_Parameter1>WeatherProbe</_Parameter1>
     </AssemblyAttribute>

@@ -136,10 +136,10 @@ gh attestation verify Shima-Setup.exe --repo Miruku-H/Shima
 ```powershell
 dotnet build Shima.slnx -c Release
 
-# 自检
-dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release -- --selftest
-dotnet run --project tools/PluginProbe/PluginProbe.csproj -c Release
-dotnet run --project tools/AirPodsProbe/AirPodsProbe.csproj -c Release
+# 自检与测试
+dotnet test tests/Shima.Tests/Shima.Tests.csproj -c Release --no-build
+dotnet run --project tools/PluginProbe/PluginProbe.csproj -c Release --no-build
+dotnet run --project tools/AirPodsProbe/AirPodsProbe.csproj -c Release --no-build
 
 # 打包单文件（默认 x64；ARM64 可加 -Arch arm64）
 .\tools\pack.ps1

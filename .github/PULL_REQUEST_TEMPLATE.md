@@ -9,7 +9,8 @@
 <!-- 请在提交前确认以下检查已在本地通过 -->
 
 - [ ] `dotnet build Shima.slnx -c Release --nologo`（0 Warning / 0 Error）
-- [ ] `dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release --no-build -- --selftest`（全部通过且真实 `config.json` 零污染）
+- [ ] `dotnet test tests/Shima.Tests/Shima.Tests.csproj -c Release --no-build`（全部通过且真实 `config.json` 零污染）
+- [ ] `dotnet run --project tools/PluginProbe/PluginProbe.csproj -c Release --no-build`（全部通过）
 - [ ] `dotnet run --project tools/AirPodsProbe/AirPodsProbe.csproj -c Release --no-build`（全部通过）
 
 ## 质量与规范自查

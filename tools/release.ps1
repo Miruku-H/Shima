@@ -106,7 +106,7 @@ if ($DryRun) {
 Write-Host ''
 Write-Host '下一步发布命令：' -ForegroundColor Cyan
 Write-Host '  dotnet build Shima.slnx -c Release --nologo'
-Write-Host '  dotnet run --project tools/WeatherProbe/WeatherProbe.csproj -c Release --no-build -- --selftest'
+Write-Host '  dotnet test tests/Shima.Tests/Shima.Tests.csproj -c Release --no-build'
 Write-Host ("  git add src/Shima.App/Shima.App.csproj docs/CHANGELOG.md; git commit -m `"release: {0}`"" -f $tag)
 Write-Host ("  git tag -a {0} -m `"Shima {0}`"" -f $tag)
 Write-Host ("  git push origin main; git push origin {0}" -f $tag)
