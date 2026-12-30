@@ -131,6 +131,7 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
             }
             catch (Exception ex)
             {
+                Diag.RecordSwallowed("VolumeProvider", ex);
                 LastError = ex.GetType().Name;
                 DisposeComObjectsOnMtaLocked(recordTeardownApartment: true);
             }
@@ -194,9 +195,9 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
                 if (deviceClient is not null)
                     enumerator.UnregisterEndpointNotificationCallback(deviceClient);
             }
-            catch { /* 退出路径不抛异常 */ }
+            catch (Exception ex) { Diag.RecordSwallowed("VolumeProvider", ex); /* 退出路径不抛异常 */ }
 
-            try { Marshal.ReleaseComObject(enumerator); } catch { }
+            try { Marshal.ReleaseComObject(enumerator); } catch (Exception ex) { Diag.RecordSwallowed("VolumeProvider", ex); }
         }
 
         GC.KeepAlive(deviceClient);
@@ -221,9 +222,9 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
                 if (registered is not null)
                     endpoint.UnregisterControlChangeNotify(registered);
             }
-            catch { /* 退出路径不抛异常 */ }
+            catch (Exception ex) { Diag.RecordSwallowed("VolumeProvider", ex); /* 退出路径不抛异常 */ }
 
-            try { Marshal.ReleaseComObject(endpoint); } catch { }
+            try { Marshal.ReleaseComObject(endpoint); } catch (Exception ex) { Diag.RecordSwallowed("VolumeProvider", ex); }
         }
 
         GC.KeepAlive(registered);
@@ -259,7 +260,7 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
             if (hr != 0)
             {
                 LastError = $"register:0x{hr:X8}";
-                try { Marshal.ReleaseComObject(endpoint); } catch { }
+                try { Marshal.ReleaseComObject(endpoint); } catch (Exception ex) { Diag.RecordSwallowed("VolumeProvider", ex); }
                 return;
             }
 
@@ -275,7 +276,7 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
         {
             if (device is not null)
             {
-                try { Marshal.ReleaseComObject(device); } catch { }
+                try { Marshal.ReleaseComObject(device); } catch (Exception ex) { Diag.RecordSwallowed("VolumeProvider", ex); }
             }
         }
     }
@@ -306,7 +307,7 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
                     if (Volatile.Read(ref _rebindPending) == 0) break;
                 }
             }
-            catch { /* 后台重绑不抛未捕获异常 */ }
+            catch (Exception ex) { Diag.RecordSwallowed("VolumeProvider", ex); /* 后台重绑不抛未捕获异常 */ }
             finally
             {
                 Interlocked.Exchange(ref _rebindRunning, 0);
@@ -421,7 +422,7 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
                 if (data.EventContext == MusicVolumeService.EventContext) return 0;
                 owner.OnVolumeChanged(this, data.Muted, data.MasterVolume);
             }
-            catch { /* 回调不能让异常逃逸到 COM */ }
+            catch (Exception ex) { Diag.RecordSwallowed("VolumeProvider", ex); /* 回调不能让异常逃逸到 COM */ }
 
             return 0;
         }
@@ -449,7 +450,7 @@ public sealed class VolumeProvider : IIslandProvider, IDisposable
                     _owner.ScheduleRebind(_generation);
                 }
             }
-            catch { /* 回调不能让异常逃逸到 COM */ }
+            catch (Exception ex) { Diag.RecordSwallowed("VolumeProvider", ex); /* 回调不能让异常逃逸到 COM */ }
 
             return 0;
         }

@@ -366,8 +366,9 @@ internal sealed class CodexMonitor : IDisposable
                 watcher.EnableRaisingEvents = true;
                 _authWatcher = watcher;
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("CodexMonitor", ex);
                 watcher.Dispose();
             }
         }

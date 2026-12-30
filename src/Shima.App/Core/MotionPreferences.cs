@@ -45,8 +45,9 @@ public static class MotionPreferences
                 // WPF 内部已对 SystemParameters 做静态缓存并在 WM_SETTINGCHANGE 时失效，热路径读取零系统调用。
                 return !SystemParameters.ClientAreaAnimation || !SystemParameters.UIEffects;
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("MotionPreferences", ex);
                 return false;
             }
         }

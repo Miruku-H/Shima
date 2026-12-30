@@ -669,8 +669,9 @@ public partial class IslandWindow
             ShelfSwapSnapshot.Opacity = 1;
             ShelfSwapOutShift.Y = 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.Shelf", ex);
             ShelfSwapSnapshot.Source = null;
             ShelfSwapSnapshot.Visibility = Visibility.Collapsed;
         }
@@ -1203,8 +1204,9 @@ public partial class IslandWindow
             WriteEntryToClipboard(entry);
             FlashShelfHint(Loc.Island.ShelfCopiedToClipboard);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.Shelf", ex);
             FlashShelfHint(Loc.Island.ShelfCopyFailed);
         }
     }
@@ -1244,8 +1246,9 @@ public partial class IslandWindow
                     break;
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.Shelf", ex);
             FlashShelfHint(Loc.Island.ShelfInputFailed);
         }
     }
@@ -1259,8 +1262,9 @@ public partial class IslandWindow
         {
             PasteEntry(entry, closeShelf: true);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.Shelf", ex);
             FlashShelfHint(Loc.Island.ShelfCopyFailed);
         }
     }
@@ -1504,8 +1508,9 @@ public partial class IslandWindow
                 DragDrop.DoDragDrop(dragSource, data, DragDropEffects.Copy);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.Shelf", ex);
             // 源文件被删 / 路径失效，拖不动就算了
             return false;
         }

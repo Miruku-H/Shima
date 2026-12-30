@@ -267,7 +267,7 @@ public sealed class AudioPulse : IDisposable
                 $"silentMs={now - Interlocked.Read(ref _lastSignalTicks)}\n" +
                 $"level={_level:F3}\nbands={bands}\nerr={LastError}\n");
         }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("AudioPulse", ex); }
     }
 
     private static readonly bool ProbeEnabled =
@@ -389,7 +389,7 @@ public sealed class AudioPulse : IDisposable
                     System.Diagnostics.Debug.WriteLine($"[audio] Default audio endpoint changed: flow={flow}, role={role}, id={defaultDeviceId}");
                 }
             }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("AudioPulse", ex); }
             return 0;
         }
 
@@ -472,12 +472,12 @@ public sealed class AudioPulse : IDisposable
         {
             if (enumerator != null && _notificationClient != null)
             {
-                try { enumerator.UnregisterEndpointNotificationCallback(_notificationClient); } catch { }
+                try { enumerator.UnregisterEndpointNotificationCallback(_notificationClient); } catch (Exception swallowedEx) { Diag.RecordSwallowed("AudioPulse", swallowedEx); }
                 _notificationClient = null;
             }
             if (enumerator != null)
             {
-                try { Marshal.ReleaseComObject(enumerator); } catch { }
+                try { Marshal.ReleaseComObject(enumerator); } catch (Exception swallowedEx) { Diag.RecordSwallowed("AudioPulse", swallowedEx); }
             }
         }
     }
@@ -511,7 +511,7 @@ public sealed class AudioPulse : IDisposable
             {
                 if (device.GetId(out var id) == 0) deviceId = id;
             }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("AudioPulse", ex); }
             Volatile.Write(ref _currentDeviceId, deviceId);
 
             _step = "activate-client";
@@ -667,24 +667,24 @@ public sealed class AudioPulse : IDisposable
             Interlocked.Exchange(ref _lastStutterTickMs, 0);
             if (clientObj is AudioInterop.IAudioClient client)
             {
-                try { client.Stop(); } catch { }
+                try { client.Stop(); } catch (Exception ex) { Diag.RecordSwallowed("AudioPulse", ex); }
             }
             IsAvailable = false;
             if (captureObj != null)
             {
-                try { Marshal.ReleaseComObject(captureObj); } catch { }
+                try { Marshal.ReleaseComObject(captureObj); } catch (Exception ex) { Diag.RecordSwallowed("AudioPulse", ex); }
             }
             if (clientObj != null)
             {
-                try { Marshal.ReleaseComObject(clientObj); } catch { }
+                try { Marshal.ReleaseComObject(clientObj); } catch (Exception ex) { Diag.RecordSwallowed("AudioPulse", ex); }
             }
             if (device != null)
             {
-                try { Marshal.ReleaseComObject(device); } catch { }
+                try { Marshal.ReleaseComObject(device); } catch (Exception ex) { Diag.RecordSwallowed("AudioPulse", ex); }
             }
             if (localEnumerator && enumerator != null)
             {
-                try { Marshal.ReleaseComObject(enumerator); } catch { }
+                try { Marshal.ReleaseComObject(enumerator); } catch (Exception ex) { Diag.RecordSwallowed("AudioPulse", ex); }
             }
         }
     }
@@ -959,7 +959,7 @@ public sealed class AudioPulse : IDisposable
                     var handler = AudioOnsetDetected;
                     if (handler is not null)
                     {
-                        try { handler(tick); } catch { }
+                        try { handler(tick); } catch (Exception ex) { Diag.RecordSwallowed("AudioPulse", ex); }
                     }
                 }
 
@@ -972,8 +972,9 @@ public sealed class AudioPulse : IDisposable
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AudioPulse", ex);
             Interlocked.Exchange(ref _onsetDispatchQueued, 0);
         }
     }
@@ -992,7 +993,7 @@ public sealed class AudioPulse : IDisposable
         var handler = SignalResumed;
         if (handler is not null)
         {
-            try { handler(); } catch { }
+            try { handler(); } catch (Exception ex) { Diag.RecordSwallowed("AudioPulse", ex); }
         }
     }
 

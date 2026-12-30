@@ -96,8 +96,9 @@ internal static partial class SecureText
             plain = Encoding.UTF8.GetString(bytes);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("SecureText", ex);
             return false;
         }
         finally

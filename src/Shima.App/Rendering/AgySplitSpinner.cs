@@ -525,8 +525,9 @@ public sealed class AgySplitSpinner : FrameworkElement
             }
             return rtb;
         }
-        catch
+        catch (Exception ex)
         {
+            Shima.Core.Diag.RecordSwallowed("AgySplitSpinner", ex);
             return null;
         }
     }

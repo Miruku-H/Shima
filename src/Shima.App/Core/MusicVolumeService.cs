@@ -135,7 +135,7 @@ internal sealed class MusicVolumeService(
         {
             if (_callback is not null) _endpoint.UnregisterControlChangeNotify(_callback);
         }
-        catch (COMException) { /* 设备可能已移除 */ }
+        catch (COMException ex) { Diag.RecordSwallowed("MusicVolumeService", ex); /* 设备可能已移除 */ }
         finally
         {
             Marshal.ReleaseComObject(_endpoint);
@@ -165,7 +165,7 @@ internal sealed class MusicVolumeService(
                     Marshal.PtrToStructure<AudioInterop.AudioVolumeNotificationData>(notifyData).EventContext != EventContext)
                     owner.Request();
             }
-            catch { /* 不跨 COM 边界传播异常 */ }
+            catch (Exception ex) { Diag.RecordSwallowed("MusicVolumeService", ex); /* 不跨 COM 边界传播异常 */ }
             return 0;
         }
     }

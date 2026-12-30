@@ -1,6 +1,10 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Windows.Threading;
 
 namespace Shima.Core;
@@ -22,7 +26,7 @@ namespace Shima.Core;
 /// 默认不开，靠 <c>SHIMA_DIAG=1</c> 打开（<c>tools/diag.ps1</c> 会设好）——
 /// 常开的话每次右键都要写十几次磁盘，而这只是为查一个 bug 用的。
 /// </summary>
-public static class Diag
+public static partial class Diag
 {
     private static readonly Lock Gate = new();
     private static StreamWriter? _writer;
@@ -213,4 +217,482 @@ public static class Diag
         thread.Start();
         Log("看门狗已启动（每 500ms 探一次，2s 无响应即报）");
     }
+
+    // ================= 常驻零磁盘 I/O 内存环形诊断缓冲区 =================
+
+    /// <summary>内存环形缓冲区容量（固定上限，覆盖最旧条目，零内存增长）。</summary>
+    public const int RingCapacity = 512;
+
+    /// <summary>同源异常突发折叠窗口（毫秒）：热循环内相同 (Area, Member, ExceptionType) 合并计数，不刷屏不占 CPU。</summary>
+    public const int BurstCollapseWindowMs = 5_000;
+
+    /// <summary>导出报告时附带的 crash.log 尾部最大字节数（16 KB）。</summary>
+    public const int MaxCrashLogTailBytes = 16 * 1024;
+
+    private const int MaxRingMessageLength = 240;
+
+    /// <summary>单条被捕获/吞掉的诊断事件快照。</summary>
+    public readonly record struct SwallowedEntry(
+        DateTimeOffset FirstUtc,
+        DateTimeOffset LastUtc,
+        string Area,
+        string Member,
+        string ExceptionType,
+        string Message,
+        int RepeatCount);
+
+    private readonly record struct BurstKey(string Area, string Member, string ExceptionType);
+
+    private struct RingSlot
+    {
+        public bool Occupied;
+        public BurstKey Key;
+        public DateTimeOffset FirstUtc;
+        public DateTimeOffset LastUtc;
+        public long LastMonoMs;
+        public string Message;
+        public int RepeatCount;
+    }
+
+    private static readonly Stopwatch ProcessUptime = Stopwatch.StartNew();
+    private static readonly Lock RingGate = new();
+    private static readonly RingSlot[] Ring = new RingSlot[RingCapacity];
+    private static readonly Dictionary<BurstKey, int> RecentSlotByKey = new(64);
+    private static int _ringWriteIndex;
+    private static int _ringCount;
+    private static long _totalRecordedEvents;
+
+    private static readonly string? CachedUserProfileBackslash = ResolveUserProfilePrefix('\\');
+    private static readonly string? CachedUserProfileSlash = ResolveUserProfilePrefix('/');
+
+    /// <summary>测试专用单调时钟钩子（毫秒）；为 null 时使用进程内单调 Stopwatch。</summary>
+    internal static Func<long>? MonotonicMsProviderForTest { get; set; }
+
+    /// <summary>记录被静默吞掉的异常到常驻内存环形缓冲区（零磁盘 I/O、线程安全、突发去重折叠、严格脱敏）。</summary>
+    public static void RecordSwallowed(string area, Exception ex, [CallerMemberName] string? member = null)
+    {
+        if (ex is null) return;
+        try
+        {
+            var cleanArea = NormalizeToken(area, fallback: "Unknown", maxLen: 64);
+            var cleanMember = NormalizeToken(member, fallback: "-", maxLen: 64);
+            var exType = NormalizeToken(ex.GetType().Name, fallback: "Exception", maxLen: 80);
+            RecordIntoRing(cleanArea, cleanMember, exType, ex.Message);
+        }
+        catch
+        {
+            // 诊断采集绝不能向业务 catch 路径二次抛错
+        }
+    }
+
+    /// <summary>记录轻量级非异常诊断告警到常驻内存环形缓冲区（零磁盘 I/O、突发折叠、严格脱敏）。</summary>
+    public static void RecordWarning(string area, string message, [CallerMemberName] string? member = null)
+    {
+        try
+        {
+            var cleanArea = NormalizeToken(area, fallback: "Unknown", maxLen: 64);
+            var cleanMember = NormalizeToken(member, fallback: "-", maxLen: 64);
+            RecordIntoRing(cleanArea, cleanMember, "Warning", message);
+        }
+        catch
+        {
+            // 诊断采集绝不能向业务路径抛错
+        }
+    }
+
+    private static void RecordIntoRing(string area, string member, string exType, string? rawMessage)
+    {
+        var nowMs = MonotonicMsProviderForTest?.Invoke() ?? ProcessUptime.ElapsedMilliseconds;
+        var nowUtc = DateTimeOffset.UtcNow;
+        var key = new BurstKey(area, member, exType);
+
+        lock (RingGate)
+        {
+            _totalRecordedEvents++;
+
+            if (RecentSlotByKey.TryGetValue(key, out var existingIdx)
+                && Ring[existingIdx].Occupied
+                && Ring[existingIdx].Key.Equals(key))
+            {
+                var elapsed = nowMs - Ring[existingIdx].LastMonoMs;
+                if (elapsed >= 0 && elapsed <= BurstCollapseWindowMs)
+                {
+                    if (Ring[existingIdx].RepeatCount < int.MaxValue)
+                        Ring[existingIdx].RepeatCount++;
+                    Ring[existingIdx].LastMonoMs = nowMs;
+                    Ring[existingIdx].LastUtc = nowUtc;
+                    return;
+                }
+            }
+
+            // 仅在真正写入新槽位时执行脱敏与截断，热循环突发折叠零字符串分配
+            var sanitizedMsg = SanitizeSingleLine(rawMessage, MaxRingMessageLength);
+
+            var slotIdx = _ringWriteIndex;
+            if (Ring[slotIdx].Occupied)
+            {
+                var evictedKey = Ring[slotIdx].Key;
+                if (RecentSlotByKey.TryGetValue(evictedKey, out var mappedIdx) && mappedIdx == slotIdx)
+                    RecentSlotByKey.Remove(evictedKey);
+            }
+
+            Ring[slotIdx] = new RingSlot
+            {
+                Occupied = true,
+                Key = key,
+                FirstUtc = nowUtc,
+                LastUtc = nowUtc,
+                LastMonoMs = nowMs,
+                Message = sanitizedMsg,
+                RepeatCount = 1,
+            };
+            RecentSlotByKey[key] = slotIdx;
+
+            _ringWriteIndex = (slotIdx + 1) % RingCapacity;
+            if (_ringCount < RingCapacity)
+                _ringCount++;
+        }
+    }
+
+    /// <summary>获取按时间升序排列的内存环形缓冲区只读快照。</summary>
+    internal static IReadOnlyList<SwallowedEntry> GetRingSnapshot()
+    {
+        lock (RingGate)
+        {
+            if (_ringCount == 0) return [];
+
+            var result = new SwallowedEntry[_ringCount];
+            var oldest = _ringCount == RingCapacity ? _ringWriteIndex : 0;
+            for (var i = 0; i < _ringCount; i++)
+            {
+                ref readonly var s = ref Ring[(oldest + i) % RingCapacity];
+                result[i] = new SwallowedEntry(
+                    s.FirstUtc,
+                    s.LastUtc,
+                    s.Key.Area,
+                    s.Key.Member,
+                    s.Key.ExceptionType,
+                    s.Message,
+                    s.RepeatCount);
+            }
+            return result;
+        }
+    }
+
+    /// <summary>测试专用：清空内存环形缓冲区。</summary>
+    internal static void ClearRingForTest()
+    {
+        lock (RingGate)
+        {
+            Array.Clear(Ring);
+            RecentSlotByKey.Clear();
+            _ringWriteIndex = 0;
+            _ringCount = 0;
+            _totalRecordedEvents = 0;
+        }
+    }
+
+    /// <summary>
+    /// 严格隐私脱敏：剥离用户主目录（%USERPROFILE% / X:\Users\name → ~）、邮箱地址、
+    /// Bearer/Basic/JWT/常见密钥令牌与认证请求头。
+    /// </summary>
+    public static string SanitizeForDiagnostics(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return string.Empty;
+
+        var s = text;
+
+        if (!string.IsNullOrEmpty(CachedUserProfileBackslash))
+            s = s.Replace(CachedUserProfileBackslash, "~", StringComparison.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(CachedUserProfileSlash))
+            s = s.Replace(CachedUserProfileSlash, "~", StringComparison.OrdinalIgnoreCase);
+
+        s = WindowsUserPathRegex().Replace(s, "~");
+        s = AuthHeaderRegex().Replace(s, "$1[redacted]");
+        s = BearerTokenRegex().Replace(s, "$1 [redacted]");
+        s = JwtTokenRegex().Replace(s, "[redacted-jwt]");
+        s = PrefixedSecretTokenRegex().Replace(s, "[redacted-token]");
+        s = SecretKeyValueRegex().Replace(s, "$1[redacted]");
+        s = EmailRegex().Replace(s, "[redacted-email]");
+
+        return s;
+    }
+
+    /// <summary>生成已严格脱敏的 UTF-8 诊断报告正文。</summary>
+    public static string BuildDiagnosticReport(AppConfig? config)
+        => BuildDiagnosticReport(config, crashLogPath: null);
+
+    internal static string BuildDiagnosticReport(AppConfig? config, string? crashLogPath)
+    {
+        var sb = new StringBuilder(2048);
+        sb.AppendLine("=== Shima Diagnostic Report ===");
+        sb.AppendLine($"GeneratedUtc: {DateTimeOffset.UtcNow:yyyy-MM-ddTHH:mm:ss.fffZ}");
+        sb.AppendLine();
+
+        // [Environment]
+        sb.AppendLine("[Environment]");
+        sb.AppendLine($"ShimaVersion: {FeedbackService.ResolveAppVersion()}");
+        sb.AppendLine($"OS: {FeedbackService.BuildSafeEnvironmentSummary()}");
+        sb.AppendLine($"ProcessArch: {RuntimeInformation.ProcessArchitecture}");
+        sb.AppendLine($"DotNetRuntime: {RuntimeInformation.FrameworkDescription} ({Environment.Version})");
+        var uptime = ProcessUptime.Elapsed;
+        sb.AppendLine(string.Format(
+            CultureInfo.InvariantCulture,
+            "Uptime: {0:D2}:{1:D2}:{2:D2}.{3:D3}",
+            (int)uptime.TotalHours,
+            uptime.Minutes,
+            uptime.Seconds,
+            uptime.Milliseconds));
+        sb.AppendLine($"ReducedMotion: {MotionPreferences.IsReducedMotion} (UserPref={MotionPreferences.UserReducedMotion})");
+        sb.AppendLine($"Displays: {BuildDisplaySummary()}");
+        sb.AppendLine();
+
+        // [Config] 仅白名单非敏感布尔/枚举/数值/计数标志，绝不输出个人报时时刻/备注、坐标/城市、账号别名、剪贴板/便签或凭据
+        sb.AppendLine("[Config]");
+        if (config is null)
+        {
+            sb.AppendLine("(none)");
+        }
+        else
+        {
+            var chime = config.GetClockChimeScheduleSnapshot();
+            var disabledProviders = 0;
+            if (config.Providers is not null)
+            {
+                foreach (var kv in config.Providers)
+                {
+                    if (!kv.Value) disabledProviders++;
+                }
+            }
+
+            sb.AppendLine($"Language: {config.Language}");
+            sb.AppendLine($"SurfaceTheme: {config.SurfaceTheme}");
+            sb.AppendLine($"DotMode: {config.DotMode} (ClickOnly={config.DotClickOnly})");
+            sb.AppendLine($"HoverAutoExpand: {config.HoverAutoExpand}");
+            sb.AppendLine($"ReducedMotionConfig: {config.ReducedMotion}");
+            sb.AppendLine($"MonitorTarget: {config.MonitorTarget}");
+            sb.AppendLine($"IslandScale: {config.IslandScale}");
+            sb.AppendLine($"FullscreenBehavior: {config.FullscreenBehavior}");
+            sb.AppendLine($"MediaEnabled: {config.MediaEnabled} (Pulse={config.PulseEnabled}, IgnoreBrowser={config.IgnoreBrowserMedia}, BgOrb={config.BackgroundMusicOrbEnabled})");
+            sb.AppendLine($"AirPodsEnabled: {config.AirPodsEnabled} (EarDetection={config.AirPodsEarDetection})");
+            sb.AppendLine($"ShelfEnabled: {config.ShelfEnabled} (ClipRetention={config.ClipboardRetention}, FilesRetention={config.FilesRetention})");
+            sb.AppendLine($"LyricsEnabled: {config.LyricsEnabled} (AMLL={config.LyricsUseAmllTtml}, LRCLIB={config.LyricsUseLrclib}, Translation={config.LyricTranslation}, AutoLatency={config.LyricAutoLatencyEnabled}, SpeakerOffsetMs={config.LyricOffsetMs}, HeadphoneOffsetMs={config.LyricOffsetHeadphoneMs}, PerTrackOffsetsCount={config.TrackLyricOffsetCount})");
+            sb.AppendLine($"WeatherEnabled: {config.WeatherEnabled} (HasManualCoordinates={config.Latitude.HasValue && config.Longitude.HasValue}, HasManualRegion={!string.IsNullOrWhiteSpace(config.WeatherRegion)})");
+            sb.AppendLine($"ClockChime: Enabled={chime.Enabled}, Interval={chime.Interval}, ActiveWindowEnabled={chime.ActiveWindowEnabled}, CustomChimeCount={chime.CustomTimes.Count}");
+            sb.AppendLine($"AutoCheckUpdates: {config.AutoCheckUpdates}");
+            sb.AppendLine($"HasSeenWelcome: {config.HasSeenWelcome}");
+            sb.AppendLine($"ConfigReadOnly: {config.IsReadOnly}");
+            sb.AppendLine($"DisabledProvidersCount: {disabledProviders}");
+        }
+        sb.AppendLine();
+
+        // [SwallowedExceptions]
+        var entries = GetRingSnapshot();
+        long totalEvents;
+        lock (RingGate) totalEvents = _totalRecordedEvents;
+
+        sb.AppendLine($"[SwallowedExceptions] (Entries={entries.Count}/{RingCapacity}, TotalEvents={totalEvents})");
+        if (entries.Count == 0)
+        {
+            sb.AppendLine("(none)");
+        }
+        else
+        {
+            foreach (var e in entries)
+            {
+                sb.Append('[');
+                sb.Append(e.LastUtc.ToString("yyyy-MM-ddTHH:mm:ss.fffZ", CultureInfo.InvariantCulture));
+                sb.Append("] [");
+                sb.Append(e.Area);
+                sb.Append('/');
+                sb.Append(e.Member);
+                sb.Append("] ");
+                sb.Append(e.ExceptionType);
+                if (!string.IsNullOrEmpty(e.Message))
+                {
+                    sb.Append(": ");
+                    sb.Append(e.Message);
+                }
+                if (e.RepeatCount > 1)
+                {
+                    sb.Append(" (×");
+                    sb.Append(e.RepeatCount.ToString(CultureInfo.InvariantCulture));
+                    sb.Append(')');
+                }
+                sb.AppendLine();
+            }
+        }
+        sb.AppendLine();
+
+        // [CrashLogTail]
+        sb.AppendLine($"[CrashLogTail] (MaxBytes={MaxCrashLogTailBytes})");
+        AppendSanitizedCrashLogTail(sb, string.IsNullOrWhiteSpace(crashLogPath) ? DefaultCrashLogPath : crashLogPath);
+
+        return sb.ToString();
+    }
+
+    private static string BuildDisplaySummary()
+    {
+        try
+        {
+            var monitors = WindowCentering.EnumerateMonitors();
+            if (monitors.Count == 0) return "Count=0";
+
+            var sb = new StringBuilder();
+            sb.Append("Count=").Append(monitors.Count);
+            for (var i = 0; i < monitors.Count; i++)
+            {
+                var m = monitors[i];
+                var dpiPct = 100;
+                if (WindowCentering.TryResolveTargetMonitorWorkAreaPx(
+                        MonitorTargetMode.Specific, m.DeviceName, IntPtr.Zero, out var resolved)
+                    && double.IsFinite(resolved.DpiScaleX) && resolved.DpiScaleX > 0)
+                {
+                    dpiPct = (int)Math.Round(resolved.DpiScaleX * 100.0);
+                }
+
+                sb.Append(" | #").Append(i + 1);
+                if (m.IsPrimary) sb.Append("(Primary)");
+                sb.Append(' ')
+                  .Append(m.WidthPx).Append('x').Append(m.HeightPx)
+                  .Append('@').Append(dpiPct).Append('%');
+            }
+            return sb.ToString();
+        }
+        catch
+        {
+            return "Unavailable";
+        }
+    }
+
+    private static void AppendSanitizedCrashLogTail(StringBuilder sb, string path)
+    {
+        try
+        {
+            if (!File.Exists(path))
+            {
+                sb.AppendLine("(no crash.log present)");
+                return;
+            }
+
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            var len = fs.Length;
+            if (len == 0)
+            {
+                sb.AppendLine("(crash.log is empty)");
+                return;
+            }
+
+            var truncated = len > MaxCrashLogTailBytes;
+            var toRead = (int)Math.Min(len, MaxCrashLogTailBytes);
+            if (truncated)
+                fs.Seek(len - toRead, SeekOrigin.Begin);
+
+            var buffer = new byte[toRead];
+            var totalRead = 0;
+            while (totalRead < toRead)
+            {
+                var n = fs.Read(buffer, totalRead, toRead - totalRead);
+                if (n <= 0) break;
+                totalRead += n;
+            }
+
+            // 截断时跳过可能落在多字节 UTF-8 字符中间的续字节 (10xxxxxx)
+            var offset = 0;
+            if (truncated)
+            {
+                while (offset < totalRead && (buffer[offset] & 0b1100_0000) == 0b1000_0000)
+                    offset++;
+                sb.AppendLine($"...(truncated to last {MaxCrashLogTailBytes} bytes)...");
+            }
+
+            var rawTail = Encoding.UTF8.GetString(buffer, offset, totalRead - offset);
+            var sanitized = SanitizeForDiagnostics(rawTail).TrimEnd();
+            sb.AppendLine(string.IsNullOrEmpty(sanitized) ? "(empty)" : sanitized);
+        }
+        catch (Exception ex)
+        {
+            sb.AppendLine($"(unable to read crash.log: {ex.GetType().Name})");
+        }
+    }
+
+    private static string? ResolveUserProfilePrefix(char separator)
+    {
+        try
+        {
+            var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (string.IsNullOrWhiteSpace(profile))
+                profile = Environment.GetEnvironmentVariable("USERPROFILE");
+            if (string.IsNullOrWhiteSpace(profile))
+                return null;
+
+            var trimmed = profile.TrimEnd('\\', '/');
+            return separator == '/' ? trimmed.Replace('\\', '/') : trimmed.Replace('/', '\\');
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string NormalizeToken(string? raw, string fallback, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return fallback;
+        var trimmed = raw.Trim();
+        var sb = new StringBuilder(Math.Min(trimmed.Length, maxLen));
+        foreach (var ch in trimmed)
+        {
+            if (char.IsControl(ch)) continue;
+            if (sb.Length >= maxLen) break;
+            sb.Append(ch);
+        }
+        return sb.Length > 0 ? sb.ToString() : fallback;
+    }
+
+    private static string SanitizeSingleLine(string? raw, int maxLen)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+        var sanitized = SanitizeForDiagnostics(raw);
+        var sb = new StringBuilder(Math.Min(sanitized.Length, maxLen));
+        var prevSpace = false;
+        foreach (var ch in sanitized)
+        {
+            if (ch is '\r' or '\n' or '\t')
+            {
+                if (sb.Length > 0 && !prevSpace)
+                {
+                    if (sb.Length >= maxLen) break;
+                    sb.Append(' ');
+                    prevSpace = true;
+                }
+                continue;
+            }
+            if (char.IsControl(ch)) continue;
+            if (sb.Length >= maxLen) break;
+            sb.Append(ch);
+            prevSpace = ch == ' ';
+        }
+        return sb.ToString().Trim();
+    }
+
+    [GeneratedRegex(@"[A-Za-z]:[\\/]Users[\\/][^\\/:\s""'<>|]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex WindowsUserPathRegex();
+
+    [GeneratedRegex(@"\b((?:Authorization|Proxy-Authorization|X-Api-Key|Api-Key|Cookie|Set-Cookie)\s*[:=]\s*)[^\r\n;]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex AuthHeaderRegex();
+
+    [GeneratedRegex(@"\b(Bearer|Basic)\s+[A-Za-z0-9._\-~+/]+=*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex BearerTokenRegex();
+
+    [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex JwtTokenRegex();
+
+    [GeneratedRegex(@"\b(?:ghp|gho|ghu|ghs|ghr|sk|pk)_[A-Za-z0-9_\-]{16,}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex PrefixedSecretTokenRegex();
+
+    [GeneratedRegex(@"\b((?:access_token|refresh_token|id_token|api_key|apikey|client_secret|password|passwd|pwd|secret|token)\s*[:=]\s*)[""']?[^\s""'&,;}\]]+[""']?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex SecretKeyValueRegex();
+
+    [GeneratedRegex(@"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", RegexOptions.CultureInvariant)]
+    private static partial Regex EmailRegex();
 }

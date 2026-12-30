@@ -185,7 +185,7 @@ public sealed class RecentMediaStore
             {
                 foreach (var backup in CorruptBackups()) total += SafeFileLength(backup);
             }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Diag.RecordSwallowed("RecentMediaStore", ex); }
             return total;
         }
     }
@@ -205,11 +205,11 @@ public sealed class RecentMediaStore
                         if (IsReparseOrUnexpectedEntry(backup)) success = false;
                         else File.Delete(backup);
                     }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { success = false; }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Diag.RecordSwallowed("RecentMediaStore", ex); success = false; }
                 }
             }
             catch (DirectoryNotFoundException) { }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return false; }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Diag.RecordSwallowed("RecentMediaStore", ex); return false; }
             return success;
         }
     }
@@ -1217,8 +1217,9 @@ public sealed class RecentMediaStore
             bitmap.Freeze();
             return bitmap;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("RecentMediaStore", ex);
             return null;
         }
     }
@@ -1260,7 +1261,7 @@ public sealed class RecentMediaStore
                     return safeLegacy;
             }
         }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("RecentMediaStore", ex); }
 
         return null;
     }
@@ -1317,14 +1318,14 @@ public sealed class RecentMediaStore
                 if (!IsSafeArtworkFilePath(targetPath, requireExisting: false, out _))
                 {
                     Diag.Log($"[recent-media] 移动前封面目标校验失败，拒绝覆盖: {targetPath}");
-                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                    try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch (Exception ex) { Diag.RecordSwallowed("RecentMediaStore", ex); }
                     return null;
                 }
                 File.Move(tmpPath, targetPath, overwrite: true);
             }
             catch
             {
-                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch (Exception ex) { Diag.RecordSwallowed("RecentMediaStore", ex); }
                 throw;
             }
 
@@ -1394,8 +1395,9 @@ public sealed class RecentMediaStore
                 return (outMs.ToArray(), ".jpg");
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("RecentMediaStore", ex);
             // 若解码器暂时不可用但字节本身带有标准 PNG/JPEG 文件头且体量可控，允许原样落盘兜底
             if (detectedExt is ".png" or ".jpg" && rawBytes.Length <= 512 * 1024)
             {
@@ -1458,7 +1460,7 @@ public sealed class RecentMediaStore
             {
                 if (!string.IsNullOrWhiteSpace(item.ArtworkPath))
                 {
-                    try { referenced.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.ArtworkPath))); } catch { }
+                    try { referenced.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(item.ArtworkPath))); } catch (Exception ex) { Diag.RecordSwallowed("RecentMediaStore", ex); }
                 }
             }
 
@@ -1548,6 +1550,7 @@ public sealed class RecentMediaStore
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("RecentMediaStore", ex);
             reason = $"目录链校验异常 ({ex.GetType().Name}): {ex.Message}";
             return false;
         }
@@ -1601,8 +1604,9 @@ public sealed class RecentMediaStore
             // 目标文件尚未创建时也需拦截悬空文件符号链接
             return !IsReparseOrUnexpectedEntry(fullPath);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("RecentMediaStore", ex);
             return false;
         }
     }
@@ -1647,6 +1651,7 @@ public sealed class RecentMediaStore
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("RecentMediaStore", ex);
             reason = $"目录安全校验失败 ({ex.GetType().Name}): {ex.Message}";
             return false;
         }
@@ -1668,8 +1673,9 @@ public sealed class RecentMediaStore
         {
             return false;
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("RecentMediaStore", swallowedEx);
             return true;
         }
     }
@@ -1686,8 +1692,9 @@ public sealed class RecentMediaStore
             return fullPath.StartsWith(parentPrefix, StringComparison.OrdinalIgnoreCase)
                 && fullPath.Length > parentPrefix.Length;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("RecentMediaStore", ex);
             return false;
         }
     }
@@ -1756,7 +1763,7 @@ public sealed class RecentMediaStore
             }
             catch
             {
-                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch (Exception ex) { Diag.RecordSwallowed("RecentMediaStore", ex); }
                 throw;
             }
 
@@ -1792,8 +1799,9 @@ public sealed class RecentMediaStore
                 DurationSeconds = item.DurationSeconds,
             };
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("RecentMediaStore", ex);
             // DPAPI 加密失败时中止整批写盘（由调用方保留磁盘原文件与 _pendingSave 供重试），绝不降级明文落盘
             return null;
         }
@@ -1812,8 +1820,9 @@ public sealed class RecentMediaStore
                 && _tryUnprotectText(cipher, out var plain)
                 && string.Equals(plain, probe, StringComparison.Ordinal);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("RecentMediaStore", ex);
             return false;
         }
     }
@@ -1871,7 +1880,7 @@ public sealed class RecentMediaStore
             if (fullPath.StartsWith(fullArtDir, StringComparison.OrdinalIgnoreCase))
                 return Path.GetFileName(fullPath);
         }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("RecentMediaStore", ex); }
 
         return Path.GetFileName(artworkPath);
     }
@@ -1886,8 +1895,9 @@ public sealed class RecentMediaStore
                 return 0;
             return Math.Max(0L, info.Length);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("RecentMediaStore", ex);
             return 0;
         }
     }
@@ -1909,12 +1919,13 @@ public sealed class RecentMediaStore
                     if ((file.Attributes & FileAttributes.ReparsePoint) == 0)
                         total += Math.Max(0L, file.Length);
                 }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("RecentMediaStore", ex); }
             }
             return total;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("RecentMediaStore", ex);
             return 0;
         }
     }

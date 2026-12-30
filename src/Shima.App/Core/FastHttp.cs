@@ -44,8 +44,9 @@ internal static class FastHttp
             if (v is not null)
                 version = $"{v.Major}.{v.Minor}.{Math.Max(0, v.Build)}";
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("FastHttp", ex);
             // 版本读取失败时使用占位版本，不影响请求
         }
 
@@ -207,8 +208,9 @@ internal static class FastHttp
             var resolved = proxy.GetProxy(uri);
             return resolved is not null && !Uri.Equals(resolved, uri);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("FastHttp", ex);
             return false;
         }
     }
@@ -399,7 +401,7 @@ internal static class FastHttp
             {
                 if (t.IsCompletedSuccessfully && !ReferenceEquals(t.Result, winner))
                 {
-                    try { t.Result.Dispose(); } catch { }
+                    try { t.Result.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("FastHttp", ex); }
                 }
                 else if (t.IsFaulted)
                 {

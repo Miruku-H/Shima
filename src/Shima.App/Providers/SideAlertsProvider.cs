@@ -349,7 +349,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
     {
         if (d.PowerSaver is not null && d.PowerSaverHandler is not null)
         {
-            try { d.PowerSaver.StateChanged -= d.PowerSaverHandler; } catch { }
+            try { d.PowerSaver.StateChanged -= d.PowerSaverHandler; } catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
         }
 
         DisposeDownloadsLocationListener(d.DownloadsWait, d.DownloadsKey, d.DownloadsSignal, d.DownloadsRetry);
@@ -455,8 +455,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             {
                 _native.UnhookWindowsHookEx(hook);
             }
-            catch
+            catch (Exception swallowedEx)
             {
+                Diag.RecordSwallowed("SideAlertsProvider", swallowedEx);
             }
             finally
             {
@@ -485,8 +486,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 UnhookOnce();
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("SideAlertsProvider", ex);
             UnhookOnce();
         }
     }
@@ -521,8 +523,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         {
             return _native.CallNextHookEx(IntPtr.Zero, nCode, wParam, lParam);
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("SideAlertsProvider", swallowedEx);
             return IntPtr.Zero;
         }
     }
@@ -635,12 +638,12 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             }
             else
             {
-                try { Marshal.ReleaseComObject(ep); } catch { }
+                try { Marshal.ReleaseComObject(ep); } catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
             }
         }
         finally
         {
-            try { Marshal.ReleaseComObject(device); } catch { }
+            try { Marshal.ReleaseComObject(device); } catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
         }
     }
 
@@ -661,9 +664,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 if (previous is not null)
                     _micEndpoint.UnregisterControlChangeNotify(previous);
             }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
 
-            try { Marshal.ReleaseComObject(_micEndpoint); } catch { }
+            try { Marshal.ReleaseComObject(_micEndpoint); } catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
             _micEndpoint = null;
         }
 
@@ -688,9 +691,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 if (deviceClient is not null)
                     enumerator.UnregisterEndpointNotificationCallback(deviceClient);
             }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
 
-            try { Marshal.ReleaseComObject(enumerator); } catch { }
+            try { Marshal.ReleaseComObject(enumerator); } catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
         }
 
         GC.KeepAlive(deviceClient);
@@ -719,7 +722,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                             || _micEnumerator is null)
                             return;
 
-                        try { BindMicEndpointLocked(_micEnumerator); } catch { }
+                        try { BindMicEndpointLocked(_micEnumerator); } catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
                     }
                 }
             }
@@ -771,8 +774,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 var data = Marshal.PtrToStructure<AudioInterop.AudioVolumeNotificationData>(notifyData);
                 owner.OnMicEndpointVolumeNotify(this, data.Muted);
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("SideAlertsProvider", ex);
             }
             return 0;
         }
@@ -794,8 +798,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 if (flow == AudioInterop.ECapture && role == AudioInterop.EConsole)
                     owner.ScheduleMicRebind(generation);
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("SideAlertsProvider", ex);
             }
             return 0;
         }
@@ -841,8 +846,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             if (handle != IntPtr.Zero)
                 _native.UnregisterBrightness(handle);
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("SideAlertsProvider", swallowedEx);
         }
         finally
         {
@@ -866,8 +872,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 SafeInvoke(BrightnessChanged, accepted, nameof(BrightnessChanged));
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("SideAlertsProvider", ex);
         }
 
         return 0;
@@ -958,7 +965,7 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
         AutoResetEvent? signal,
         System.Threading.Timer? retryTimer)
     {
-        try { retryTimer?.Dispose(); } catch { }
+        try { retryTimer?.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
 
         if (waitHandle is not null)
         {
@@ -971,12 +978,12 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                         Diag.Log("[side-alerts] Downloads location wait handle did not drain within 1000ms.");
                 }
             }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
         }
 
         // 先关闭注册表键取消挂起的 RegNotifyChangeKeyValue，再释放事件句柄，避免内核触发已关闭/复用句柄。
-        try { regKey?.Dispose(); } catch { }
-        try { signal?.Dispose(); } catch { }
+        try { regKey?.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
+        try { signal?.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); }
     }
 
     internal void RefreshDownloadsWatcher(FileSystemWatcher? failedWatcher = null)
@@ -1044,8 +1051,9 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
             watcher.Error -= OnDownloadsWatcherError;
             watcher.Dispose();
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("SideAlertsProvider", swallowedEx);
         }
     }
 
@@ -1357,12 +1365,13 @@ public sealed class SideAlertsProvider : IIslandProvider, IDisposable
                 using var file = File.Open(fullPath, FileMode.Open, FileAccess.Read, FileShare.Read);
                 return TryCommit(fullPath, name, true, out ev);
             }
-            catch (IOException)
+            catch (IOException ex)
             {
+                Diag.RecordSwallowed("SideAlertsProvider", ex);
                 busy = true;
                 return false;
             }
-            catch (UnauthorizedAccessException) { return false; }
+            catch (UnauthorizedAccessException ex) { Diag.RecordSwallowed("SideAlertsProvider", ex); return false; }
         }
 
         private bool TryCommit(string fullPath, string fileName, bool direct, out DownloadCompletedEvent ev)

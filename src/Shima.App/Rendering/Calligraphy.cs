@@ -118,8 +118,9 @@ internal static class Calligraphy
             widenedClip = fullGeo.GetWidenedPathGeometry(measureRenderPen, 0.25, ToleranceType.Absolute);
             if (widenedClip.CanFreeze) widenedClip.Freeze();
         }
-        catch
+        catch (Exception ex)
         {
+            Shima.Core.Diag.RecordSwallowed("Calligraphy", ex);
             widenedClip = new RectangleGeometry(renderedBounds);
             widenedClip.Freeze();
         }

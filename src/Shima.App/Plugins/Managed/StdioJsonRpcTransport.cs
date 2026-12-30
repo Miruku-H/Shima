@@ -91,7 +91,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
             child.Process.EnableRaisingEvents = true;
         }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
-        { End(RpcFault.Exit); }
+        { Shima.Core.Diag.RecordSwallowed("StdioJsonRpcTransport", e); End(RpcFault.Exit); }
     }
 
     private void Worker(Action work) => Task.Factory.StartNew(() =>
@@ -99,6 +99,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
         try { work(); }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException or OperationCanceledException)
         {
+            if (ex is not OperationCanceledException) Shima.Core.Diag.RecordSwallowed("StdioJsonRpcTransport", ex);
             End(RpcFault.Exit);
         }
     }, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
@@ -116,6 +117,7 @@ internal sealed class StdioJsonRpcTransport : IDisposable
         }
         catch (Exception ex) when (ex is IOException or InvalidOperationException or ObjectDisposedException or OperationCanceledException)
         {
+            if (ex is not OperationCanceledException) Shima.Core.Diag.RecordSwallowed("StdioJsonRpcTransport", ex);
             End(RpcFault.Exit);
         }
     }
@@ -223,8 +225,9 @@ internal sealed class StdioJsonRpcTransport : IDisposable
                 else
                 {
                     try { Parse(frame[..used], Handle); }
-                    catch (JsonException)
+                    catch (JsonException ex)
                     {
+                        Shima.Core.Diag.RecordSwallowed("StdioJsonRpcTransport", ex);
                         Interlocked.Increment(ref _invalid);
                         if (_malformed.Hit(now)) { End(RpcFault.Invalid); return; }
                     }

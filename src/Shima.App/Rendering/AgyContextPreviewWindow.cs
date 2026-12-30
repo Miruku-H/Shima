@@ -542,7 +542,7 @@ internal sealed class AgyContextPreviewWindow : Window
         _isDisposing = true;
         HidePreview(animate: false);
         try { Close(); }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("AgyContextPreviewWindow", ex); }
     }
 
     private void UpdateCaretGeometry(double caretTopDip, bool caretOnRightEdge, double cardWidth)

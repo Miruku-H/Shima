@@ -1082,8 +1082,9 @@ public partial class TrayMenuWindow : Window
                 return (dpiX / 96.0, dpiY / 96.0);
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("TrayMenuWindow", ex);
             // 回退到窗口 DPI
         }
 

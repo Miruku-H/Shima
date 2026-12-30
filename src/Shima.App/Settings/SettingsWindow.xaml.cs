@@ -39,8 +39,9 @@ public partial class SettingsWindow : Window
                 typeof(Timeline),
                 new FrameworkPropertyMetadata { DefaultValue = TargetTimelineFrameRate });
         }
-        catch (ArgumentException)
+        catch (ArgumentException ex)
         {
+            Diag.RecordSwallowed("SettingsWindow", ex);
             // 已由其他入口覆写，安全忽略
         }
     }
@@ -139,6 +140,7 @@ public partial class SettingsWindow : Window
     private readonly DispatcherTimer _clearConfirmResetTimer;
     private readonly DispatcherTimer _dataClearFeedbackTimer;
     private readonly DispatcherTimer _configTransferFeedbackTimer;
+    private readonly DispatcherTimer _diagnosticsExportFeedbackTimer;
     private ClearDataTarget? _pendingClearTarget;
     private ClearDataTarget? _lastClearedFeedbackTarget;
     private bool _lastClearFailed;
@@ -223,6 +225,13 @@ public partial class SettingsWindow : Window
         {
             _configTransferFeedbackTimer.Stop();
             ConfigTransferFeedbackText.Visibility = Visibility.Collapsed;
+        };
+
+        _diagnosticsExportFeedbackTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.5) };
+        _diagnosticsExportFeedbackTimer.Tick += (_, _) =>
+        {
+            _diagnosticsExportFeedbackTimer.Stop();
+            DiagnosticsExportFeedbackText.Visibility = Visibility.Collapsed;
         };
 
         _hotkeyFiredHandler = OnHotkeyFired;
@@ -578,6 +587,7 @@ public partial class SettingsWindow : Window
         _clearConfirmResetTimer.Stop();
         _dataClearFeedbackTimer.Stop();
         _configTransferFeedbackTimer.Stop();
+        _diagnosticsExportFeedbackTimer.Stop();
         _bridge.UnsubscribeHotkeyFired(_hotkeyFiredHandler);
         _bridge.Changed -= _bridgeChangedHandler;
         _bridge.UpdateSnapshotChanged -= _updateSnapshotChangedHandler;
@@ -1513,6 +1523,9 @@ public partial class SettingsWindow : Window
         AboutMyRepoButtonText.Text = Loc.Settings.AboutLinkMyRepo;
         AboutWebsiteButtonText.Text = Loc.Settings.AboutLinkWebsite;
         AboutLicenseButtonText.Text = Loc.Settings.AboutLinkLicense;
+        DiagnosticsCardTitleText.Text = Loc.Settings.DiagnosticsCardTitle;
+        DiagnosticsCardHintText.Text = Loc.Settings.DiagnosticsCardHint;
+        ExportDiagnosticsButton.Content = Loc.Settings.ExportDiagnosticsButton;
 
         PageEyebrowText.Text = GetPageEyebrow(_activeTab);
         SyncLivePreviewIsland(animate: false);
@@ -1730,6 +1743,8 @@ public partial class SettingsWindow : Window
         AutomationProperties.SetHelpText(AboutWebsiteButton, AboutWebsiteButton.Tag as string);
         AutomationProperties.SetName(AboutLicenseButton, Loc.Settings.AboutLinkLicense);
         AutomationProperties.SetHelpText(AboutLicenseButton, AboutLicenseButton.Tag as string);
+        AutomationProperties.SetName(ExportDiagnosticsButton, Loc.Settings.ExportDiagnosticsButton);
+        AutomationProperties.SetHelpText(ExportDiagnosticsButton, Loc.Settings.DiagnosticsCardHint);
     }
 
     private void UpdateDependentStates()
@@ -2740,6 +2755,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("SettingsWindow", ex);
             if (!_isClosed && !ct.IsCancellationRequested)
             {
                 UpdateFeedbackText.Text = Loc.Settings.AboutUpdateError(ex.Message);
@@ -2766,6 +2782,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("SettingsWindow", ex);
             if (!_isClosed)
             {
                 UpdateFeedbackText.Text = Loc.Settings.AboutUpdateError(ex.Message);
@@ -3111,6 +3128,7 @@ public partial class SettingsWindow : Window
         ExportConfigButton.Click += (_, _) => HandleExportConfigClick(shareable: false);
         ExportShareableButton.Click += (_, _) => HandleExportConfigClick(shareable: true);
         ImportConfigButton.Click += (_, _) => HandleImportConfigClick();
+        ExportDiagnosticsButton.Click += (_, _) => HandleExportDiagnosticsClick();
 
         FeedbackCategorySegRoot.SizeChanged += (_, _) =>
         {
@@ -3367,8 +3385,9 @@ public partial class SettingsWindow : Window
                 UseShellExecute = true,
             });
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("SettingsWindow", ex);
             // 无默认浏览器或策略阻止时静默忽略，防止界面异常
         }
     }
@@ -4776,6 +4795,7 @@ public partial class SettingsWindow : Window
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("SettingsWindow", ex);
             if (_isClosed || ct.IsCancellationRequested) return;
             Status(DetectStatus, Loc.Settings.DetectError(ex.GetType().Name), ok: false);
         }
@@ -5686,6 +5706,9 @@ public partial class SettingsWindow : Window
 
     internal ConfigTransferResult ImportConfigFromPathForTest(string path) => ImportConfigFromPath(path);
 
+    internal bool ExportDiagnosticsToPathForTest(string path, out string? error)
+        => ExportDiagnosticsToPath(path, out error);
+
     private void SetLocalDataVisible(bool visible)
     {
         if (_isClosed || _localDataVisible == visible) return;
@@ -5939,6 +5962,58 @@ public partial class SettingsWindow : Window
         _configTransferFeedbackTimer.Stop();
         _configTransferFeedbackTimer.Start();
         return result;
+    }
+
+    private void HandleExportDiagnosticsClick()
+    {
+        if (_loading) return;
+
+        var desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        var dialog = new Microsoft.Win32.SaveFileDialog
+        {
+            Title = Loc.Settings.ExportDiagnosticsDialogTitle,
+            Filter = Loc.Settings.DiagnosticsTextFileFilter,
+            DefaultExt = ".txt",
+            InitialDirectory = System.IO.Directory.Exists(desktop) ? desktop : string.Empty,
+            FileName = $"shima-diagnostics-{DateTime.Now:yyyyMMdd-HHmmss}.txt",
+            AddExtension = true,
+            OverwritePrompt = true,
+        };
+
+        if (dialog.ShowDialog(this) != true || string.IsNullOrWhiteSpace(dialog.FileName))
+            return;
+
+        ExportDiagnosticsToPath(dialog.FileName, out _);
+    }
+
+    private bool ExportDiagnosticsToPath(string path, out string? error)
+    {
+        error = null;
+        try
+        {
+            var report = Diag.BuildDiagnosticReport(_bridge.Config);
+            System.IO.File.WriteAllText(path, report, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+            var fileName = System.IO.Path.GetFileName(path);
+            Status(
+                DiagnosticsExportFeedbackText,
+                Loc.Settings.ExportDiagnosticsDone(string.IsNullOrWhiteSpace(fileName) ? path : fileName),
+                ok: true);
+            _diagnosticsExportFeedbackTimer.Stop();
+            _diagnosticsExportFeedbackTimer.Start();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Diag.RecordSwallowed("Settings.DiagnosticsExport", ex);
+            error = ex.GetType().Name;
+            Status(
+                DiagnosticsExportFeedbackText,
+                Loc.Settings.ExportDiagnosticsFailed(error),
+                ok: false);
+            _diagnosticsExportFeedbackTimer.Stop();
+            _diagnosticsExportFeedbackTimer.Start();
+            return false;
+        }
     }
 
     private static readonly Brush OkBrush = Frozen(0xFF, 0x17, 0x6B, 0x37);

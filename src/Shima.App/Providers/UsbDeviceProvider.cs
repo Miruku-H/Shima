@@ -116,8 +116,9 @@ public sealed class UsbDeviceProvider : IIslandProvider, IDisposable
         {
             hdr = Marshal.PtrToStructure<DEV_BROADCAST_HDR>(lParam);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UsbDeviceProvider", ex);
             return;
         }
 
@@ -132,8 +133,9 @@ public sealed class UsbDeviceProvider : IIslandProvider, IDisposable
             unitMask = unchecked((uint)Marshal.ReadInt32(lParam, 12));
             flags = unchecked((ushort)Marshal.ReadInt16(lParam, 16));
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UsbDeviceProvider", ex);
             return;
         }
 
@@ -181,7 +183,7 @@ public sealed class UsbDeviceProvider : IIslandProvider, IDisposable
         {
             string? detail;
             try { detail = _driveDetailProbe(changed); }
-            catch { detail = null; }
+            catch (Exception ex) { Diag.RecordSwallowed("UsbDeviceProvider", ex); detail = null; }
 
             lock (_gate)
             {
@@ -292,7 +294,7 @@ public sealed class UsbDeviceProvider : IIslandProvider, IDisposable
                 if (!info.IsReady) return null;
 
                 string? label = null;
-                try { label = info.VolumeLabel; } catch { }
+                try { label = info.VolumeLabel; } catch (Exception ex) { Diag.RecordSwallowed("UsbDeviceProvider", ex); }
 
                 long? free = null;
                 long? total = null;
@@ -301,12 +303,13 @@ public sealed class UsbDeviceProvider : IIslandProvider, IDisposable
                     free = info.AvailableFreeSpace;
                     total = info.TotalSize;
                 }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("UsbDeviceProvider", ex); }
 
                 return FormatDriveDetail(label, free, total);
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("UsbDeviceProvider", ex);
                 return null;
             }
         }
@@ -329,15 +332,16 @@ public sealed class UsbDeviceProvider : IIslandProvider, IDisposable
                     totalFree += info.AvailableFreeSpace;
                     totalSize += info.TotalSize;
                 }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("UsbDeviceProvider", ex); }
 
                 if (readyCount == 1)
                 {
-                    try { singleLabel = info.VolumeLabel; } catch { }
+                    try { singleLabel = info.VolumeLabel; } catch (Exception ex) { Diag.RecordSwallowed("UsbDeviceProvider", ex); }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("UsbDeviceProvider", ex);
                 // 跳过未就绪或加密的分区，继续统计其余分区
             }
         }

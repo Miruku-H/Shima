@@ -401,7 +401,7 @@ internal sealed class QuickNotesPlugin : IDisposable
             }
             SortItems(_items);
         }
-        catch (JsonException) { }
+        catch (JsonException ex) { Diag.RecordSwallowed("QuickNotesPlugin", ex); }
     }
 
     private void SaveNotes(IReadOnlyList<QuickNoteItem> items)
@@ -441,7 +441,7 @@ internal sealed class QuickNotesPlugin : IDisposable
             _right = prefs.Right;
             if (Enum.IsDefined(prefs.Filter)) Filter = prefs.Filter;
         }
-        catch (JsonException) { }
+        catch (JsonException ex) { Diag.RecordSwallowed("QuickNotesPlugin", ex); }
     }
 
     private void SavePreferences()

@@ -767,7 +767,7 @@ namespace Shima.Rendering
                     if (language == UiLanguage.Zh) _ = ZhCalligraphyLazy.Value;
                     else _ = EnCalligraphyLazy.Value;
                 }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("IslandWindow.Update", ex); }
             });
         }
 

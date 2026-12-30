@@ -279,7 +279,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
                     SystemEvents.PowerModeChanged += OnPowerModeChanged;
                     _powerModeSubscribed = true;
                 }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("PowerProvider", ex); }
             }
         }
 
@@ -348,18 +348,18 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
             if (shouldUnsubscribePowerMode)
             {
                 try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("PowerProvider", ex); }
             }
         }
 
         if (shouldStopPowerSaver)
         {
             try { _powerSaver?.Stop(); }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("PowerProvider", ex); }
         }
 
         try { timerToDispose?.Dispose(); }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("PowerProvider", ex); }
     }
 
     public void Dispose()
@@ -369,7 +369,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
         if (_ownsPowerSaver)
         {
             try { _powerSaver?.Dispose(); }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("PowerProvider", ex); }
         }
     }
 
@@ -756,8 +756,9 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
                 status = ok ? value : default;
                 return ok;
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("PowerProvider", ex);
                 status = default;
                 return false;
             }
@@ -803,7 +804,7 @@ public sealed class PowerProvider : IIslandProvider, IDisposable
     private static bool TryRead(out NativeMethods.SYSTEM_POWER_STATUS status)
     {
         try { return NativeMethods.GetSystemPowerStatus(out status); }
-        catch { status = default; return false; }
+        catch (Exception swallowedEx) { Diag.RecordSwallowed("PowerProvider", swallowedEx); status = default; return false; }
     }
 
     private static int? PercentOf(NativeMethods.SYSTEM_POWER_STATUS status)

@@ -21,7 +21,7 @@ internal static class CodexClient
             }
         }
         catch (Exception e) when (e is UnauthorizedAccessException or COMException or IOException or InvalidOperationException)
-        { /* Some desktop environments do not expose package enumeration. */ }
+        { Shima.Core.Diag.RecordSwallowed("CodexClient", e); /* Some desktop environments do not expose package enumeration. */ }
         foreach (var part in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(';'))
         {
             var folder = part.Trim().Trim('"');
@@ -32,7 +32,7 @@ internal static class CodexClient
             {
                 if (Trusted(path)) return path;
             }
-            catch (Exception e) when (e is CryptographicException or IOException or UnauthorizedAccessException) { }
+            catch (Exception e) when (e is CryptographicException or IOException or UnauthorizedAccessException) { Shima.Core.Diag.RecordSwallowed("CodexClient", e); }
         }
         return null;
     }

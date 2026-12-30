@@ -88,8 +88,9 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
         {
             initial = await Task.Run(_probe).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("NetworkStatusProvider", ex);
             initial = (NetworkConnectivityState.Offline, null);
         }
 
@@ -150,16 +151,18 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
 
             return (state, networkName);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("NetworkStatusProvider", ex);
             // 仅在 WinRT 接口抛出异常时回落到 .NET NetworkInterface 探测
             try
             {
                 var available = NetworkInterface.GetIsNetworkAvailable();
                 return (available ? NetworkConnectivityState.Online : NetworkConnectivityState.Offline, null);
             }
-            catch
+            catch (Exception innerEx)
             {
+                Diag.RecordSwallowed("NetworkStatusProvider", innerEx);
                 return (NetworkConnectivityState.Offline, null);
             }
         }
@@ -269,8 +272,9 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
             var ssid = profile.WlanConnectionProfileDetails?.GetConnectedSsid();
             if (!string.IsNullOrWhiteSpace(ssid)) return ssid.Trim();
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("NetworkStatusProvider", ex);
             // 非 WLAN 连接或受限场景下静默回落到 ProfileName
         }
 
@@ -279,8 +283,9 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
             var profileName = profile.ProfileName;
             if (!string.IsNullOrWhiteSpace(profileName)) return profileName.Trim();
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("NetworkStatusProvider", ex);
             // 忽略读取失败
         }
 
@@ -296,8 +301,9 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
                 NetworkInformation.NetworkStatusChanged += OnWinRtNetworkStatusChanged;
                 _winrtSubscribed = true;
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("NetworkStatusProvider", ex);
                 // WinRT 订阅失败时仍保留 .NET NetworkChange 回落
             }
         }
@@ -309,8 +315,9 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
                 NetworkChange.NetworkAvailabilityChanged += OnNetworkAvailabilityChanged;
                 _netChangeSubscribed = true;
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("NetworkStatusProvider", ex);
                 // 忽略不可用的事件源
             }
         }
@@ -329,19 +336,19 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
 
         if (_debounceTimer is not null)
         {
-            try { _debounceTimer.Dispose(); } catch { }
+            try { _debounceTimer.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("NetworkStatusProvider", ex); }
             _debounceTimer = null;
         }
 
         if (_winrtSubscribed)
         {
-            try { NetworkInformation.NetworkStatusChanged -= OnWinRtNetworkStatusChanged; } catch { }
+            try { NetworkInformation.NetworkStatusChanged -= OnWinRtNetworkStatusChanged; } catch (Exception ex) { Diag.RecordSwallowed("NetworkStatusProvider", ex); }
             _winrtSubscribed = false;
         }
 
         if (_netChangeSubscribed)
         {
-            try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch { }
+            try { NetworkChange.NetworkAvailabilityChanged -= OnNetworkAvailabilityChanged; } catch (Exception ex) { Diag.RecordSwallowed("NetworkStatusProvider", ex); }
             _netChangeSubscribed = false;
         }
     }
@@ -380,8 +387,9 @@ public sealed class NetworkStatusProvider : IIslandProvider, IDisposable
         {
             snapshot = _probe();
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("NetworkStatusProvider", ex);
             return;
         }
 

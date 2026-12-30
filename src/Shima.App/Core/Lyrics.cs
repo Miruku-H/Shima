@@ -593,8 +593,9 @@ public static partial class Lyrics
             using var reader = XmlReader.Create(sr, settings);
             doc = XDocument.Load(reader, LoadOptions.PreserveWhitespace);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("Lyrics", ex);
             return [];
         }
 

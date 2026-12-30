@@ -268,8 +268,9 @@ internal sealed class RamCleanerPlugin : IDisposable
         {
             MemoryCleanResult result;
             try { result = _backend.CleanWorkingSets(); }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("RamCleanerPlugin", ex);
                 var snap = _backend.ReadMemory();
                 result = new MemoryCleanResult(snap, snap, 0, 0, 0, _utcNow());
             }

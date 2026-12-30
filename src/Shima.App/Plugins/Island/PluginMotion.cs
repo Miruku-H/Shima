@@ -629,8 +629,9 @@ internal sealed class PluginTransitionContainer : Grid
             _outShift.X = 0;
             _outShift.Y = 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("PluginMotion", ex);
             _snapshot.Source = null;
             _snapshot.Visibility = Visibility.Collapsed;
         }

@@ -286,8 +286,9 @@ internal sealed partial class BackdropContrastSampler : IDisposable
                 failure = SampleFailure.None;
                 return true;
             }
-            catch
+            catch (Exception ex)
             {
+                Shima.Core.Diag.RecordSwallowed("BackdropContrastSampler", ex);
                 failure = SampleFailure.Exception;
                 luminance = 0.0;
                 return false;

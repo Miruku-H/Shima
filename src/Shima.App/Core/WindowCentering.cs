@@ -488,8 +488,9 @@ public static class WindowCentering
                     return (dpiX / 96.0, dpiY / 96.0);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("WindowCentering", ex);
                 // 旧版系统或受限环境缺少 shcore.dll 时回落 GetDpiForWindow
             }
         }
@@ -505,8 +506,9 @@ public static class WindowCentering
                     return (scale, scale);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("WindowCentering", ex);
             }
         }
 
@@ -542,8 +544,9 @@ public static class WindowCentering
             _ = NativeMethods.EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, callback, IntPtr.Zero);
             GC.KeepAlive(callback);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("WindowCentering", ex);
             // 枚举异常时静默返回已收集列表
         }
 
@@ -562,8 +565,9 @@ public static class WindowCentering
         {
             return NativeMethods.GetMonitorInfoEx(hMonitor, ref info);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("WindowCentering", ex);
             return false;
         }
     }

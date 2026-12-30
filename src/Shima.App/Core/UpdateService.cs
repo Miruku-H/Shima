@@ -735,6 +735,7 @@ public sealed partial class UpdateService : IDisposable
                 }
                 catch (Exception ex)
                 {
+                    Diag.RecordSwallowed("UpdateService", ex);
                     TryDeleteFileQuietly(downloadPath);
                     if (!string.Equals(candidateExePath, downloadPath, StringComparison.OrdinalIgnoreCase))
                         TryDeleteFileQuietly(candidateExePath);
@@ -892,8 +893,9 @@ public sealed partial class UpdateService : IDisposable
         {
             Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             // 浏览器无法唤起时静默忽略
         }
     }
@@ -1063,6 +1065,7 @@ public sealed partial class UpdateService : IDisposable
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             return (false, null, $"staged_hash_failed:{ex.GetType().Name}");
         }
 
@@ -1288,8 +1291,9 @@ public sealed partial class UpdateService : IDisposable
                 candidates[i].File.Delete();
                 removed.Add(candidates[i].File.Name);
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("UpdateService", ex);
                 // 旧备份偶尔被占用时跳过，不阻塞更新成功
             }
         }
@@ -1346,8 +1350,9 @@ public sealed partial class UpdateService : IDisposable
 
             return false;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             return true;
         }
     }
@@ -1387,8 +1392,9 @@ public sealed partial class UpdateService : IDisposable
 
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             return false;
         }
     }
@@ -1404,8 +1410,9 @@ public sealed partial class UpdateService : IDisposable
             File.Delete(stagedPath!);
             return !File.Exists(stagedPath!);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             return false;
         }
     }
@@ -1455,7 +1462,7 @@ public sealed partial class UpdateService : IDisposable
             if (!string.IsNullOrWhiteSpace(rawProcPath))
             {
                 try { fullProcPath = Path.GetFullPath(rawProcPath); }
-                catch { fullProcPath = null; }
+                catch (Exception ex) { Diag.RecordSwallowed("UpdateService", ex); fullProcPath = null; }
             }
 
             var enumOpts = new EnumerationOptions
@@ -1492,8 +1499,9 @@ public sealed partial class UpdateService : IDisposable
                     if (TryCleanupStagedFile(fullFile, root))
                         deleted++;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    Diag.RecordSwallowed("UpdateService", ex);
                     // 单个暂存文件正被占用或无权限时静默跳过，不阻塞其余清理
                 }
             }
@@ -1529,8 +1537,9 @@ public sealed partial class UpdateService : IDisposable
             var defaultFull = Path.GetFullPath(GetDefaultUpdateFailureMarkerPath());
             return string.Equals(resolvedFullPath, defaultFull, StringComparison.OrdinalIgnoreCase);
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("UpdateService", swallowedEx);
             return false;
         }
     }
@@ -1631,8 +1640,9 @@ public sealed partial class UpdateService : IDisposable
             if (File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) return;
             TryDeleteFileQuietly(path);
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("UpdateService", swallowedEx);
         }
     }
 
@@ -1702,8 +1712,9 @@ public sealed partial class UpdateService : IDisposable
             File.Delete(probePath);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             return false;
         }
     }
@@ -1719,8 +1730,9 @@ public sealed partial class UpdateService : IDisposable
         {
             infoVer = asm.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             // 反射自定义特性失败时继续尝试从程序集版本号推导
         }
 
@@ -1729,8 +1741,9 @@ public sealed partial class UpdateService : IDisposable
         {
             asmVer = asm.GetName().Version;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             // 无法获取程序集版本号时由 ResolveAppVersion 提供中性兜底
         }
 
@@ -1948,8 +1961,9 @@ public sealed partial class UpdateService : IDisposable
                 Urls: orderedUrls,
                 IsPreview: false);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             return null;
         }
     }
@@ -2050,8 +2064,9 @@ public sealed partial class UpdateService : IDisposable
                 Urls: OrderDownloadUrls(urls, hasValidBrSha: brSha is not null),
                 IsPreview: false);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             return null;
         }
     }
@@ -2182,6 +2197,7 @@ public sealed partial class UpdateService : IDisposable
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             return (false, "decompress_failed", ex.GetType().Name);
         }
 
@@ -2393,7 +2409,7 @@ public sealed partial class UpdateService : IDisposable
             {
                 if (await task.ConfigureAwait(false) is IDisposable resource) resource.Dispose();
             }
-            catch { } // 已取消的网络操作可能延后报错。
+            catch (Exception ex) { Diag.RecordSwallowed("UpdateService", ex); } // 已取消的网络操作可能延后报错。
         }
     }
 
@@ -2595,6 +2611,7 @@ public sealed partial class UpdateService : IDisposable
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             return (false, null, "network", ex.GetType().Name);
         }
         finally
@@ -2667,6 +2684,7 @@ public sealed partial class UpdateService : IDisposable
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
+                if (ex is not OperationCanceledException) Diag.RecordSwallowed("UpdateService", ex);
                 lastErr = ex;
             }
         }
@@ -2751,7 +2769,7 @@ public sealed partial class UpdateService : IDisposable
             if (string.Equals(RegionInfo.CurrentRegion.TwoLetterISORegionName, "CN", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("UpdateService", ex); }
 
         if (string.Equals(CultureInfo.CurrentUICulture.Name, "zh-CN", StringComparison.OrdinalIgnoreCase))
             return true;
@@ -2761,7 +2779,7 @@ public sealed partial class UpdateService : IDisposable
             if (string.Equals(TimeZoneInfo.Local.Id, "China Standard Time", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("UpdateService", ex); }
 
         return false;
     }
@@ -2949,8 +2967,9 @@ public sealed partial class UpdateService : IDisposable
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             return TryReadPeMachine(fs, out var machine) && machine == ExpectedPeMachine(rid);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("UpdateService", ex);
             return false;
         }
     }
@@ -3096,8 +3115,9 @@ public sealed partial class UpdateService : IDisposable
         {
             // 进程已退出
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("UpdateService", swallowedEx);
             // 权限受限时退回文件解锁重试
         }
     }
@@ -3230,8 +3250,9 @@ public sealed partial class UpdateService : IDisposable
         {
             if (File.Exists(path)) File.Delete(path);
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("UpdateService", swallowedEx);
         }
     }
 

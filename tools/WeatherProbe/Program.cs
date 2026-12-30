@@ -658,6 +658,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("ClockChimeTests", () => WeatherProbe.ClockChimeTests.Run()),
         ("WhatsNewTests", () => WeatherProbe.WhatsNewTests.Run()),
         ("OnboardingAndAttributionTests", () => WeatherProbe.OnboardingAndAttributionTests.Run()),
+        ("DiagExportTests", () => WeatherProbe.DiagExportTests.Run()),
     };
 
     var realCfgPath = AppConfig.DefaultFilePath;

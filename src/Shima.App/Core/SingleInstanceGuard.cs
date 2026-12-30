@@ -188,8 +188,9 @@ internal sealed class SingleInstanceGuard : IDisposable
             mutex.Dispose();
             return new SingleInstanceGuard(wakeEventName, resolvedWakeAckName, mutex: null, ownsMutex: false);
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException ex)
         {
+            Diag.RecordSwallowed("SingleInstanceGuard", ex);
             // 同会话中已有更高权限实例持有同名互斥锁：尝试唤醒后优雅退出
             mutex?.Dispose();
             TrySignalWakeup(wakeEventName);
@@ -296,8 +297,9 @@ internal sealed class SingleInstanceGuard : IDisposable
                         name: wakeAckEventName);
                     ackHandle.Reset();
                 }
-                catch (UnauthorizedAccessException)
+                catch (UnauthorizedAccessException ex)
                 {
+                    Diag.RecordSwallowed("SingleInstanceGuard", ex);
                     // 高权限主实例创建的命名事件不可跨权限重置时，退回纯唤醒
                     return wakeHandle.Set() ? WakeSignalOutcome.Acknowledged : WakeSignalOutcome.NoSignal;
                 }
@@ -326,12 +328,14 @@ internal sealed class SingleInstanceGuard : IDisposable
                 }
             }
         }
-        catch (UnauthorizedAccessException)
+        catch (UnauthorizedAccessException swallowedEx)
         {
+            Diag.RecordSwallowed("SingleInstanceGuard", swallowedEx);
             return TrySignalWakeup(wakeEventName) ? WakeSignalOutcome.Acknowledged : WakeSignalOutcome.NoSignal;
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("SingleInstanceGuard", swallowedEx);
             return WakeSignalOutcome.NoSignal;
         }
     }
@@ -360,8 +364,9 @@ internal sealed class SingleInstanceGuard : IDisposable
                 return existing.Set();
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("SingleInstanceGuard", ex);
             return false;
         }
     }
@@ -411,31 +416,31 @@ internal sealed class SingleInstanceGuard : IDisposable
 
         if (reg is not null)
         {
-            try { reg.Unregister(waitObject: null); } catch { }
+            try { reg.Unregister(waitObject: null); } catch (Exception ex) { Diag.RecordSwallowed("SingleInstanceGuard", ex); }
         }
 
         if (wake is not null)
         {
-            try { wake.Dispose(); } catch { }
+            try { wake.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("SingleInstanceGuard", ex); }
         }
 
         if (wakeAck is not null)
         {
-            try { wakeAck.Dispose(); } catch { }
+            try { wakeAck.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("SingleInstanceGuard", ex); }
         }
 
         if (legacyToDispose is not null)
         {
-            try { legacyToDispose.Dispose(); } catch { }
+            try { legacyToDispose.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("SingleInstanceGuard", ex); }
         }
 
         if (mutexToRelease is not null)
         {
             if (owns)
             {
-                try { mutexToRelease.ReleaseMutex(); } catch { }
+                try { mutexToRelease.ReleaseMutex(); } catch (Exception ex) { Diag.RecordSwallowed("SingleInstanceGuard", ex); }
             }
-            try { mutexToRelease.Dispose(); } catch { }
+            try { mutexToRelease.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("SingleInstanceGuard", ex); }
         }
     }
 }

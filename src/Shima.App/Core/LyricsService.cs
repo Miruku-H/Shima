@@ -243,8 +243,8 @@ public sealed partial class LyricsService : IDisposable
     private static void DisposeCts(CancellationTokenSource? cts)
     {
         if (cts is null) return;
-        try { cts.Cancel(); } catch { }
-        try { cts.Dispose(); } catch { }
+        try { cts.Cancel(); } catch (Exception ex) { Diag.RecordSwallowed("LyricsService", ex); }
+        try { cts.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("LyricsService", ex); }
     }
 
     /// <summary>判断标题是否为空、已知占位符或非曲目路径/URL，避免把无效会话标题外发到歌词/封面接口。</summary>
@@ -481,6 +481,7 @@ public sealed partial class LyricsService : IDisposable
                     }
                     catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
                     {
+                        if (ex is not OperationCanceledException) Diag.RecordSwallowed("LyricsService", ex);
                         netEaseTransient = true;
                         Volatile.Write(ref _lastError, ex.GetType().Name);
                     }
@@ -580,8 +581,9 @@ public sealed partial class LyricsService : IDisposable
                             {
                                 throw;
                             }
-                            catch
+                            catch (Exception ex)
                             {
+                                Diag.RecordSwallowed("LyricsService", ex);
                                 // 译文/音标补全失败不影响已拿到的 LRCLIB 主时间轴
                             }
                         }
@@ -606,6 +608,7 @@ public sealed partial class LyricsService : IDisposable
                     }
                     catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
                     {
+                        if (ex is not OperationCanceledException) Diag.RecordSwallowed("LyricsService", ex);
                         transientError = true;
                         Volatile.Write(ref _lastError, ex.GetType().Name);
                     }
@@ -640,12 +643,14 @@ public sealed partial class LyricsService : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
         {
+            if (ex is not OperationCanceledException) Diag.RecordSwallowed("LyricsService", ex);
             transientError = true;
             Volatile.Write(ref _lastError, ex.GetType().Name);
             Interlocked.Increment(ref _misses);
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("LyricsService", ex);
             Volatile.Write(ref _lastError, ex.GetType().Name);
             Interlocked.Increment(ref _misses);
         }
@@ -677,7 +682,7 @@ public sealed partial class LyricsService : IDisposable
 
             if (!canceledByTrackSwitch)
             {
-                try { onReady?.Invoke(); } catch { }
+                try { onReady?.Invoke(); } catch (Exception ex) { Diag.RecordSwallowed("LyricsService", ex); }
             }
         }
     }
@@ -746,8 +751,9 @@ public sealed partial class LyricsService : IDisposable
             {
                 throw;
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("LyricsService", ex);
                 // 单镜像超时或异常：静默切换下一镜像，绝不拖慢播放
             }
         }
@@ -910,6 +916,7 @@ public sealed partial class LyricsService : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException)
         {
+            if (ex is not OperationCanceledException) Diag.RecordSwallowed("LyricsService", ex);
             return (null, true, false, false);
         }
     }
@@ -1109,6 +1116,7 @@ public sealed partial class LyricsService : IDisposable
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("LyricsService", ex);
             error = ex;
         }
 
@@ -1437,6 +1445,7 @@ public sealed partial class LyricsService : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or JsonException or InvalidDataException)
         {
+            if (ex is not OperationCanceledException) Diag.RecordSwallowed("LyricsService", ex);
             // 非限流失败（如 404/接口变动或测试 mock 仅处理 /api/search/get）允许回退
         }
 

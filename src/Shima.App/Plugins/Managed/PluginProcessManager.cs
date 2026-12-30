@@ -118,7 +118,7 @@ internal abstract class JobBoundProcess : IDisposable
     internal void TerminateJob()
     {
         if (Interlocked.Exchange(ref _jobTerminated, 1) != 0) return;
-        try { _job?.Dispose(); } catch { }
+        try { _job?.Dispose(); } catch (Exception ex) { Shima.Core.Diag.RecordSwallowed("PluginProcessManager", ex); }
         CancelPipeIo(Input);
         CancelPipeIo(Output);
         CancelPipeIo(Error);
@@ -133,8 +133,9 @@ internal abstract class JobBoundProcess : IDisposable
             if (!handle.IsInvalid && !handle.IsClosed)
                 _ = CancelIoEx(handle, 0);
         }
-        catch
+        catch (Exception ex)
         {
+            Shima.Core.Diag.RecordSwallowed("PluginProcessManager", ex);
             // Ignore handles already closed during teardown.
         }
     }
@@ -143,10 +144,10 @@ internal abstract class JobBoundProcess : IDisposable
     {
         TerminateJob();
         if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-        try { Input?.Dispose(); } catch { }
-        try { Output?.Dispose(); } catch { }
-        try { Error?.Dispose(); } catch { }
-        try { Process?.Dispose(); } catch { }
+        try { Input?.Dispose(); } catch (Exception ex) { Shima.Core.Diag.RecordSwallowed("PluginProcessManager", ex); }
+        try { Output?.Dispose(); } catch (Exception ex) { Shima.Core.Diag.RecordSwallowed("PluginProcessManager", ex); }
+        try { Error?.Dispose(); } catch (Exception ex) { Shima.Core.Diag.RecordSwallowed("PluginProcessManager", ex); }
+        try { Process?.Dispose(); } catch (Exception ex) { Shima.Core.Diag.RecordSwallowed("PluginProcessManager", ex); }
     }
 
     [StructLayout(LayoutKind.Explicit, Size = 144)]

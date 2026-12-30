@@ -136,8 +136,9 @@ public sealed class ShelfEntry
             var kb = info.Length / 1024.0;
             return kb >= 1024 ? $"{kb / 1024:0.#} MB · {LocalAt:HH:mm}" : $"{kb:0.#} KB · {LocalAt:HH:mm}";
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("ShelfStore", ex);
             return LocalAt.ToString("HH:mm");
         }
     }
@@ -405,7 +406,7 @@ public sealed class ShelfStore : IDisposable
         {
             foreach (var backup in CorruptBackups()) bytes += SafeFileLength(backup);
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Diag.RecordSwallowed("ShelfStore", ex); }
         return bytes;
     }
 
@@ -440,6 +441,7 @@ public sealed class ShelfStore : IDisposable
                 catch (FileNotFoundException) { }
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
+                    Diag.RecordSwallowed("ShelfStore", ex);
                     failures++;
                 }
             }
@@ -447,6 +449,7 @@ public sealed class ShelfStore : IDisposable
         catch (DirectoryNotFoundException) { }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            Diag.RecordSwallowed("ShelfStore", ex);
             failures++;
         }
         return failures;
@@ -462,8 +465,9 @@ public sealed class ShelfStore : IDisposable
                 return 0;
             return Math.Max(0L, info.Length);
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("ShelfStore", swallowedEx);
             return 0;
         }
     }
@@ -520,22 +524,25 @@ public sealed class ShelfStore : IDisposable
                                 total += Math.Max(0L, file.Length);
                             }
                         }
-                        catch
+                        catch (Exception ex)
                         {
+                            Diag.RecordSwallowed("ShelfStore", ex);
                             // 单个条目权限不足或并发被删时跳过，不影响其余统计
                         }
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
+                    Diag.RecordSwallowed("ShelfStore", ex);
                     // 单个目录权限不足或枚举失败时跳过
                 }
             }
 
             return total;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("ShelfStore", ex);
             return 0;
         }
     }
@@ -709,8 +716,9 @@ public sealed class ShelfStore : IDisposable
 
             return Convert.ToHexString(hasher.GetHashAndReset());
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("ShelfStore", ex);
             return null;
         }
     }
@@ -915,8 +923,9 @@ public sealed class ShelfStore : IDisposable
             bmp.Freeze();
             return bmp;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("ShelfStore", ex);
             return null;
         }
     }
@@ -976,8 +985,9 @@ public sealed class ShelfStore : IDisposable
             independent.Freeze();
             return independent;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("ShelfStore", ex);
             return null;
         }
     }
@@ -1686,10 +1696,11 @@ public sealed class ShelfStore : IDisposable
                 item.DragTempPath = targetPath;
                 return targetPath;
             }
-            catch
+            catch (Exception ex)
             {
-                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
-                try { if (File.Exists(targetPath)) File.Delete(targetPath); } catch { }
+                Diag.RecordSwallowed("ShelfStore", ex);
+                try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch (Exception cleanupEx) { Diag.RecordSwallowed("ShelfStore", cleanupEx); }
+                try { if (File.Exists(targetPath)) File.Delete(targetPath); } catch (Exception cleanupEx) { Diag.RecordSwallowed("ShelfStore", cleanupEx); }
                 return null;
             }
         }
@@ -1838,8 +1849,9 @@ public sealed class ShelfStore : IDisposable
                 }
             }
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("ShelfStore", swallowedEx);
             // 忽略临时目录枚举异常
         }
     }
@@ -1931,8 +1943,9 @@ public sealed class ShelfStore : IDisposable
                 }
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("ShelfStore", ex);
             // 任何异常一律视为不安全，绝不删除
         }
         return false;
@@ -1950,8 +1963,9 @@ public sealed class ShelfStore : IDisposable
             }
             return fullPath.StartsWith(fullParent, StringComparison.OrdinalIgnoreCase);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("ShelfStore", ex);
             return false;
         }
     }
@@ -2041,8 +2055,9 @@ public sealed class ShelfStore : IDisposable
             _pendingSave = SnapshotLocked();
             _saveTimer.Change(SaveDebounce, Timeout.InfiniteTimeSpan);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("ShelfStore", ex);
             // 存不下来不该让面板崩掉：这一份历史丢了就丢了
         }
     }
@@ -2862,8 +2877,9 @@ internal sealed class ShelfPng
             peakBufferBytes = sealedPng.PeakBufferBytes;
             return sealedPng.Length > 0 ? sealedPng : null;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("ShelfStore", ex);
             return null;
         }
     }

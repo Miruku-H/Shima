@@ -657,8 +657,9 @@ public static class AgyQuotaParser
                         TryReadInt32(cp, "observedRequests", out bestRequests);
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
+                    Diag.RecordSwallowed("AgyQuotaParser", ex);
                     // Isolate malformed checkpoint entries so sibling checkpoints still parse.
                 }
             }
@@ -684,8 +685,9 @@ public static class AgyQuotaParser
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("AgyQuotaParser", ex);
                 // Isolate malformed pendingCheckpoint so sibling checkpoints still parse.
             }
         }
@@ -949,8 +951,9 @@ public static class AgyQuotaParser
             if (info.Exists && IsOversizedJson(path, info.Length))
                 return null;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyQuotaParser", ex);
             // 元数据探测失败时不提前放弃，交由下方流读取重试并再次校对长度
         }
 

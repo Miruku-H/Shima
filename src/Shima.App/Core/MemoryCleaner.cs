@@ -105,7 +105,7 @@ internal sealed class WindowsMemoryCleanerBackend : IMemoryCleanerBackend
 
         Process[] processes;
         try { processes = Process.GetProcesses(); }
-        catch { return new MemoryCleanResult(before, before, 0, 0, 0, DateTimeOffset.UtcNow); }
+        catch (Exception ex) { Diag.RecordSwallowed("MemoryCleaner", ex); return new MemoryCleanResult(before, before, 0, 0, 0, DateTimeOffset.UtcNow); }
 
         foreach (var proc in processes)
         {
@@ -119,7 +119,7 @@ internal sealed class WindowsMemoryCleanerBackend : IMemoryCleanerBackend
                 }
 
                 string? name = null;
-                try { name = proc.ProcessName; } catch { }
+                try { name = proc.ProcessName; } catch (Exception ex) { Diag.RecordSwallowed("MemoryCleaner", ex); }
                 if (IsProtectedProcessName(name))
                 {
                     skipped++;
@@ -143,8 +143,9 @@ internal sealed class WindowsMemoryCleanerBackend : IMemoryCleanerBackend
                     CloseHandle(handle);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("MemoryCleaner", ex);
                 skipped++;
             }
             finally

@@ -144,17 +144,18 @@ internal sealed class NetEasePlaybackEvidence
                             if (value == Signal.Quiet || value == Signal.Muted && result != Signal.Quiet)
                                 result = value;
                         }
-                        catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+                        catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { Diag.RecordSwallowed("NetEasePlaybackEvidence", ex); }
                         finally { Release(session); }
                     }
                 }
-                catch (COMException) { }
+                catch (COMException swallowedEx) { Diag.RecordSwallowed("NetEasePlaybackEvidence", swallowedEx); }
                 finally { Release(sessions); Release(manager); Release(device); }
             }
             return result;
         }
         catch (Exception ex) when (ex is COMException or InvalidCastException or InvalidOperationException or UnauthorizedAccessException)
         {
+            Diag.RecordSwallowed("NetEasePlaybackEvidence", ex);
             return Signal.Unknown;
         }
         finally { Release(outputs); Release(devices); }

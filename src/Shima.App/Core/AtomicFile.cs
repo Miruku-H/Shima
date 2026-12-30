@@ -59,8 +59,9 @@ internal static class AtomicFile
             {
                 if (File.Exists(tmp)) File.Delete(tmp);
             }
-            catch
+            catch (Exception swallowedEx)
             {
+                Diag.RecordSwallowed("AtomicFile", swallowedEx);
             }
             throw;
         }
@@ -95,8 +96,9 @@ internal static class AtomicFile
             File.Copy(fullPath, backupPath, overwrite: true);
             return backupPath;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AtomicFile", ex);
             return null;
         }
     }

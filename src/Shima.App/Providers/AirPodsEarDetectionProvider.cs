@@ -188,7 +188,7 @@ public sealed class AirPodsEarDetectionProvider : IIslandProvider, IDisposable
             if (_airPods.CurrentStatus is { } current && current != status) return;
             EarMediaTarget? captured;
             try { captured = _captureTarget(); }
-            catch { captured = null; }
+            catch (Exception ex) { Diag.RecordSwallowed("AirPodsEarDetectionProvider", ex); captured = null; }
 
             if (captured is null || (_target is not null && !_target.IsCurrent()))
                 CancelAttemptLocked();

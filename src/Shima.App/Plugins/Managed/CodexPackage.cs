@@ -45,6 +45,7 @@ internal sealed class CodexPackage
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
+            Diag.RecordSwallowed("CodexPackage", e);
             return false;
         }
     }

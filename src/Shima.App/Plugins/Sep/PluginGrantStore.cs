@@ -51,6 +51,7 @@ internal sealed class PluginGrantStore(string? root = null)
         catch (JsonException ex) when (forUpdate) { throw new IOException("Invalid grant store.", ex); }
         catch (Exception ex) when (!forUpdate && ex is JsonException or IOException or UnauthorizedAccessException)
         {
+            Diag.RecordSwallowed("PluginGrantStore", ex);
             return [];
         }
     }

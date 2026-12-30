@@ -751,8 +751,9 @@ public partial class IslandWindow
             MediaSplitBannerSwapSnapshot.Opacity = 1;
             MediaSplitBannerSwapOutShift.Y = 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.MediaBanner", ex);
             MediaSplitBannerSwapSnapshot.Source = null;
             MediaSplitBannerSwapSnapshot.Visibility = Visibility.Collapsed;
         }

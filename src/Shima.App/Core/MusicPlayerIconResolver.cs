@@ -689,7 +689,7 @@ public sealed partial class MusicPlayerIconResolver
         {
             if (acquired)
             {
-                try { _extractConcurrency.Release(); } catch { }
+                try { _extractConcurrency.Release(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("MusicPlayerIconResolver", swallowedEx); }
             }
         }
 
@@ -789,8 +789,9 @@ public sealed partial class MusicPlayerIconResolver
             {
                 result = ExtractLocalIconOnCurrentSta(raw, size);
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("MusicPlayerIconResolver", ex);
                 result = null;
             }
         })
@@ -918,8 +919,9 @@ public sealed partial class MusicPlayerIconResolver
         {
             processes = Process.GetProcessesByName(procName);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("MusicPlayerIconResolver", ex);
             return null;
         }
 
@@ -935,8 +937,9 @@ public sealed partial class MusicPlayerIconResolver
                     if (!string.IsNullOrEmpty(imagePath) && IsSafeLocalExePath(imagePath) && File.Exists(imagePath))
                         return imagePath;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    Diag.RecordSwallowed("MusicPlayerIconResolver", ex);
                     // 提权进程或已退出进程直接跳过
                 }
             }
@@ -945,7 +948,7 @@ public sealed partial class MusicPlayerIconResolver
         {
             for (var i = 0; i < processes.Length; i++)
             {
-                try { processes[i].Dispose(); } catch { }
+                try { processes[i].Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("MusicPlayerIconResolver", ex); }
             }
         }
 
@@ -974,7 +977,7 @@ public sealed partial class MusicPlayerIconResolver
             if (ok && len > 0)
                 return new string(buf, 0, (int)len);
         }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("MusicPlayerIconResolver", ex); }
         finally
         {
             _ = NativeMethods.CloseHandle(hProc);
@@ -1010,8 +1013,9 @@ public sealed partial class MusicPlayerIconResolver
 
             return ConvertHBitmapToFrozenBgra32(hBitmap);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("MusicPlayerIconResolver", ex);
             return null;
         }
         finally
@@ -1329,7 +1333,7 @@ public sealed partial class MusicPlayerIconResolver
                         return expanded;
                 }
             }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("MusicPlayerIconResolver", ex); }
         }
         return null;
     }
@@ -1363,7 +1367,7 @@ public sealed partial class MusicPlayerIconResolver
                         return target;
                 }
             }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("MusicPlayerIconResolver", ex); }
         }
 
         return null;
@@ -1388,8 +1392,9 @@ public sealed partial class MusicPlayerIconResolver
             var baseDir = hr == 0 && ptr != IntPtr.Zero ? Marshal.PtrToStringUni(ptr) : null;
             return string.IsNullOrWhiteSpace(baseDir) ? null : Path.Combine(baseDir, tail);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("MusicPlayerIconResolver", ex);
             return null;
         }
         finally
@@ -1420,8 +1425,9 @@ public sealed partial class MusicPlayerIconResolver
             var raw = new string(buffer, 0, end < 0 ? buffer.Length : end);
             return NormalizeShortcutTargetPath(raw);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("MusicPlayerIconResolver", ex);
             return null;
         }
         finally

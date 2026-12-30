@@ -493,8 +493,9 @@ internal sealed partial class CodexUsageReader : IDisposable
                     if (fi.Exists && fi.Length > 0 && fi.LastWriteTimeUtc >= sevenDayCutoffUtc)
                         candidateFiles.Add((fi.FullName, fi.Length, fi.LastWriteTimeUtc.Ticks));
                 }
-                catch
+                catch (Exception ex)
                 {
+                    Diag.RecordSwallowed("CodexUsageReader", ex);
                     // Ignore transient delete/rename race.
                 }
             }
@@ -523,7 +524,7 @@ internal sealed partial class CodexUsageReader : IDisposable
                     if (fi.Exists && fi.Length > 0)
                         candidateFiles.Add((fi.FullName, fi.Length, fi.LastWriteTimeUtc.Ticks));
                 }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("CodexUsageReader", ex); }
             }
         }
 
@@ -683,7 +684,7 @@ internal sealed partial class CodexUsageReader : IDisposable
                     if (seenPaths.Add(fi.FullName))
                         output.Add((fi.FullName, fi.Length, fi.LastWriteTimeUtc.Ticks));
                 }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("CodexUsageReader", ex); }
             }
         }
         catch (Exception ex)
@@ -851,6 +852,7 @@ internal sealed partial class CodexUsageReader : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+            Diag.RecordSwallowed("CodexUsageReader", ex);
             // Transient lock or delete; next event retries cleanly.
         }
     }
@@ -899,8 +901,9 @@ internal sealed partial class CodexUsageReader : IDisposable
             if (!JsonDocument.TryParseValue(ref reader, out doc!))
                 return false;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            Diag.RecordSwallowed("CodexUsageReader", ex);
             return false;
         }
 
@@ -1856,8 +1859,9 @@ internal sealed partial class CodexUsageReader : IDisposable
                 DisarmWatcherRetryLocked();
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("CodexUsageReader", ex);
             if (watcher is not null) DisposeWatcher(watcher);
             lock (_gate)
             {
@@ -1891,7 +1895,7 @@ internal sealed partial class CodexUsageReader : IDisposable
             watcher.Error -= OnWatcherError;
             watcher.Dispose();
         }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("CodexUsageReader", ex); }
     }
 
     private void OnSessionFileEvent(object sender, FileSystemEventArgs e)
@@ -2072,8 +2076,9 @@ internal sealed partial class CodexUsageReader : IDisposable
         {
             snapshot = NativeToolhelp.CreateToolhelp32Snapshot(NativeToolhelp.TH32CS_SNAPPROCESS, 0);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("CodexUsageReader", ex);
             return false;
         }
 
@@ -2099,8 +2104,9 @@ internal sealed partial class CodexUsageReader : IDisposable
 
             return HasExternalCodexProcess(entries, ownPid, excludedCompanionPid);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("CodexUsageReader", ex);
             return false;
         }
         finally

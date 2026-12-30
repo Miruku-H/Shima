@@ -161,8 +161,9 @@ public partial class NetEaseSmtcGuideWindow : Window
             bmp.Freeze();
             return bmp;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("NetEaseSmtcGuideWindow", ex);
             return null;
         }
     }

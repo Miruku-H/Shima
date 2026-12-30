@@ -115,7 +115,7 @@ public sealed class ShimaWelcomeView : FrameworkElement
                 _ = HelloLazy.Value;
                 _ = NiHaoLazy.Value;
             }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("ShimaWelcomeView", ex); }
         });
     }
 

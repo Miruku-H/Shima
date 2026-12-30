@@ -258,7 +258,7 @@ public sealed class TrayIconHost : IDisposable
 
         _releasingStalePopup = true;
         try { popup.ForceDisposeClose(); }
-        catch { }
+        catch (Exception swallowedEx) { Diag.RecordSwallowed("TrayIconHost", swallowedEx); }
         finally { _releasingStalePopup = false; }
     }
 
@@ -327,7 +327,7 @@ public sealed class TrayIconHost : IDisposable
                 _popup = null;
                 _releasingStalePopup = true;
                 try { stale.ForceDisposeClose(); }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("TrayIconHost", ex); }
                 finally { _releasingStalePopup = false; }
             }
         };
@@ -403,8 +403,9 @@ public sealed class TrayIconHost : IDisposable
             if (monitor == IntPtr.Zero || GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, out dpi, out _) != 0)
                 dpi = 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("TrayIconHost", ex);
             dpi = 0;
         }
 
@@ -416,8 +417,9 @@ public sealed class TrayIconHost : IDisposable
             if (size > 0) return Math.Clamp(size, 16, 256);
             return Math.Clamp((int)Math.Round(16.0 * dpi / 96.0), 16, 256);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("TrayIconHost", ex);
             return 16;
         }
     }
@@ -470,7 +472,7 @@ public sealed class TrayIconHost : IDisposable
                     fallback.Close();
                     fallback.Dispose();
                 }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("TrayIconHost", ex); }
             });
         }
 

@@ -1969,8 +1969,9 @@ public sealed class AirPodsService : IDisposable
                     }
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("AirPodsService", ex);
                 // PnP 扩展查询不可用时保持基础名称匹配结果
             }
 
@@ -2086,8 +2087,9 @@ public sealed class AirPodsService : IDisposable
                 SafeInvoke(StatusChanged, connectStatus, nameof(StatusChanged));
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AirPodsService", ex);
             // 无配对权限或系统未就绪时标记本轮解析结束，避免已连耳机永久阻塞
             lock (_lock)
             {

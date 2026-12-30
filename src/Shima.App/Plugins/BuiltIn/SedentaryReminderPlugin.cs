@@ -477,7 +477,7 @@ internal sealed class SedentaryReminderPlugin : IDisposable
             BreakResetMinutes = NormalizeBreakReset(prefs.BreakResetMinutes);
             _right = prefs.Right;
         }
-        catch (JsonException) { }
+        catch (JsonException ex) { Diag.RecordSwallowed("SedentaryReminderPlugin", ex); }
     }
 
     private void SavePreferences()

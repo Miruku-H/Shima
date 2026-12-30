@@ -230,8 +230,9 @@ public sealed class PrivacyIndicatorService : IDisposable
                 {
                     thread.Join(1500);
                 }
-                catch
+                catch (Exception ex)
                 {
+                    Diag.RecordSwallowed("PrivacyIndicatorService", ex);
                     // 停止路径不向外抛异常
                 }
             }
@@ -807,6 +808,7 @@ public sealed class PrivacyIndicatorService : IDisposable
             }
             catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or ObjectDisposedException)
             {
+                Diag.RecordSwallowed("PrivacyIndicatorService", ex);
                 // 严禁记录子键名（含包名或可执行路径）；单个子键瞬时移除或受限时跳过
             }
         }
@@ -821,6 +823,7 @@ public sealed class PrivacyIndicatorService : IDisposable
         }
         catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or ObjectDisposedException)
         {
+            Diag.RecordSwallowed("PrivacyIndicatorService", ex);
             return;
         }
 
@@ -836,6 +839,7 @@ public sealed class PrivacyIndicatorService : IDisposable
             }
             catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or ObjectDisposedException)
             {
+                Diag.RecordSwallowed("PrivacyIndicatorService", ex);
                 // 严禁记录 NonPackaged 子键路径
             }
         }
@@ -864,6 +868,7 @@ public sealed class PrivacyIndicatorService : IDisposable
         }
         catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or ObjectDisposedException)
         {
+            Diag.RecordSwallowed("PrivacyIndicatorService", ex);
             value = null;
             return false;
         }
@@ -993,6 +998,7 @@ public sealed class PrivacyIndicatorService : IDisposable
         }
         catch (Exception ex) when (ex is ObjectDisposedException or IOException or SecurityException or UnauthorizedAccessException)
         {
+            Diag.RecordSwallowed("PrivacyIndicatorService", ex);
             return false;
         }
     }
@@ -1045,7 +1051,7 @@ public sealed class PrivacyIndicatorService : IDisposable
             {
                 if (!EventsDisposed)
                 {
-                    try { StopEvent.Set(); } catch { }
+                    try { StopEvent.Set(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("PrivacyIndicatorService", swallowedEx); }
                 }
             }
         }
@@ -1056,7 +1062,7 @@ public sealed class PrivacyIndicatorService : IDisposable
             {
                 if (!EventsDisposed)
                 {
-                    try { WakeEvent.Set(); } catch { }
+                    try { WakeEvent.Set(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("PrivacyIndicatorService", swallowedEx); }
                 }
             }
         }
@@ -1067,8 +1073,8 @@ public sealed class PrivacyIndicatorService : IDisposable
             {
                 if (EventsDisposed) return;
                 EventsDisposed = true;
-                try { StopEvent.Dispose(); } catch { }
-                try { WakeEvent.Dispose(); } catch { }
+                try { StopEvent.Dispose(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("PrivacyIndicatorService", swallowedEx); }
+                try { WakeEvent.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("PrivacyIndicatorService", ex); }
             }
         }
     }
@@ -1090,6 +1096,7 @@ public sealed class PrivacyIndicatorService : IDisposable
             try { return RootHive.OpenSubKey(path, writable: false); }
             catch (Exception ex) when (ex is SecurityException or UnauthorizedAccessException or IOException or ObjectDisposedException)
             {
+                Diag.RecordSwallowed("PrivacyIndicatorService", ex);
                 return null;
             }
         }
@@ -1118,17 +1125,17 @@ public sealed class PrivacyIndicatorService : IDisposable
             Parent = null;
             if (key is not null)
             {
-                try { key.Dispose(); } catch { }
+                try { key.Dispose(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("PrivacyIndicatorService", swallowedEx); }
             }
             if (parent is not null)
             {
-                try { parent.Dispose(); } catch { }
+                try { parent.Dispose(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("PrivacyIndicatorService", swallowedEx); }
             }
         }
 
         public void DisposeEvent()
         {
-            try { Event.Dispose(); } catch { }
+            try { Event.Dispose(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("PrivacyIndicatorService", swallowedEx); }
         }
     }
 }

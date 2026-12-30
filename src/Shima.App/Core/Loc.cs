@@ -1044,6 +1044,24 @@ public static class Loc
             if (bytes < 1024 * 1024) return $"{bytes / 1024.0:F1} KB";
             return $"{bytes / (1024.0 * 1024.0):F2} MB";
         }
+
+        #region DiagnosticsExport
+        public static string DiagnosticsCardTitle => Pick("Diagnostics", "诊断日志");
+        public static string DiagnosticsCardHint => Pick(
+            "Export a privacy-sanitized runtime report (app version, display info, recent internal warnings & crash log tail — no notes, clipboard or credentials).",
+            "导出已脱敏的运行诊断报告（含版本、显示参数、近期内部异常摘要与崩溃日志尾部，不含便签、剪贴板或凭据）。");
+        public static string ExportDiagnosticsButton => Pick("Export diagnostics", "导出诊断信息");
+        public static string ExportDiagnosticsDialogTitle => Pick("Export Shima diagnostic report", "导出 Shima 诊断信息");
+        public static string DiagnosticsTextFileFilter => Pick(
+            "Diagnostic report (*.txt)|*.txt|All files (*.*)|*.*",
+            "诊断报告 (*.txt)|*.txt|所有文件 (*.*)|*.*");
+        public static string ExportDiagnosticsDone(string fileName) => Pick(
+            $"Diagnostics exported to {fileName}",
+            $"诊断信息已导出至 {fileName}");
+        public static string ExportDiagnosticsFailed(string? detail) => string.IsNullOrWhiteSpace(detail)
+            ? Pick("Failed to export diagnostics.", "导出诊断信息失败。")
+            : Pick($"Failed to export diagnostics: {detail}", $"导出诊断信息失败：{detail}");
+        #endregion
     }
 
     /// <summary>系统托盘与自定义托盘菜单文案。</summary>

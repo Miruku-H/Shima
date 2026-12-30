@@ -494,8 +494,9 @@ public sealed partial class AgyUsageReader
                 SourceStepIdx: sourceStepIdx);
             return ChecklistJsonParseStatus.Valid;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader.Checklist", ex);
             return ChecklistJsonParseStatus.InvalidOrUnsupported;
         }
     }

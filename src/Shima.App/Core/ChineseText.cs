@@ -85,8 +85,9 @@ public static partial class ChineseText
 
             return written <= 0 ? text : new string(buffer, 0, written);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("ChineseText", ex);
             return text;
         }
     }

@@ -544,6 +544,7 @@ public partial class IslandWindow
             }
             catch (Exception ex)
             {
+                Diag.RecordSwallowed("IslandWindow.PowerSaver", ex);
                 failureReason = ex.Message;
                 ok = false;
             }

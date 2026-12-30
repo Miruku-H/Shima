@@ -144,6 +144,7 @@ internal static class ArtworkColor
         }
         catch (Exception ex)
         {
+            Shima.Core.Diag.RecordSwallowed("ArtworkColor", ex);
             Mark($"exception {ex.GetType().Name}");
             return null;
         }

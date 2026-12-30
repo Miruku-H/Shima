@@ -62,8 +62,9 @@ public static class StartMenu
             Volatile.Write(ref _cachedRegistered, registered ? 1 : 0);
             return registered;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("StartMenu", ex);
             Volatile.Write(ref _cachedRegistered, 0);
             return false;
         }
@@ -100,8 +101,9 @@ public static class StartMenu
             var r = Path.IsPathFullyQualified(right) ? Path.GetFullPath(right) : right.Trim();
             return string.Equals(l, r, StringComparison.OrdinalIgnoreCase);
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("StartMenu", swallowedEx);
             return string.Equals(left.Trim(), right.Trim(), StringComparison.OrdinalIgnoreCase);
         }
     }
@@ -188,7 +190,7 @@ public static class StartMenu
             Volatile.Write(ref _cachedRegistered, ok ? 1 : 0);
             return ok;
         }
-        catch { return false; }
+        catch (Exception ex) { Diag.RecordSwallowed("StartMenu", ex); return false; }
     }
 
     // ================= .lnk 读写 =================

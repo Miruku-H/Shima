@@ -293,8 +293,9 @@ public sealed partial class AgyUsageReader
                 Salt: salt,
                 HeaderCksum: headerCksum);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             return ShmStamp.Empty;
         }
     }
@@ -525,8 +526,9 @@ public sealed partial class AgyUsageReader
         {
             dirWriteUtc = Directory.GetLastWriteTimeUtc(conversationsDir);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             return null;
         }
 
@@ -609,8 +611,9 @@ public sealed partial class AgyUsageReader
 
             return candidateWals;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             return null;
         }
     }
@@ -628,8 +631,9 @@ public sealed partial class AgyUsageReader
             walWriteTicks = walInfo.LastWriteTimeUtc.Ticks;
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             return false;
         }
     }
@@ -730,8 +734,9 @@ public sealed partial class AgyUsageReader
                                 walWriteUtc = exactInfo.LastWriteTimeUtc;
                             }
                         }
-                        catch
+                        catch (Exception ex)
                         {
+                            Diag.RecordSwallowed("AgyUsageReader", ex);
                             // Keep enumerated fallback metadata.
                         }
                     }
@@ -745,8 +750,9 @@ public sealed partial class AgyUsageReader
             }
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             return false;
         }
     }
@@ -1273,8 +1279,9 @@ public sealed partial class AgyUsageReader
         {
             snapshot = NativeToolhelp.CreateToolhelp32Snapshot(NativeToolhelp.TH32CS_SNAPPROCESS, 0);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             return null;
         }
 
@@ -1303,8 +1310,9 @@ public sealed partial class AgyUsageReader
 
             return false;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             return null;
         }
         finally
@@ -1426,6 +1434,7 @@ public sealed partial class AgyUsageReader
         catch (Exception ex) when (ex is ArgumentException or InvalidOperationException
             or System.ComponentModel.Win32Exception or NotSupportedException or UnauthorizedAccessException)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             // 无权限或 PID 竞态已退出时回退常规轮询。
         }
         process?.Dispose();
@@ -1542,8 +1551,9 @@ public sealed partial class AgyUsageReader
             procs = Process.GetProcessesByName(processName);
             return procs.Length > 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             return false;
         }
         finally
@@ -1553,7 +1563,7 @@ public sealed partial class AgyUsageReader
                 foreach (var p in procs)
                 {
                     try { p.Dispose(); }
-                    catch { }
+                    catch (Exception ex) { Diag.RecordSwallowed("AgyUsageReader", ex); }
                 }
             }
         }
@@ -2069,8 +2079,9 @@ public sealed partial class AgyUsageReader
                 LatestModelIdx: latestModelIdx,
                 LatestContextIdx: latestContextIdx);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             return EmptyFastProbeState;
         }
         finally
@@ -2415,8 +2426,9 @@ public sealed partial class AgyUsageReader
                 ImmutableContext: immutableContext,
                 ImmutableEvents: nextImmutable);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyUsageReader", ex);
             // 读到一半抛异常同样视为瞬时失败：不缓存残缺结果，沿用上一次的完整结果
             return TransientBusyDbResult;
         }

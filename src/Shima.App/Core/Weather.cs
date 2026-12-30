@@ -230,8 +230,9 @@ public static class Weather
 
             return (Number("temperature_2m"), Number("apparent_temperature"), code);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("Weather", ex);
             return (null, null, null);
         }
     }
@@ -268,8 +269,9 @@ public static class Weather
 
             return [.. list];
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("Weather", ex);
             return [];
         }
     }
@@ -326,8 +328,9 @@ public static class Weather
 
             return d;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("Weather", ex);
             return null;
         }
     }
@@ -382,8 +385,9 @@ public static class Weather
 
             return [.. result];
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("Weather", ex);
             return [];
         }
     }

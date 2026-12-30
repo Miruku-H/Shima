@@ -2003,8 +2003,9 @@ public partial class IslandWindow
                 primaryWork.Height * fallbackScaleY);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.AgyQuota", ex);
             return false;
         }
     }
@@ -2629,8 +2630,9 @@ public partial class IslandWindow
             AgyQuotaSwapSnapshot.Opacity = 1;
             AgyQuotaSwapOutShift.Y = 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.AgyQuota", ex);
             AgyQuotaSwapSnapshot.Source = null;
             AgyQuotaSwapSnapshot.Visibility = Visibility.Collapsed;
         }
@@ -3313,8 +3315,9 @@ public partial class IslandWindow
             AgySplitBannerSwapSnapshot.Opacity = 1;
             AgySplitBannerSwapOutShift.Y = 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.AgyQuota", ex);
             AgySplitBannerSwapSnapshot.Source = null;
             AgySplitBannerSwapSnapshot.Visibility = Visibility.Collapsed;
         }
@@ -3634,8 +3637,9 @@ public partial class IslandWindow
                 segLeft = segment.TransformToAncestor(AgyQuotaAccountSegments).Transform(new Point(0, 0)).X;
                 segWidth = segment.ActualWidth;
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("IslandWindow.AgyQuota", ex);
                 segWidth = 0.0;
             }
         }

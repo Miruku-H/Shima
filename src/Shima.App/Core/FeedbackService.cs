@@ -206,6 +206,7 @@ public sealed class FeedbackService : IDisposable
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException)
         {
+            if (ex is not OperationCanceledException) Diag.RecordSwallowed("FeedbackService", ex);
             return new FeedbackSubmitResult(false, FeedbackErrorKind.NetworkError, ex.GetType().Name);
         }
         finally
@@ -225,8 +226,9 @@ public sealed class FeedbackService : IDisposable
             if (doc.RootElement.TryGetProperty("retryAfterSeconds", out var prop) && prop.TryGetInt32(out var secs) && secs > 0)
                 return Math.Clamp(secs, 5, 600);
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("FeedbackService", swallowedEx);
             // ignore malformed JSON
         }
 
@@ -245,8 +247,9 @@ public sealed class FeedbackService : IDisposable
                 return prop.GetString();
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("FeedbackService", ex);
             // ignore
         }
 
@@ -265,8 +268,9 @@ public sealed class FeedbackService : IDisposable
                 return prop.GetBoolean();
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("FeedbackService", ex);
             // ignore
         }
 

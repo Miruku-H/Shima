@@ -269,8 +269,8 @@ public sealed class PowerSaverService : IDisposable
             catch
             {
                 lock (_gate) _started = false;
-                try { Loc.Changed -= OnLanguageChanged; } catch { }
-                try { _backend.Unsubscribe(); } catch { }
+                try { Loc.Changed -= OnLanguageChanged; } catch (Exception ex) { Diag.RecordSwallowed("PowerSaverService", ex); }
+                try { _backend.Unsubscribe(); } catch (Exception ex) { Diag.RecordSwallowed("PowerSaverService", ex); }
                 throw;
             }
         }
@@ -1261,8 +1261,9 @@ public sealed class PowerSaverService : IDisposable
                     legacyFlag = (sps.SystemStatusFlag & 1) != 0;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("PowerSaverService", ex);
             }
 
             var winRtOn = false;
@@ -1270,8 +1271,9 @@ public sealed class PowerSaverService : IDisposable
             {
                 winRtOn = PowerManager.EnergySaverStatus == EnergySaverStatus.On;
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("PowerSaverService", ex);
             }
 
             var supportsWnf = TryReadWnfEnergySaver(out var wnfOn, out var wnfStateVal, out var wnfOverrideVal);
@@ -1322,6 +1324,7 @@ public sealed class PowerSaverService : IDisposable
             }
             catch (Exception ex)
             {
+                Diag.RecordSwallowed("PowerSaverService", ex);
                 errorCode = ex.HResult;
                 return false;
             }
@@ -1338,8 +1341,9 @@ public sealed class PowerSaverService : IDisposable
                 return PowerReadDCValueIndex(IntPtr.Zero, ref scheme, ref sub, ref set, out threshold) == 0
                     && TryGetActiveScheme(out var active) && active == scheme;
             }
-            catch
+            catch (Exception swallowedEx)
             {
+                Diag.RecordSwallowed("PowerSaverService", swallowedEx);
                 return false;
             }
         }
@@ -1371,6 +1375,7 @@ public sealed class PowerSaverService : IDisposable
             }
             catch (Exception ex)
             {
+                Diag.RecordSwallowed("PowerSaverService", ex);
                 errorCode = unchecked((uint)ex.HResult);
                 return false;
             }
@@ -1447,8 +1452,9 @@ public sealed class PowerSaverService : IDisposable
                     SystemEvents.PowerModeChanged += OnPowerModeChanged;
                     _powerModeSubscribed = true;
                 }
-                catch
+                catch (Exception swallowedEx)
                 {
+                    Diag.RecordSwallowed("PowerSaverService", swallowedEx);
                 }
 
                 try
@@ -1456,8 +1462,9 @@ public sealed class PowerSaverService : IDisposable
                     PowerManager.EnergySaverStatusChanged += OnWinRtEnergySaverChanged;
                     _winRtSubscribed = true;
                 }
-                catch
+                catch (Exception swallowedEx)
                 {
+                    Diag.RecordSwallowed("PowerSaverService", swallowedEx);
                 }
 
                 // 延迟标记初始同步回调阶段已过（WNF/PowerSetting 订阅瞬间会各发一次当前态）
@@ -1474,14 +1481,14 @@ public sealed class PowerSaverService : IDisposable
                 if (_wnfStateSub != IntPtr.Zero)
                 {
                     try { _ = RtlUnsubscribeWnfStateChangeNotification(_wnfStateSub); }
-                    catch { }
+                    catch (Exception swallowedEx) { Diag.RecordSwallowed("PowerSaverService", swallowedEx); }
                     _wnfStateSub = IntPtr.Zero;
                 }
 
                 if (_wnfOverrideSub != IntPtr.Zero)
                 {
                     try { _ = RtlUnsubscribeWnfStateChangeNotification(_wnfOverrideSub); }
-                    catch { }
+                    catch (Exception ex) { Diag.RecordSwallowed("PowerSaverService", ex); }
                     _wnfOverrideSub = IntPtr.Zero;
                 }
 
@@ -1491,7 +1498,7 @@ public sealed class PowerSaverService : IDisposable
                 if (_powerSettingSub != IntPtr.Zero)
                 {
                     try { _ = PowerSettingUnregisterNotification(_powerSettingSub); }
-                    catch { }
+                    catch (Exception ex) { Diag.RecordSwallowed("PowerSaverService", ex); }
                     _powerSettingSub = IntPtr.Zero;
                 }
 
@@ -1501,14 +1508,14 @@ public sealed class PowerSaverService : IDisposable
                 if (_powerModeSubscribed)
                 {
                     try { SystemEvents.PowerModeChanged -= OnPowerModeChanged; }
-                    catch { }
+                    catch (Exception ex) { Diag.RecordSwallowed("PowerSaverService", ex); }
                     _powerModeSubscribed = false;
                 }
 
                 if (_winRtSubscribed)
                 {
                     try { PowerManager.EnergySaverStatusChanged -= OnWinRtEnergySaverChanged; }
-                    catch { }
+                    catch (Exception ex) { Diag.RecordSwallowed("PowerSaverService", ex); }
                     _winRtSubscribed = false;
                 }
             }
@@ -1549,8 +1556,9 @@ public sealed class PowerSaverService : IDisposable
                 if (Volatile.Read(ref _initialCallbacksSuppressed) == 0) return 0;
                 ScheduleAsyncChangedNotification();
             }
-            catch
+            catch (Exception swallowedEx)
             {
+                Diag.RecordSwallowed("PowerSaverService", swallowedEx);
             }
             return 0;
         }
@@ -1562,8 +1570,9 @@ public sealed class PowerSaverService : IDisposable
                 if (Volatile.Read(ref _initialCallbacksSuppressed) == 0) return 0;
                 ScheduleAsyncChangedNotification();
             }
-            catch
+            catch (Exception swallowedEx)
             {
+                Diag.RecordSwallowed("PowerSaverService", swallowedEx);
             }
             return 0;
         }
@@ -1634,8 +1643,9 @@ public sealed class PowerSaverService : IDisposable
                     return true;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("PowerSaverService", ex);
             }
 
             return false;
@@ -1665,8 +1675,9 @@ public sealed class PowerSaverService : IDisposable
                     return true;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("PowerSaverService", ex);
             }
             return false;
         }
@@ -1683,8 +1694,9 @@ public sealed class PowerSaverService : IDisposable
                 schemeGuid = Marshal.PtrToStructure<Guid>(ptr);
                 return schemeGuid != Guid.Empty;
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("PowerSaverService", ex);
                 return false;
             }
             finally
@@ -1700,8 +1712,9 @@ public sealed class PowerSaverService : IDisposable
                 var set = EsBattThreshold;
                 return PowerSettingAccessCheck(AccessDcPowerSettingIndex, ref set) == 0;
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("PowerSaverService", ex);
                 return false;
             }
         }

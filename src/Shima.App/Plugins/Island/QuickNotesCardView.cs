@@ -712,12 +712,12 @@ internal sealed class QuickNotesCardView : ScrollViewer
     private static string? TryReadSystemClipboard()
     {
         try { return Clipboard.ContainsText() ? Clipboard.GetText() : null; }
-        catch { return null; }
+        catch (Exception ex) { Diag.RecordSwallowed("QuickNotesCardView", ex); return null; }
     }
 
     private static void TryWriteSystemClipboard(string text)
     {
         try { Clipboard.SetText(text); }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("QuickNotesCardView", ex); }
     }
 }

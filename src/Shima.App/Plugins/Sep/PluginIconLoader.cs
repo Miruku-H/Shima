@@ -39,6 +39,7 @@ internal static class PluginIconLoader
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or FormatException
             or ArgumentException or System.Runtime.InteropServices.COMException)
         {
+            Shima.Core.Diag.RecordSwallowed("PluginIconLoader", ex);
             return null;
         }
     }

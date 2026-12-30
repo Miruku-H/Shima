@@ -200,12 +200,12 @@ public sealed class ActivityScheduler : IDisposable
 
         foreach (var (provider, handler) in subsSnapshot)
         {
-            try { provider.ActivityChanged -= handler; } catch { /* 退出路径不抛异常 */ }
+            try { provider.ActivityChanged -= handler; } catch (Exception swallowedEx) { Diag.RecordSwallowed("ActivityScheduler", swallowedEx); /* 退出路径不抛异常 */ }
         }
 
         foreach (var provider in providersSnapshot)
         {
-            try { provider.Stop(); } catch { /* 退出路径不抛异常 */ }
+            try { provider.Stop(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("ActivityScheduler", swallowedEx); /* 退出路径不抛异常 */ }
         }
     }
 

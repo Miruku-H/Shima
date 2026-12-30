@@ -334,8 +334,9 @@ public partial class IslandWindow
                 watcher.Renamed -= OnAirPodsIconFileRenamed;
                 watcher.Dispose();
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("IslandWindow.AirPods", ex);
                 // 退出清理阶段忽略文件监视器释放异常
             }
         }
@@ -397,8 +398,9 @@ public partial class IslandWindow
             if (geometry.CanFreeze) geometry.Freeze();
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.AirPods", ex);
             geometry = null;
             return false;
         }

@@ -63,8 +63,9 @@ public static class AutoStart
             return !File.GetAttributes(regExe).HasFlag(FileAttributes.ReparsePoint) &&
                    IsOurProductName(System.Diagnostics.FileVersionInfo.GetVersionInfo(regExe).ProductName);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AutoStart", ex);
             return false;
         }
     }
@@ -116,8 +117,9 @@ public static class AutoStart
                 using var approved = Registry.CurrentUser.OpenSubKey(StartupApprovedRunKey);
                 return IsApprovedValueEnabled(approved?.GetValue(name));
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("AutoStart", ex);
                 return false;
             }
         }
@@ -163,8 +165,9 @@ public static class AutoStart
                 (plan.CopyApproval is null || !IsApprovedValueEnabled(approved?.GetValue(ValueName))))
                 key.DeleteValue(LegacyIdentity.Name, throwOnMissingValue: false);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AutoStart", ex);
             // 策略限制或权限不足时静默忽略
         }
     }
@@ -223,8 +226,9 @@ public static class AutoStart
                 key.DeleteValue(LegacyIdentity.Name, throwOnMissingValue: false);
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AutoStart", ex);
             return false;
         }
     }

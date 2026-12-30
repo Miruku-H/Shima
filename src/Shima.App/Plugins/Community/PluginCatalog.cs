@@ -111,7 +111,7 @@ internal sealed class PluginCatalog
                 if (item == null) throw new JsonException();
                 if (item.Arch == PackageLock.Platform) result.Add(item.Inspect(official));
             }
-            catch (NotSupportedException) { /* A newer host requirement affects only this item. */ }
+            catch (NotSupportedException ex) { Diag.RecordSwallowed("PluginCatalog", ex); /* A newer host requirement affects only this item. */ }
             catch (Exception e) when (!official && Expected(e)) { /* Isolate malformed community descriptions. */ }
         }
         return result.ToArray();

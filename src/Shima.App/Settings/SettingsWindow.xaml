@@ -3643,6 +3643,39 @@
                                     </Grid>
                                 </Button>
                             </Grid>
+
+                            <!-- 诊断信息导出卡片 -->
+                            <Border x:Name="AboutDiagnosticsCard" Style="{StaticResource Card}" Padding="16,13" Margin="0,10,0,0">
+                                <StackPanel>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0" VerticalAlignment="Center" Margin="0,0,12,0">
+                                            <TextBlock x:Name="DiagnosticsCardTitleText"
+                                                       Text="Diagnostics"
+                                                       Style="{StaticResource RowLabel}"
+                                                       FontSize="13.5"
+                                                       FontWeight="SemiBold"/>
+                                            <TextBlock x:Name="DiagnosticsCardHintText"
+                                                       Text="Export a privacy-sanitized runtime report (app version, display info, recent internal warnings &amp; crash log tail — no notes, clipboard or credentials)."
+                                                       Style="{StaticResource Hint}"
+                                                       Margin="0,2,0,0"/>
+                                        </StackPanel>
+                                        <Button x:Name="ExportDiagnosticsButton"
+                                                Grid.Column="1"
+                                                Style="{StaticResource CompactPillButton}"
+                                                Content="Export diagnostics"
+                                                VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <TextBlock x:Name="DiagnosticsExportFeedbackText"
+                                               Style="{StaticResource Hint}"
+                                               Margin="0,7,0,0"
+                                               Visibility="Collapsed"
+                                               AutomationProperties.LiveSetting="Polite"/>
+                                </StackPanel>
+                            </Border>
                             <Expander x:Name="DataDrawer" Style="{StaticResource InlineDrawer}">
                                 <StackPanel>
                                     <Border x:Name="DataPrivacyCard" Style="{StaticResource Card}" Padding="16,12">

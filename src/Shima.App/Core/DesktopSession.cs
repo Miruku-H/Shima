@@ -84,8 +84,9 @@ public static partial class DesktopSession
             var trimmed = span.Trim();
             return trimmed.IsEmpty ? null : new string(trimmed);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("DesktopSession", ex);
             return null;
         }
     }

@@ -308,7 +308,7 @@ public sealed class AudioDeviceService : IDisposable
             return;
         }
 
-        try { timer?.Dispose(); } catch { }
+        try { timer?.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("AudioDeviceService", ex); }
         ResetKnownActiveEndpoints();
 
         if (enumerator is not null)
@@ -1092,7 +1092,7 @@ public sealed class AudioDeviceService : IDisposable
             return enumerator.GetDefaultAudioEndpoint(AudioInterop.ERender, role, out device) == 0
                 && device is not null && device.GetId(out var id) == 0 ? id : null;
         }
-        catch { return null; }
+        catch (Exception swallowedEx) { Diag.RecordSwallowed("AudioDeviceService", swallowedEx); return null; }
         finally { ReleaseComQuietly(device); }
     }
 
@@ -1143,8 +1143,9 @@ public sealed class AudioDeviceService : IDisposable
 
                     list.Add(new AudioEndpointInfo(id, friendlyName, formFactor, enumeratorName, deviceInstanceId));
                 }
-                catch
+                catch (Exception ex)
                 {
+                    Diag.RecordSwallowed("AudioDeviceService", ex);
                     // 单个设备在枚举瞬间离线时跳过
                 }
                 finally
@@ -1202,14 +1203,15 @@ public sealed class AudioDeviceService : IDisposable
                     finally { _ = AudioInterop.PropVariantClear(ref form); }
                 }
             }
-            catch (COMException) { /* 部分驱动不支持端点类型，保留名称识别。 */ }
+            catch (COMException ex) { Diag.RecordSwallowed("AudioDeviceService", ex); /* 部分驱动不支持端点类型，保留名称识别。 */ }
 
             enumeratorName = TryReadStringProperty(store, AudioInterop.PKEY_Device_EnumeratorName);
             deviceInstanceId = TryReadStringProperty(store, AudioInterop.PKEY_Device_InstanceId);
             return TryReadStringProperty(store, AudioInterop.PKEY_Device_FriendlyName);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AudioDeviceService", ex);
             return null;
         }
         finally
@@ -1234,8 +1236,9 @@ public sealed class AudioDeviceService : IDisposable
                 _ = AudioInterop.PropVariantClear(ref propVar);
             }
         }
-        catch (COMException)
+        catch (COMException ex)
         {
+            Diag.RecordSwallowed("AudioDeviceService", ex);
             return null;
         }
     }
@@ -1305,8 +1308,9 @@ public sealed class AudioDeviceService : IDisposable
                                 return true;
                             }
                         }
-                        catch
+                        catch (Exception ex)
                         {
+                            Diag.RecordSwallowed("AudioDeviceService", ex);
                             // 单会话失效不影响后续会话检测
                         }
                         finally
@@ -1315,8 +1319,9 @@ public sealed class AudioDeviceService : IDisposable
                         }
                     }
                 }
-                catch
+                catch (Exception ex)
                 {
+                    Diag.RecordSwallowed("AudioDeviceService", ex);
                     // 采集端点热插拔或失效时跳过该端点继续扫描其余麦克风
                 }
                 finally
@@ -1612,6 +1617,7 @@ public sealed class AudioDeviceService : IDisposable
             }
             catch (Exception ex)
             {
+                Diag.RecordSwallowed("AudioDeviceService", ex);
                 error = ex;
             }
         })
@@ -1660,7 +1666,7 @@ public sealed class AudioDeviceService : IDisposable
         {
             if (client is not null)
             {
-                try { enumerator.UnregisterEndpointNotificationCallback(client); } catch { }
+                try { enumerator.UnregisterEndpointNotificationCallback(client); } catch (Exception ex) { Diag.RecordSwallowed("AudioDeviceService", ex); }
             }
 
             ReleaseComQuietly(enumerator);
@@ -1675,8 +1681,9 @@ public sealed class AudioDeviceService : IDisposable
             if (Marshal.IsComObject(comObject))
                 Marshal.ReleaseComObject(comObject);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AudioDeviceService", ex);
             // 释放路径不向外抛异常
         }
     }
@@ -1716,25 +1723,25 @@ public sealed class AudioDeviceService : IDisposable
                 if (flow == AudioInterop.ERender || flow == AudioInterop.ECapture || flow == AudioInterop.EAll)
                     _owner.ScheduleRefresh(_generation);
             }
-            catch { }
+            catch (Exception swallowedEx) { Diag.RecordSwallowed("AudioDeviceService", swallowedEx); }
             return 0;
         }
 
         public int OnDeviceStateChanged(string pwstrDeviceId, uint dwNewState)
         {
-            try { _owner.ScheduleRefresh(_generation); } catch { }
+            try { _owner.ScheduleRefresh(_generation); } catch (Exception swallowedEx) { Diag.RecordSwallowed("AudioDeviceService", swallowedEx); }
             return 0;
         }
 
         public int OnDeviceAdded(string pwstrDeviceId)
         {
-            try { _owner.ScheduleRefresh(_generation); } catch { }
+            try { _owner.ScheduleRefresh(_generation); } catch (Exception ex) { Diag.RecordSwallowed("AudioDeviceService", ex); }
             return 0;
         }
 
         public int OnDeviceRemoved(string pwstrDeviceId)
         {
-            try { _owner.ScheduleRefresh(_generation); } catch { }
+            try { _owner.ScheduleRefresh(_generation); } catch (Exception ex) { Diag.RecordSwallowed("AudioDeviceService", ex); }
             return 0;
         }
 
@@ -1750,7 +1757,7 @@ public sealed class AudioDeviceService : IDisposable
                     _owner.ScheduleRefresh(_generation);
                 }
             }
-            catch { }
+            catch (Exception ex) { Diag.RecordSwallowed("AudioDeviceService", ex); }
             return 0;
         }
     }

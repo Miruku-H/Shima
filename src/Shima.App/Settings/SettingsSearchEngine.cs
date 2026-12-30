@@ -1135,6 +1135,20 @@ internal static class SettingsSearchEngine
                 "github", "repo", "repository", "website", "license", "mit", "open source", "privacy", "about", "miruku",
             ]),
         new(
+            Id: "about.export_diagnostics",
+            TabIndex: TabAbout,
+            TargetName: "ExportDiagnosticsButton",
+            DrawerName: null,
+            IsPluginPanelTarget: false,
+            GetTitle: () => Loc.Settings.ExportDiagnosticsButton,
+            GetDescription: () => Loc.Settings.DiagnosticsCardHint,
+            GetPathLabel: () => PathAbout("Diagnostics", "诊断日志"),
+            Keywords:
+            [
+                "导出诊断信息", "导出诊断", "诊断信息", "诊断日志", "诊断报告", "诊断", "日志", "错误日志", "崩溃日志", "排查问题", "排障",
+                "export diagnostics", "diagnostics", "diagnostic", "diagnostic report", "log", "logs", "crash log", "export", "troubleshoot", "debug",
+            ]),
+        new(
             Id: "about.local_data",
             TabIndex: TabAbout,
             TargetName: "LocalDataSummaryText",
@@ -2001,6 +2015,7 @@ internal static class SettingsSearchEngine
             ("bao", "保报包暴宝抱薄"),
             ("bei", "备背北倍杯贝"),
             ("ben", "本笨"),
+            ("beng", "崩"),
             ("bi", "避比笔闭必蔽壁币"),
             ("bian", "便变编边遍辨"),
             ("biao", "标表"),
@@ -2133,7 +2148,7 @@ internal static class SettingsSearchEngine
             ("kuai", "快块"),
             ("kuan", "宽款"),
             ("kuang", "框况矿"),
-            ("kui", "亏窥馈"),
+            ("kui", "亏窥馈溃"),
             ("kun", "困"),
             ("kuo", "扩括阔"),
             ("la", "拉喇辣啦"),

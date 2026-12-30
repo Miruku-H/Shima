@@ -214,7 +214,7 @@ public partial class App : Application
                     MessageBoxButton.OK,
                     MessageBoxImage.Error);
             }
-            catch { }
+            catch (Exception swallowedEx) { Diag.RecordSwallowed("App", swallowedEx); }
 
             Shutdown(1);
         }
@@ -325,7 +325,7 @@ public partial class App : Application
     {
         var wake = Volatile.Read(ref _bootQuietWakeCts);
         if (wake is null) return;
-        try { wake.Cancel(); } catch { }
+        try { wake.Cancel(); } catch (Exception ex) { Diag.RecordSwallowed("App", ex); }
     }
 
     private async void StartPrimaryInstanceAfterBootQuietAsync(
@@ -371,7 +371,7 @@ public partial class App : Application
                     MessageBoxButton.OK,
                     MessageBoxImage.Error);
             }
-            catch { }
+            catch (Exception swallowedEx) { Diag.RecordSwallowed("App", swallowedEx); }
 
             Shutdown(1);
         }
@@ -718,7 +718,7 @@ public partial class App : Application
                 MessageBoxButton.OK,
                 MessageBoxImage.Error);
         }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("App", ex); }
 
         Shutdown(1);
     }
@@ -1525,7 +1525,7 @@ public partial class App : Application
         {
             await Task.Run(() =>
             {
-                try { _ = MediaSessionProvider.DefaultRecentStore; } catch { }
+                try { _ = MediaSessionProvider.DefaultRecentStore; } catch (Exception ex) { Diag.RecordSwallowed("App", ex); }
             }, ct);
             if (_isExiting) return;
             CreateAndBindMedia(config);
@@ -1687,7 +1687,7 @@ public partial class App : Application
                     AutoStart.UpgradeCommandLineIfNeeded();
                     StartMenu.MigrateLegacyLink();
                 }
-                catch { }
+                catch (Exception ex) { Diag.RecordSwallowed("App", ex); }
             })
             {
                 IsBackground = true,
@@ -2562,8 +2562,9 @@ public partial class App : Application
                 return 0;
             return Math.Max(0L, info.Length);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("App", ex);
             return 0;
         }
     }
@@ -2994,7 +2995,7 @@ public partial class App : Application
         {
             Process.Start(new ProcessStartInfo(AgySyncToolRepoUrl) { UseShellExecute = true });
         }
-        catch { /* 浏览器无法唤起时静默忽略 */ }
+        catch (Exception ex) { Diag.RecordSwallowed("App", ex); /* 浏览器无法唤起时静默忽略 */ }
     }
 
     private static void OpenConfigFolder()
@@ -3006,7 +3007,7 @@ public partial class App : Application
             Directory.CreateDirectory(dir);
             Process.Start(new ProcessStartInfo(dir) { UseShellExecute = true });
         }
-        catch { /* 打不开就算了，不值得为此弹错误框 */ }
+        catch (Exception ex) { Diag.RecordSwallowed("App", ex); /* 打不开就算了，不值得为此弹错误框 */ }
     }
 
     /// <summary>当前输出设备下生效的歌词偏移：耳机 / AirPods 与扬声器各用各的值。</summary>
@@ -3160,14 +3161,15 @@ public partial class App : Application
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("App", ex);
             onError?.Invoke(ex);
             if (!started)
             {
                 setExiting(false);
-                try { onRollback?.Invoke(); } catch { }
+                try { onRollback?.Invoke(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("App", swallowedEx); }
                 if (singleInstanceReleased)
                 {
-                    try { reacquireSingleInstance(); } catch { }
+                    try { reacquireSingleInstance(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("App", swallowedEx); }
                 }
                 Interlocked.Exchange(ref relaunchInitiated, 0);
             }

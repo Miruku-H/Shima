@@ -265,7 +265,7 @@ internal sealed class RenderHealthGuard : IDisposable
     private static string NormalizeBudgetPathKey(string path)
     {
         try { return Path.GetFullPath(path); }
-        catch { return path; }
+        catch (Exception swallowedEx) { Diag.RecordSwallowed("RenderHealthGuard", swallowedEx); return path; }
     }
 
     private static int CountInMemoryFallbackAttemptsLocked(string normalizedKey, long nowMs, long windowMs)
@@ -341,8 +341,9 @@ internal sealed class RenderHealthGuard : IDisposable
 
             return true;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            Diag.RecordSwallowed("RenderHealthGuard", ex);
             // 损坏 JSON 视为空，避免阻止真正需要的恢复（随后 WriteJson 会覆盖重写）
             return true;
         }
@@ -371,8 +372,9 @@ internal sealed class RenderHealthGuard : IDisposable
             normalizedTarget = Path.GetFullPath(path);
             normalizedDefault = Path.GetFullPath(DefaultRecoveryStatePath);
         }
-        catch
+        catch (Exception swallowedEx)
         {
+            Diag.RecordSwallowed("RenderHealthGuard", swallowedEx);
             normalizedTarget = path;
             normalizedDefault = DefaultRecoveryStatePath;
         }
@@ -611,6 +613,7 @@ internal sealed class RenderHealthGuard : IDisposable
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("RenderHealthGuard", ex);
             OnProbeStartFailure(ex);
         }
     }
@@ -633,13 +636,13 @@ internal sealed class RenderHealthGuard : IDisposable
                     var h = handler;
                     if (_dispatcher is null || _dispatcher.CheckAccess())
                     {
-                        try { CompositionTarget.Rendering -= h; } catch { }
+                        try { CompositionTarget.Rendering -= h; } catch (Exception swallowedEx) { Diag.RecordSwallowed("RenderHealthGuard", swallowedEx); }
                     }
                     else if (!_dispatcher.HasShutdownStarted && !_dispatcher.HasShutdownFinished)
                     {
                         _ = _dispatcher.BeginInvoke(DispatcherPriority.Send, () =>
                         {
-                            try { CompositionTarget.Rendering -= h; } catch { }
+                            try { CompositionTarget.Rendering -= h; } catch (Exception swallowedEx) { Diag.RecordSwallowed("RenderHealthGuard", swallowedEx); }
                         });
                     }
                 }
@@ -656,6 +659,7 @@ internal sealed class RenderHealthGuard : IDisposable
             }
             catch (Exception ex)
             {
+                Diag.RecordSwallowed("RenderHealthGuard", ex);
                 onFailure(ex);
             }
         }
@@ -682,7 +686,7 @@ internal sealed class RenderHealthGuard : IDisposable
         {
             if (Volatile.Read(ref probe.Completed) != 0 || Volatile.Read(ref _disposed) != 0)
             {
-                try { timer.Dispose(); } catch { }
+                try { timer.Dispose(); } catch (Exception swallowedEx) { Diag.RecordSwallowed("RenderHealthGuard", swallowedEx); }
                 return false;
             }
             probe.TimeoutTimer = timer;
@@ -698,7 +702,7 @@ internal sealed class RenderHealthGuard : IDisposable
         {
             if (Volatile.Read(ref probe.Completed) != 0 || Volatile.Read(ref _disposed) != 0)
             {
-                try { subscription.Dispose(); } catch { }
+                try { subscription.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("RenderHealthGuard", ex); }
                 return;
             }
             probe.Subscription = subscription;
@@ -719,8 +723,8 @@ internal sealed class RenderHealthGuard : IDisposable
                 _activeProbe = null;
         }
 
-        try { timer?.Dispose(); } catch { }
-        try { sub?.Dispose(); } catch { }
+        try { timer?.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("RenderHealthGuard", ex); }
+        try { sub?.Dispose(); } catch (Exception ex) { Diag.RecordSwallowed("RenderHealthGuard", ex); }
         Volatile.Write(ref _probeInFlight, 0);
     }
 
@@ -771,13 +775,13 @@ internal sealed class RenderHealthGuard : IDisposable
     private bool SafeIsDesktopPaused()
     {
         try { return _isDesktopPaused?.Invoke() == true; }
-        catch { return false; }
+        catch (Exception ex) { Diag.RecordSwallowed("RenderHealthGuard", ex); return false; }
     }
 
     private int? SafeGetDwmPid()
     {
         try { return _dwmPidProvider(); }
-        catch { return null; }
+        catch (Exception ex) { Diag.RecordSwallowed("RenderHealthGuard", ex); return null; }
     }
 
     public void Dispose()
@@ -786,7 +790,7 @@ internal sealed class RenderHealthGuard : IDisposable
 
         if (_subscribedTierChanged)
         {
-            try { RenderCapability.TierChanged -= OnRenderTierChanged; } catch { }
+            try { RenderCapability.TierChanged -= OnRenderTierChanged; } catch (Exception ex) { Diag.RecordSwallowed("RenderHealthGuard", ex); }
         }
 
         ActiveProbe? active;
@@ -902,8 +906,9 @@ internal sealed class RenderHealthGuard : IDisposable
                 _ = NativeMethods.CloseHandle(snapshot);
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("RenderHealthGuard", ex);
             return null;
         }
     }

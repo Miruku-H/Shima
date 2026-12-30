@@ -66,8 +66,9 @@ public static class TaskExtensions
                 Volatile.Read(ref _logHookForTest)?.Invoke(line);
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("TaskExtensions", ex);
             // 日志格式化或测试钩子异常不得逃逸到 ContinueWith 导致新的未观察异常
         }
     }

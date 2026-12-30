@@ -537,8 +537,9 @@ internal static class WindowInterop
                 _ = NativeMethods.CloseHandle(hProc);
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("WindowInterop", ex);
         }
 
         return false;
@@ -574,8 +575,9 @@ internal static class WindowInterop
             using var proc = Process.GetProcessById((int)pid);
             return proc.ProcessName;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("WindowInterop", ex);
             return null;
         }
     }
@@ -598,8 +600,9 @@ internal static class WindowInterop
                     return FallbackProcessNameByPid(pid);
                 });
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("WindowInterop", ex);
             return false;
         }
     }
@@ -647,8 +650,9 @@ internal static class WindowInterop
 
             return fgMonitor == islandMonitor;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("WindowInterop", ex);
             return false;
         }
     }
@@ -712,8 +716,9 @@ internal static class WindowInterop
 
             return false;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("WindowInterop", ex);
             return false;
         }
     }

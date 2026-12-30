@@ -724,7 +724,7 @@ public partial class WhatsNewWindow : Window
         if (_isClosed) return;
         _isClosed = true;
         CleanupSubscriptionsAndRendering();
-        try { Close(); } catch { }
+        try { Close(); } catch (Exception ex) { Diag.RecordSwallowed("WhatsNewWindow", ex); }
     }
 
     private void PopulateAllRowsForPage(int pageIdx)

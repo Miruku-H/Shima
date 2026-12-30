@@ -1181,8 +1181,9 @@ public partial class IslandWindow : Window
                     return NativeMethods.HTTRANSPARENT;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("IslandWindow", ex);
                 // 布局尚未就绪时不干预，交给默认处理
             }
 
@@ -1780,8 +1781,9 @@ public partial class IslandWindow : Window
             if (_foregroundWinEventHook == IntPtr.Zero)
                 _foregroundWinEventProc = null;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow", ex);
             _foregroundWinEventHook = IntPtr.Zero;
             _foregroundWinEventProc = null;
         }
@@ -1797,8 +1799,9 @@ public partial class IslandWindow : Window
             if (hook != IntPtr.Zero)
                 _ = NativeMethods.UnhookWinEvent(hook);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow", ex);
         }
         finally
         {
@@ -7780,8 +7783,9 @@ public partial class IslandWindow : Window
                     heightPx,
                     out luma);
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("IslandWindow", ex);
                 _backdropSampler.RecordCoordinateFailure(started);
             }
 
@@ -7811,8 +7815,9 @@ public partial class IslandWindow : Window
             if (asyncOverride is null)
                 fg = NativeMethods.GetForegroundWindow();
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow", ex);
             _backdropSampler.RecordCoordinateFailure(started);
             Volatile.Write(ref _backdropSampleInFlight, 0);
             ApplyBackdropSampleResult(generation, success: false, luma: 0.0, fg);
@@ -7834,8 +7839,9 @@ public partial class IslandWindow : Window
                     success = _backdropSampler.TrySampleDarkBackdrop(leftPx, topPx, widthPxAsync, heightPxAsync, out luma);
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("IslandWindow", ex);
                 success = false;
                 luma = 0.0;
             }
@@ -7855,8 +7861,9 @@ public partial class IslandWindow : Window
                             ApplyBackdropSampleResult(generation, success, luma, fg);
                         });
                     }
-                    catch
+                    catch (Exception ex)
                     {
+                        Diag.RecordSwallowed("IslandWindow", ex);
                         Volatile.Write(ref _backdropSampleInFlight, 0);
                     }
                 }
@@ -8609,8 +8616,9 @@ public partial class IslandWindow : Window
             MilestoneSplitBannerSwapSnapshot.Opacity = 1;
             MilestoneSplitBannerSwapOutShift.Y = 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow", ex);
             MilestoneSplitBannerSwapSnapshot.Source = null;
             MilestoneSplitBannerSwapSnapshot.Visibility = Visibility.Collapsed;
         }
@@ -9048,7 +9056,7 @@ public partial class IslandWindow : Window
             var r = element.TransformToAncestor(this).TransformBounds(new Rect(x, y, w, h));
             return $"{(int)Math.Round(r.X)},{(int)Math.Round(r.Y)},{(int)Math.Round(r.Width)}x{(int)Math.Round(r.Height)}";
         }
-        catch { return "?"; }
+        catch (Exception ex) { Diag.RecordSwallowed("IslandWindow", ex); return "?"; }
     }
 #endif
 }

@@ -223,7 +223,7 @@ public partial class IslandWindow
         _pluginTextInputActive = true;
         WindowInterop.SetNoActivate(this, noActivate: false);
         try { Activate(); }
-        catch { }
+        catch (Exception ex) { Diag.RecordSwallowed("IslandWindow.Plugins", ex); }
     }
 
     private void EndPluginTextInput()
@@ -767,8 +767,9 @@ public partial class IslandWindow
             PluginSwapSnapshot.Opacity = 1.0;
             PluginSwapOutShift.Y = 0;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.Plugins", ex);
             PluginSwapSnapshot.Source = null;
             PluginSwapSnapshot.Visibility = Visibility.Collapsed;
         }

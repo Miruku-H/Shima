@@ -82,6 +82,7 @@ internal sealed class PluginFileSnapshotSource : IDisposable
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
+            Shima.Core.Diag.RecordSwallowed("PluginFileSnapshotSource", ex);
             // Missing, locked, incomplete or invalid: no delivery and no lease renewal.
         }
         finally

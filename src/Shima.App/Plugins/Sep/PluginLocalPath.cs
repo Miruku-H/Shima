@@ -110,8 +110,9 @@ internal static partial class PluginLocalPath
             {
                 candidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(raw));
             }
-            catch
+            catch (Exception ex)
             {
+                Shima.Core.Diag.RecordSwallowed("PluginLocalPath", ex);
                 continue;
             }
 

@@ -610,8 +610,9 @@ public partial class IslandWindow
         {
             loaded = await Task.Run(() => RecentMediaStore.LoadArtwork(artworkPath, decodePixelWidth: 176)).ConfigureAwait(false);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.RecentMedia", ex);
             loaded = null;
         }
 
@@ -620,8 +621,9 @@ public partial class IslandWindow
         {
             _ = Dispatcher.BeginInvoke(() => CompleteRecentArtworkDecode(artworkPath, generation, loaded));
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("IslandWindow.RecentMedia", ex);
         }
     }
 

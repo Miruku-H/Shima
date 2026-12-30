@@ -133,7 +133,7 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
         var cts = Interlocked.Exchange(ref _cts, null);
         if (cts is not null)
         {
-            try { cts.Cancel(); } catch { }
+            try { cts.Cancel(); } catch (Exception ex) { Diag.RecordSwallowed("ClipboardProvider", ex); }
             cts.Dispose();
         }
 
@@ -145,7 +145,7 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
             _source.RemoveHook(OnMessage);
             _source.Dispose();
         }
-        catch { /* 退出路径不抛异常 */ }
+        catch (Exception ex) { Diag.RecordSwallowed("ClipboardProvider", ex); /* 退出路径不抛异常 */ }
 
         _source = null;
         _lastSequenceNumber = 0;
@@ -173,6 +173,7 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("ClipboardProvider", ex);
             // 剪贴板被占用或格式异常，不记录正文，也不将读取失败的版本标为已处理。
             DebugReadFailCount++;
             DebugLastError = ex.GetType().Name;
@@ -441,6 +442,7 @@ public sealed partial class ClipboardProvider : IIslandProvider, IDisposable
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("ClipboardProvider", ex);
             DebugReadFailCount++;
             DebugLastError = ex.GetType().Name;
         }

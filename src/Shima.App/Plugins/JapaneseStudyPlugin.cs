@@ -422,7 +422,7 @@ internal sealed class JapaneseStudyPlugin : IDisposable
                     return (value.Mode, value.Right);
                 }
             }
-            catch (JsonException) { /* 偏好损坏时回落默认模式 */ }
+            catch (JsonException ex) { Diag.RecordSwallowed("JapaneseStudyPlugin", ex); /* 偏好损坏时回落默认模式 */ }
         }
         return (JapaneseStudyMode.Furigana, false);
     }

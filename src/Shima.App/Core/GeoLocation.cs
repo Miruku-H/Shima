@@ -90,13 +90,15 @@ public static class GeoLocation
             LastError = "canceled";
             return null;
         }
-        catch (TimeoutException)
+        catch (TimeoutException ex)
         {
+            Diag.RecordSwallowed("GeoLocation", ex);
             LastError = "timeout";
             return null;
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("GeoLocation", ex);
             LastError = ex.GetType().Name;
             return null;
         }
@@ -136,6 +138,7 @@ public static class GeoLocation
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("GeoLocation", ex);
             LastError = $"geo/{ex.GetType().Name}";
             return null;
         }
@@ -203,8 +206,9 @@ public static class GeoLocation
 
             return new Region(province, sorted);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("GeoLocation", ex);
             return null;
         }
 

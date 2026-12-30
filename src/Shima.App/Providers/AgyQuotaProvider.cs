@@ -200,8 +200,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
             return HasLocalInstallIn(profile);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyQuotaProvider", ex);
             return false;
         }
     }
@@ -217,8 +218,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             var powertoolsDir = Path.Combine(agyRoot, "plugin_data", "agy-powertools");
             return Directory.Exists(shimaSyncDir) || Directory.Exists(powertoolsDir) || Directory.Exists(agyRoot);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyQuotaProvider", ex);
             return false;
         }
     }
@@ -1769,8 +1771,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                     watcher = null;
                 }
             }
-            catch
+            catch (Exception ex)
             {
+                Diag.RecordSwallowed("AgyQuotaProvider", ex);
                 if (watcher is not null) DisposeWatcher(watcher);
             }
         }
@@ -1807,8 +1810,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             watcher.Error -= OnWatcherError;
             watcher.Dispose();
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyQuotaProvider", ex);
             // Ignore shutdown races.
         }
     }
@@ -1850,8 +1854,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
                 watcher = null;
             }
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyQuotaProvider", ex);
             if (watcher is not null) DisposeWalWatcher(watcher);
         }
     }
@@ -1881,8 +1886,9 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             watcher.Error -= OnWalWatcherError;
             watcher.Dispose();
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AgyQuotaProvider", ex);
             // Ignore shutdown races.
         }
     }

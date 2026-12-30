@@ -113,7 +113,7 @@ internal static class LegacyIdentity
             {
                 if (File.Exists(temp)) File.Delete(temp);
             }
-            catch { }
+            catch (Exception swallowedEx) { Diag.RecordSwallowed("LegacyIdentity", swallowedEx); }
         }
     }
 }
