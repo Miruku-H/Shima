@@ -192,7 +192,7 @@ const enJsonLd = {
       isAccessibleForFree: true,
       inLanguage: ["en", "zh-CN"],
       url: "https://shima.miruku.tech/",
-      downloadUrl: "https://shima.miruku.tech/download/latest/Shima.exe",
+      downloadUrl: "https://shima.miruku.tech/download/latest/Shima-Setup.exe",
       codeRepository: "https://github.com/Miruku-H/Shima",
       image: "https://shima.miruku.tech/og-card.png",
       author: {
@@ -281,6 +281,22 @@ const altPairs = [
 ];
 for (const [a, b] of altPairs) {
   enHtml = mustReplace(enHtml, a, b, `alt/label ${a.slice(0, 30)}`);
+}
+
+// 6b. Convert static Chinese release date(s) inside <span data-date> to English for crawlers
+const EN_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+let dateConverted = 0;
+enHtml = enHtml.replace(
+  /<span data-date>(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日<\/span>/g,
+  (_, year, month, day) => {
+    const mIdx = Number(month) - 1;
+    if (mIdx < 0 || mIdx > 11) throw new Error(`Invalid Chinese month in data-date: ${month}`);
+    dateConverted++;
+    return `<span data-date>${EN_MONTHS[mIdx]} ${Number(day)}, ${year}</span>`;
+  }
+);
+if (dateConverted === 0) {
+  throw new Error("Missing expected Chinese <span data-date>YYYY 年 M 月 D 日</span> to localize for English");
 }
 
 // 7. Embed pre-captured ZH dictionary so clicking 中文 on /en/ restores Chinese verbatim

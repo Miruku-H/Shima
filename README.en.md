@@ -108,11 +108,18 @@
 
 Click to expand. Right-click the tray icon for settings, then press `Ctrl+K` to search or set shortcuts.
 
+**First run & verification**　Shima is an unsigned open-source build, so Windows SmartScreen may show “Windows protected your PC” on first run — click **More info → Run anyway**. You can also verify your download against `SHA256SUMS.txt` on the release page and GitHub build provenance (use `Shima.exe` for the portable build):
+
+```powershell
+Get-FileHash Shima-Setup.exe
+gh attestation verify Shima-Setup.exe --repo Miruku-H/Shima
+```
+
 <details>
 <summary><strong>Privacy and network access</strong></summary>
 
 - **Local data.** Shima collects no telemetry. Settings and file shelf records stay on your device. Clipboard history is on by default. Windows DPAPI encrypts saved text for the current user. Shima skips content marked sensitive or excluded from history. You can disable the feature in Settings.
-- **Lyrics and weather.** Enable AMLL TTML DB, NetEase Music and LRCLIB individually. Weather, precipitation forecasts and alerts are opt-in under **Features → Weather**.
+- **Lyrics and weather.** Enable AMLL TTML DB, NetEase Music and LRCLIB individually. Weather, precipitation forecasts and alerts are opt-in under **Features → Weather**, with weather data by [Open-Meteo](https://open-meteo.com/) (CC BY 4.0) and reverse geocoding by [OpenStreetMap](https://www.openstreetmap.org/copyright) (© OpenStreetMap contributors, ODbL).
 - **Antigravity.** When Shima detects `~/.gemini/antigravity`, it reads local session databases and synced data in read-only mode. It prefers `shima-quota-sync` and also supports `agy-powertools`. This module makes no network requests, reads no credentials and displays no email addresses. You can turn it off.
 - **Plugins.** The Codex companion requires separate consent. It runs with your user permissions and can access files and the network. Quota comes from the local client. Usage and context statistics come from local session logs. DPAPI encrypts note and task text. Shared settings exclude that text and plugin permissions.
 - **Updates and feedback.** On startup, Shima anonymously checks an Ed25519-signed update manifest. You can disable this check. Feedback is sent only when you submit it.
@@ -169,7 +176,10 @@ Shima originally started from [fttawa’s IslandX](https://github.com/fttawa/Isl
 
 Thanks to [@the-snowpear](https://github.com/the-snowpear) for Antigravity context usage, task progress and alerts ([#4](https://github.com/Miruku-H/Shima/pull/4), [#5](https://github.com/Miruku-H/Shima/pull/5)), to [@fttawa](https://github.com/fttawa) for ARM64 builds and update safeguards ([#6](https://github.com/Miruku-H/Shima/pull/6)), and to the [LINUX DO](https://linux.do) community for feedback.
 
+Weather and precipitation data are provided by [Open-Meteo](https://open-meteo.com/) (CC BY 4.0), and reverse geocoding data are provided by [OpenStreetMap](https://www.openstreetmap.org/copyright) (© OpenStreetMap contributors, ODbL).
+
 <p align="center">
   <em>画面の上に、静かに浮かぶ小さな島。</em><br/>
-  <sub><a href="LICENSE">MIT</a> · © 2026 fttawa (upstream) and Miruku-H (additions and changes)</sub>
+  <sub><a href="LICENSE">MIT</a> · © 2026 fttawa (upstream) and Miruku-H (additions and changes)</sub><br/>
+  <sub>Shima is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Apple Inc., Google LLC, or OpenAI.</sub>
 </p>

@@ -50,7 +50,7 @@
               "en"
             ],
             "url": "https://shima.miruku.tech/zh/",
-            "downloadUrl": "https://shima.miruku.tech/download/latest/Shima.exe",
+            "downloadUrl": "https://shima.miruku.tech/download/latest/Shima-Setup.exe",
             "codeRepository": "https://github.com/Miruku-H/Shima",
             "image": "https://shima.miruku.tech/og-card.png",
             "author": {
@@ -120,7 +120,7 @@
                 "name": "剪贴板和中转站的内容会上传吗？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "这些记录保存在电脑上。写入磁盘的剪贴板文字由 Windows 加密。你可以在「设置 → 功能」中关闭不用的功能。"
+                  "text": "不会上传，所有记录仅保存在本机。剪贴板历史默认开启，写入磁盘的文本由 Windows DPAPI 按当前用户加密，并自动跳过标记为敏感或禁止进入历史的内容。你可以随时在「设置 → 功能」中关闭剪贴板历史或其他不需要的功能。"
                 }
               },
               {
@@ -128,7 +128,7 @@
                 "name": "如何退出或移除 Shima？",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "右键点击系统托盘里的 Shima 图标，选择「退出 Shima」。免安装版可在关闭「开机自动启动」并退出后删除 Shima.exe。删除程序不会清除本地设置。"
+                  "text": "右键点击系统托盘里的 Shima 图标，选择「退出 Shima」。安装版可在 Windows 设置的「应用」中卸载；免安装版请先关闭「开机自动启动」，再退出并删除 Shima.exe。两种版本共用设置，删除程序不会清除本地设置。"
                 }
               },
               {
@@ -1099,6 +1099,20 @@
       .x-start { text-align:left; list-style:decimal-leading-zero; padding:0 0 0 2em; margin:30px auto 16px; max-width:36em; line-height:1.65; }
       .x-start li { padding:6px 0 6px 8px; }
       .x-start li::marker { font:14px var(--mono); color:var(--gray); }
+      .x-hero__note { margin:10px auto 0; max-width:60ch; font-size:13px; line-height:1.6; color:var(--gray); text-wrap:balance; }
+      .x-verify { margin:24px auto 0; max-width:40em; padding:18px 20px; text-align:left; border:1px solid var(--hair); border-radius:18px; background:var(--cream-2); scroll-margin-top:84px; }
+      .x-verify__title { font-family:var(--ui); font-size:14px; font-weight:600; color:var(--ink); margin:0 0 6px; }
+      .x-verify__lead { font-size:13.5px; line-height:1.65; color:var(--gray); margin:0 0 12px; }
+      .x-verify__cmds { display:grid; gap:8px; }
+      .x-cmd { display:flex; align-items:center; gap:10px; padding:8px 10px 8px 13px; border-radius:11px; border:1px solid var(--x-line); background:var(--x-well); }
+      .x-cmd code { flex:1 1 auto; min-width:0; overflow-x:auto; white-space:nowrap; font-family:var(--mono); font-size:12.5px; line-height:1.5; color:var(--ink); scrollbar-width:none; }
+      .x-cmd code::-webkit-scrollbar { display:none; }
+      .x-cmd__copy { flex:none; min-height:32px; padding:0 12px; border-radius:999px; border:1px solid var(--x-line); background:var(--x-paper); color:var(--ink); font-family:var(--ui); font-size:12px; font-weight:500; cursor:pointer; transition:transform .25s var(--spring); }
+      .x-cmd__copy:hover { background:var(--cream); }
+      .x-cmd__copy:active { transform:scale(.96); }
+      .x-verify__foot { margin:10px 0 0; font-size:12.5px; line-height:1.6; color:var(--gray); }
+      .x-dark a.x-ul { color:#faf7ee; text-decoration-color:rgba(243,241,233,.36); }
+      .x-foot-meta { margin-top:10px; font-size:12.5px; line-height:1.65; color:var(--gray); }
       #download, #settings, #faq { scroll-margin-top:72px; }
       @media (max-width:760px) and (pointer:coarse), (max-width:580px) {
         .x-hero .x-btn-row.x-actions { flex-flow:row wrap; gap:8px; max-width:none; }
@@ -1139,6 +1153,9 @@
         #faq .x-h2 { font-size:clamp(24px,7vw,30px); margin-bottom:18px; }
         .x-faq__q { font-size:19px; padding-block:16px; }
         .x-faq__a { font-size:15px; }
+        .x-verify { padding:15px 14px; border-radius:15px; }
+        .x-cmd { padding:7px 8px 7px 10px; }
+        .x-cmd code { font-size:11.5px; }
       }
     </style>
     <link rel="preload" as="image" href="/native/surface-dark.png" />
@@ -1184,7 +1201,7 @@
             <button type="button" id="lang-zh" aria-pressed="true">中文</button>
           </div>
           <button type="button" class="x-dn" id="dn" hidden role="switch" aria-checked="false" aria-label="Day / Night"><span class="x-dn__track" aria-hidden="true"><span class="x-dn__knob"><svg class="x-dn__sun" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"><circle cx="7" cy="7" r="2.6" fill="currentColor" stroke="none"/><path d="M7 .9v1.5M7 11.6v1.5M.9 7h1.5M11.6 7h1.5M2.7 2.7l1 1M10.3 10.3l1 1M2.7 11.3l1-1M10.3 3.7l1-1"/></svg><svg class="x-dn__moon" viewBox="0 0 14 14"><path d="M11.6 9.2A5.2 5.2 0 0 1 4.8 2.4a5.2 5.2 0 1 0 6.8 6.8z" fill="currentColor"/></svg></span></span></button>
-          <a class="x-pill-btn" href="/download/v2.0.1/Shima.exe" data-i="navdl">下载</a>
+          <a class="x-pill-btn" href="/download/v2.0.1/Shima-Setup.exe" data-i="navdl">下载</a>
         </div>
         <span class="x-nav__bar" id="x-scroll-bar" aria-hidden="true"></span>
       </header>
@@ -1201,16 +1218,17 @@
             <h1 data-i="h1">Windows 上的灵动岛</h1>
             <p class="x-hero__sub" data-i="sub">不用切换窗口，抬眼就能看双语歌词、切歌、查 AirPods 电量。要把文件带到另一个窗口？先拖到屏幕顶部，再从岛上拖出来。</p>
             <div class="x-btn-row x-actions">
-              <a class="x-pill-btn x-btn-lg x-download" href="/download/v2.0.1/Shima.exe" data-dl-portable data-i="dl1">下载 Windows 免安装版</a>
-              <a class="x-pill-btn x-btn-lg x-pill-btn--ghost x-download" href="/download/v2.0.1/Shima-Setup.exe" data-dl-setup data-i="dlSetup">下载 Windows 安装版</a>
+              <a class="x-pill-btn x-btn-lg x-download" href="/download/v2.0.1/Shima-Setup.exe" data-dl-setup data-i="dlSetup">下载 Windows 安装版</a>
+              <a class="x-pill-btn x-btn-lg x-pill-btn--ghost x-download" href="/download/v2.0.1/Shima.exe" data-dl-portable data-i="dl1">下载 Windows 免安装版</a>
               <a class="x-pill-btn x-btn-lg x-pill-btn--ghost x-try" href="#demo" data-i="tryDemo">在线体验</a>
               <button type="button" class="x-pill-btn x-btn-lg x-pill-btn--ghost x-send" data-i="copyLink">复制电脑端下载链接</button>
             </div>
             <div class="x-hero__fine">
-              <span class="x-hero__version"><span data-i="herofine"><span data-ver>v2.0.1</span> · x64 免安装版</span><span data-size></span></span>
+              <span class="x-hero__version"><span data-i="herofine"><span data-ver>v2.0.1</span> · x64 安装版 60 MB · 免安装版 206 MB</span><span data-size></span></span>
               <a class="x-mobile-dl" href="#download" data-i="mobileDl">下载选项</a>
               <a class="x-repo" href="https://github.com/Miruku-H/Shima" target="_blank" rel="noopener" data-i="dl2">GitHub 源码 ↗</a>
             </div>
+            <p class="x-hero__note" data-i="heroSmart">开源未签名构建，首次运行如遇 SmartScreen 提示请点「更多信息 → 仍要运行」· <a class="x-ul" href="#verify">SHA-256 与来源校验 ↓</a></p>
             <div class="x-transfer" role="status" hidden></div>
           </div>
           <div class="x-scr-wrap">
@@ -1340,6 +1358,7 @@
                   <h3 class="x-h3" data-i="eT">出门前，看一眼何时下雨</h3>
                   <p class="x-lead" data-i="eP">点开时钟，查看秒数、日期和本地时区。开启天气后，还能查看逐小时预报、近期降雨和天气预警。</p>
                   <p class="x-detail" data-i="eDetail">绿点代表摄像头，橙点代表麦克风，蓝点代表定位。连接 U 盘或网络状态变化时，岛上也会显示提示。在 Windows 11 上还能直接切换省电模式。</p>
+                  <p class="x-detail" data-i="eAttr">天气数据由 <a class="x-ul" href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）提供，逆地理编码地名来自 <a class="x-ul" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>（ODbL）。</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" id="appearance" data-step="4">
@@ -1540,8 +1559,8 @@
             <p class="x-eyebrow" data-i="prEy">隐私</p>
             <h2 class="x-h2 x-rev" data-i="prH" style="margin-bottom: 64px">哪些数据留在本机，哪些功能需要联网？</h2>
             <div class="x-priv">
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">本地存储</h3><p data-i="pr1P">设置、剪贴板历史和文件中转记录保存在本机。保存到磁盘的剪贴板文字由 Windows 使用当前用户的凭据加密。Shima 不收集使用数据。</p></div>
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">歌词、天气与更新</h3><p data-i="pr2P">歌词和天气默认关闭。开启后，Shima 会向相应服务查询歌词或天气。自动更新单独检查带数字签名的版本清单，可在设置中关闭。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">本地存储</h3><p data-i="pr1P">设置、剪贴板历史和文件中转记录保存在本机，Shima 不收集遥测数据。剪贴板历史默认开启，落盘文本由 Windows DPAPI 按当前用户加密，自动跳过标记为敏感或禁止进入历史的内容，也可随时在「设置 → 功能」中关闭。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">歌词、天气与更新</h3><p data-i="pr2P">歌词和天气默认关闭。开启后，Shima 会向相应服务查询歌词或天气（天气数据由 <a class="x-ul" href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）提供，地名解析来自 <a class="x-ul" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>（ODbL））。自动更新单独检查带数字签名的版本清单，可在设置中关闭。</p></div>
               <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr3T">Antigravity 用量</h3><p data-i="pr3P">Shima 在本机读取用量与任务进度，不读取账号密码或访问令牌。切换账号时，界面显示你设置的别名。</p></div>
             </div>
           </div>
@@ -1592,13 +1611,28 @@
           <div class="x-narrow" style="text-align: center">
             <h2 class="x-h2 x-rev" data-i="dlH">下载 Shima</h2>
             <div class="x-btn-row" style="justify-content: center; margin: 32px 0 16px">
-              <a class="x-pill-btn x-btn-lg" href="/download/v2.0.1/Shima.exe" data-dl-portable data-i="dl1b"><span>下载免安装版 · <span data-ver>v2.0.1</span></span></a>
-              <a class="x-pill-btn x-pill-btn--ghost x-btn-lg" href="/download/v2.0.1/Shima-Setup.exe" data-dl-setup data-i="dlSetupB">下载安装版</a>
-              <a class="x-pill-btn x-pill-btn--ghost x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima.exe" data-dl-gh target="_blank" rel="noopener" data-i="dlGh">备用下载 · GitHub</a>
+              <a class="x-pill-btn x-btn-lg" href="/download/v2.0.1/Shima-Setup.exe" data-dl-setup data-i="dlSetupB"><span>下载安装版 · <span data-ver>v2.0.1</span> · 60 MB</span></a>
+              <a class="x-pill-btn x-pill-btn--ghost x-btn-lg" href="/download/v2.0.1/Shima.exe" data-dl-portable data-i="dl1b">下载免安装版 · 206 MB</a>
+              <a class="x-pill-btn x-pill-btn--ghost x-btn-lg" href="https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima-Setup.exe" data-dl-gh target="_blank" rel="noopener" data-i="dlGh">备用下载 · GitHub</a>
             </div>
             <div class="x-release-info"><span data-i="dlCap">适用于 64 位 Windows 10（1809 及以上）和 Windows 11</span><span data-size></span> · <span data-date>2026 年 12 月 25 日</span></div>
+            <div class="x-verify" id="verify">
+              <div class="x-verify__title" data-i="verifyTitle">首次运行与文件校验</div>
+              <p class="x-verify__lead" data-i="verifyLead">Shima 是未签名的开源构建，首次运行可能触发 Windows SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息 → 仍要运行」即可。你也可以对照 <a class="x-ul" href="/download/v2.0.1/SHA256SUMS.txt" data-dl-sums target="_blank" rel="noopener">SHA256SUMS.txt</a> 自行校验哈希与 GitHub 构建来源证明：</p>
+              <div class="x-verify__cmds x-code">
+                <div class="x-cmd">
+                  <code>Get-FileHash Shima-Setup.exe</code>
+                  <button type="button" class="x-cmd__copy" data-copy-cmd="Get-FileHash Shima-Setup.exe" data-i="copyCmd">复制</button>
+                </div>
+                <div class="x-cmd">
+                  <code>gh attestation verify Shima-Setup.exe --repo Miruku-H/Shima</code>
+                  <button type="button" class="x-cmd__copy" data-copy-cmd="gh attestation verify Shima-Setup.exe --repo Miruku-H/Shima" data-i="copyCmd">复制</button>
+                </div>
+              </div>
+              <p class="x-verify__foot" data-i="verifyFoot">下载免安装版时，将上述命令中的 Shima-Setup.exe 替换为 Shima.exe。</p>
+            </div>
             <ol class="x-start">
-              <li data-i="start1">将 Shima.exe 保存到固定文件夹，双击即可运行。开启自启动后请勿移动文件。</li>
+              <li data-i="start1">安装版双击 Shima-Setup.exe 按提示安装；免安装版将 Shima.exe 保存到固定文件夹双击即可运行。两种版本共用设置。</li>
               <li data-i="start2">点击屏幕顶部的灵动岛展开卡片，右键切换视图。</li>
               <li><span data-i="start3">右键点击托盘图标打开设置。歌词和天气默认关闭，可分别在「音乐与歌词」和「天气与位置」中开启。</span> <a class="x-ul" href="#settings" data-i="seeSettings">查看设置示例 ↑</a></li>
             </ol>
@@ -1633,11 +1667,11 @@
               </details>
               <details class="x-faq__item">
                 <summary class="x-faq__q" data-i="fq6">剪贴板和中转站的内容会上传吗？</summary>
-                <p class="x-faq__a" data-i="fa6">这些记录保存在电脑上。写入磁盘的剪贴板文字由 Windows 加密。你可以在「设置 → 功能」中关闭不用的功能。</p>
+                <p class="x-faq__a" data-i="fa6">不会上传，所有记录仅保存在本机。剪贴板历史默认开启，写入磁盘的文本由 Windows DPAPI 按当前用户加密，并自动跳过标记为敏感或禁止进入历史的内容。你可以随时在「设置 → 功能」中关闭剪贴板历史或其他不需要的功能。</p>
               </details>
               <details class="x-faq__item">
                 <summary class="x-faq__q" data-i="fq7">如何退出或移除 Shima？</summary>
-                <p class="x-faq__a" data-i="fa7">右键点击系统托盘里的 Shima 图标，选择「退出 Shima」。免安装版可在关闭「开机自动启动」并退出后删除 Shima.exe。删除程序不会清除本地设置。</p>
+                <p class="x-faq__a" data-i="fa7">右键点击系统托盘里的 Shima 图标，选择「退出 Shima」。安装版可在 Windows 设置的「应用」中卸载；免安装版请先关闭「开机自动启动」，再退出并删除 Shima.exe。两种版本共用设置，删除程序不会清除本地设置。</p>
               </details>
               <details class="x-faq__item" id="feedback">
                 <summary class="x-faq__q" data-i="fq8">如何检查更新或反馈问题？</summary>
@@ -1661,6 +1695,8 @@
             <a href="/en/">English</a>
           </nav>
           <p class="x-mono">Shima 島 · <a class="x-ul" href="https://github.com/Miruku-H/Shima/blob/main/LICENSE" data-i="lic">MIT 许可证与版权声明</a></p>
+          <p class="x-foot-meta" data-i="footAttr">天气数据由 <a class="x-ul" href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）提供 · 逆地理编码数据 <a class="x-ul" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>（ODbL）</p>
+          <p class="x-foot-meta" data-i="footDisclaimer">Shima 为独立开源项目，与 Apple、Google、OpenAI 无任何关联、授权或赞助关系。</p>
         </div>
       </footer>
     </div>
@@ -1725,7 +1761,7 @@
           ch5: "No ads",
           dl1: "Download portable",
           dlSetup: "Download installer",
-          dlSetupB: "Installer",
+          dlSetupB: "<span>Download installer · <span data-ver>v2.0.1</span> · 60 MB</span>",
           dl2: "GitHub ↗",
           tryDemo: "Try it here",
           copyLink: "Copy download link for PC",
@@ -1734,10 +1770,11 @@
           releases: "All versions",
           changes: "What’s new",
           designNotes: "Design notes",
-          dl1b: "<span>Download portable · <span data-ver>v2.0.1</span></span>",
+          dl1b: "Download portable · 206 MB",
           dlGh: "Backup download · GitHub",
           visit: "Explore the wallpaper ↗",
-          herofine: "<span data-ver>v2.0.1</span> · Portable x64 app",
+          herofine: "<span data-ver>v2.0.1</span> · x64 Installer 60 MB · Portable 206 MB",
+          heroSmart: "Unsigned open-source build — if SmartScreen appears, choose More info → Run anyway · <a class=\"x-ul\" href=\"#verify\">Verify SHA-256 &amp; attestation ↓</a>",
           statement: "A song starts, the lyrics appear. Open your AirPods case and the island shows the charge. When you’re done, it slips back into a small clock.",
           benefit1: "Music",
           benefit2: "Work",
@@ -1832,9 +1869,9 @@
           prEy: "Privacy",
           prH: "What stays on your PC and what goes online",
           pr1T: "Stored on your PC",
-          pr1P: "Settings, clipboard history, and shelf entries stay on your PC. Windows encrypts saved clipboard text for your user account. Shima collects no usage telemetry.",
+          pr1P: "Settings, clipboard history, and file shelf entries stay on your PC; Shima collects no telemetry. Clipboard history is enabled by default, stored locally with Windows DPAPI encryption for your user account, skips items marked sensitive or excluded from history, and can be turned off anytime in Settings → Features.",
           pr2T: "Online services",
-          pr2P: "Lyrics and weather are off by default. Enabling either lets Shima query the relevant service. Update checks use a digitally signed release manifest and can be disabled separately.",
+          pr2P: "Lyrics and weather are off by default. Enabling either lets Shima query the relevant service (weather by <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a> (CC BY 4.0) and reverse geocoding by <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a> (ODbL)). Update checks use a digitally signed release manifest and can be disabled separately.",
           pr3T: "Antigravity data",
           pr3P: "Shima reads usage and task progress locally. It does not read passwords or access tokens. Account aliases let you switch profiles without displaying email addresses.",
           stGen: "General",
@@ -1851,7 +1888,11 @@
           setCap: "Right-click the Shima icon in the system tray to open Settings (press Ctrl+K inside to fuzzy-search). Select a tab above to preview each page.",
           dlH: "Download Shima",
           dlCap: "Windows 10 (1809 or later) or Windows 11 · x64",
-          start1: "Save Shima.exe in a permanent folder and double-click to run it. Keep it there if you enable launch at startup.",
+          verifyTitle: "First run &amp; verification",
+          verifyLead: "Shima is an unsigned open-source build, so Windows SmartScreen may show “Windows protected your PC” on first run — click More info → Run anyway. You can also verify your download against <a class=\"x-ul\" href=\"/download/v2.0.1/SHA256SUMS.txt\" data-dl-sums target=\"_blank\" rel=\"noopener\">SHA256SUMS.txt</a> and GitHub build provenance:",
+          copyCmd: "Copy",
+          verifyFoot: "For the portable build, replace Shima-Setup.exe with Shima.exe in the commands above.",
+          start1: "For the installer, run Shima-Setup.exe and follow the prompts. For portable use, save Shima.exe in a permanent folder and double-click to run. Both share settings.",
           start2: "Click the island at the top of your screen to open a card. Right-click to change views.",
           start3: "Right-click the tray icon to open Settings. Lyrics and weather are off by default. Enable them in Music &amp; Lyrics and Weather &amp; Location.",
           seeSettings: "Preview settings ↑",
@@ -1868,12 +1909,14 @@
           fq5: "Will my music player work?",
           fa5: "Shima uses Windows media controls. If Windows shows the track and playback controls, try pausing or skipping a song. Support varies by player and browser. Lyrics also depend on accurate track and artist details.",
           fq6: "Does Shima upload my clipboard or files?",
-          fa6: "Clipboard and file shelf records stay on your PC. Windows encrypts clipboard text saved to disk. Turn off features you don’t use in Settings → Features.",
+          fa6: "No — clipboard and file shelf records stay on your PC. Clipboard history is enabled by default, stored locally with Windows DPAPI encryption for your user account, and skips items marked sensitive or excluded from history. You can turn off clipboard history or any other feature anytime in Settings → Features.",
           fq7: "How do I quit or remove Shima?",
-          fa7: "Right-click the tray icon and choose Quit Shima. To remove the portable app, turn off Launch at startup, quit and delete Shima.exe. Your local settings remain on the PC.",
+          fa7: "Right-click the tray icon and choose Quit Shima. Uninstall the installer version from Apps in Windows Settings. For portable use, turn off Launch at startup, quit, and delete Shima.exe. Both versions share settings, and removing the app keeps your local settings.",
           fq8: "How do I check for updates or send feedback?",
           fa8: "Right-click the tray icon and open Settings → About &amp; data. Choose Check for Updates or Send Feedback. You don’t need a GitHub account.",
           lic: "MIT license and copyright notices",
+          footAttr: "Weather data by <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a> (CC BY 4.0) · Reverse geocoding <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a> (ODbL)",
+          footDisclaimer: "Shima is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Apple Inc., Google LLC, or OpenAI.",
           h1: "A Dynamic Island for Windows",
           jumpMusic: "Music and lyrics",
           jumpPods: "AirPods battery",
@@ -1886,6 +1929,7 @@
           cDetail: "Open a running task to check its progress and see how much context goes to messages, tools, and system instructions.",
           dDetail: "In the Windows app, click a clipboard entry to paste it into the active window, or right-click to copy it again.",
           eDetail: "A green dot means the camera is in use, orange indicates the microphone, and blue indicates location access. Shima also shows USB and network changes and lets you toggle Energy Saver on Windows 11.",
+          eAttr: "Weather data by <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a> (CC BY 4.0); reverse geocoding by <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a> (ODbL).",
           fDetail: "Pin Shima to one display or have it follow your pointer between monitors. Choose 90%, 100%, or 115% scale.",
           setEy: "Shima 2.0.1",
           setH: "Settings and plugins"
@@ -2218,6 +2262,15 @@
           }
         });
         document.addEventListener("shima:lang", function () { transfer.hidden = true; });
+        $$("[data-copy-cmd]").forEach(function (btn) {
+          btn.addEventListener("click", async function () {
+            var ok = await window.shimaCopy(btn.dataset.copyCmd);
+            if (!ok) return;
+            btn.textContent = lang === "zh" ? "已复制" : "Copied";
+            clearTimeout(btn._t);
+            btn._t = setTimeout(function () { btn.textContent = lang === "zh" ? "复制" : "Copy"; }, 1600);
+          });
+        });
         $("a[href='#feedback']").addEventListener("click", function () { $("#feedback").open = true; });
         if (location.hash === "#feedback") $("#feedback").open = true;
         $$(".x-faq__item").forEach(function (el) {
@@ -2347,7 +2400,7 @@
     <script>
       /* current-release labels & download URLs always revalidate /update.json, falling back to raw GitHub manifest and Releases API */
       (function () {
-        var FALLBACK = "v2.0.1", FALLBACK_ISO = "2026-12-25T00:54:43Z", FALLBACK_SIZE = 205487067, FALLBACK_SETUP = 59690743;
+        var FALLBACK = "v2.0.1", FALLBACK_ISO = "2026-12-25T14:25:45Z", FALLBACK_SIZE = 205609947, FALLBACK_SETUP = 59709152;
         var size = FALLBACK_SIZE, setup = FALLBACK_SETUP, ver = FALLBACK, pubIso = FALLBACK_ISO;
         var MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
         var fmtDate = function (iso) {
@@ -2367,36 +2420,51 @@
             document.querySelectorAll('[data-i="' + key + '"]').forEach(function (el) { el.textContent = value; });
           };
           document.querySelectorAll("[data-ver]").forEach(function (el) { el.textContent = ver; });
-          document.querySelectorAll("#download [data-size]").forEach(function (el) { el.textContent = mb(size); });
-          document.querySelectorAll("#hero [data-size]").forEach(function (el) {
+          document.querySelectorAll("#download [data-size], #hero [data-size]").forEach(function (el) {
             el.textContent = setup ? "" : mb(size);
           });
           document.querySelectorAll("[data-date]").forEach(function (el) { el.textContent = fmtDate(pubIso); });
-          document.querySelectorAll("a[data-dl-portable], a[data-i='navdl']").forEach(function (el) { el.href = base + "Shima.exe"; });
+          document.querySelectorAll("a[data-i='navdl']").forEach(function (el) {
+            el.href = base + (setup ? "Shima-Setup.exe" : "Shima.exe");
+          });
           document.querySelectorAll("a[data-dl-gh]").forEach(function (el) {
-            el.href = "https://github.com/Miruku-H/Shima/releases/download/" + ver + "/Shima.exe";
+            el.href = "https://github.com/Miruku-H/Shima/releases/download/" + ver + "/" + (setup ? "Shima-Setup.exe" : "Shima.exe");
+          });
+          document.querySelectorAll("a[data-dl-sums]").forEach(function (el) {
+            el.href = base + "SHA256SUMS.txt";
           });
           document.querySelectorAll("[data-dl-setup]").forEach(function (el) {
             el.hidden = !setup;
             el.href = base + "Shima-Setup.exe";
             if (el.closest("#download")) {
-              el.textContent = (zh ? "下载安装版" : "Download installer") + mb(setup);
+              el.textContent = (zh ? "下载安装版 · " : "Download installer · ") + ver + mb(setup);
             } else {
               el.textContent = zh ? "下载 Windows 安装版" : "Download installer";
             }
           });
-          label("dl1", zh ? "下载 Windows 免安装版" : "Download portable");
-          label("dl1b", (zh ? "下载免安装版" : "Download portable") + " · " + ver);
+          document.querySelectorAll("[data-dl-portable]").forEach(function (el) {
+            el.href = base + "Shima.exe";
+            el.classList.toggle("x-pill-btn--ghost", !!setup);
+            if (el.closest("#download")) {
+              el.textContent = setup
+                ? (zh ? "下载免安装版" : "Download portable") + mb(size)
+                : (zh ? "下载免安装版 · " : "Download portable · ") + ver + mb(size);
+            } else {
+              el.textContent = zh ? "下载 Windows 免安装版" : "Download portable";
+            }
+          });
           if (setup) {
             label("herofine", zh
-              ? ver + " · x64 免安装版 " + mbVal(size) + " · 安装版 " + mbVal(setup)
-              : ver + " · x64 Portable " + mbVal(size) + " · Installer " + mbVal(setup));
-            label("start1", zh ? "免安装版将 Shima.exe 保存到固定文件夹双击即可运行；安装版打开 Shima-Setup.exe 按提示安装。两种版本共用设置。" :
-              "For portable use, save Shima.exe in a permanent folder and double-click to run. For the installer, run Shima-Setup.exe and follow the prompts. Both share settings.");
-            label("fa7", zh ? "右键托盘图标退出 Shima。安装版可从 Windows 设置的“应用”中卸载。免安装版请先关闭开机自动启动，再退出并删除 Shima.exe。两种版本共用设置。" :
-              "Quit Shima from the tray. Uninstall from Apps in Windows Settings. For portable use, disable launch at startup, quit and delete Shima.exe. Both versions share settings.");
+              ? ver + " · x64 安装版 " + mbVal(setup) + " · 免安装版 " + mbVal(size)
+              : ver + " · x64 Installer " + mbVal(setup) + " · Portable " + mbVal(size));
+            label("start1", zh ? "安装版双击 Shima-Setup.exe 按提示安装；免安装版将 Shima.exe 保存到固定文件夹双击即可运行。两种版本共用设置。" :
+              "For the installer, run Shima-Setup.exe and follow the prompts. For portable use, save Shima.exe in a permanent folder and double-click to run. Both share settings.");
+            label("fa7", zh ? "右键点击系统托盘里的 Shima 图标，选择「退出 Shima」。安装版可在 Windows 设置的「应用」中卸载；免安装版请先关闭「开机自动启动」，再退出并删除 Shima.exe。两种版本共用设置，删除程序不会清除本地设置。" :
+              "Right-click the tray icon and choose Quit Shima. Uninstall the installer version from Apps in Windows Settings. For portable use, turn off Launch at startup, quit, and delete Shima.exe. Both versions share settings, and removing the app keeps your local settings.");
           } else {
             label("herofine", ver + (zh ? " · x64 免安装版" : " · Portable x64 app"));
+            label("start1", zh ? "将 Shima.exe 保存到固定文件夹，双击即可运行。开启自启动后请勿移动文件。" :
+              "Save Shima.exe in a permanent folder and double-click to run it. Keep it there if you enable launch at startup.");
           }
         };
         var apply = function (tag, iso, bytes, installerBytes) {

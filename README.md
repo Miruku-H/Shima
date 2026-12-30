@@ -108,11 +108,18 @@
 
 单击展开卡片，右键托盘图标打开设置。按 `Ctrl+K` 搜索选项，也可以在「功能 → 快捷键」里自定义操作。
 
+**首次运行与校验**　Shima 为未签名的开源构建，首次运行时 Windows SmartScreen 可能会提示「Windows 已保护你的电脑」，点击**「更多信息 → 仍要运行」**即可继续。你也可以对照发布页的 `SHA256SUMS.txt` 自行校验哈希与构建来源证明（免安装版将文件名替换为 `Shima.exe`）：
+
+```powershell
+Get-FileHash Shima-Setup.exe
+gh attestation verify Shima-Setup.exe --repo Miruku-H/Shima
+```
+
 <details>
 <summary><strong>隐私与联网</strong>　哪些数据留在本机？</summary>
 
 - **本机数据。** Shima 不收集遥测。设置和文件中转记录保存在本机。剪贴板历史默认开启，落盘文本由 Windows DPAPI 按当前用户加密，跳过标记为敏感或禁止进入历史的内容。可在设置中关闭。
-- **歌词与天气。** 歌词可分别启用 AMLL TTML DB、网易云音乐和 LRCLIB。天气、降水预报与预警需要在「功能 → 天气」中开启。
+- **歌词与天气。** 歌词可分别启用 AMLL TTML DB、网易云音乐和 LRCLIB。天气、降水预报与预警需要在「功能 → 天气」中开启，天气数据由 [Open-Meteo](https://open-meteo.com/)（CC BY 4.0）提供，逆地理编码地名来自 [OpenStreetMap](https://www.openstreetmap.org/copyright)（© OpenStreetMap contributors，ODbL）。
 - **Antigravity。** 检测到 `~/.gemini/antigravity` 后，模块会只读访问本地会话数据库和同步数据，优先使用 `shima-quota-sync`，兼容 `agy-powertools`。模块不联网、不读凭据、不展示邮箱，可随时关闭。
 - **插件。** Codex 伴生程序需要单独确认，以当前用户权限运行，可访问文件和网络。额度来自本机客户端，用量和上下文来自本地会话日志。待办与便签正文由 DPAPI 加密，分享设置时不含正文和插件授权。
 - **更新与反馈。** 启动时匿名检查经 Ed25519 签名的更新清单，可在设置中关闭。只有主动提交反馈时才会发送反馈内容。
@@ -169,7 +176,10 @@ Shima 最初起步于 [fttawa 的 IslandX](https://github.com/fttawa/IslandX)（
 
 感谢 [@the-snowpear](https://github.com/the-snowpear) 带来的 Antigravity 上下文、任务清单和预警动画（[#4](https://github.com/Miruku-H/Shima/pull/4)、[#5](https://github.com/Miruku-H/Shima/pull/5)），感谢 [@fttawa](https://github.com/fttawa) 加入 ARM64 构建与跨架构更新防护（[#6](https://github.com/Miruku-H/Shima/pull/6)），也感谢 [LINUX DO](https://linux.do) 社区的反馈。
 
+天气预报与降水数据由 [Open-Meteo](https://open-meteo.com/)（CC BY 4.0）提供，逆地理编码地名数据来自 [OpenStreetMap](https://www.openstreetmap.org/copyright)（© OpenStreetMap contributors，ODbL）。
+
 <p align="center">
   <em>画面の上に、静かに浮かぶ小さな島。</em><br/>
-  <sub><a href="LICENSE">MIT</a> · © 2026 fttawa（上游）与 Miruku-H（新增及修改）</sub>
+  <sub><a href="LICENSE">MIT</a> · © 2026 fttawa（上游）与 Miruku-H（新增及修改）</sub><br/>
+  <sub>Shima 为独立开源项目，与 Apple、Google、OpenAI 无任何关联、授权或赞助关系。</sub>
 </p>
