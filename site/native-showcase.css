@@ -64,15 +64,22 @@
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
-  width: 100%;
-  height: 100%;
   max-width: none;
   object-fit: contain;
 }
 .capture.morphing :is(img, canvas, video):first-child {
-  will-change: clip-path, opacity;
+  will-change: clip-path, opacity, transform;
   opacity: var(--m-ink);
   clip-path: var(--m-mask, none);
+  transform: translate(-50%, calc(-50% + var(--m-in-y, 0px)));
+}
+.capture.morphing.morph-top :is(img, canvas, video),
+.capture.morphing.morph-top .capture-out {
+  top: 0;
+  transform: translate(-50%, 0);
+}
+.capture.morphing.morph-top :is(img, canvas, video):first-child {
+  transform: translate(-50%, var(--m-in-y, 0px));
 }
 .capture.morphing .capture-out {
   z-index: 1;
@@ -86,9 +93,23 @@
   cursor: default;
   opacity: 1;
 }
+/* Top-edge anchoring across desktop demo stages, matching Windows IslandWindow LayoutShift.Y. */
+.x-desk[data-demo='music'] .capture {
+  top: 24px;
+  transform: translateX(-50%);
+}
+.x-desk[data-demo='sys'] .capture {
+  top: 26px;
+  transform: translateX(-50%);
+}
 .x-desk[data-demo='clip'] .capture {
-  top: 36%;
+  top: 18px;
+  transform: translateX(-50%);
   touch-action: none;
+}
+.x-desk[data-demo='agy'] .capture {
+  top: 14px;
+  transform: translateX(-50%);
 }
 .x-desk[data-demo='adapt'] .capture {
   touch-action: none;
@@ -97,7 +118,10 @@
 #split-div {
   z-index: 3;
 }
+.x-tell__stage .x-stage-item[data-item='5'] .capture :is(img, canvas, video),
 .x-desk[data-demo='agy'] .capture :is(img, canvas, video) {
+  width: var(--recording-width);
+  max-width: 100%;
   max-height: 390px;
 }
 .x-desk[data-demo='agy'] {
@@ -237,7 +261,7 @@
   min-width: 0;
   height: auto;
   max-width: 420px;
-  aspect-ratio: 840/352;
+  aspect-ratio: 858/362;
   object-fit: contain;
 }
 .x-craft, .x-spring-vis {
@@ -298,6 +322,18 @@
   #hero-isl {
     top: 8px;
     bottom: 30px;
+  }
+  .x-desk[data-demo='music'] .capture {
+    top: 16px;
+  }
+  .x-desk[data-demo='sys'] .capture {
+    top: 20px;
+  }
+  .x-desk[data-demo='clip'] .capture {
+    top: 14px;
+  }
+  .x-desk[data-demo='agy'] .capture {
+    top: 12px;
   }
   .x-desk[data-demo='agy'] {
     height: clamp(280px, 88vw, 400px) !important;

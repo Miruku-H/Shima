@@ -99,9 +99,12 @@
   })();
   // Keep the capture at its original aspect ratio. Only the empty WPF surface
   // behind the two recordings changes shape. Split islands keep their transparent gaps.
+  // Spring physics mirror src/Shima.App/Core/SpringValue.cs & IslandWindow.ConfigureFeel.
   const separate = (id) => /^(dock|context|privacy|running|orb|rose|exit)-/.test(id);
+  const topPinnedCard = (id) => /^(agy|alt|files|clipboard|swatch|keys|dock|context)-/.test(id);
   function captureMotion(button) {
-    let frame = 0, previous, current, goal, outgoing, elapsed, lastTick, departureOpacity;
+    let frame = 0, previous, current, goal, outgoing, elapsed, lastTick, startedAt;
+    let params, outAlpha, outVel, inAlpha, inVel, inParams, outParams, outDir, inDir, pinTop;
     const velocity = [0, 0, 0];
     const prop = (name, value) => button.style.setProperty('--m-' + name, value);
     const clamp = (v) => Math.max(0, Math.min(1, v));
@@ -109,47 +112,71 @@
       const x = clamp(v);
       return x * x * (3 - 2 * x);
     };
+    function springProfile(from, to, opening) {
+      if (opening) return [[300, 19], [250, 19], [270, 20]];
+      const [fw, fh] = from.size;
+      const [tw, th] = to.size;
+      if (to.airpods && th > fh + 4) return [[460, 31], [420, 30], [440, 30]];
+      if (Math.abs(tw - fw) < 2 && Math.abs(th - fh) > 1) return [[300, 31], [300, 31], [300, 31]];
+      if (tw + th > fw + fh) return [[260, 20], [190, 21], [215, 21]];
+      return [[200, 25], [270, 23], [240, 23]];
+    }
     function stop() {
       if (!frame && !previous) return;
       cancelAnimationFrame(frame);
       frame = 0;
       previous?.remove();
       previous = null;
-      button.classList.remove('morphing');
-      for (const key of ['w', 'h', 'cap', 'plate', 'ink', 'mask', 'shell', 'base'])
+      button.classList.remove('morphing', 'morph-top');
+      const incoming = button.firstElementChild;
+      if (incoming) {
+        incoming.style.removeProperty('width');
+        incoming.style.removeProperty('height');
+      }
+      for (const key of ['w', 'h', 'cap', 'plate', 'ink', 'in-y', 'mask', 'shell', 'base'])
         button.style.removeProperty('--m-' + key);
     }
     function measure(img, id) {
       const width = img.offsetWidth, height = img.offsetHeight;
       const scale = width / (img.naturalWidth || img.videoWidth || img.width) * 2;
       const radius = height <= 66 * scale ? height / 2 : 26 * scale;
-      return { size: [width, height, radius], split: separate(id), intro: id.startsWith('intro-'), light: id.endsWith('-light') };
+      return {
+        size: [width, height, radius],
+        split: separate(id),
+        intro: id.startsWith('intro-'),
+        airpods: id.startsWith('pods-'),
+        topCard: topPinnedCard(id),
+        light: id.endsWith('-light'),
+      };
     }
     function draw() {
       const [w, h, r] = current;
-      const radius = Math.min(h / 2, r);
+      const radius = Math.min(h / 2, Math.max(2, r));
       prop('w', w + 'px');
       prop('h', h + 'px');
       prop('cap', (radius + 1) + 'px');
-      // Hide the embedded rim until the spring settles. Do not stretch glyphs,
-      // album covers or controls when going between compact and expanded views.
+      // Hide the embedded rim until the spring settles. Keep native 1:1 content
+      // size clipped inside the morphing shell, matching WPF IslandWindow.
       const split = outgoing.split || goal.split;
-      const fade = split ? ease(elapsed / .19) : ease((elapsed - .08) / .125);
-      const settle = ease((elapsed - .26) / .13);
-      const plate = outgoing.split ? (goal.split ? 0 : fade) : (goal.split ? 1 - fade : 1);
+      const settle = ease((elapsed - .32) / .16);
+      const ink = clamp(inAlpha);
+      const plate = outgoing.split ? (goal.split ? 0 : ink) : (goal.split ? 1 - ink : 1);
       prop('plate', plate * (1 - settle));
-      prop('ink', fade);
+      prop('ink', ink);
+      prop('in-y', ((1 - ink) * inDir).toFixed(2) + 'px');
       if (!goal.split) {
-        const [tw, th, tr] = goal.size;
-        const fit = Math.min(w / tw, h / th);
+        const [, , tr] = goal.size;
         const inset = (1 - settle) * (goal.intro ? 3 : 1.8);
-        const y = (h - th * fit) / 2 + inset, x = (w - tw * fit) / 2 + inset;
-        prop('mask', 'inset(' + y + 'px ' + x + 'px round ' + tr * fit + 'px)');
+        prop('mask', 'inset(' + inset + 'px round ' + Math.max(0, tr - inset) + 'px)');
       }
       if (previous) {
-        const leave = split ? .19 : .115;
-        previous.style.opacity = departureOpacity * (1 - ease(elapsed / leave));
-        if (elapsed >= leave) {
+        const prevOp = clamp(outAlpha);
+        previous.style.opacity = prevOp;
+        const outY = (1 - prevOp) * outDir;
+        previous.style.transform = pinTop
+          ? 'translate(-50%, ' + outY.toFixed(2) + 'px)'
+          : 'translate(-50%, calc(-50% + ' + outY.toFixed(2) + 'px))';
+        if (outAlpha <= 0.005) {
           previous.remove();
           previous = null;
         }
@@ -160,71 +187,130 @@
       const dt = Math.max(0, Math.min(.05, (now - lastTick) / 1000));
       lastTick = now;
       elapsed += dt;
-      if (elapsed >= .52) return stop();
-      // Integrate the width, height and corner springs in small steps, retaining
-      // their velocity when a second click reverses a running transition.
-      const steps = Math.max(1, Math.ceil(dt * 180));
+      if (elapsed >= 1.2 || now - startedAt >= 1500) return stop();
+      // Semi-implicit Euler with 1/240s substeps matching SpringValue.cs.
+      const steps = Math.max(1, Math.ceil(dt * 240));
       const step = dt / steps;
       for (let n = 0; n < steps; ++n) {
         for (let i = 0; i < 3; ++i) {
-          const k = i === 0 ? 300 : i === 1 ? 250 : 270;
-          velocity[i] += (k * (goal.size[i] - current[i]) - 21 * velocity[i]) * step;
+          const [k, d] = params[i];
+          velocity[i] += (k * (goal.size[i] - current[i]) - d * velocity[i]) * step;
           current[i] += velocity[i] * step;
+        }
+        inVel += (inParams[0] * (1 - inAlpha) - inParams[1] * inVel) * step;
+        inAlpha += inVel * step;
+        if (previous) {
+          outVel += (outParams[0] * (0 - outAlpha) - outParams[1] * outVel) * step;
+          outAlpha += outVel * step;
         }
       }
       draw();
+      const geomAtRest =
+        Math.abs(goal.size[0] - current[0]) < 0.25 && Math.abs(velocity[0]) < 1.25 &&
+        Math.abs(goal.size[1] - current[1]) < 0.25 && Math.abs(velocity[1]) < 1.25 &&
+        Math.abs(goal.size[2] - current[2]) < 0.25 && Math.abs(velocity[2]) < 1.25;
+      const fadeAtRest = Math.abs(1 - inAlpha) < 0.01 && Math.abs(inVel) < 0.05 && !previous;
+      if (geomAtRest && fadeAtRest && elapsed >= 0.48) return stop();
       frame = requestAnimationFrame(tick);
     }
     function swap(image, incoming, id, animate) {
       const from = button.dataset.frame;
       const opening = !from && id.startsWith('intro-');
       const play = animate && (opening || from) && from !== id && !rm.matches && !document.hidden;
-      const start = play && !opening && measure(image, from);
       const moving = !!frame;
-      // A rapid reversal must not flash the unfinished destination at full opacity.
-      departureOpacity = moving ? Number(button.style.getPropertyValue('--m-ink')) : 1;
+      const midSize = moving ? current.slice() : null;
+      const prevAlpha = moving ? clamp(inAlpha) : 1;
+      const start = play && !opening && measure(image, from);
       stop();
       image.replaceWith(incoming);
       button.dataset.frame = id;
       if (!play) return;
       const end = measure(incoming, id);
       if (!end.size[0] || (!opening && !start.size[0])) return;
-      if (!moving) velocity.fill(0);
-      outgoing = opening ? { ...end, size: [54, 8, 4] } : start;
+      outgoing = opening
+        ? { ...end, size: [54, 8, 4] }
+        : midSize ? { ...start, size: midSize } : start;
       current = outgoing.size.slice();
       goal = end;
-      const sameSize = current[0] === end.size[0] && current[1] === end.size[1];
+      if (moving) {
+        // Reversal velocity retention (ReversalRetain = 0.3) matching SpringValue.SetTarget.
+        for (let i = 0; i < 3; ++i) {
+          if (velocity[i] * (goal.size[i] - current[i]) < 0) velocity[i] *= 0.3;
+        }
+      } else {
+        velocity.fill(0);
+      }
+      const sameSize = Math.abs(current[0] - end.size[0]) < 0.5 && Math.abs(current[1] - end.size[1]) < 0.5;
+      const sameCaptureSize = !opening && Math.abs(start.size[0] - end.size[0]) < 0.5 && Math.abs(start.size[1] - end.size[1]) < 0.5;
       // Leave seeking and volume scrubbing immediate.
       const scrub = /^(audio\/|seek-)/;
-      if (sameSize && (scrub.test(id) || scrub.test(from))) return;
+      if (sameSize) {
+        if (opening || scrub.test(id) || scrub.test(from) || !sameCaptureSize || prevAlpha <= 0.02) return;
+        previous = image;
+        previous.className = 'capture-out';
+        previous.setAttribute('aria-hidden', 'true');
+        button.append(previous);
+        const fade = image.animate([{ opacity: prevAlpha }, { opacity: 0 }], {
+          duration: 155, fill: 'forwards',
+        });
+        fade.onfinish = () => {
+          image.remove();
+          if (previous === image) previous = null;
+        };
+        return;
+      }
       if (!opening) {
         previous = image;
         previous.className = 'capture-out';
         previous.setAttribute('aria-hidden', 'true');
         button.append(previous);
-        if (sameSize) {
-          const fade = image.animate([{ opacity: departureOpacity }, { opacity: 0 }], {
-            duration: 155, fill: 'forwards',
-          });
-          fade.onfinish = () => {
-            image.remove();
-            if (previous === image) previous = null;
-          };
-          return;
-        }
+        const [w, h, r] = start.size;
+        previous.style.width = w + 'px';
+        previous.style.height = h + 'px';
         if (!outgoing.split) {
-          const [w, h, r] = outgoing.size;
-          previous.style.width = w + 'px';
-          previous.style.height = h + 'px';
           previous.style.clipPath = 'inset(' + (outgoing.intro ? 3 : 1.8) + 'px round ' + r + 'px)';
         }
       }
+      params = springProfile(outgoing, goal, opening);
+      const expanding = goal.size[0] + goal.size[1] > outgoing.size[0] + outgoing.size[1];
+      const sameWidthCard = Math.abs(goal.size[0] - outgoing.size[0]) < 2 && Math.abs(goal.size[1] - outgoing.size[1]) > 1;
+      pinTop = (sameWidthCard && (outgoing.topCard || goal.topCard)) || outgoing.topCard && outgoing.split || goal.topCard && goal.split;
+      // Staggered opacity springs matching WPF _compactOpacity (320,30) / _expandedOpacity (200,28) / _shelfSwap (260,32.25)
+      if (sameWidthCard) {
+        outParams = [280, 33.5];
+        inParams = [260, 32.25];
+        outDir = -3;
+        inDir = 4;
+      } else if (goal.airpods && expanding) {
+        outParams = [560, 47.3];
+        inParams = [560, 47.3];
+        outDir = -4;
+        inDir = 2;
+      } else if (expanding) {
+        outParams = [320, 30];
+        inParams = [200, 28];
+        outDir = -6;
+        inDir = 6;
+      } else {
+        outParams = [320, 30];
+        inParams = [280, 30];
+        outDir = 6;
+        inDir = -6;
+      }
+      outAlpha = prevAlpha;
+      outVel = 0;
+      inAlpha = opening ? 1 : 0;
+      inVel = 0;
+
+      incoming.style.width = goal.size[0] + 'px';
+      incoming.style.height = goal.size[1] + 'px';
       button.classList.add('morphing');
+      if (pinTop) button.classList.add('morph-top');
       const light = (goal.split ? outgoing : goal).light;
       prop('base', light ? '#f4f4f6' : '#000');
       prop('shell', 'url("/native/surface-' + (light ? 'light' : 'dark') + '.png")');
       elapsed = 0;
-      lastTick = performance.now();
+      startedAt = lastTick = performance.now();
       draw();
       frame = requestAnimationFrame(tick);
     }
