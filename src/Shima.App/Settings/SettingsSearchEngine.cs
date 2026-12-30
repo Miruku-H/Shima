@@ -1,4 +1,5 @@
 using System.Collections.Frozen;
+using System.Numerics;
 using System.Text;
 using Shima.Core;
 using Shima.Plugins;
@@ -1211,12 +1212,47 @@ internal static class SettingsSearchEngine
 
     // ==================== 预索引缓存（按静态词库与双语标题缓存，<1ms 检索） ====================
 
+    // ASCII 字母和数字各占一位，汉字复用其余位。冲突只会多做一次原始字符串比较。
+    private static ulong CharacterMask(string value)
+    {
+        ulong mask = 0;
+        foreach (var c in value)
+        {
+            var bit = c switch
+            {
+                >= 'a' and <= 'z' => c - 'a',
+                >= '0' and <= '9' => 26 + c - '0',
+                _ => 36 + c % 28
+            };
+            mask |= 1UL << bit;
+        }
+        return mask;
+    }
+
+    private readonly record struct QueryToken(string Text)
+    {
+        public readonly bool IsAscii = IsPureAsciiAlphaNum(Text);
+        public readonly ulong Mask = CharacterMask(Text);
+        public readonly HashSet<int> Bigrams = ExtractCjkBigrams(Text);
+        public readonly int CjkCount = CountCjk(Text);
+    }
+
+    private readonly record struct IndexedWord(string Text)
+    {
+        public readonly ulong Mask = CharacterMask(Text);
+    }
+
     private sealed record IndexedPhrase(
         string Compact,
         string PinyinFull,
         string PinyinInitials,
-        string[] AsciiWords,
-        HashSet<int> CjkBigrams);
+        IndexedWord[] AsciiWords,
+        HashSet<int> CjkBigrams)
+    {
+        public readonly ulong Mask = CharacterMask(Compact);
+        public readonly ulong PinyinMask = PinyinFull == Compact ? 0 :
+            CharacterMask(PinyinFull) | CharacterMask(PinyinInitials);
+    }
 
     private sealed record StaticIndexedEntry(
         SettingsSearchEntry Entry,
@@ -1293,10 +1329,10 @@ internal static class SettingsSearchEngine
         if (compactQuery.Length == 0)
             return [];
 
-        var tokens = Tokenize(trimmed);
-        var queryIsAscii = IsPureAsciiAlphaNum(compactQuery);
-        var queryCjkBigrams = ExtractCjkBigrams(compactQuery);
-        var queryCjkCount = CountCjk(compactQuery);
+        // 每次输入只分词和构建一次中文二元组，内置项和动态插件共享同一查询。
+        var whole = new QueryToken(compactQuery);
+        var parts = Tokenize(trimmed);
+        QueryToken[] tokens = parts.Length < 2 ? [] : Array.ConvertAll(parts, static part => new QueryToken(part));
 
         var texts = GetDynamicTextsForCurrentLanguage();
         var scored = new List<(SettingsSearchHit Hit, int Order)>(32);
@@ -1310,11 +1346,8 @@ internal static class SettingsSearchEngine
 
             var text = texts[i];
             var (score, reason) = EvaluateEntry(
-                compactQuery,
+                whole,
                 tokens,
-                queryIsAscii,
-                queryCjkBigrams,
-                queryCjkCount,
                 text.Title,
                 text.Description,
                 text.PathLabel,
@@ -1362,11 +1395,8 @@ internal static class SettingsSearchEngine
                     indexedKws[k] = IndexPhrase(dpKeywords[k]);
 
                 var (score, reason) = EvaluateEntry(
-                    compactQuery,
+                    whole,
                     tokens,
-                    queryIsAscii,
-                    queryCjkBigrams,
-                    queryCjkCount,
                     IndexPhrase(dpName),
                     IndexPhrase(dpDesc),
                     IndexPhrase(dpPath),
@@ -1405,42 +1435,18 @@ internal static class SettingsSearchEngine
     // ==================== 四层评分逻辑 ====================
 
     private static (int Score, string Reason) EvaluateEntry(
-        string compactQuery,
-        string[] tokens,
-        bool queryIsAscii,
-        HashSet<int> queryCjkBigrams,
-        int queryCjkCount,
+        in QueryToken whole,
+        QueryToken[] tokens,
         IndexedPhrase title,
         IndexedPhrase description,
         IndexedPhrase pathLabel,
         IndexedPhrase[] keywords)
     {
-        var bestScore = 0;
-        var bestReason = string.Empty;
-
-        void Consider(int score, string reason)
-        {
-            if (score > bestScore)
-            {
-                bestScore = score;
-                bestReason = reason;
-            }
-        }
-
         // ---- Single whole-query matching (Layers 1, 2, 3) ----
-        var (wholeScore, wholeReason) = ScoreSingleToken(
-            compactQuery,
-            queryIsAscii,
-            queryCjkBigrams,
-            queryCjkCount,
-            title,
-            description,
-            pathLabel,
-            keywords);
-        Consider(wholeScore, wholeReason);
+        var (bestScore, bestReason) = ScoreSingleToken(whole, title, description, pathLabel, keywords);
 
         // ---- Layer 3: Multi-token out-of-order matching ----
-        if (tokens.Length >= 2)
+        if (tokens.Length >= 2 && bestScore < 900)
         {
             var totalScore = 0;
             var titleOrKwHits = 0;
@@ -1448,15 +1454,8 @@ internal static class SettingsSearchEngine
 
             for (var t = 0; t < tokens.Length; t++)
             {
-                var tok = tokens[t];
-                var tokAscii = IsPureAsciiAlphaNum(tok);
-                var tokBigrams = ExtractCjkBigrams(tok);
-                var tokCjkCount = CountCjk(tok);
                 var (ts, tr) = ScoreSingleToken(
-                    tok,
-                    tokAscii,
-                    tokBigrams,
-                    tokCjkCount,
+                    tokens[t],
                     title,
                     description,
                     pathLabel,
@@ -1480,7 +1479,7 @@ internal static class SettingsSearchEngine
                 var multiScore = titleOrKwHits == tokens.Length
                     ? Math.Min(900, 620 + (avg / 4))
                     : Math.Min(760, 520 + (avg / 5));
-                Consider(multiScore, "multi-token");
+                if (multiScore > bestScore) return (multiScore, "multi-token");
             }
         }
 
@@ -1488,10 +1487,7 @@ internal static class SettingsSearchEngine
     }
 
     private static (int Score, string Reason) ScoreSingleToken(
-        string q,
-        bool qIsAscii,
-        HashSet<int> qCjkBigrams,
-        int qCjkCount,
+        in QueryToken token,
         IndexedPhrase title,
         IndexedPhrase description,
         IndexedPhrase pathLabel,
@@ -1509,6 +1505,12 @@ internal static class SettingsSearchEngine
             }
         }
 
+        var q = token.Text;
+        var qIsAscii = token.IsAscii;
+        var mask = token.Mask;
+        var qCjkBigrams = token.Bigrams;
+        var qCjkCount = token.CjkCount;
+
         // ---- 1) Title direct match ----
         if (title.Compact.Length > 0)
         {
@@ -1521,10 +1523,13 @@ internal static class SettingsSearchEngine
         }
 
         // ---- 2) Curated bilingual keywords & synonyms (Layer 1) ----
+        if (bestScore >= 860) return (bestScore, bestReason);
         for (var i = 0; i < keywords.Length; i++)
         {
             var kw = keywords[i];
             if (kw.Compact.Length == 0) continue;
+            var common = mask & kw.Mask;
+            if (common != mask && common != kw.Mask) continue;
 
             if (kw.Compact.Equals(q, StringComparison.Ordinal))
             {
@@ -1548,12 +1553,18 @@ internal static class SettingsSearchEngine
             }
         }
 
+        // None of the remaining rules can outscore a forward keyword hit.
+        if (bestScore >= 730) return (bestScore, bestReason);
+        Action<int, string> recordScore = Consider;
+
         // ---- 3) Pinyin full & initials match (Layer 2) ----
         if (qIsAscii && q.Length >= 2)
         {
-            ScorePinyinPhrase(q, title, isTitle: true, Consider);
+            if ((title.PinyinMask & mask) == mask)
+                ScorePinyinPhrase(q, title, isTitle: true, recordScore);
             for (var i = 0; i < keywords.Length; i++)
-                ScorePinyinPhrase(q, keywords[i], isTitle: false, Consider);
+                if ((keywords[i].PinyinMask & mask) == mask)
+                    ScorePinyinPhrase(q, keywords[i], isTitle: false, recordScore);
         }
 
         // ---- 4) Description & path substring match ----
@@ -1571,7 +1582,8 @@ internal static class SettingsSearchEngine
 
             for (var i = 0; i < keywords.Length; i++)
             {
-                if (TrySubsequenceMatch(q, keywords[i].Compact, qIsAscii, out var kwRatio))
+                if ((keywords[i].Mask & mask) == mask
+                    && TrySubsequenceMatch(q, keywords[i].Compact, qIsAscii, out var kwRatio))
                     Consider(440 + (int)(kwRatio * 35), "subsequence");
             }
         }
@@ -1579,20 +1591,22 @@ internal static class SettingsSearchEngine
         // ---- 6) CJK 2-gram overlap (Layer 3) ----
         if (qCjkCount >= 3 && qCjkBigrams.Count >= 2 && bestScore < 520)
         {
-            ScoreBigramOverlap(qCjkBigrams, title.CjkBigrams, baseScore: 445, Consider);
+            ScoreBigramOverlap(qCjkBigrams, title.CjkBigrams, baseScore: 445, recordScore);
             for (var i = 0; i < keywords.Length; i++)
-                ScoreBigramOverlap(qCjkBigrams, keywords[i].CjkBigrams, baseScore: 430, Consider);
-            ScoreBigramOverlap(qCjkBigrams, description.CjkBigrams, baseScore: 390, Consider);
+                if ((keywords[i].Mask & mask) != 0)
+                    ScoreBigramOverlap(qCjkBigrams, keywords[i].CjkBigrams, baseScore: 430, recordScore);
+            ScoreBigramOverlap(qCjkBigrams, description.CjkBigrams, baseScore: 390, recordScore);
         }
 
         // ---- 7) Bounded Damerau-Levenshtein typo tolerance (Layer 3) ----
         if (qIsAscii && q.Length >= 3 && bestScore < 500)
         {
             var maxDist = q.Length >= 6 ? 2 : 1;
-            ScoreTypoWords(q, title.AsciiWords, maxDist, baseDist1: 480, baseDist2: 400, Consider);
+            ScoreTypoWords(token, title.AsciiWords, maxDist, baseDist1: 480, baseDist2: 400, recordScore);
             for (var i = 0; i < keywords.Length; i++)
-                ScoreTypoWords(q, keywords[i].AsciiWords, maxDist, baseDist1: 460, baseDist2: 380, Consider);
-            ScoreTypoWords(q, description.AsciiWords, maxDist, baseDist1: 350, baseDist2: 300, Consider);
+                if ((keywords[i].Mask & mask) != 0)
+                    ScoreTypoWords(token, keywords[i].AsciiWords, maxDist, baseDist1: 460, baseDist2: 380, recordScore);
+            ScoreTypoWords(token, description.AsciiWords, maxDist, baseDist1: 350, baseDist2: 300, recordScore);
         }
 
         return (bestScore, bestReason);
@@ -1632,7 +1646,7 @@ internal static class SettingsSearchEngine
         int baseScore,
         Action<int, string> consider)
     {
-        if (targetBigrams.Count == 0)
+        if (targetBigrams.Count < 2)
             return;
 
         var hits = 0;
@@ -1643,8 +1657,7 @@ internal static class SettingsSearchEngine
         }
 
         // Require at least 2 matching CJK bigrams (or 100% of a 2-bigram query) to prevent single-word noise
-        var minRequired = queryBigrams.Count == 2 ? 2 : 2;
-        if (hits < minRequired)
+        if (hits < 2)
             return;
 
         var ratio = (double)hits / queryBigrams.Count;
@@ -1655,16 +1668,17 @@ internal static class SettingsSearchEngine
     }
 
     private static void ScoreTypoWords(
-        string q,
-        string[] candidateWords,
+        in QueryToken token,
+        IndexedWord[] candidateWords,
         int maxDist,
         int baseDist1,
         int baseDist2,
         Action<int, string> consider)
     {
+        var q = token.Text;
         for (var i = 0; i < candidateWords.Length; i++)
         {
-            var word = candidateWords[i];
+            var word = candidateWords[i].Text;
             if (word.Length < 3) continue;
             if (Math.Abs(q.Length - word.Length) > maxDist) continue;
 
@@ -1676,6 +1690,11 @@ internal static class SettingsSearchEngine
                 if (!firstMatch) continue;
             }
 
+            // Each edit can introduce at most one distinct missing character in either
+            // direction. A transposition introduces none. Keep the exact distance for ties.
+            var letters = candidateWords[i].Mask;
+            if (BitOperations.PopCount(token.Mask & ~letters) > maxDist
+                || BitOperations.PopCount(letters & ~token.Mask) > maxDist) continue;
             var dist = BoundedDamerauLevenshtein(q, word, maxDist);
             if (dist == 1)
                 consider(baseDist1 + CoverageBonus(q.Length, Math.Max(q.Length, word.Length), 15), "typo");
@@ -1688,7 +1707,7 @@ internal static class SettingsSearchEngine
     {
         density = 0;
         var minLen = qIsAscii ? 3 : 2;
-        if (q.Length < minLen || target.Length <= q.Length)
+        if (q.Length < minLen || target.Length <= q.Length || (qIsAscii && q[0] != target[0]))
             return false;
 
         // For ASCII subsequence, require first char match at index 0 to keep precision high
@@ -1780,7 +1799,7 @@ internal static class SettingsSearchEngine
         var compact = NormalizeCompact(text);
         var full = ToPinyinFull(text);
         var initials = ToPinyinInitials(text);
-        var asciiWords = ExtractAsciiWords(text);
+        var asciiWords = Array.ConvertAll(ExtractAsciiWords(text), static word => new IndexedWord(word));
         var bigrams = ExtractCjkBigrams(compact);
         return new IndexedPhrase(compact, full, initials, asciiWords, bigrams);
     }

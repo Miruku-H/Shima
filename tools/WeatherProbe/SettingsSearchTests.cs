@@ -286,6 +286,17 @@ public static class SettingsSearchTests
 
             // ---- 9. 噪音零误命中、空查询、maxResults 与 <1ms 性能预算 ----
             {
+                // 小写、全角、换位及两次替换都应沿用精确评分。字符掩码相同不代表文本相同。
+                DynamicPluginSearchItem[] probes = [new("probe-id", "abcdef", "")];
+                SettingsSearchHit? Probe(string query) =>
+                    SettingsSearchEngine.Search(query, ChristmasDay2026, probes, maxResults: 256)
+                        .FirstOrDefault(hit => hit.Entry.DynamicPluginId == "probe-id");
+                Check("动态项预筛保留全角、相邻换位和两次替换的精确分数，拒绝同字符集乱序噪音",
+                    Probe("ＡＢＣＤＥＦ") is { Score: 1000, MatchReason: "title-exact" }
+                    && Probe("abdcef") is { Score: 495, MatchReason: "typo" }
+                    && Probe("abxyef") is { Score: 415, MatchReason: "typo" }
+                    && Probe("fedcba") is null);
+
                 var garbage = SettingsSearchEngine.Search("zzzzqqqq", ChristmasDay2026);
                 var empty = SettingsSearchEngine.Search("   ", ChristmasDay2026);
                 var capped = SettingsSearchEngine.Search("快捷键", ChristmasDay2026, maxResults: 3);
