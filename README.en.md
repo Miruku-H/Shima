@@ -157,7 +157,7 @@ $iscc = .\tools\get-inno.ps1 -Directory $env:TEMP\shima-inno
 | Area | Upstream `fttawa/IslandX` | `Miruku-H/Shima` |
 |---|---|---|
 | Core motion & refresh | G3 corners, staggered springs, base providers | Preserved & upgraded to full-island 120fps+, power-aware suspension, cached layouts, and 120fps zero-alloc spectrum smoothing (~0% idle CPU) |
-| Music & lyrics | Basic playback controls | AMLL / NetEase YRC / LRCLIB multi-source word-timed bilingual lyrics, WASAPI self-calibration, headphone latency adaptation, six interlude rose windows, volume slider, output switcher & 32×32 background orb |
+| Music & lyrics | Basic playback controls | AMLL / NetEase YRC / LRCLIB multi-source word-timed bilingual lyrics, WASAPI self-calibration, headphone latency adaptation, separate device, player and track offsets (±2000 ms each), six interlude rose windows, volume slider, output switcher & 32×32 background orb |
 | Antigravity (AGY) | — | Built-in 5h / 7d dual-pool quota tracker, account aliases, plus zero-plugin native context window, alert pill &amp; task checklist progress (read-only local) |
 | Plugins & Codex | — | 5 built-in plugins (Codex Quota, Japanese Ruby, RAM Cleaner, Sedentary Reminder, Quick Notes), card previews, dedicated tiles, quota alerts & opt-in curated catalog |
 | AirPods | Basic support | Native BLE 3-part battery, 16 original icons, OS Bluetooth anti-crosstalk gate, in-ear auto-pause & 60s auto-resume, silent startup |

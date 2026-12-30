@@ -9,6 +9,7 @@
 
 ### 中文
 
+- **播放器独立歌词微调** 在「音乐与歌词」的微调面板中按播放器保存偏移，当前应用自动置顶。可归零、移除或在播放时重新添加。设备、应用、单曲各可调 ±2000 ms，原有配置继续生效。Apple Music 连续上报整秒时，Shima 会保留两次上报之间累积的毫秒进度。
 - **合规视觉重绘、数据署名与官网透明化改进**：以 100% 原创程序化 WPF 矢量几何全面替换旧版内嵌位图与曲目视觉资源，并移除不再使用的 Cloudflare 歌词代理云函数；在应用内展开天气卡片（深浅双岛可点击外链）、首次引导卡、设置提示、`README` 与官网补齐 Open-Meteo（CC BY 4.0）与 OpenStreetMap（`© OpenStreetMap contributors`，ODbL）署名；官网 Hero 与下载区改为 60 MB 安装包优先、206 MB 免安装版次之，补充未签名开源构建 SmartScreen 首次运行说明与可复制的 `Get-FileHash` / `gh attestation verify` 校验命令，透明说明剪贴板历史默认开启与本机 DPAPI 加密，修复英文静态页日期渲染，并在页脚与 `README` 补齐与 Apple、Google、OpenAI 无关联声明。
 - **全新安装首次启动 3 项偏好引导卡**：仅在全新安装（旧版 `config.json` 自动迁移为已展示、绝不打扰老用户）于开机欢迎与启动保护期落定后弹出一次轻量宣纸风引导卡，直观提供 3 项隐私开关（逐句歌词默认关、实时天气默认关并附数据署名链接、剪贴板历史默认开并透明说明本机加密），确认即实时生效（空闲 0% CPU）。
 - **媒体会话架构模块化重构**：将 `MediaSessionProvider.cs` 按职责拆分为 `MediaCoverArtFetcher`、`LyricsTimingCalibrator` 与 `NetEaseTrackResolver` 三个单向依赖子模块（主文件精简逾四成），同时保留全部既有测试钩子与行为兼容性。
@@ -43,6 +44,7 @@
 
 ### English
 
+- **Per-player lyric timing** remembers a separate adjustment for each player. The active app appears first. Reset it, remove it, or add it back during playback. Device, app and track adjustments each support ±2000 ms and keep existing values. Shima now preserves fractional progress between regular whole-second reports from Apple Music.
 - **Original procedural visuals, data attributions & website transparency**: Replaced legacy embedded raster artwork with 100% original procedural WPF vector graphics and removed the retired Cloudflare lyric-proxy function; added Open-Meteo (CC BY 4.0) and OpenStreetMap (`© OpenStreetMap contributors`, ODbL) attributions inside the expanded weather card (clickable links across dark/light surfaces), first-run card, settings hint, READMEs, and website; promoted the ~60 MB installer as the primary website CTA ahead of the portable build, added unsigned open-source SmartScreen guidance with copyable `Get-FileHash` / `gh attestation verify` commands, disclosed default-on DPAPI-encrypted clipboard history, fixed static English dates for crawlers, and added the Apple/Google/OpenAI non-affiliation notice.
 - **First-run 3-toggle onboarding card**: On brand-new installs only (legacy `config.json` migrates cleanly with `FirstRunSetupShown = true`), displays a one-time warm-cream setup card after startup settles with 3 transparent switches (Word-timed lyrics OFF, Weather OFF with attribution links, Clipboard history ON with local DPAPI disclosure) applied live at 0% idle CPU.
 - **Modular `MediaSessionProvider` refactoring**: Extracted `MediaCoverArtFetcher`, `LyricsTimingCalibrator`, and `NetEaseTrackResolver` under `Providers/Media/` with a clean one-way dependency DAG (reducing `MediaSessionProvider.cs` by >41%) while preserving all existing contracts and test hooks.
