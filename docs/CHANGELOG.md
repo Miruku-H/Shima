@@ -4,8 +4,16 @@
 
 ## Unreleased
 
+<!-- notesZh: 全面更换为 100% 原创程序化矢量视效并移除旧版代理脚本，补全 Open-Meteo 与 OpenStreetMap 应用内及文档/官网署名，官网改为安装包优先并补充 SmartScreen 校验说明与无关联声明，新增全新安装首次引导卡片、媒体会话模块化拆分、零磁盘开销内存诊断环形缓冲与设置页导出诊断日志，以及 xUnit 测试套件迁移。 -->
+<!-- notesEn: Replaced legacy visual assets with 100% original procedural WPF vectors and removed the retired Cloudflare lyric-proxy function, added Open-Meteo & OpenStreetMap attributions in-app and across README/site, updated the website to put the installer first with SmartScreen verification commands, non-affiliation footer and static English dates, added a first-run 3-toggle onboarding card, modularized MediaSessionProvider, added a zero-disk-IO diagnostic ring buffer with Settings Export Diagnostics, and migrated automated regression suites to xUnit (`tests/Shima.Tests`). -->
+
 ### 中文
 
+- **合规视觉重绘、数据署名与官网透明化改进**：以 100% 原创程序化 WPF 矢量几何全面替换旧版内嵌位图与曲目视觉资源，并移除不再使用的 Cloudflare 歌词代理云函数；在应用内展开天气卡片（深浅双岛可点击外链）、首次引导卡、设置提示、`README` 与官网补齐 Open-Meteo（CC BY 4.0）与 OpenStreetMap（`© OpenStreetMap contributors`，ODbL）署名；官网 Hero 与下载区改为 60 MB 安装包优先、206 MB 免安装版次之，补充未签名开源构建 SmartScreen 首次运行说明与可复制的 `Get-FileHash` / `gh attestation verify` 校验命令，透明说明剪贴板历史默认开启与本机 DPAPI 加密，修复英文静态页日期渲染，并在页脚与 `README` 补齐与 Apple、Google、OpenAI 无关联声明。
+- **全新安装首次启动 3 项偏好引导卡**：仅在全新安装（旧版 `config.json` 自动迁移为已展示、绝不打扰老用户）于开机欢迎与启动保护期落定后弹出一次轻量宣纸风引导卡，直观提供 3 项隐私开关（逐句歌词默认关、实时天气默认关并附数据署名链接、剪贴板历史默认开并透明说明本机加密），确认即实时生效（空闲 0% CPU）。
+- **媒体会话架构模块化重构**：将 `MediaSessionProvider.cs` 按职责拆分为 `MediaCoverArtFetcher`、`LyricsTimingCalibrator` 与 `NetEaseTrackResolver` 三个单向依赖子模块（主文件精简逾四成），同时保留全部既有测试钩子与行为兼容性。
+- **零磁盘开销内存诊断环形缓冲与设置页导出诊断信息**：在 `Core/Diag.cs` 新增 512 条固定容量线程安全环形缓冲（5 秒同源突发折叠计数、零稳态磁盘 I/O、0% 空闲 CPU），将全局数百处静默 `catch` 接入异常记录；在「设置 → 关于与数据」新增「导出诊断信息」（支持 `Ctrl+K` 双语与拼音检索），一键导出自动脱敏（剥离用户路径、邮箱、令牌与个人便签/剪贴板内容）的运行摘要与崩溃日志尾部。
+- **自动化回归测试迁移至 xUnit（`tests/Shima.Tests`）**：将原 `tools/WeatherProbe` 中的全部离线单元与 UI 回归测试套件迁移至独立 xUnit 测试项目 `tests/Shima.Tests`（接入 `dotnet test` 与 CI/发版流水线，产品代码 `src/` 仍严格保持零第三方 NuGet 依赖，测试全程零污染真实用户配置）。
 - **模型档位流光**。紧凑胶囊只在推理档位文字上显示流光，保留原有背景；AI 启动时右侧弹出的 2.2 秒模型横幅、运行小球与展开任务面板均同步呈现内腔柔光、随机微粒、状态点光晕与流光文字，悬停、收缩交接与改变尺寸时动效连续（非高阶模型与减弱动态下严格 0% 空闲 CPU）。
 - **更新介绍的欢迎动画**。在「查看更新」末页点击「结束」，页面会收拢成屏幕中央的金色 Shima 字样和当前版本号。点击或按 Esc 可跳过，开启减弱动态或高对比度时会直接关闭。
 - 花譜新曲开场会等概率选用「绯樱星轨」或「蝶渡星海」，展开卡徽章与本次开场一致。
@@ -35,6 +43,11 @@
 
 ### English
 
+- **Original procedural visuals, data attributions & website transparency**: Replaced legacy embedded raster artwork with 100% original procedural WPF vector graphics and removed the retired Cloudflare lyric-proxy function; added Open-Meteo (CC BY 4.0) and OpenStreetMap (`© OpenStreetMap contributors`, ODbL) attributions inside the expanded weather card (clickable links across dark/light surfaces), first-run card, settings hint, READMEs, and website; promoted the ~60 MB installer as the primary website CTA ahead of the portable build, added unsigned open-source SmartScreen guidance with copyable `Get-FileHash` / `gh attestation verify` commands, disclosed default-on DPAPI-encrypted clipboard history, fixed static English dates for crawlers, and added the Apple/Google/OpenAI non-affiliation notice.
+- **First-run 3-toggle onboarding card**: On brand-new installs only (legacy `config.json` migrates cleanly with `FirstRunSetupShown = true`), displays a one-time warm-cream setup card after startup settles with 3 transparent switches (Word-timed lyrics OFF, Weather OFF with attribution links, Clipboard history ON with local DPAPI disclosure) applied live at 0% idle CPU.
+- **Modular `MediaSessionProvider` refactoring**: Extracted `MediaCoverArtFetcher`, `LyricsTimingCalibrator`, and `NetEaseTrackResolver` under `Providers/Media/` with a clean one-way dependency DAG (reducing `MediaSessionProvider.cs` by >41%) while preserving all existing contracts and test hooks.
+- **Zero-disk-IO diagnostic ring buffer & Settings Export Diagnostics**: Added a thread-safe 512-entry in-memory ring buffer in `Core/Diag.cs` (5s burst deduplication, zero steady-state disk I/O, 0% idle CPU), wired hundreds of previously silent `catch` blocks into `Diag.RecordSwallowed(...)`, and added **Export diagnostics** in Settings → About & data (indexed in `Ctrl+K` search) exporting a privacy-sanitized runtime report and crash-log tail.
+- **xUnit test suite migration (`tests/Shima.Tests`)**: Migrated all automated regression suites from `tools/WeatherProbe` into an idiomatic xUnit test project (`tests/Shima.Tests`) wired into `dotnet test`, CI, and release workflows while keeping `src/` strictly zero-NuGet and guarding user `config.json` against any writes.
 - **Model tier shimmer**. On the compact island, the shimmer follows the reasoning effort label and leaves the background unchanged; the 2.2s right-side AI startup model banner, detached running orb, and expanded tasks panel all synchronize interior glow, randomized micro-particles, status-dot flare, and iridescent model text seamlessly across hover, shrink-to-orb handoffs, and resizes (0% idle CPU for standard tiers and Reduced Motion).
 - **A welcome at the end of What's New**. Select Done on the last page to watch the page gather into gold lettering with the current Shima version at the center of your display. Click or press Esc to skip. With reduced motion or high contrast enabled, the window closes immediately.
 - KAF tracks now randomly open with either the cherry blossom or the butterfly. The expanded player keeps the matching emblem.
