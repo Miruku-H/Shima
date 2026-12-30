@@ -500,7 +500,7 @@ public partial class IslandWindow
         if (_isClosed) return;
         if (AgyQuotaProvider.IsContextMilestone(ev.Kind) && !HasLiveCodexOnlyTasks())
             return;
-        OnAgyMilestoneTriggered(ev);
+        DispatchAgentOrQuotaMilestone(ev);
     }
 
     /// <summary>STA 测试入口：立刻触发 2.2s 模型名横幅到期，转入收缩至白色旋转小球的丝滑过渡。</summary>
@@ -531,7 +531,7 @@ public partial class IslandWindow
                 if (_isClosed || !ReferenceEquals(_agyQuota, provider)) return;
                 if (AgyQuotaProvider.IsContextMilestone(ev.Kind)
                     && (!ReferenceEquals(provider.CurrentSnapshot, source) || !HasLiveAgyOnlyTasks())) return;
-                OnAgyMilestoneTriggered(ev);
+                DispatchAgentOrQuotaMilestone(ev);
             });
         };
         provider.SnapshotChanged += _agyQuotaSnapshotHandler;
@@ -560,6 +560,7 @@ public partial class IslandWindow
             Dispatcher.BeginInvoke(() =>
             {
                 if (_isClosed || !ReferenceEquals(_codexLiveHost, host)) return;
+                if (AgentAlerts.IsAgent(ev.Kind) && !host.Monitor.Enabled) return;
                 if (AgyQuotaProvider.IsContextMilestone(ev.Kind))
                 {
                     var liveTelemetry = host.CodexParitySnapshot.Telemetry;
@@ -570,7 +571,7 @@ public partial class IslandWindow
                         return;
                     }
                 }
-                OnAgyMilestoneTriggered(ev);
+                DispatchAgentOrQuotaMilestone(ev);
             });
         };
         host.CodexTelemetryChanged += _codexTelemetryHandler;
@@ -582,6 +583,7 @@ public partial class IslandWindow
 
     private void UnbindAgyQuotaProviderOnly()
     {
+        ClearAgentAlerts(AgyQuotaProvider.ProviderKey);
         StopAgyQuotaTickTimer();
         if (_agyQuota is not null)
         {
@@ -599,6 +601,7 @@ public partial class IslandWindow
 
     private void UnbindCodexLiveStatus()
     {
+        ClearAgentAlerts(CodexPackage.Id);
         if (_codexLiveHost is not null)
         {
             if (_codexTelemetryHandler is not null)

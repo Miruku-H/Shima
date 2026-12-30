@@ -40,6 +40,7 @@ internal sealed class CodexMonitor : IDisposable
     private FileSystemWatcher? _grantWatcher, _packageWatcher, _authWatcher;
     private bool _suspended, _disposed, _right, _activeVisible, _resetTrackerOnNextSnapshot, _authWriteTracked;
     private int _generation, _checking, _companionPid, _authEventQueued, _authWatcherGen;
+    private int _usageEpoch;
     private DateTime _lastObservedAuthWriteUtc;
     private string? _status;
     private int _failures;
@@ -203,9 +204,10 @@ internal sealed class CodexMonitor : IDisposable
     private void OnUsageMilestoneTriggered(AgyMilestoneEvent ev)
     {
         if (_disposed || _dispatcher.HasShutdownStarted) return;
+        var epoch = Volatile.Read(ref _usageEpoch);
         _ = _dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
-            if (_disposed || !Enabled || _suspended) return;
+            if (_disposed || !Enabled || _suspended || epoch != _usageEpoch) return;
             CodexMilestoneTriggered?.Invoke(ev);
         });
     }
@@ -833,6 +835,7 @@ internal sealed class CodexMonitor : IDisposable
     internal void Suspend(bool value)
     {
         if (_suspended == value) return;
+        Interlocked.Increment(ref _usageEpoch);
         var wasForeground = IsForeground;
         _suspended = value;
         _expiry.Stop();
@@ -989,6 +992,7 @@ internal sealed class CodexMonitor : IDisposable
     private void Stop()
     {
         Enabled = false;
+        Interlocked.Increment(ref _usageEpoch);
         _standbyResetTimer.Stop();
         DisarmAuthWatcher();
         _authWriteTracked = false;

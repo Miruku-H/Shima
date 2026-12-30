@@ -673,6 +673,7 @@ public partial class IslandWindow
         if (_views.Count == 0) return;
 
         _toolbarOpen = open;
+        OnEdgeInteractionChanged();
         _toolbarUnhoveredSinceMs = null;
         _toolbarCloseTimer?.Stop();
         Toolbar.IsHitTestVisible = open;
@@ -931,6 +932,7 @@ public partial class IslandWindow
         Diag.Log($"toolbar: SetToolbarOpen({open}) 开始");
 
         _toolbarOpen = open;
+        OnEdgeInteractionChanged();
         Toolbar.IsHitTestVisible = open;
         _toolbarUnhoveredSinceMs = null;
         _toolbarCloseTimer?.Stop();

@@ -1867,6 +1867,18 @@
 
                                     <Border Style="{StaticResource RowDivider}" Margin="0,8"/>
 
+                                    <CheckBox x:Name="EdgeHideBox" Content="Auto-hide at the top edge"/>
+                                    <TextBlock x:Name="EdgeHideHintText" Style="{StaticResource Hint}"/>
+                                    <CheckBox x:Name="EdgeBrowserBox" Margin="0,5,0,0" Visibility="Collapsed"/>
+                                    <Grid x:Name="EdgeDelayRow" Visibility="Collapsed" Margin="0,8,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="Auto"/>
+                                        </Grid.ColumnDefinitions>
+                                        <TextBlock x:Name="EdgeDelayText" Style="{StaticResource RowLabel}" VerticalAlignment="Center"/>
+                                        <ComboBox x:Name="EdgeDelayCombo" Grid.Column="1" Width="120" Style="{StaticResource WarmCreamComboBox}"/>
+                                    </Grid>
+                                    <Border Style="{StaticResource RowDivider}" Margin="0,8"/>
                                     <CheckBox x:Name="HoverAutoExpandBox" Content="Expand on hover"/>
                                     <TextBlock x:Name="HoverAutoExpandHintText" Style="{StaticResource Hint}"
                                                Text="Immediately expands the detail card when you hover over the island and collapses right away when you move away."/>
@@ -2149,6 +2161,50 @@
                                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                                 <TextBlock x:Name="ModuleAirPodsLabelText" Text="AirPods Bluetooth" Style="{StaticResource RowLabel}"/>
                                                 <TextBlock x:Name="ModuleAirPodsHintText" Text="Lid-open popup, battery sync, and auto-pause when removed"
+                                                           Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </CheckBox>
+
+                                    <Border Height="1" Background="#FFEAE7DC" Margin="44,4,0,4"/>
+
+                                    <CheckBox x:Name="BluetoothBox">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Border Style="{StaticResource ModuleIconBadge}"
+                                                    Background="#18058894" BorderBrush="#38058894">
+                                                <TextBlock Text="&#xE702;" FontFamily="{StaticResource IconFont}"
+                                                           FontSize="14" Foreground="#FF06757F"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock x:Name="BluetoothLabelText" Text="Bluetooth alerts" Style="{StaticResource RowLabel}"/>
+                                                <TextBlock x:Name="BluetoothHintText" Text=""
+                                                           Style="{StaticResource Hint}" Margin="0,2,0,0"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </CheckBox>
+
+                                    <Border Height="1" Background="#FFEAE7DC" Margin="44,4,0,4"/>
+
+                                    <CheckBox x:Name="AgentAlertsBox">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Border Style="{StaticResource ModuleIconBadge}"
+                                                    Background="#18058894" BorderBrush="#38058894">
+                                                <TextBlock Text="&#xE9D9;" FontFamily="{StaticResource IconFont}"
+                                                           FontSize="14" Foreground="#FF06757F"
+                                                           HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                                            </Border>
+                                            <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                <TextBlock x:Name="AgentAlertsLabelText" Text="AgentAlerts" Style="{StaticResource RowLabel}"/>
+                                                <TextBlock x:Name="AgentAlertsHintText" Text=""
                                                            Style="{StaticResource Hint}" Margin="0,2,0,0"/>
                                             </StackPanel>
                                         </Grid>
@@ -3211,6 +3267,21 @@
                                                            Text="Active lyric source: Off"/>
                                             </Grid>
                                         </Border>
+                                        <StackPanel x:Name="LyricVersionPanel" Margin="0,8,0,0" Visibility="Collapsed">
+                                            <StackPanel Orientation="Horizontal">
+                                                <Button x:Name="FindLyricsButton" Style="{StaticResource CompactPillButton}" Click="FindLyricsClick"/>
+                                                <TextBlock x:Name="LyricMatchStatus" Margin="10,0,0,0" VerticalAlignment="Center"
+                                                           Style="{StaticResource Hint}" AutomationProperties.LiveSetting="Polite"/>
+                                            </StackPanel>
+                                            <ComboBox x:Name="LyricVersions" Style="{StaticResource WarmCreamComboBox}" Margin="0,8,0,0"
+                                                      Visibility="Collapsed" SelectionChanged="LyricVersionChanged" MaxDropDownHeight="264">
+                                                <ComboBox.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" TextTrimming="CharacterEllipsis" MaxWidth="340"/>
+                                                    </DataTemplate>
+                                                </ComboBox.ItemTemplate>
+                                            </ComboBox>
+                                        </StackPanel>
                                         <CheckBox x:Name="LyricsAmllBox" Content="AMLL TTML DB (NetEase precision overlay)"/>
                                         <TextBlock x:Name="LyricsAmllHintText" Style="{StaticResource Hint}"
                                                    Text="Queries community CC0 TTML mirrors (amll-ttml-db.gbclstudio.cn / cdn.jsdelivr.net / raw.githubusercontent.com) by NetEase ID first; falls back automatically."/>

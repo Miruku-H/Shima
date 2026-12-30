@@ -19,6 +19,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     public const string ProviderKey = "agy-quota";
 
     internal const long StopDebounceMs = 4_000L;
+    internal const long AgentAlertHoldMs = 10_000L;
     internal static readonly TimeSpan FastProbeInterval = TimeSpan.FromMilliseconds(1_500);
     // Antigravity 宿主进程未运行时退避的探测间隔；冷启动由 WAL FileSystemWatcher（绕过宿主缓存）即时唤醒
     internal static readonly TimeSpan IdleProbeInterval = TimeSpan.FromSeconds(10);
@@ -141,6 +142,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
     private readonly Timer _stopDebounceTimer;
     private readonly Timer _toastRestoreTimer;
     private readonly RunningDebounceState _runningDebounce = new(StopDebounceMs);
+    private readonly AgyAgentAlertTracker _agentAlerts = new(AgentAlertHoldMs);
 
     private readonly FileSystemWatcher?[] _watchers;
     private FileSystemWatcher? _walWatcher;
@@ -716,6 +718,8 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
 
                 _suspended = suspended;
                 _suspendGeneration++;
+                _agentAlerts.Reset();
+                _usageReader.ClearTrackedAgentKeys();
 
                 if (suspended)
                 {
@@ -802,6 +806,7 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             _rawSnapshot = null;
             _incompleteQuotaReads = 0;
             _lastFastProbeCommitTicks = 0;
+            _agentAlerts.Reset();
             _lastHostExitTicks = 0;
             oldReader = _usageReader;
             _usageReader = new AgyUsageReader(_isHostProcessAlive, OnHostProcessExit);
@@ -2123,6 +2128,13 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             bool debouncedChanged;
             long? stopTimerDelayMs;
             (debouncedRunning, debouncedChanged, stopTimerDelayMs) = UpdateRunningLocked(effectiveRawRunning, nowMs, probe.HostAlive);
+            if (_agentAlerts.Observe(probe.HostAlive, probe.AgentObservation, nowMs, ref stopTimerDelayMs))
+            {
+                QueueMilestonesLocked([AgentAlerts.Event(AgyMilestoneKind.AgentRunEnded, codex: false)], _pendingSnapshotSeq);
+                shouldDrain = true;
+            }
+            if (!_agentAlerts.HasTrackedRuns)
+                reader.ClearTrackedAgentKeys();
             _lastFastProbeCommitTicks = Stopwatch.GetTimestamp();
 
             AgyQuotaSnapshot? effectiveSnapshot = prevSnapshot;
@@ -2942,6 +2954,13 @@ public sealed class AgyQuotaProvider : IIslandProvider, IDisposable
             (debouncedRunning, _, stopTimerDelayMs) = UpdateRunningLocked(rawRunning, nowMs, usageSummary.HostAlive);
             List<AgyMilestoneEvent> milestones = [];
             var notification = retainQuota ? null : EvaluateNotificationsLocked(snapshot, nowMs, out milestones);
+            if (_lastFastProbeCommitTicks <= refreshStartTicks || usageSummary.HostAlive == false)
+            {
+                if (_agentAlerts.Observe(usageSummary.HostAlive, usageSummary.AgentObservation, nowMs, ref stopTimerDelayMs))
+                    milestones.Add(AgentAlerts.Event(AgyMilestoneKind.AgentRunEnded, codex: false));
+                if (!_agentAlerts.HasTrackedRuns)
+                    reader.ClearTrackedAgentKeys();
+            }
             if (contextMilestones.Count > 0)
                 milestones.AddRange(contextMilestones);
 

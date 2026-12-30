@@ -162,6 +162,11 @@ public enum AgyMilestoneKind
     ContextCritical92,
     ContextOverflow,
     ContextCompacted,
+    AgentCompleted,
+    AgentStopped,
+    AgentError,
+    AgentNeedsInput,
+    AgentRunEnded,
 }
 
 /// <summary>
@@ -173,7 +178,11 @@ public sealed record AgyMilestoneEvent(
     string PoolLabel,
     int Percent,
     string? ActiveModel,
-    long SavedTokens = 0);
+    long SavedTokens = 0)
+{
+    // Non-persistent, opaque turn correlation, never part of the displayed text.
+    internal string? AgentScope { get; init; }
+}
 
 public sealed record AgyAccountQuota(
     int Index,

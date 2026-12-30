@@ -170,6 +170,7 @@ public partial class IslandWindow
         _mediaTrackArtworkHandler = null;
         _mediaProvider = null;
         _backgroundMediaPlaying = false;
+        OnEdgeInteractionChanged();
         _backgroundMediaAccent = null;
         if (_isMusicSeeking) CancelMusicSeek();
 
@@ -248,6 +249,7 @@ public partial class IslandWindow
         var changed = _backgroundMediaPlaying != playing || _backgroundMediaAccent != accent;
         _backgroundMediaPlaying = playing;
         _backgroundMediaAccent = accent;
+        if (changed) OnEdgeInteractionChanged();
 
         if (changed)
             SyncMediaSplitPulseState();

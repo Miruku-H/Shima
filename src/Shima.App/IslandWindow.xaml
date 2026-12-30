@@ -1942,6 +1942,7 @@
                                                     <TranslateTransform x:Name="ProgressTipShift" Y="-11"/>
                                                 </TransformGroup>
                                             </Border.RenderTransform>
+                                            <StackPanel Orientation="Horizontal">
                                             <TextBlock x:Name="ProgressTipText"
                                                        Foreground="#FF111111"
                                                        FontFamily="{StaticResource UiFont}"
@@ -1950,6 +1951,12 @@
                                                        LineHeight="14"
                                                        LineStackingStrategy="BlockLineHeight"
                                                        Typography.NumeralAlignment="Tabular"/>
+                                            <TextBlock x:Name="ProgressLyricTip" Margin="7,0,0,0" Visibility="Collapsed"
+                                                       Foreground="{Binding Foreground, ElementName=ProgressTipText}"
+                                                       FontFamily="{StaticResource UiFont}" FontSize="11"
+                                                       LineHeight="14" LineStackingStrategy="BlockLineHeight"
+                                                       MaxWidth="178" TextTrimming="CharacterEllipsis"/>
+                                            </StackPanel>
                                         </Border>
                                     </Grid>
                                     <TextBlock x:Name="MediaTimelineText"

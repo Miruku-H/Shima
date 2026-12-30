@@ -35,6 +35,7 @@ internal sealed class PluginNoticeSlot
         return _minute.Count < 3 && (!_lastShown.TryGetValue(id, out var last) || now - last >= 15_000);
     }
 
+    internal bool HasPending => _pending is not null;
     public void ClearPending() => _pending = null;
     public void Remove(string id)
     {

@@ -78,6 +78,26 @@ public sealed class SettingsBridge
     public required Action ToggleExpanded { get; init; }
     public Action Restart { get; init; } = () => { };
     public required Action Exit { get; init; }
+    public Action? RefreshEdgeHide { get; init; }
+    public Action? RefreshDeviceAlerts { get; init; }
+
+    public void ApplyEdgeHide(bool enabled, int seconds)
+    {
+        Config.EdgeHideEnabled = enabled;
+        Config.EdgeHideDelaySeconds = AppConfig.NormalizeEdgeDelay(seconds);
+        if (enabled) Config.DotMode = false;
+        _ = TrySaveConfig(nameof(ApplyEdgeHide));
+        RefreshEdgeHide?.Invoke();
+    }
+
+    public void ApplyDeviceAlerts(bool bluetooth, bool agentAlerts)
+    {
+        Config.BluetoothEnabled = bluetooth;
+        Config.AgentAlertsEnabled = agentAlerts;
+        _ = TrySaveConfig(nameof(ApplyDeviceAlerts));
+        RefreshDeviceAlerts?.Invoke();
+    }
+
     public required Action<bool> SetDotMode { get; init; }
     private bool _islandHiddenFallback;
     public Func<bool>? GetIslandHidden { get; set; }
@@ -303,6 +323,7 @@ public sealed class SettingsBridge
 
     /// <summary>读取当前正在播放曲目的单曲歌词偏移目标标识（无播放或无歌名时返回 null）。</summary>
     public Func<TrackLyricOffsetTarget?>? GetCurrentTrackOffsetTarget { get; init; }
+    internal Func<string, CancellationToken, Task<Providers.LyricVersion[]>>? FindLyricVersions { get; init; }
 
     /// <summary>设置或清除（0 ms）指定曲目键的单曲歌词附加偏移（毫秒）。</summary>
     public Action<string, int>? SetTrackLyricOffset { get; init; }

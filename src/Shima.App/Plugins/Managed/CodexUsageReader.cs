@@ -92,6 +92,12 @@ internal sealed partial class CodexUsageReader : IDisposable
         public long LastModelEventMs { get; set; }
         public long? ModelContextWindow { get; set; }
         public bool TurnActive { get; set; }
+        public string? TurnKey { get; set; }
+        public long QuietThroughByte { get; set; }
+        public long LiveSinceMs { get; set; }
+        public bool SilentLine { get; set; }
+        public bool TurnHadError { get; set; }
+        public AgyMilestoneKind? PendingAgentAlert { get; set; }
         public long TurnStartedAtMs { get; set; }
         public long LastActivityMs { get; set; }
         public string ActivePhase { get; set; } = "Running";
@@ -118,6 +124,10 @@ internal sealed partial class CodexUsageReader : IDisposable
             LastModelEventMs = 0;
             ModelContextWindow = null;
             TurnActive = false;
+            TurnKey = null;
+            TurnHadError = false;
+            PendingAgentAlert = null;
+            QuietThroughByte = 0;
             TurnStartedAtMs = 0;
             LastActivityMs = 0;
             ActivePhase = "Running";
@@ -162,6 +172,7 @@ internal sealed partial class CodexUsageReader : IDisposable
     private bool _baselineEstablished;
     private bool _forceFullDiscovery = true;
     private bool _scanRunning;
+    private long? _agentBaselineMs;
     private bool _scanPending;
     private int _suspendGeneration;
     private int _runGeneration;
@@ -301,6 +312,7 @@ internal sealed partial class CodexUsageReader : IDisposable
                 if (_disposed || _suspended == suspended) return;
                 _suspended = suspended;
                 _suspendGeneration++;
+                _agentBaselineMs = null;
 
                 if (suspended)
                 {
@@ -339,6 +351,7 @@ internal sealed partial class CodexUsageReader : IDisposable
             _files.Clear();
             _runningDebounce.Reset();
             _baselineEstablished = false;
+            _agentBaselineMs = null;
             _forceFullDiscovery = true;
             _currentTelemetry = CodexTelemetrySnapshot.Empty;
             DisarmAllTimersLocked();
@@ -452,6 +465,7 @@ internal sealed partial class CodexUsageReader : IDisposable
     {
         int runGen;
         int suspendGen;
+        long? agentBaseline;
         bool fullDiscovery;
         List<string>? dirtySnapshot = null;
 
@@ -461,6 +475,7 @@ internal sealed partial class CodexUsageReader : IDisposable
                 return _currentTelemetry;
             runGen = _runGeneration;
             suspendGen = _suspendGeneration;
+            agentBaseline = _agentBaselineMs;
             fullDiscovery = _forceFullDiscovery;
             _forceFullDiscovery = false;
             if (_dirtyPaths.Count > 0)
@@ -561,12 +576,20 @@ internal sealed partial class CodexUsageReader : IDisposable
             if (length < state.ByteOffset)
             {
                 state.ResetParsedState();
+                state.QuietThroughByte = length;
             }
 
+            if (agentBaseline is null) state.QuietThroughByte = length;
+            state.LiveSinceMs = agentBaseline ?? nowMs;
+            state.PendingAgentAlert = null;
             if (length > state.ByteOffset || writeTicks != state.LastWriteUtcTicks)
             {
                 var fallbackEventMs = new DateTimeOffset(writeTicks, TimeSpan.Zero).ToUnixTimeMilliseconds();
                 ReadIncrementalJsonl(state, length, fallbackEventMs, nowMs, suppressMilestones, milestones, passiveObservations);
+                // Only the latest live transition of a turn matters. A same-pass terminal
+                // event supersedes an earlier prompt; historical backfill stays silent.
+                if (agentBaseline is not null && !state.IsSubagent && state.PendingAgentAlert is { } kind)
+                    milestones.Add(AgentAlerts.Event(kind, codex: true) with { AgentScope = state.OpaqueSessionKey });
                 state.LastFileLength = length;
                 state.LastWriteUtcTicks = writeTicks;
             }
@@ -620,6 +643,7 @@ internal sealed partial class CodexUsageReader : IDisposable
             _currentTelemetry = snapshot;
             nextTelemetry = snapshot;
             _baselineEstablished = true;
+            _agentBaselineMs ??= nowMs;
 
             if (_started && !_suspended)
             {
@@ -647,6 +671,14 @@ internal sealed partial class CodexUsageReader : IDisposable
 
         foreach (var ev in milestones)
         {
+            if (AgentAlerts.IsAgent(ev.Kind))
+            {
+                lock (_gate)
+                {
+                    if (_disposed || _suspended || runGen != _runGeneration || suspendGen != _suspendGeneration)
+                        continue;
+                }
+            }
             try { MilestoneTriggered?.Invoke(ev); }
             catch (Exception ex) { Diag.Log($"[codex-usage] milestone callback failed: {ex.GetType().Name}"); }
         }
@@ -714,7 +746,10 @@ internal sealed partial class CodexUsageReader : IDisposable
 
             var fileLen = fs.Length;
             if (fileLen < state.ByteOffset)
+            {
                 state.ResetParsedState();
+                state.QuietThroughByte = fileLen;
+            }
 
             var remaining = fileLen - state.ByteOffset;
             if (remaining <= 0) return;
@@ -784,9 +819,11 @@ internal sealed partial class CodexUsageReader : IDisposable
                             break;
                         }
 
+                        var lineStartOffset = committedOffset;
                         var nl = span[pos..].IndexOf((byte)'\n');
                         if (nl >= 0)
                         {
+                            state.SilentLine = lineStartOffset < state.QuietThroughByte;
                             var line = TrimLineBytes(span.Slice(pos, nl));
                             var advance = nl + 1;
                             pos += advance;
@@ -811,6 +848,7 @@ internal sealed partial class CodexUsageReader : IDisposable
                                 break;
 
                             // Trailing line without '\n' at EOF: could be complete (no trailing newline) or mid-write.
+                            state.SilentLine = lineStartOffset < state.QuietThroughByte;
                             var tail = TrimLineBytes(span[pos..]);
                             if (tail.Length == 0)
                             {
@@ -875,6 +913,8 @@ internal sealed partial class CodexUsageReader : IDisposable
         || line.IndexOf(TagTokenUsageRecord) >= 0
         || line.IndexOf(TagTaskStarted) >= 0
         || line.IndexOf(TagTaskComplete) >= 0
+        || line.IndexOf("turn_complete"u8) >= 0
+        || line.IndexOf("turn_started"u8) >= 0
         || line.IndexOf(TagTurnAborted) >= 0
         || line.IndexOf(TagTokenCount) >= 0;
 
@@ -938,7 +978,9 @@ internal sealed partial class CodexUsageReader : IDisposable
                     break;
                 // Flat event fallbacks (without outer event_msg wrapper)
                 case "task_started":
+                case "turn_started":
                 case "task_complete":
+                case "turn_complete":
                 case "turn_aborted":
                 case "token_count":
                     ParseEventMessage(state, payload, eventMs, nowMs, suppressMilestones, milestones, passiveObservations, explicitKind: topType);
@@ -1055,11 +1097,26 @@ internal sealed partial class CodexUsageReader : IDisposable
 
         if (string.IsNullOrEmpty(kind)) return;
 
+        var isLive = !suppressMilestones && !state.SilentLine && !state.IsSubagent &&
+            eventMs >= state.LiveSinceMs && eventMs >= nowMs - 15_000 && eventMs <= nowMs + 2_000;
+        if (kind is "task_complete" or "turn_complete" or "turn_aborted" or "error"
+            or "exec_approval_request" or "apply_patch_approval_request" or "request_permissions"
+            or "request_user_input" or "elicitation_request")
+        {
+            if (!state.TurnActive || eventMs + 1_000 < state.TurnStartedAtMs) return;
+            if (state.TurnKey is not null && TryReadSafeString(payload, "turn_id", 128) is { } id
+                && state.TurnKey != HashOpaqueKey(id)) return;
+        }
+
         switch (kind)
         {
+            case "turn_started":
             case "task_started":
             {
                 var startedAtMs = TryReadTimestampMs(payload, "started_at") ?? eventMs;
+                state.TurnKey = TryReadSafeString(payload, "turn_id", 128) is { } id ? HashOpaqueKey(id) : null;
+                state.PendingAgentAlert = null;
+                state.TurnHadError = false;
                 if (TryReadPositiveInt64(payload, "model_context_window", out var ctxWin))
                     state.ModelContextWindow = ctxWin;
 
@@ -1069,9 +1126,24 @@ internal sealed partial class CodexUsageReader : IDisposable
                 if (eventMs > state.LastActivityMs) state.LastActivityMs = eventMs;
                 break;
             }
+            case "exec_approval_request":
+            case "apply_patch_approval_request":
+            case "request_permissions":
+            case "request_user_input":
+            case "elicitation_request":
+                if (isLive) state.PendingAgentAlert = AgyMilestoneKind.AgentNeedsInput;
+                break;
+            case "error":
+                // Do not treat a retryable stream_error or ordinary tool output as failure.
+                state.TurnHadError = true;
+                if (isLive) state.PendingAgentAlert = AgyMilestoneKind.AgentError;
+                break;
+            case "turn_complete":
             case "task_complete":
             case "turn_aborted":
             {
+                if (isLive && !state.TurnHadError)
+                    state.PendingAgentAlert = kind == "turn_aborted" ? AgyMilestoneKind.AgentStopped : AgyMilestoneKind.AgentCompleted;
                 state.TurnActive = false;
                 if (eventMs > state.LastActivityMs) state.LastActivityMs = eventMs;
                 break;

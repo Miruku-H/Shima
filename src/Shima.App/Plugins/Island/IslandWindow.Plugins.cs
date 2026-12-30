@@ -582,6 +582,7 @@ public partial class IslandWindow
         if (_plugins.Find(id) is null)
         {
             _pluginNotices.Remove(id);
+            if (id == CodexPackage.Id) ClearAgentAlerts(CodexPackage.Id);
             if (_activeMilestoneBanner is { Kind: SideBannerKind.PluginNotice } active && active.OwnerProviderId == id)
             {
                 StopMilestoneBannerTimer();

@@ -365,6 +365,8 @@ public partial class IslandWindow : Window
         PowerSaverToggle,
         AudioSwitchFailed,
         ClipboardPasteCancelled,
+        AgentTask,
+        Bluetooth,
     }
 
     private sealed record SideBannerItem(
@@ -739,7 +741,7 @@ public partial class IslandWindow : Window
 
         _allSprings =
         [
-            _width, _height, _radius, _compactOpacity, _expandedOpacity,
+            _width, _height, _radius, _edgeRise, _compactOpacity, _expandedOpacity,
             _contentSwap, _split, _splitWidth, _transientGlyphOpacity, _privacyGlyphOpacity, _milestoneBannerOpacity, _mediaBannerOpacity, _agyBannerOpacity, _agySpinnerOpacity, _mediaPulseOpacity,
             _lyricSwap, _titleHold, _roseMix, _instrumentalMix,
             _pluginCardOpacity,
@@ -1299,6 +1301,7 @@ public partial class IslandWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _isClosed = true;
+        ResetEdgeHide();
         DisposeStartupEntranceState();
         StopChristmasSeason();
         DetachPlugins();
@@ -1333,6 +1336,7 @@ public partial class IslandWindow : Window
         CompactSubtitleMarquee.Pause();
         ExpandedTitleMarquee.Pause();
         ExpandedSubtitleMarquee.Pause();
+        ResetExpandedLyrics();
         BatteryAirPodsLinkMarquee.Pause();
         StopAgyBannerTimer();
         StopMediaBannerTimer();
@@ -3794,8 +3798,9 @@ public partial class IslandWindow : Window
             if (hover > 0.001)
             {
                 var tipFraction = _isMusicSeeking ? _musicSeekPreviewFraction : _progressHoverFraction;
-                var tipStr = Providers.MediaSessionProvider.FormatTrackTime(
-                    Providers.MediaSessionProvider.ComputeSeekPosition(tipFraction, timeline.Duration));
+                var tipPosition = Providers.MediaSessionProvider.ComputeSeekPosition(tipFraction, timeline.Duration);
+                var tipStr = Providers.MediaSessionProvider.FormatTrackTime(tipPosition);
+                UpdateProgressLyricTip(tipPosition);
                 if (!string.Equals(_lastTipText, tipStr, StringComparison.Ordinal))
                 {
                     _lastTipText = tipStr;
@@ -4480,7 +4485,9 @@ public partial class IslandWindow : Window
     private void UpdateHoverZoneScale(double w, double h)
     {
         var engaged = _dotMode && _dotHoverEngaged && ComputeState() == IslandVisualState.Pill;
-        var size = DotHoverPolicy.ComputeHoverZoneSize(
+        var size = _edgeDocked
+            ? new Size(EdgeWidth, EdgeHeight)
+            : DotHoverPolicy.ComputeHoverZoneSize(
             w, h, IslandLayout.Margin.Top, engaged, CurrentWindowWidth);
 
         if (Math.Abs(size.Width - _geoHoverW) > 0.01 || Math.Abs(size.Height - _geoHoverH) > 0.01)
@@ -4503,6 +4510,11 @@ public partial class IslandWindow : Window
         _collapseTimer.Stop();
         _dotLeaveTimer.Stop();
 
+        if (_edgeDocked)
+        {
+            ArmEdgeReveal();
+            return;
+        }
         if (_dotMode && !_expanded && ComputeState() != IslandVisualState.Expanded)
         {
             if (_dotClickOnly)
@@ -4557,6 +4569,7 @@ public partial class IslandWindow : Window
 
     private void OnPointerLeave(bool fromZone)
     {
+        _edgeRevealTimer?.Stop();
         if (fromZone) _zoneHover = false;
         else _bodyHover = false;
         if (_startupInteractionLocked) return;
@@ -4956,6 +4969,7 @@ public partial class IslandWindow : Window
         if (_expanded) return IslandVisualState.Expanded;
 
         // 灵动条模式下只要摄像头/麦克风/定位任一隐私点亮起，自动平滑切换为常规胶囊岛伴随隐私点；全部消失后再自动缩回灵动条
+        if (_edgeDocked) return IslandVisualState.Dot;
         if (_dotMode && !_dotHoverEngaged && !EffectivePrivacyStatus.AnyActive) return IslandVisualState.Dot;
         return IslandVisualState.Pill;
     }
@@ -4979,6 +4993,7 @@ public partial class IslandWindow : Window
         if (_startupRevealPending) return;
         if (_toolbarOpen && _whatsNewPromptActive)
             DismissWhatsNewPrompt(applyState: false);
+        SyncEdgeHide();
         var state = ComputeState();
         var specialBanner = _welcomeActive || _updateBannerActive || _bootGreetingActive || _whatsNewPromptActive;
         var showPluginPeek = !specialBanner
@@ -5140,6 +5155,7 @@ public partial class IslandWindow : Window
             && !showAgyQuota
             && !showRecentMedia;
         SyncMusicVolume(showRecentMedia || (showExpandedStandard && IsLiveMediaActivity));
+        SyncExpandedLyrics(showExpandedStandard && IsLiveMediaActivity);
         if (showExpandedStandard && ExpandedTitleMarquee.Visibility == Visibility.Visible)
             ExpandedTitleMarquee.Resume();
         else
@@ -5379,13 +5395,14 @@ public partial class IslandWindow : Window
                     break;
 
                 default:
-                    targetWidth = DotWidth;
-                    targetHeight = DotHeight;
-                    targetRadius = DotRadius;
+                    targetWidth = _edgeDocked ? EdgeWidth : DotWidth;
+                    targetHeight = _edgeDocked ? EdgeHeight : DotHeight;
+                    targetRadius = _edgeDocked ? EdgeHeight / 2 : DotRadius;
                     break;
             }
         }
 
+        _edgeRise.SetTarget(_edgeDocked ? IslandLayout.Margin.Top : 0);
         ConfigureFeel(state, targetWidth, targetHeight);
         if (_roseExitActive)
         {
@@ -5597,7 +5614,7 @@ public partial class IslandWindow : Window
         _recentMediaOpacity.SetTarget(showRecentMedia ? 1 : 0);
 
         var dotHoverEnabled = _dotMode && !_dotClickOnly;
-        SetSenseHitTargetActive(HoverZone, !_startupInteractionLocked && ((dotHoverEnabled && state == IslandVisualState.Dot)
+        SetSenseHitTargetActive(HoverZone, !_startupInteractionLocked && (_edgeDocked || (dotHoverEnabled && state == IslandVisualState.Dot)
             || (dotHoverEnabled && state == IslandVisualState.Pill && (_hovering || _dotHoverEngaged))));
         UpdateProgressThumbTarget();
         if (showExpandedStandard)
@@ -5780,6 +5797,9 @@ public partial class IslandWindow : Window
 
     /// <summary>供单元测试读取主岛体目标宽度（DIP），校验灵动点悬停无 PeekScale 跳变。</summary>
     internal double TargetWidthForTest => _width.Target;
+
+    /// <summary>供单元测试读取主岛体目标高度（DIP），校验展开音乐卡紧凑高度。</summary>
+    internal double TargetHeightForTest => _height.Target;
 
     /// <summary>供单元测试读取当前视觉状态（Dot / Pill / Expanded）。</summary>
     internal IslandVisualState CurrentVisualState => ComputeState();
@@ -6091,7 +6111,7 @@ public partial class IslandWindow : Window
     private MarqueeText[] _marquees = [];
 
     /// <summary>
-    /// 7 个跑马灯统一由主渲染循环驱动（遵循限帧分频），不再各自挂接 CompositionTarget.Rendering 逐 vsync 重绘；
+    /// 所有跑马灯统一由主渲染循环驱动（遵循限帧分频），不再各自挂接 CompositionTarget.Rendering 逐 vsync 重绘；
     /// 任一跑马灯转入滚动时唤醒主循环。
     /// </summary>
     private void InitMarqueeDriver()
@@ -6269,6 +6289,8 @@ public partial class IslandWindow : Window
     {
         if (_renderingSuspended == suspended || _isClosed) return;
         _renderingSuspended = suspended;
+        SyncBluetoothSuspension(suspended);
+        if (suspended) ResetEdgeHide();
         if (suspended)
         {
             _renderHealth?.OnVisualPaused();
@@ -6297,6 +6319,7 @@ public partial class IslandWindow : Window
             SyncCodexVisibility();
             SyncBackdropSamplingTimer();
             SetChildRenderingSuspended(true);
+            ResetExpandedLyrics();
             VisualSuspensionChanged?.Invoke(true);
             if (_isMusicSeeking) CancelMusicSeek();
             CloseAgyTasksPopover();
@@ -6352,6 +6375,7 @@ public partial class IslandWindow : Window
             _restoringVisuals = false;
             if (!_renderingSuspended && !_isClosed) SetChildRenderingSuspended(false);
         }
+        SyncEdgeHide();
         if (!_renderingSuspended && !_isClosed && !_manuallyHidden && IsVisible)
             _renderHealth?.OnDesktopResumed();
         SyncModelTierFxState();
@@ -6694,6 +6718,7 @@ public partial class IslandWindow : Window
         var showSplitGeo = split > 0.01 && hasSplitContent;
 
         var shapeChanged =
+            Math.Abs(LayoutShift.Y + offsetY + _edgeRise.Current) > 0.001 ||
             Math.Abs(w - _geoWidth) > 0.01 ||
             Math.Abs(h - _geoHeight) > 0.01 ||
             Math.Abs(r - _geoRadius) > 0.01 ||
@@ -6712,7 +6737,7 @@ public partial class IslandWindow : Window
         _geoSplitVisible = showSplitGeo;
         _geoCanvas = _canvasHeight;
 
-        if (!Skip("size")) LayoutShift.Y = -offsetY;
+        if (!Skip("size")) LayoutShift.Y = -offsetY - _edgeRise.Current;
         PlaceChristmasHat(w, h, r, split);
 
 #if DEBUG
@@ -8250,6 +8275,9 @@ public partial class IslandWindow : Window
                 || viewingOwnerCard;
         }
 
+        if (item.Kind == SideBannerKind.AgentTask
+            && item.OwnerProviderId.StartsWith(Plugins.CodexPackage.Id + ":", StringComparison.Ordinal))
+            return IsViewingProvider(Plugins.CodexPackage.Id);
         return IsViewingProvider(item.OwnerProviderId);
     }
 
@@ -8469,15 +8497,16 @@ public partial class IslandWindow : Window
             return true;
         }
 
-        // 去重（同类型同文案已在展示或已在队列）
-        if (_activeMilestoneBanner is not null
-            && _activeMilestoneBanner.Kind == stamped.Kind
-            && string.Equals(_activeMilestoneBanner.Text, stamped.Text, StringComparison.Ordinal))
+        // A second conversation can independently be waiting for confirmation.
+        bool Duplicate(SideBannerItem other) => other.Kind == stamped.Kind
+            && (other.Kind != SideBannerKind.AgentTask || other.OwnerProviderId == stamped.OwnerProviderId)
+            && string.Equals(other.Text, stamped.Text, StringComparison.Ordinal);
+        if (_activeMilestoneBanner is not null && Duplicate(_activeMilestoneBanner))
             return false;
 
         foreach (var queued in _milestoneBannerQueue)
         {
-            if (queued.Kind == stamped.Kind && string.Equals(queued.Text, stamped.Text, StringComparison.Ordinal))
+            if (Duplicate(queued))
                 return false;
         }
 
@@ -8517,6 +8546,7 @@ public partial class IslandWindow : Window
         MilestoneSplitBannerGlyph.Text = item.Glyph ?? string.Empty;
         MilestoneSplitBannerText.Text = item.Text;
         ApplyMilestoneBannerTheme();
+        ApplyAgentPulse(item);
 
         if (shouldCrossFade && MilestoneSplitBannerSwapSnapshot.Source is not null)
         {

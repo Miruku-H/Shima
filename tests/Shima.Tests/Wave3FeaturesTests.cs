@@ -712,6 +712,19 @@ public sealed class Wave3FeaturesTests(Xunit.Abstractions.ITestOutputHelper outp
                         var tab0HorizEn = win.ContentScroll.ExtentWidth <= win.ContentScroll.ViewportWidth + 0.5;
                         var pickerHiddenPrimary = win.MonitorSelectRow.Visibility == Visibility.Collapsed;
 
+                        win.EdgeHideBox.IsChecked = true;
+                        win.EdgeDelayCombo.SelectedIndex = 2;
+                        win.EdgeBrowserBox.IsChecked = true;
+                        FlushDispatcher();
+                        if (!cfg.EdgeHideEnabled || cfg.EdgeHideDelaySeconds != 10 || !cfg.EdgeHideBrowser
+                            || win.EdgeDelayRow.Visibility != Visibility.Visible)
+                            return (false, "Edge delay / browser exception not applied");
+                        win.DotModeBox.IsChecked = true;
+                        FlushDispatcher();
+                        if (!cfg.DotMode || cfg.EdgeHideEnabled || win.EdgeHideBox.IsChecked == true)
+                            return (false, "Fixed Dot did not override automatic docking");
+                        win.DotModeBox.IsChecked = false;
+
                         if (monIndW < 20 || scaleIndW < 20 || fsIndW < 20 || !tab0HorizEn || !pickerHiddenPrimary)
                             return (false, $"Tab 0 EN 初始异常: ind=({monIndW:F1},{scaleIndW:F1},{fsIndW:F1}) horiz={tab0HorizEn} pickerHidden={pickerHiddenPrimary}");
 
@@ -752,10 +765,18 @@ public sealed class Wave3FeaturesTests(Xunit.Abstractions.ITestOutputHelper outp
                         win.ToolbarDrawer.IsExpanded = true;
                         FlushDispatcher();
 
+                        win.AgentAlertsBox.IsChecked = false;
+                        win.BluetoothBox.IsChecked = false;
+                        FlushDispatcher();
+                        if (cfg.AgentAlertsEnabled || cfg.BluetoothEnabled)
+                            return (false, "Device/agent alert toggles did not apply");
+                        win.AgentAlertsBox.IsChecked = true;
+                        win.BluetoothBox.IsChecked = true;
+                        FlushDispatcher();
                         var providerCountOk = win.ProviderList.Children.Count == 4;
                         var initialOrder = win.GetToolbarRowProviderIdsForTest();
                         var tab1HorizEn = win.ContentScroll.ExtentWidth <= win.ContentScroll.ViewportWidth + 0.5;
-                        if (!providerCountOk || initialOrder.Count != 8 || initialOrder[^1] != "plugins" || initialOrder[0] != "media" || initialOrder[1] != "weather" || !tab1HorizEn)
+                        if (!providerCountOk || initialOrder.Count != 8 || initialOrder.Contains("bluetooth") || initialOrder[^1] != "plugins" || initialOrder[0] != "media" || initialOrder[1] != "weather" || !tab1HorizEn)
                             return (false, $"Tab 1 初始异常: prov={win.ProviderList.Children.Count} rows={initialOrder.Count} horiz={tab1HorizEn}");
 
                         // 下移第 0 项 ("media") -> 移至索引 1；再上移回到索引 0
@@ -886,7 +907,7 @@ public sealed class Wave3FeaturesTests(Xunit.Abstractions.ITestOutputHelper outp
                         FlushDispatcher();
                         var zh1Ok = win.ContentScroll.ExtentWidth <= win.ContentScroll.ViewportWidth + 0.5
                             && win.ProviderList.Children.Count == 4
-                            && win.GetToolbarRowProviderIdsForTest().Count == 8;
+                            && win.GetToolbarRowProviderIdsForTest().Count == AppConfig.DefaultToolbarOrder.Count;
 
                         win.SelectTabForTest(2);
                         win.SourcesDrawer.IsExpanded = true;

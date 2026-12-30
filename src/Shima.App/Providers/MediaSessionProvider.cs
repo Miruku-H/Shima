@@ -1304,6 +1304,23 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         try { if (session is not null) await session.TrySkipNextAsync(); } catch { }
     }
 
+    // The provider replaces lyric arrays atomically and never mutates published lines.
+    // Carry the same per-track, output and player offsets as the compact lyric renderer.
+    internal readonly record struct ExpandedLyricsSnapshot(
+        LyricLine[] Lines, TimeSpan Shift, LyricTranslationMode Mode, long Generation);
+    private TimeSpan _expandedLyricsShift;
+
+    internal ExpandedLyricsSnapshot? GetExpandedLyricsSnapshot(string title, string? artist)
+    {
+        lock (_stateLock)
+        {
+            if (_disposed || _lyrics is null || _lyricLines is not { Length: > 0 } lines
+                || !_cachedSessionActive || _netEaseAudioConfirmed || title != _cachedTitle
+                || (artist ?? "") != _cachedArtist) return null;
+            return new(lines, _expandedLyricsShift, TranslationMode, _seekGeneration);
+        }
+    }
+
     /// <summary>
     /// 读取当前媒体时间轴快照（含实时平滑外推位置、总时长、是否支持拖动定位及播放状态）。
     /// 纯内存锁读 + 单调时钟外推，绝不在 UI 线程同步调用 WinRT；无活跃会话或已停止时返回空快照。
@@ -4346,6 +4363,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             if (resolved.MissDiagnosticMessage is not null)
                 LogDiagRateLimited($"lyric:{title}", resolved.MissDiagnosticMessage, minIntervalMs: 30_000);
 
+            if (lines is { Length: > 0 })
+            {
+                lock (_stateLock)
+                {
+                    if (publishGeneration == _seekGeneration && lyricConfigGeneration == _lyricConfigGeneration)
+                        _expandedLyricsShift = ComputeLyricQueryPosition(TimeSpan.Zero, sourceAppId,
+                            effectiveLyricOffsetMs, outputLatencyMs, pipelineCalDeltaMs, genre);
+                }
+            }
             LyricSourceKind? lyricSourceToNotify = null;
             if (resolved.ResolvedLyricSource is { } nextSrc)
             {

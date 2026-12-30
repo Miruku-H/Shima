@@ -574,6 +574,7 @@ public partial class SettingsWindow : Window
     {
         CloseHelp();
         DisposeSearch();
+        ClearLyricVersions();
         _isClosed = true;
         DayStageBrush.ImageSource = null;
         NightStageBrush.ImageSource = null;
@@ -1068,7 +1069,7 @@ public partial class SettingsWindow : Window
 
         DotModeBox.IsChecked = c.DotMode;
         DotClickOnlyBox.IsChecked = c.DotClickOnly;
-        SyncDotClickOnlyVisibility(c.DotMode, c.DotClickOnly);
+        SyncExtraFeatures();
         HoverAutoExpandBox.IsChecked = c.HoverAutoExpand;
         ReducedMotionBox.IsChecked = c.ReducedMotion;
         SyncChristmasHatVisibility();
@@ -1163,7 +1164,7 @@ public partial class SettingsWindow : Window
             var c = _bridge.Config;
             DotModeBox.IsChecked = c.DotMode;
             DotClickOnlyBox.IsChecked = c.DotClickOnly;
-            SyncDotClickOnlyVisibility(c.DotMode, c.DotClickOnly);
+            SyncExtraFeatures();
             HoverAutoExpandBox.IsChecked = c.HoverAutoExpand;
             ReducedMotionBox.IsChecked = c.ReducedMotion;
             SyncChristmasHatVisibility();
@@ -1338,6 +1339,15 @@ public partial class SettingsWindow : Window
         LanguageHintText.Text = Loc.Settings.LanguageHint;
         SurfaceThemeLabelText.Text = Loc.Settings.SurfaceThemeLabel;
         SurfaceThemeHintText.Text = Loc.Settings.SurfaceThemeHint;
+        EdgeHideBox.Content = Loc.Settings.EdgeHideLabel;
+        EdgeHideHintText.Text = Loc.Settings.EdgeHideHint;
+        EdgeDelayText.Text = Loc.Settings.EdgeDelayLabel;
+        EdgeBrowserBox.Content = Loc.Pick("Also hide during browser playback", "浏览器播放时也可贴边");
+        BluetoothLabelText.Text = Loc.Settings.BluetoothAlertsLabel;
+        BluetoothHintText.Text = Loc.Settings.BluetoothAlertsHint;
+        AgentAlertsLabelText.Text = Loc.Settings.AgentAlertsLabel;
+        AgentAlertsHintText.Text = Loc.Settings.AgentAlertsHint;
+        SyncExtraFeatures(refreshLabels: true);
         DotModeBox.Content = Loc.Settings.DotModeLabel;
         DotClickOnlyBox.Content = Loc.Settings.DotClickOnlyLabel;
         DotClickOnlyHintText.Text = Loc.Settings.DotClickOnlyCardHint;
@@ -1591,6 +1601,9 @@ public partial class SettingsWindow : Window
             Loc.Pick("Click or press Enter to trigger the preview island bounce", "点击或按回车触发预览岛呼吸动画"));
         _langSeg?.SetAccessibility(Loc.Settings.LanguageLabel, Loc.Settings.LanguageHint);
         _themeSeg?.SetAccessibility(Loc.Settings.SurfaceThemeLabel, Loc.Settings.SurfaceThemeHint);
+        AutomationProperties.SetName(EdgeDelayCombo, Loc.Settings.EdgeDelayLabel);
+        AutomationProperties.SetName(BluetoothBox, Loc.Settings.BluetoothAlertsLabel);
+        AutomationProperties.SetName(AgentAlertsBox, Loc.Settings.AgentAlertsLabel);
         AutomationProperties.SetName(DotModeBox, Loc.Settings.DotModeLabel);
         AutomationProperties.SetHelpText(DotModeBox, _bridge.Config.DotClickOnly ? Loc.Settings.DotModeClickOnlyCardHint : Loc.Settings.DotModeCardHint);
         AutomationProperties.SetName(DotClickOnlyBox, Loc.Settings.DotClickOnlyLabel);
@@ -2858,9 +2871,30 @@ public partial class SettingsWindow : Window
                 _fullscreenSeg?.ApplyCurrent(animate: false);
         };
         MonitorSelectCombo.SelectionChanged += OnMonitorSelectionChanged;
+        Toggle(EdgeHideBox, enabled =>
+        {
+            _bridge.ApplyEdgeHide(enabled, _bridge.Config.EdgeHideDelaySeconds);
+            SyncExtraFeatures();
+            SyncLivePreviewIsland(animate: true);
+        });
+        EdgeDelayCombo.SelectionChanged += (_, _) =>
+        {
+            if (_loading || EdgeDelayCombo.SelectedIndex is not (>= 0 and < 4)) return;
+            _bridge.ApplyEdgeHide(true, EdgeDelays[EdgeDelayCombo.SelectedIndex]);
+        };
+        Toggle(EdgeBrowserBox, enabled =>
+        {
+            _bridge.Config.EdgeHideBrowser = enabled;
+            _bridge.ApplyEdgeHide(true, _bridge.Config.EdgeHideDelaySeconds);
+        });
+        Toggle(BluetoothBox, enabled => _bridge.ApplyDeviceAlerts(enabled, _bridge.Config.AgentAlertsEnabled));
+        Toggle(AgentAlertsBox, enabled => _bridge.ApplyDeviceAlerts(_bridge.Config.BluetoothEnabled, enabled));
         Toggle(DotModeBox, enabled =>
         {
+            if (enabled && _bridge.Config.EdgeHideEnabled)
+                _bridge.ApplyEdgeHide(false, _bridge.Config.EdgeHideDelaySeconds);
             _bridge.SetDotMode(enabled);
+            SyncExtraFeatures();
             SyncDotClickOnlyVisibility(enabled, _bridge.Config.DotClickOnly);
             SyncLivePreviewIsland(animate: true);
         });
@@ -3463,6 +3497,8 @@ public partial class SettingsWindow : Window
         switch (tabIndex)
         {
             case TabGeneral:
+                SnapSwitch(EdgeHideBox);
+                SnapSwitch(EdgeBrowserBox);
                 SnapSwitch(DotModeBox);
                 SnapSwitch(DotClickOnlyBox);
                 SnapSwitch(HoverAutoExpandBox);
@@ -3478,6 +3514,8 @@ public partial class SettingsWindow : Window
                 SnapSwitch(AgyQuotaBox);
                 SnapSwitch(WeatherBox);
                 SnapSwitch(AirPodsModuleBox);
+                SnapSwitch(AgentAlertsBox);
+                SnapSwitch(BluetoothBox);
                 SnapSwitch(ShelfModuleBox);
                 foreach (var (_, _, box, _) in _providerBoxes)
                 {
@@ -3541,6 +3579,11 @@ public partial class SettingsWindow : Window
         var source = enabled ? _bridge.CurrentLyricSource : LyricSourceKind.None;
         var status = Loc.Settings.LyricActiveSourceStatus(source, enabled);
         LyricActiveSourceText.Text = status;
+        FindLyricsButton.Content = Loc.Pick("Find another version", "换个歌词版本");
+        AutomationProperties.SetName(LyricVersions, Loc.Pick("Lyric version", "歌词版本"));
+        LyricVersionPanel.Visibility = enabled && _bridge.CurrentTrackOffsetTarget.HasValue
+            ? Visibility.Visible : Visibility.Collapsed;
+        if (!enabled) ClearLyricVersions();
         AutomationProperties.SetName(LyricActiveSourceText, status);
 
         LyricActiveSourceDot.Background = !enabled
@@ -3620,6 +3663,11 @@ public partial class SettingsWindow : Window
         SyncPlayerTiming(forceFields);
         var target = _bridge.CurrentTrackOffsetTarget;
         var targetChanged = _currentTrackOffsetTarget != target;
+        if (targetChanged)
+        {
+            ClearLyricVersions();
+            SyncLyricActiveSource();
+        }
         _currentTrackOffsetTarget = target;
 
         if (target is { } t)
@@ -5234,6 +5282,30 @@ public partial class SettingsWindow : Window
         });
         PreviewMiniIslandScale.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
         PreviewMiniIslandScale.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
+    }
+
+    private static readonly int[] EdgeDelays = [3, 5, 10, 30];
+
+    private void SyncExtraFeatures(bool refreshLabels = false)
+    {
+        var loading = _loading;
+        _loading = true;
+        try
+        {
+            var c = _bridge.Config;
+            DotModeBox.IsChecked = c.DotMode;
+            SyncDotClickOnlyVisibility(c.DotMode, c.DotClickOnly);
+            EdgeHideBox.IsChecked = c.EdgeHideEnabled && !c.DotMode;
+            EdgeDelayRow.Visibility = EdgeHideBox.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+            EdgeBrowserBox.Visibility = EdgeDelayRow.Visibility;
+            EdgeBrowserBox.IsChecked = c.EdgeHideBrowser;
+            if (refreshLabels || EdgeDelayCombo.ItemsSource is null)
+                EdgeDelayCombo.ItemsSource = EdgeDelays.Select(s => Loc.Pick($"{s} sec", $"{s} 秒")).ToArray();
+            EdgeDelayCombo.SelectedIndex = Array.IndexOf(EdgeDelays, AppConfig.NormalizeEdgeDelay(c.EdgeHideDelaySeconds));
+            BluetoothBox.IsChecked = c.BluetoothEnabled;
+            AgentAlertsBox.IsChecked = c.AgentAlertsEnabled;
+        }
+        finally { _loading = loading; }
     }
 
     private void SyncDotClickOnlyVisibility(bool dotMode, bool clickOnly)

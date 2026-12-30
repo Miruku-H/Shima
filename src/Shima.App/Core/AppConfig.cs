@@ -595,6 +595,14 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// <summary>灵动点模式。</summary>
     public bool DotMode { get; set; }
 
+    public bool EdgeHideEnabled { get; set; }
+    public bool EdgeHideBrowser { get; set; }
+    public int EdgeHideDelaySeconds { get; set; } = 5;
+    public bool BluetoothEnabled { get; set; } = true;
+    public bool AgentAlertsEnabled { get; set; } = true;
+
+    internal static int NormalizeEdgeDelay(int seconds) => seconds is 3 or 5 or 10 or 30 ? seconds : 5;
+
     /// <summary>灵动点模式下仅点击 68×8 细条才展开，关闭周边隐形悬停感应区以防误挡顶部浏览器标签栏。默认关闭。</summary>
     public bool DotClickOnly { get; set; }
 
@@ -1408,6 +1416,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             IslandScale = IslandScalePreset.Standard;
         }
 
+        EdgeHideDelaySeconds = NormalizeEdgeDelay(EdgeHideDelaySeconds);
         if (!Enum.IsDefined(FullscreenBehavior))
         {
             FullscreenBehavior = FullscreenBehavior.AutoHide;
@@ -1426,6 +1435,9 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             case SettingsSection.General:
                 Language = UiLanguage.En;
                 SurfaceTheme = SurfaceThemeMode.Auto;
+                EdgeHideBrowser = false;
+                EdgeHideEnabled = false;
+                EdgeHideDelaySeconds = 5;
                 DotMode = false;
                 DotClickOnly = false;
                 HoverAutoExpand = false;
@@ -1440,6 +1452,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             case SettingsSection.Modules:
                 // 仅重置功能开关：保留天气位置、中转留存时长、AGY 账号别名/隐藏列表与右键工具栏布局（均有独立控制入口）
                 MediaEnabled = true;
+                BluetoothEnabled = true;
+                AgentAlertsEnabled = true;
                 AirPodsEnabled = true;
                 ShelfEnabled = true;
                 WeatherEnabled = false;
@@ -2113,6 +2127,11 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             TrackLyricOffsetsMs = new Dictionary<string, int>(_trackLyricOffsetsMs, StringComparer.Ordinal),
             LyricOffsetCalibrationVersion = CurrentLyricOffsetCalibrationVersion,
             LyricAutoLatencyEnabled = LyricAutoLatencyEnabled,
+            EdgeHideBrowser = EdgeHideBrowser,
+            EdgeHideEnabled = EdgeHideEnabled,
+            EdgeHideDelaySeconds = EdgeHideDelaySeconds,
+            BluetoothEnabled = BluetoothEnabled,
+            AgentAlertsEnabled = AgentAlertsEnabled,
             DotMode = DotMode,
             DotClickOnly = DotClickOnly,
             HoverAutoExpand = HoverAutoExpand,
@@ -2202,6 +2221,11 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         if (ShouldCopy(nameof(LyricOffsetCalibrationVersion)))
             LyricOffsetCalibrationVersion = Math.Max(source.LyricOffsetCalibrationVersion, CurrentLyricOffsetCalibrationVersion);
         if (ShouldCopy(nameof(LyricAutoLatencyEnabled))) LyricAutoLatencyEnabled = source.LyricAutoLatencyEnabled;
+        if (ShouldCopy(nameof(EdgeHideBrowser))) EdgeHideBrowser = source.EdgeHideBrowser;
+        if (ShouldCopy(nameof(EdgeHideEnabled))) EdgeHideEnabled = source.EdgeHideEnabled;
+        if (ShouldCopy(nameof(EdgeHideDelaySeconds))) EdgeHideDelaySeconds = source.EdgeHideDelaySeconds;
+        if (ShouldCopy(nameof(BluetoothEnabled))) BluetoothEnabled = source.BluetoothEnabled;
+        if (ShouldCopy(nameof(AgentAlertsEnabled))) AgentAlertsEnabled = source.AgentAlertsEnabled;
         if (ShouldCopy(nameof(DotMode))) DotMode = source.DotMode;
         if (ShouldCopy(nameof(DotClickOnly))) DotClickOnly = source.DotClickOnly;
         if (ShouldCopy(nameof(HoverAutoExpand))) HoverAutoExpand = source.HoverAutoExpand;

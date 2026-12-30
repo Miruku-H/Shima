@@ -468,6 +468,7 @@ public partial class App : Application
         _ = clock.StartAsync();
 
         if (config.DotMode) island.SetDotMode(true);
+        island.SetEdgeHide(config.EdgeHideEnabled, config.EdgeHideDelaySeconds, config.EdgeHideBrowser);
         island.SetDotClickOnly(config.DotClickOnly);
         island.SetHoverAutoExpand(config.HoverAutoExpand);
 
@@ -959,6 +960,19 @@ public partial class App : Application
                 _bridge?.NotifyChanged();
             },
 
+            RefreshEdgeHide = () =>
+            {
+                if (config.EdgeHideEnabled && !config.DotMode && island.IsClassicDotEnabled)
+                    island.SetDotMode(false);
+                island.SetEdgeHide(config.EdgeHideEnabled, config.EdgeHideDelaySeconds, config.EdgeHideBrowser);
+                _bridge?.NotifyChanged();
+            },
+            RefreshDeviceAlerts = () =>
+            {
+                island.SetAgentAlertsEnabled(config.AgentAlertsEnabled);
+                island.SetBluetoothEnabled(config.BluetoothEnabled);
+                _bridge?.NotifyChanged();
+            },
             SetDotClickOnly = enabled =>
             {
                 _island?.SetDotClickOnly(enabled);
@@ -1124,6 +1138,8 @@ public partial class App : Application
                 }
             },
             GetCurrentTrackOffsetTarget = () => _media?.GetCurrentTrackOffsetTarget(),
+            FindLyricVersions = (key, ct) => _media?.FindLyricVersionsAsync(key, ct)
+                ?? Task.FromResult(Array.Empty<Providers.LyricVersion>()),
             SetTrackLyricOffset = (trackKey, ms) =>
             {
                 if (_config is not null && _config.SetTrackLyricOffsetMs(trackKey, ms))
@@ -1451,6 +1467,7 @@ public partial class App : Application
             _bridge?.NotifyChanged();
         };
         island.BindPluginGroupingPredicate(id => _config?.IsPluginGroupedInToolbar(id) == true);
+        island.SetAgentAlertsEnabled(config.AgentAlertsEnabled);
         island.AttachPlugins(_plugins);
         island.BindCodexLiveStatus(_plugins);
 
@@ -1478,6 +1495,7 @@ public partial class App : Application
             && id != agyQuota.Id
             && (!_toggleable.ContainsKey(id) || IsEffectiveProviderEnabled(id)));
 
+        island.SetBluetoothEnabled(config.BluetoothEnabled);
         if (power.PowerSaver is { } startupPowerSaver)
         {
             _ = Task.Run(() =>
@@ -2447,6 +2465,7 @@ public partial class App : Application
         Loc.SetLanguage(config.Language);
         island?.SetSurfaceThemeMode(config.SurfaceTheme);
         island?.SetDotMode(config.DotMode);
+        island?.SetEdgeHide(config.EdgeHideEnabled, config.EdgeHideDelaySeconds, config.EdgeHideBrowser);
         island?.SetDotClickOnly(config.DotClickOnly);
         island?.SetHoverAutoExpand(config.HoverAutoExpand);
         MotionPreferences.UserReducedMotion = config.ReducedMotion;
@@ -2469,6 +2488,8 @@ public partial class App : Application
 
             case SettingsSection.Modules:
                 ApplyMediaEnabledLive(config.MediaEnabled);
+                _island?.SetAgentAlertsEnabled(config.AgentAlertsEnabled);
+                _island?.SetBluetoothEnabled(config.BluetoothEnabled);
                 ApplyAirPodsEnabledLive(config.AirPodsEnabled);
                 ApplyShelfEnabledLive(config.ShelfEnabled);
                 ApplyWeatherEnabledLive(config.WeatherEnabled);

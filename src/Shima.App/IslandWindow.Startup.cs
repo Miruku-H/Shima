@@ -78,6 +78,7 @@ public partial class IslandWindow
             return;
 
         _startupInteractionLocked = locked;
+        SyncEdgeHide();
         if (locked)
         {
             _zoneHover = false;

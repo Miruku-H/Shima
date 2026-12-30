@@ -21,6 +21,7 @@ public sealed record AgyUsageSummary(
 {
     // null 表示没有会话数据库，未探测宿主。额度与历史用量仍可离线读取。
     internal bool? HostAlive { get; init; }
+    internal AgyAgentObservation AgentObservation { get; init; } = AgyAgentObservation.Empty;
 
     public IReadOnlyList<AgyRunningConversation> RunningConversations { get; init; } = RunningConversations ?? [];
 
@@ -36,6 +37,7 @@ public sealed record AgyFastProbeResult(
     bool HostAlive,
     IReadOnlyList<AgyRunningTaskInfo>? RunningTasks = null)
 {
+    internal AgyAgentObservation AgentObservation { get; init; } = AgyAgentObservation.Empty;
     public IReadOnlyList<AgyRunningTaskInfo> RunningTasks { get; init; } = RunningTasks ?? [];
 }
 
@@ -329,12 +331,25 @@ public sealed partial class AgyUsageReader
         var minRecentUtc = DateTimeOffset.FromUnixTimeMilliseconds(Math.Max(0L, nowMs - WalFreshnessWindowMs - 10_000L)).UtcDateTime;
         var candidateWals = GetCandidateWalPaths(conversationsDir, minRecentUtc, walHints);
         if (candidateWals is null)
-            return new AgyFastProbeResult([], 0, 0, 0, sw.ElapsedMilliseconds, HostAlive: true, RunningTasks: []);
+        {
+            var summaryOnlyObs = CollectAgentObservation(
+                conversationsDir,
+                nowMs,
+                hostAlive: true,
+                perDbActivePaths: new Dictionary<string, string>(0, StringComparer.Ordinal),
+                fallbackCandidateDbPaths: []);
+            return new AgyFastProbeResult([], 0, 0, 0, sw.ElapsedMilliseconds, HostAlive: true, RunningTasks: [])
+            {
+                AgentObservation = summaryOnlyObs,
+            };
+        }
 
         var activeWalFiles = 0;
         var probedDatabases = 0;
         var cacheHits = 0;
         var activeDbPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var perDbActivePaths = new Dictionary<string, string>(StringComparer.Ordinal);
+        var fallbackCandidateDbPaths = new List<string>();
         var activeOpaqueKeys = new HashSet<string>(StringComparer.Ordinal);
         var runningCandidates = new List<(long EffectiveWalMs, AgyRunningConversation Conversation)>();
         var taskCandidates = new List<(long EffectiveWalMs, string OpaqueKey, AgyRunningTaskInfo Task)>();
@@ -362,6 +377,10 @@ public sealed partial class AgyUsageReader
             var state = ResolveFastProbeState(dbPath, stamp, ref probedDatabases, ref cacheHits);
 
             var hasStepPhase = TryMapRunningPhase(state.LastStepStatus, out var convPhase);
+            var candidateOpaqueKey = HashOpaqueConversationKey(dbPath);
+            fallbackCandidateDbPaths.Add(dbPath);
+            if (hasStepPhase)
+                perDbActivePaths[candidateOpaqueKey] = dbPath;
             var hasShmFallback = !hasStepPhase
                 && state.LastStepStatus is null
                 && !state.Cacheable
@@ -412,6 +431,12 @@ public sealed partial class AgyUsageReader
 
         var runningConversations = SortRunningConversations(runningCandidates);
         var runningTasks = SortRunningTasks(taskCandidates);
+        var agentObservation = CollectAgentObservation(
+            conversationsDir,
+            nowMs,
+            hostAlive: true,
+            perDbActivePaths,
+            fallbackCandidateDbPaths);
 
         return new AgyFastProbeResult(
             RunningConversations: runningConversations,
@@ -420,7 +445,7 @@ public sealed partial class AgyUsageReader
             CacheHits: cacheHits,
             ElapsedMs: sw.ElapsedMilliseconds,
             HostAlive: true,
-            RunningTasks: runningTasks);
+            RunningTasks: runningTasks) { AgentObservation = agentObservation };
     }
 
     public AgyUsageSummary ReadUsage(string conversationsDir, long nowMs) =>
@@ -462,12 +487,22 @@ public sealed partial class AgyUsageReader
             RememberConcreteModelName(activeModelName);
 
         var hostAlive = CheckHostProcessAlive(isHostProcessAlive, bypassCache: false);
+        var perDbActivePaths = new Dictionary<string, string>(StringComparer.Ordinal);
+        var fallbackCandidateDbPaths = new List<string>();
         var (runningConversations, runningTasks) = CollectRunningConversationsAndTasks(
             selected,
             resolvedResults,
             nowMs,
             activeModelName,
-            hostAlive);
+            hostAlive,
+            perDbActivePaths,
+            fallbackCandidateDbPaths);
+        var agentObservation = CollectAgentObservation(
+            conversationsDir,
+            nowMs,
+            hostAlive,
+            perDbActivePaths,
+            fallbackCandidateDbPaths);
 
         var activeShort = string.IsNullOrWhiteSpace(activeModelName)
             ? null
@@ -481,7 +516,7 @@ public sealed partial class AgyUsageReader
             CacheHits: cacheHits,
             ElapsedMs: sw.ElapsedMilliseconds,
             RunningConversations: runningConversations,
-            RunningTasks: runningTasks) { HostAlive = hostAlive };
+            RunningTasks: runningTasks) { HostAlive = hostAlive, AgentObservation = agentObservation };
     }
 
     internal IReadOnlyList<AgyRunningTaskInfo> RefreshLiveTaskElapsed(
@@ -988,7 +1023,9 @@ public sealed partial class AgyUsageReader
         DbReadResult?[] resolvedResults,
         long nowMs,
         string? activeModelName,
-        bool hostAlive)
+        bool hostAlive,
+        Dictionary<string, string> perDbActivePaths,
+        List<string> fallbackCandidateDbPaths)
     {
         // Detect live running conversations only when ALL 4 conditions hold:
         // (1) Antigravity host process alive, (2) .db-wal exists & size > 0,
@@ -1010,6 +1047,12 @@ public sealed partial class AgyUsageReader
                 continue;
 
             var hasStepPhase = TryMapRunningPhase(result.LastStepStatus, out var convPhase);
+            if (hostAlive)
+            {
+                fallbackCandidateDbPaths.Add(cand.Path);
+                if (hasStepPhase)
+                    perDbActivePaths[HashOpaqueConversationKey(cand.Path)] = cand.Path;
+            }
             var hasShmFallback = !hasStepPhase
                 && result.LastStepStatus is null
                 && result.TransientBusy
@@ -1256,6 +1299,7 @@ public sealed partial class AgyUsageReader
             _activeRuns.Clear();
             _shmObserved.Clear();
             _fastProbeCache.Clear();
+            ClearAgentAlertCachesLocked();
         }
     }
 
@@ -3078,6 +3122,10 @@ public sealed partial class AgyUsageReader
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_blob")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
         internal static partial nint ColumnBlob(nint stmt, int iCol);
+
+        [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_text")]
+        [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+        internal static partial nint ColumnText(nint stmt, int iCol);
 
         [LibraryImport("winsqlite3.dll", EntryPoint = "sqlite3_column_bytes")]
         [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

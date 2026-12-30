@@ -240,6 +240,13 @@ public static class Loc
         public static string AdaptiveLightSurfaceHint => Pick(
             "Smoothly switches to a light island over dark backgrounds",
             "深色背景上自动切换为浅色岛体，保持清晰可见");
+        public static string EdgeHideLabel => Pick("Auto-hide at the top edge", "闲置自动贴边");
+        public static string EdgeHideHint => Pick("Hover over the handle or click to reveal. Music and alerts stay visible.", "闲置后贴到屏幕顶边。悬停或点击细条唤回，音乐播放和提醒期间保持显示。");
+        public static string EdgeDelayLabel => Pick("Hide after", "闲置多久后贴边");
+        public static string BluetoothAlertsLabel => Pick("Bluetooth alerts", "蓝牙连接提醒");
+        public static string BluetoothAlertsHint => Pick("Side popups when paired Bluetooth devices connect, disconnect or run low on battery", "已配对蓝牙设备连接、断开或低电量时在右侧弹出轻提示");
+        public static string AgentAlertsLabel => Pick("Agent task alerts", "AI 任务提醒");
+        public static string AgentAlertsHint => Pick("Show task updates from enabled Codex and Antigravity integrations", "在已启用的 Codex 和 Antigravity 任务结束时提醒，点击回到应用");
         public static string DotModeLabel => Pick("Dot mode", "灵动点模式");
         public static string DotModeHint => Pick(
             "Shrinks the island into a slim top bar; keep a global hotkey handy.",

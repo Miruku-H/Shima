@@ -1,0 +1,110 @@
+using System.Windows.Media;
+using System.Windows.Threading;
+using Shima.Core;
+
+namespace Shima;
+
+public partial class IslandWindow
+{
+    private BluetoothMonitor? _bluetoothMonitor;
+    private BluetoothTransitions _bluetoothTransitions = new();
+    public bool BluetoothEnabled { get; private set; }
+
+    public void SetBluetoothEnabled(bool enabled)
+    {
+        if (_isClosed || BluetoothEnabled == enabled) return;
+        BluetoothEnabled = enabled;
+        if (enabled) Closed += CloseBluetoothService;
+        else Closed -= CloseBluetoothService;
+        SyncBluetoothSuspension(_renderingSuspended);
+    }
+
+    private void CloseBluetoothService(object? sender, EventArgs e) => SyncBluetoothSuspension(true);
+
+    private void SyncBluetoothSuspension(bool suspended)
+    {
+        if (BluetoothEnabled && !suspended && !_isClosed)
+        {
+            if (_bluetoothMonitor is not null) return;
+            _bluetoothMonitor = new BluetoothMonitor(PublishBluetoothSnapshot);
+            _bluetoothMonitor.Start();
+            return;
+        }
+
+        if (_bluetoothMonitor is null)
+        {
+            ClearQueuedBluetoothBanners();
+            return;
+        }
+
+        _bluetoothMonitor.Dispose();
+        _bluetoothMonitor = null;
+        _bluetoothTransitions = new();
+        ClearQueuedBluetoothBanners();
+    }
+
+    private void ClearQueuedBluetoothBanners()
+    {
+        for (int i = _milestoneBannerQueue.Count; i > 0; i--)
+        {
+            var item = _milestoneBannerQueue.Dequeue();
+            if (item.Kind != SideBannerKind.Bluetooth) _milestoneBannerQueue.Enqueue(item);
+        }
+
+        if (!_isClosed && _activeMilestoneBanner?.Kind == SideBannerKind.Bluetooth)
+        {
+            StopMilestoneBannerTimer();
+            AdvanceMilestoneBannerQueue();
+        }
+    }
+
+    private void PublishBluetoothSnapshot(BluetoothMonitor monitor, BluetoothRow[] rows, bool error)
+    {
+        if (Dispatcher.HasShutdownStarted || Dispatcher.HasShutdownFinished) return;
+        _ = Dispatcher.InvokeAsync(() =>
+        {
+            if (_isClosed || !ReferenceEquals(_bluetoothMonitor, monitor) || error) return;
+            EnqueueBluetoothNotices(rows);
+        }, DispatcherPriority.Background);
+    }
+
+    private void EnqueueBluetoothNotices(IReadOnlyList<BluetoothRow> rows)
+    {
+        var notices = _bluetoothTransitions.Update(rows);
+        if (_renderingSuspended || _manuallyHidden) return;
+
+        foreach (var notice in notices)
+        {
+            string name = notice.Row.Name;
+            bool low = notice.Kind == BluetoothNoticeKind.Low;
+            // The dedicated AirPods provider already owns its connect / disconnect presentation.
+            if (!low && _airPodsService is not null
+                && (name.Contains("AirPods", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(name, ResolveCurrentAirPodsStatus()?.DeviceName, StringComparison.OrdinalIgnoreCase)))
+                continue;
+
+            string status = notice.Kind switch
+            {
+                BluetoothNoticeKind.Connected => Loc.Pick("Connected", "已连接"),
+                BluetoothNoticeKind.Disconnected => Loc.Pick("Disconnected", "已断开"),
+                _ => Loc.Pick($"Low · {notice.Row.Battery}%", $"低电量 · {notice.Row.Battery}%")
+            };
+
+            TryEnqueueMilestoneBanner(new SideBannerItem(
+                SideBannerKind.Bluetooth,
+                "bluetooth",
+                $"{status} · {name}",
+                "\uE702",
+                false,
+                low ? Color.FromRgb(255, 165, 70) : Color.FromRgb(100, 177, 255),
+                low ? Color.FromRgb(173, 73, 0) : Color.FromRgb(0, 96, 190),
+                DwellMs: 3100));
+        }
+    }
+
+    internal void PublishBluetoothRowsForTest(IReadOnlyList<BluetoothRow> rows)
+    {
+        if (!BluetoothEnabled || _isClosed) return;
+        EnqueueBluetoothNotices(rows);
+    }
+}

@@ -276,6 +276,18 @@ public sealed class SettingsSearchTests(Xunit.Abstractions.ITestOutputHelper out
                 var zhDyn = SettingsSearchEngine.Search("番茄专注", ChristmasDay2026, extras);
                 var pyDyn = SettingsSearchEngine.Search("fqzz", ChristmasDay2026, extras);
                 var enDyn = SettingsSearchEngine.Search("ticker", ChristmasDay2026, extras);
+                var afterRemoval = SettingsSearchEngine.Search("ticker", ChristmasDay2026);
+                Check("Reused search scores do not retain removed plugins",
+                    afterRemoval.All(h => h.Entry.DynamicPluginId is null), FormatHits(afterRemoval));
+                var lyricVersions = SettingsSearchEngine.Search("换个歌词版本", ChristmasDay2026);
+                Check("Find lyric versions opens the sources drawer",
+                    HasTarget(lyricVersions, "SourcesDrawer", 1), FormatHits(lyricVersions));
+                var edgeResults = SettingsSearchEngine.Search("闲置自动贴边", ChristmasDay2026);
+                var bluetoothResults = SettingsSearchEngine.Search("蓝牙连接提醒", ChristmasDay2026);
+                var agentResults = SettingsSearchEngine.Search("AI 任务提醒", ChristmasDay2026);
+                Check("Edge hide, Bluetooth alerts and task alerts have searchable settings",
+                    HasTarget(edgeResults, "EdgeHideBox", 1) && HasTarget(bluetoothResults, "BluetoothBox", 1)
+                        && HasTarget(agentResults, "AgentAlertsBox", 1), FormatHits(edgeResults));
 
                 var dynOk = zhDyn.Count > 0
                     && zhDyn[0].Entry.TabIndex == 3

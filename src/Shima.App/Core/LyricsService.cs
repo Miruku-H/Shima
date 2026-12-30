@@ -687,7 +687,7 @@ public sealed partial class LyricsService : IDisposable
         }
     }
 
-    private async Task<(LyricLine[]? Lines, LyricSourceKind Source, bool ConfirmedInstrumental, bool CreditsOnlyCandidate)> FetchNetEaseLyricsAsync(
+    internal async Task<(LyricLine[]? Lines, LyricSourceKind Source, bool ConfirmedInstrumental, bool CreditsOnlyCandidate)> FetchNetEaseLyricsAsync(
         string ncmId, CancellationToken cancellationToken = default)
     {
         var (yrc, ytlrc, lrc, tlyric, romalrc, yromalrc, pureMusic, noLyric, uncollected) =
@@ -1422,6 +1422,13 @@ public sealed partial class LyricsService : IDisposable
         TimeSpan? wantedDuration,
         CancellationToken cancellationToken)
     {
+        var candidates = await SearchVersionsAsync(searchTitle, searchArtist, cancellationToken).ConfigureAwait(false);
+        return SelectBestCandidate(candidates, wantedTitle, wantedArtist, wantedAlbum, wantedDuration);
+    }
+
+    internal async Task<List<SearchCandidate>> SearchVersionsAsync(
+        string searchTitle, string searchArtist, CancellationToken cancellationToken)
+    {
         var keyword = Uri.EscapeDataString($"{searchTitle} {searchArtist}".Trim());
 
         // 1. 优先走 /api/cloudsearch/pc（返回完整艺人别名 ar[].alias / ar[].tns 与专辑译名 al.tns）
@@ -1451,7 +1458,7 @@ public sealed partial class LyricsService : IDisposable
 
         if (candidates is { Count: > 0 })
         {
-            return SelectBestCandidate(candidates, wantedTitle, wantedArtist, wantedAlbum, wantedDuration);
+            return candidates;
         }
 
         // 2. cloudsearch 失败或返回空列表时回退 /api/search/get；已处于 -460 冷却时直接短路
@@ -1464,8 +1471,7 @@ public sealed partial class LyricsService : IDisposable
             .ConfigureAwait(false);
         using var fallbackDoc = JsonDocument.Parse(fallbackJson);
         EnsureApiSuccess(fallbackDoc.RootElement);
-        var fallbackCandidates = ParseSearchCandidates(fallbackDoc.RootElement);
-        return SelectBestCandidate(fallbackCandidates, wantedTitle, wantedArtist, wantedAlbum, wantedDuration);
+        return ParseSearchCandidates(fallbackDoc.RootElement);
     }
 
     /// <summary>
