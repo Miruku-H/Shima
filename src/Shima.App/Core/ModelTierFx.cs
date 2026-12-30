@@ -26,6 +26,7 @@ public enum ModelTierFxRole
     Pill = 0,
     Orb = 1,
     Row = 2,
+    Banner = 3,
 }
 
 /// <summary>

@@ -25,6 +25,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
     private const double PillParticleScale = 1.0;
     private const double OrbParticleScale = 0.72;
     private const double RowParticleScale = 0.76;
+    private const double BannerParticleScale = 0.82;
 
     // Static frozen unit geometries (built once per process, zero per-frame allocations)
     private static readonly StreamGeometry UnitGeminiStar = BuildUnitGeminiStar();
@@ -97,6 +98,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
     private Rect _cachedClipBounds;
     private double _cachedClipRadius = -1.0;
     private double _orbBubbleWidth = 32.0;
+    private double _bannerFieldWidth = 160.0;
 
     public ModelTierFxLayer()
     {
@@ -135,8 +137,9 @@ internal sealed class ModelTierFxLayer : FrameworkElement
 
     /// <summary>
     /// Fast background sweep bars/ribbons render ONLY inside expanded popover rows (<see cref="ModelTierFxRole.Row"/>).
-    /// The outer compact <see cref="ModelTierFxRole.Pill"/> and detached <see cref="ModelTierFxRole.Orb"/> keep serene
-    /// ambient wash + randomized particles + flowing iridescent title with zero distracting background sweep flashes.
+    /// Outer compact surfaces (<see cref="ModelTierFxRole.Pill"/>, <see cref="ModelTierFxRole.Orb"/>, and
+    /// <see cref="ModelTierFxRole.Banner"/>) keep serene ambient wash + randomized 4-variant particles + flowing
+    /// iridescent typography with zero distracting fast background sweep flashes.
     /// </summary>
     internal static bool ShouldRenderSweepForRole(ModelTierFxRole role) => role == ModelTierFxRole.Row;
 
@@ -226,6 +229,46 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         InvalidateVisual();
     }
 
+    /// <summary>
+    /// Updates right-side AI startup banner live stadium width (32px..260px) while keeping the particle field
+    /// anchored to <paramref name="layoutBubbleWidth"/> so spring pop-out and shrink-to-orb never stretch or re-seed particles.
+    /// </summary>
+    public void SetBannerBubbleWidth(double liveBubbleWidth, double layoutBubbleWidth = 0.0)
+    {
+        var liveClamped = double.IsFinite(liveBubbleWidth) ? Math.Clamp(liveBubbleWidth, 32.0, 260.0) : 32.0;
+        var layoutClamped = double.IsFinite(layoutBubbleWidth) && layoutBubbleWidth > 32.0
+            ? Math.Clamp(layoutBubbleWidth, 32.0, 260.0)
+            : liveClamped;
+        var nextLocalW = Math.Max(2.0, liveClamped - 2.0);
+        var nextFieldW = Math.Max(nextLocalW, Math.Max(30.0, layoutClamped - 2.0));
+
+        var localChanged = Math.Abs(_localBounds.Width - nextLocalW) > 0.05
+            || Math.Abs(_localBounds.Height - 30.0) > 0.05
+            || _cachedClip is null;
+        var fieldChanged = Math.Abs(_bannerFieldWidth - nextFieldW) > 0.5;
+        if (!localChanged && !fieldChanged)
+            return;
+
+        var oldFieldW = _bannerFieldWidth;
+        _localBounds = new Rect(1.0, 1.0, nextLocalW, 30.0);
+        _clipRadius = 15.0;
+        _bannerFieldWidth = nextFieldW;
+        if (localChanged)
+            _cachedClip = null;
+
+        if (_particlesSeeded)
+        {
+            if (fieldChanged && oldFieldW > 4.0)
+                RemapParticlesForResize(oldFieldW, 30.0, nextFieldW, 30.0);
+        }
+        else if (_tier != ModelTierKind.None)
+        {
+            SeedParticles();
+        }
+
+        InvalidateVisual();
+    }
+
     private void RemapParticlesForResize(double oldW, double oldH, double newW, double newH)
     {
         if (_role == ModelTierFxRole.Orb || _particleCount <= 0) return;
@@ -264,7 +307,9 @@ internal sealed class ModelTierFxLayer : FrameworkElement
             SeedParticles();
 
         var step = Math.Clamp(dtSeconds, 0.0, 0.05);
-        var w = _localBounds.Width;
+        var w = _role == ModelTierFxRole.Banner
+            ? Math.Max(_bannerFieldWidth, _localBounds.Width)
+            : _localBounds.Width;
         var h = _localBounds.Height;
         if (w < 8.0 || h < 8.0) return;
 
@@ -445,13 +490,18 @@ internal sealed class ModelTierFxLayer : FrameworkElement
             return;
 
         _seedCount++;
-        var w = _localBounds.Width > 8.0 ? _localBounds.Width : (_role == ModelTierFxRole.Orb ? 30.0 : 220.0);
-        var h = _localBounds.Height > 8.0 ? _localBounds.Height : (_role == ModelTierFxRole.Orb ? 30.0 : (_role == ModelTierFxRole.Row ? 24.0 : 38.0));
+        var w = _role == ModelTierFxRole.Banner
+            ? Math.Max(_bannerFieldWidth, _localBounds.Width > 8.0 ? _localBounds.Width : 160.0)
+            : (_localBounds.Width > 8.0 ? _localBounds.Width : (_role == ModelTierFxRole.Orb ? 30.0 : 220.0));
+        var h = _localBounds.Height > 8.0
+            ? _localBounds.Height
+            : (_role is ModelTierFxRole.Orb or ModelTierFxRole.Banner ? 30.0 : (_role == ModelTierFxRole.Row ? 24.0 : 38.0));
 
         var count = _role switch
         {
             ModelTierFxRole.Orb => 6,
             ModelTierFxRole.Row => 9,
+            ModelTierFxRole.Banner => 11,
             _ => 16,
         };
         _particleCount = Math.Min(count, MaxParticles);
@@ -669,6 +719,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
     {
         ModelTierFxRole.Orb => OrbParticleScale,
         ModelTierFxRole.Row => RowParticleScale,
+        ModelTierFxRole.Banner => BannerParticleScale,
         _ => PillParticleScale,
     };
 
@@ -676,6 +727,7 @@ internal sealed class ModelTierFxLayer : FrameworkElement
     {
         ModelTierFxRole.Orb => 0.92,
         ModelTierFxRole.Row => 0.86,
+        ModelTierFxRole.Banner => 0.94,
         _ => 0.96,
     };
 
@@ -923,6 +975,8 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         if (masterAlpha <= 0.01) return;
 
         var orbMinDim = Math.Min(w, h);
+        var bannerFieldW = _role == ModelTierFxRole.Banner ? Math.Max(_bannerFieldWidth, w) : w;
+        var bannerOffsetX = _role == ModelTierFxRole.Banner ? (w - bannerFieldW) * 0.5 : 0.0;
 
         for (var i = 0; i < _particleCount; i++)
         {
@@ -941,14 +995,17 @@ internal sealed class ModelTierFxLayer : FrameworkElement
             else if (_tier == ModelTierKind.GptPersist)
             {
                 var wavePhase = (p.X * p.WaveFreq) + (isStatic ? 0.0 : cycleRad * p.Lane) + p.Phase;
-                drawX = p.X;
+                drawX = p.X + bannerOffsetX;
                 drawY = p.AnchorY + (Math.Sin(wavePhase) * p.WaveAmp * p.Lane);
             }
             else
             {
-                drawX = p.X;
+                drawX = p.X + bannerOffsetX;
                 drawY = p.Y;
             }
+
+            if (_role == ModelTierFxRole.Banner && (drawX < -16.0 || drawX > w + 16.0))
+                continue;
 
             var lifeEnv = 1.0;
             if (!isStatic && p.MaxLife > 0.01)
@@ -1230,6 +1287,14 @@ internal sealed class ModelTierFxLayer : FrameworkElement
         var yFrac = h > 0.0 ? y / h : 0.5;
         var distFromMid = Math.Abs(yFrac - 0.5) * 2.0;
         var verticalFactor = 0.23 + (0.77 * Smoothstep(0.32, 0.58, distFromMid));
+
+        if (role == ModelTierFxRole.Banner)
+        {
+            var bannerVert = 0.26 + (0.74 * Smoothstep(0.32, 0.58, distFromMid));
+            if (x < 22.0) return Math.Min(bannerVert, 0.55);
+            if (x > w - 12.0) return Math.Max(bannerVert, 0.80);
+            return bannerVert;
+        }
 
         if (role == ModelTierFxRole.Pill)
         {
