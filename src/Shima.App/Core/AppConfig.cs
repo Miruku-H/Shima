@@ -1260,8 +1260,9 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             normalizedTarget = Path.GetFullPath(path);
             normalizedDefault = Path.GetFullPath(DefaultFilePath);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("AppConfig", ex);
             normalizedTarget = path;
             normalizedDefault = DefaultFilePath;
         }

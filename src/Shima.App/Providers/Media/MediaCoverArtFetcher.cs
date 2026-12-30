@@ -406,6 +406,7 @@ internal sealed class MediaCoverArtFetcher
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("MediaCoverArtFetcher", ex);
             System.Diagnostics.Debug.WriteLine($"[media] 缩略图读取失败: {ex.Message}");
             return null;
         }
@@ -429,6 +430,7 @@ internal sealed class MediaCoverArtFetcher
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("MediaCoverArtFetcher", ex);
             System.Diagnostics.Debug.WriteLine($"[media] 封面解码失败: {ex.Message}");
             return (null, null);
         }
@@ -499,6 +501,7 @@ internal sealed class MediaCoverArtFetcher
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("MediaCoverArtFetcher", ex);
             System.Diagnostics.Debug.WriteLine($"[media] 延迟封面加载失败: {ex.Message}");
             host.LogDiag("art-deferred", $"延迟封面加载失败 ({ex.GetType().Name}): {ex.Message}");
         }
@@ -563,6 +566,7 @@ internal sealed class MediaCoverArtFetcher
             catch (Exception ex)
             {
                 // 含 TimeoutException：放弃这一步，闸门在 finally 中释放
+                Diag.RecordSwallowed("MediaCoverArtFetcher", ex);
                 System.Diagnostics.Debug.WriteLine($"[media] 追查缩略图失败: {ex.Message}");
             }
             finally
@@ -616,7 +620,10 @@ internal sealed class MediaCoverArtFetcher
                         }
                     }
                 }
-                catch { }
+                catch (Exception ex)
+                {
+                    Diag.RecordSwallowed("MediaCoverArtFetcher", ex);
+                }
                 finally
                 {
                     host.ExitRefreshGateAndDrainPending();
@@ -685,6 +692,7 @@ internal sealed class MediaCoverArtFetcher
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("MediaCoverArtFetcher", ex);
             System.Diagnostics.Debug.WriteLine($"[media] 封面兜底拉取失败: {ex.Message}");
         }
     }

@@ -205,6 +205,7 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("WeatherProvider", ex);
             System.Diagnostics.Debug.WriteLine($"[weather] 读取已播报预警失败: {ex.Message}");
         }
     }
@@ -219,6 +220,7 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("WeatherProvider", ex);
             System.Diagnostics.Debug.WriteLine($"[weather] 保存已播报预警失败: {ex.Message}");
         }
     }
@@ -482,7 +484,7 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
             _lastIssueDetail = null;
             _lastAutoRefreshKickUtc = DateTime.MinValue;
 
-            try { if (File.Exists(AlertsCachePath)) File.Delete(AlertsCachePath); } catch { }
+            try { if (File.Exists(AlertsCachePath)) File.Delete(AlertsCachePath); } catch (Exception ex) { Diag.RecordSwallowed("WeatherProvider", ex); }
 
             shouldRefresh = !_disposed && _running;
             if (shouldRefresh)
@@ -632,6 +634,7 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
         catch (Exception ex)
         {
             // 天气拿不到不该让 Provider 崩掉，更不该影响岛体的其它功能
+            Diag.RecordSwallowed("WeatherProvider", ex);
             lock (_stateGate)
             {
                 if (_running && !ct.IsCancellationRequested)
@@ -1043,6 +1046,7 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("WeatherProvider", ex);
             lock (_stateGate)
             {
                 if (_running && !ct.IsCancellationRequested)
@@ -1071,8 +1075,9 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
                 {
                     throw;
                 }
-                catch
+                catch (Exception ex)
                 {
+                    Diag.RecordSwallowed("WeatherProvider", ex);
                     partialAlerts = true;
                     break;
                 }
@@ -1214,9 +1219,10 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
 
             return (list, province);
         }
-        catch
+        catch (Exception ex)
         {
             // 拿不到预警不该让整个 Provider 崩掉，降水提醒还得继续工作
+            Diag.RecordSwallowed("WeatherProvider", ex);
             return ([], []);
         }
 

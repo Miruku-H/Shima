@@ -215,8 +215,9 @@ internal static class NetEaseTrackResolver
 
             return bestId;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("NetEaseTrackResolver", ex);
             return null;
         }
     }
@@ -230,8 +231,9 @@ internal static class NetEaseTrackResolver
             using var hklm = Registry.LocalMachine.OpenSubKey(@"Software\Classes\orpheus\shell\open\command");
             return !string.IsNullOrWhiteSpace(hklm?.GetValue(null) as string);
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("NetEaseTrackResolver", ex);
             return false;
         }
     }
@@ -249,8 +251,9 @@ internal static class NetEaseTrackResolver
             });
             return true;
         }
-        catch
+        catch (Exception ex)
         {
+            Diag.RecordSwallowed("NetEaseTrackResolver", ex);
             return false;
         }
     }
@@ -1239,6 +1242,7 @@ internal static partial class MediaPlayerLaunchResolver
         }
         catch (Exception ex)
         {
+            Diag.RecordSwallowed("MediaPlayerLaunchResolver", ex);
             System.Diagnostics.Debug.WriteLine($"[media] 启动播放器失败 ({sourceAppId}): {ex.Message}");
             return false;
         }
