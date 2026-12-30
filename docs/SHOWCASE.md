@@ -4,8 +4,8 @@ The README and website share the files in `site/native/`. The island itself come
 
 ## Sources
 
-- The base artwork and stills come from Shima 2.0.1. The high-refresh recordings use the WPF views from `fd02d60` and synthetic inputs.
-- [ShowcaseShotsExporter](../tools/WeatherProbe/ShowcaseShotsExporter.cs) sets up a real WPF `IslandWindow` with demo providers and a temporary shelf. The gallery uses additional samples from the same setup. The standard `--showcase-shots` command exports the contact sheets and still images, not the entire set of animations.
+- The base artwork and stills come from Shima 2.0.1. The high-refresh recordings and expand/collapse animations use the real WPF `IslandWindow` springs and views with synthetic inputs.
+- [ShowcaseShotsExporter](../tools/WeatherProbe/ShowcaseShotsExporter.cs) and [ShowcaseMotionExporter](../tools/WeatherProbe/ShowcaseMotionExporter.cs) set up a real WPF `IslandWindow` with demo providers and a temporary shelf. Run `dotnet run --project tools/WeatherProbe -c Release -- --showcase-motion <output-directory> <repo-root>` on Windows to deterministically capture top-anchored 120 Hz / 60 Hz expand, collapse, resize and popover sequences directly from WPF (`ConfigureFeel` asymmetric springs, `BackEase` toolbar and context preview).
 - [PluginProbe](../tools/PluginProbe/IslandTests.cs) supplies the Codex card and compact view via `--shots`. Only the structured demo account is used.
 - The cover's landscape is artwork. Its three island states are embedded PNGs from the same capture set.
 
