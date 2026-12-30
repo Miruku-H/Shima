@@ -578,15 +578,17 @@ internal static class ModelTierFxTests
                     + $"env={lifeEnvOk}, boost={sweepBoostSmoothOk}({maxBoostJump:F4}), pWrap={persistWrapSafeOk}, sonar={sonarSmoothOk}({maxSonarJump:F4}), "
                     + $"glint={phaseGlintOk}, text={flowingTextSeamlessOk} {diag}");
 
-                // 6. Outer Pill & Orb strictly suppress fast background sweeps while keeping calm wash + particles;
+                // 6. Outer Pill, Orb & Banner strictly suppress fast background sweeps while keeping calm wash + particles;
                 //    Popover Row retains synchronized sweep.
                 ModelTierFxClock.OverrideElapsedSecondsForTest = 1.92; // mid-sweep peak
                 var roleGuardOk =
                     !ModelTierFxLayer.ShouldRenderSweepForRole(ModelTierFxRole.Pill)
                     && !ModelTierFxLayer.ShouldRenderSweepForRole(ModelTierFxRole.Orb)
+                    && !ModelTierFxLayer.ShouldRenderSweepForRole(ModelTierFxRole.Banner)
                     && ModelTierFxLayer.ShouldRenderSweepForRole(ModelTierFxRole.Row);
                 var pillNoSweepRendered = true;
                 var orbNoSweepRendered = true;
+                var bannerNoSweepRendered = true;
                 var rowSweepRendered = true;
                 foreach (var tier in new[] { ModelTierKind.GeminiXHigh, ModelTierKind.GptPersist, ModelTierKind.GptUltra, ModelTierKind.GptMax })
                 {
@@ -602,6 +604,16 @@ internal static class ModelTierFxTests
                     var oNz = RenderAndCountAlpha(oLayer, 32, 32, 1.0);
                     if (oLayer.SweepRenderCountForTest != 0 || oNz < 120) orbNoSweepRendered = false;
 
+                    var bLayer = new ModelTierFxLayer { Role = ModelTierFxRole.Banner, Width = 260, Height = 32 };
+                    bLayer.SetBannerBubbleWidth(180.0, 180.0);
+                    bLayer.Configure(tier, lightSurface: false, staticOnly: false);
+                    var bSeeds = bLayer.SeedCountForTest;
+                    bLayer.SetBannerBubbleWidth(72.0, 180.0);
+                    bLayer.SetBannerBubbleWidth(180.0, 180.0);
+                    var bNz = RenderAndCountAlpha(bLayer, 180, 32, 1.0);
+                    if (bLayer.SweepRenderCountForTest != 0 || bLayer.SeedCountForTest != bSeeds || bLayer.ParticleCountForTest != 11 || bNz < 300)
+                        bannerNoSweepRendered = false;
+
                     var rLayer = new ModelTierFxLayer { Role = ModelTierFxRole.Row, Width = 300, Height = 24 };
                     rLayer.Configure(tier, lightSurface: false, staticOnly: false);
                     var rNz = RenderAndCountAlpha(rLayer, 300, 24, 1.0);
@@ -609,9 +621,9 @@ internal static class ModelTierFxTests
                 }
 
                 check(
-                    "主岛胶囊与 (N) 展开球禁用背景快扫光：仅保留静谧流彩底韵+随机微粒子+流动标题，浮层任务行保留同步扫光",
-                    roleGuardOk && pillNoSweepRendered && orbNoSweepRendered && rowSweepRendered,
-                    $"guard={roleGuardOk}, pillNoSweep={pillNoSweepRendered}, orbNoSweep={orbNoSweepRendered}, rowSweep={rowSweepRendered}");
+                    "主岛胶囊、(N) 球与启动横幅禁用背景快扫光：仅保留静谧流彩底韵+随机微粒子+流动标题（横幅伸缩零重随），浮层任务行保留同步扫光",
+                    roleGuardOk && pillNoSweepRendered && orbNoSweepRendered && bannerNoSweepRendered && rowSweepRendered,
+                    $"guard={roleGuardOk}, pillNoSweep={pillNoSweepRendered}, orbNoSweep={orbNoSweepRendered}, bannerNoSweep={bannerNoSweepRendered}, rowSweep={rowSweepRendered}");
 
                 return true;
             }
@@ -877,6 +889,121 @@ internal static class ModelTierFxTests
                     codexUltraOk && codexPersistOk && codexMaxOk,
                     $"ultra={codexUltraOk}('{win.PluginPeekTitleForTest}'), persist={codexPersistOk}, max={codexMaxOk}");
 
+                // --- 4b. Right-side 2.2s AI startup model banner FX (AgySplitBannerHost) ---
+                win.ExitPluginPeek(unlockToolbar: true, applyState: false);
+                win.ApplyCodexTelemetryForTest(null, isRunning: false);
+                win.SetLightSurfaceForTest(false, immediate: true);
+                win.SetAgyRunningTasksOverrideForTest(null);
+                // Even when the main island is on a non-AI view (e.g. Clock), starting a high-tier AI pops the right banner with full FX!
+                win.SetActivityForTest(new IslandActivity
+                {
+                    ProviderId = "clock",
+                    Id = "clock:banner-fx-test",
+                    Title = "09:30",
+                    Subtitle = "Wed",
+                }, agyRunningOverride: false);
+                SnapIsland(win);
+
+                var bannerBaseSnap = AgyQuotaProvider.CreateDemoSnapshot(baseNowMs);
+                var bannerTiers = new (string Model, string ShortName, string Pool, ModelTierKind Expected)[]
+                {
+                    ("Gemini 4 Neon (XHigh)", "G4 Neon · XHigh", "gemini", ModelTierKind.GeminiXHigh),
+                    ("GPT-6.3 Astra (Persistent)", "GPT-6.3 Astra · Persist", "codex", ModelTierKind.GptPersist),
+                    ("GPT-6.3 Astra (Ultra)", "GPT-6.3 Astra · Ultra", "codex", ModelTierKind.GptUltra),
+                    ("GPT-6.3 Astra (Max)", "GPT-6.3 Astra · Max", "codex", ModelTierKind.GptMax),
+                };
+
+                var allFourBannersOk = true;
+                var bannerFlowShiftsOk = true;
+                var bannerDiag = string.Empty;
+                foreach (var bt in bannerTiers)
+                {
+                    win.ApplyAgySnapshotForBannerTest(bannerBaseSnap with { Running = [] }, isRunning: false);
+                    SnapIsland(win);
+
+                    ModelTierFxClock.OverrideElapsedSecondsForTest = 0.88;
+                    var conv = new AgyRunningConversation($"bn-{bt.Expected}", bt.Model, bt.ShortName, bt.Pool, "generating");
+                    win.ApplyAgySnapshotForBannerTest(bannerBaseSnap with { Running = [conv] }, isRunning: true);
+                    SnapIsland(win);
+
+                    var shiftA = win.BannerFlowShiftForTest;
+                    var textOk = win.AgyBannerText == bt.Model
+                        && win.AgySplitBannerText.Inlines.Count >= 2;
+                    var activeOk =
+                        win.IsAgyBannerActive
+                        && win.IsAgyBannerDisplayed
+                        && win.ActiveBannerModelTierForTest == bt.Expected
+                        && win.AgyBannerModelFxView.Visibility == Visibility.Visible
+                        && win.AgyBannerModelFxView.Opacity > 0.95
+                        && win.AgyBannerModelFxView.Effect is null
+                        && win.AgySplitBannerDotFlareView.Visibility == Visibility.Visible
+                        && win.AgySplitBannerDotFlareView.Tier == bt.Expected
+                        && win.IsModelTierFxAnimating
+                        && win.IsRenderHooked
+                        && textOk;
+
+                    ModelTierFxClock.OverrideElapsedSecondsForTest = 2.64;
+                    win.StepRenderFrameForTest(0.016);
+                    var shiftB = win.BannerFlowShiftForTest;
+                    var shifted = Math.Abs(shiftA - (-0.88 / 4.4)) < 1e-3
+                        && Math.Abs(shiftB - (-2.64 / 4.4)) < 1e-3
+                        && Math.Abs(shiftB - shiftA) > 0.1;
+                    if (!activeOk)
+                    {
+                        allFourBannersOk = false;
+                        bannerDiag += $"[{bt.Expected}:act={win.IsAgyBannerActive},t={win.ActiveBannerModelTierForTest},vis={win.AgyBannerModelFxView.Visibility},op={win.AgyBannerModelFxView.Opacity:F2},dot={win.AgySplitBannerDotFlareView.Visibility},txt='{win.AgyBannerText}',inl={win.AgySplitBannerText.Inlines.Count}] ";
+                    }
+                    if (!shifted) bannerFlowShiftsOk = false;
+                }
+
+                // ReducedMotion on active high-tier banner -> static FX stays visible, 0% CPU (!IsRenderHooked)
+                MotionPreferences.ReducedMotionOverrideForTest = true;
+                win.OnReducedMotionChanged();
+                var bannerReducedOk =
+                    win.IsAgyBannerDisplayed
+                    && win.AgyBannerModelFxView.Visibility == Visibility.Visible
+                    && win.AgyBannerModelFxView.IsStaticOnly
+                    && !win.IsModelTierFxAnimating
+                    && !win.IsRenderHooked;
+                MotionPreferences.ReducedMotionOverrideForTest = false;
+                win.OnReducedMotionChanged();
+
+                // Expire high-tier banner -> cleans up AgyBannerModelFx + DotFlare and hands off smoothly to (N) orb FX!
+                win.ExpireAgyBannerForTest();
+                SnapIsland(win);
+                var bannerToOrbHandoffOk =
+                    !win.IsAgyBannerDisplayed
+                    && win.AgyBannerModelFxView.Visibility == Visibility.Collapsed
+                    && win.AgyBannerModelFxView.Opacity == 0.0
+                    && win.AgySplitBannerDotFlareView.Visibility == Visibility.Collapsed
+                    && win.IsAgySpinnerDisplayed
+                    && win.AgyOrbModelFxView.Visibility == Visibility.Visible
+                    && win.AgyOrbModelFxView.Opacity > 0.95
+                    && win.ActiveOrbModelTierForTest == ModelTierKind.GptMax;
+
+                // Baseline High banner ("Claude Opus 5.5 (High)") -> 0% CPU, zero FX layer, zero dot flare
+                win.ApplyAgySnapshotForBannerTest(bannerBaseSnap with { Running = [] }, isRunning: false);
+                SnapIsland(win);
+                var baseConv = new AgyRunningConversation("bn-high", "Claude Opus 5.5 (High)", "Opus 5.5 · High", "3p", "generating");
+                win.ApplyAgySnapshotForBannerTest(bannerBaseSnap with { Running = [baseConv] }, isRunning: true);
+                SnapIsland(win);
+                var baselineBannerZeroFxOk =
+                    win.IsAgyBannerDisplayed
+                    && win.AgyBannerText == "Claude Opus 5.5 (High)"
+                    && win.ActiveBannerModelTierForTest == ModelTierKind.None
+                    && win.AgyBannerModelFxView.Visibility == Visibility.Collapsed
+                    && win.AgySplitBannerDotFlareView.Visibility == Visibility.Collapsed
+                    && !win.IsModelTierFxAnimating
+                    && !win.IsRenderHooked;
+
+                win.ApplyAgySnapshotForBannerTest(bannerBaseSnap with { Running = [] }, isRunning: false);
+                SnapIsland(win);
+
+                check(
+                    "右侧 AI 启动弹出横幅流光特效：4 档高阶（XHigh/Persist/Ultra/Max）在非 AI 栏亦激活柔光+随机微粒+点光晕+流光文字，减弱动态 0% CPU、2.2s 到期无缝交接 (N) 球、High 基线零特效零开销",
+                    allFourBannersOk && bannerFlowShiftsOk && bannerReducedOk && bannerToOrbHandoffOk && baselineBannerZeroFxOk,
+                    $"all4={allFourBannersOk}({bannerDiag}), flow={bannerFlowShiftsOk}, reduced={bannerReducedOk}, handoff={bannerToOrbHandoffOk}, base0={baselineBannerZeroFxOk}");
+
                 // --- 5. Optional 2× Real WPF Visual Verification Screenshots ---
                 if (!string.IsNullOrWhiteSpace(shotDir))
                 {
@@ -1032,6 +1159,144 @@ internal static class ModelTierFxTests
         check("2× 真实 WPF 截图 2 导出（浅色自适应全档 + Codex PluginPeek 实绘 + 减弱动态静态帧 + 浅色 5 行浮层）",
             File.Exists(sheet2Path) && new FileInfo(sheet2Path).Length > 20_000,
             sheet2Path);
+
+        // === Sheet 3: Right-Side 2.2s AI Startup Model Banner FX (Dark & Adaptive Light across all 4 tiers + High baseline) ===
+        win.ExitPluginPeek(unlockToolbar: true, applyState: false);
+        win.ApplyCodexTelemetryForTest(null, isRunning: false);
+        win.CloseAgyTasksPopoverForTest(animate: false);
+        win.SetAgyRunningTasksOverrideForTest(null);
+        var bannerSnapBase = AgyQuotaProvider.CreateDemoSnapshot(baseNowMs);
+
+        BitmapSource CaptureStartupBanner(string model, string shortName, string pool, bool light, bool reducedMotion = false)
+        {
+            MotionPreferences.ReducedMotionOverrideForTest = reducedMotion;
+            win.OnReducedMotionChanged();
+            win.SetLightSurfaceForTest(light, immediate: true);
+            win.ApplyAgySnapshotForBannerTest(bannerSnapBase with { Running = [] }, isRunning: false);
+            win.SetActivityForTest(MakeAgyCompactActivity(shortName, "5h 82% · 3h 15m"), agyRunningOverride: false);
+            SnapIsland(win);
+
+            var conv = new AgyRunningConversation($"shot-{model}-{light}", model, shortName, pool, "generating");
+            win.ApplyAgySnapshotForBannerTest(bannerSnapBase with { Running = [conv] }, isRunning: true);
+            SnapIsland(win);
+            if (!reducedMotion)
+                win.StepRenderFrameForTest(0.016);
+            win.UpdateLayout();
+            FlushUi(DispatcherPriority.Render);
+            return CaptureCrop(rootGrid, 880, 140, new Rect(220, 0, 560, 68), scale: 2.0);
+        }
+
+        ModelTierFxClock.OverrideElapsedSecondsForTest = 1.92;
+        var darkBanners = new (string Label, BitmapSource Image)[]
+        {
+            ("1. Dark · Gemini 4 Neon (XHigh) — 2.2s Startup Banner (Wash + 11 Particles + Star Flare + Iridescent Text)",
+                CaptureStartupBanner("Gemini 4 Neon (XHigh)", "GNeon · XHigh", "gemini", light: false)),
+            ("2. Dark · GPT-6.3 Astra (Persistent) — Emerald-Aqua ∞ Startup Banner",
+                CaptureStartupBanner("GPT-6.3 Astra (Persistent)", "GPT-6.3 Astra · Persist", "codex", light: false)),
+            ("3. Dark · GPT-6.3 Astra (Ultra) — Cosmic Violet Startup Banner",
+                CaptureStartupBanner("GPT-6.3 Astra (Ultra)", "GPT-6.3 Astra · Ultra", "codex", light: false)),
+            ("4. Dark · GPT-6.3 Astra (Max) — Molten Champagne-Gold Startup Banner",
+                CaptureStartupBanner("GPT-6.3 Astra (Max)", "GPT-6.3 Astra · Max", "codex", light: false)),
+            ("5. Dark · Claude Opus 5.5 (High) Baseline — 100% Untouched Neutral (0% CPU)",
+                CaptureStartupBanner("Claude Opus 5.5 (High)", "Opus 5.5 · High", "3p", light: false)),
+        };
+
+        var lightBanners = new (string Label, BitmapSource Image)[]
+        {
+            ("6. Light · Gemini 4 Neon (XHigh) Startup Banner",
+                CaptureStartupBanner("Gemini 4 Neon (XHigh)", "GNeon · XHigh", "gemini", light: true)),
+            ("7. Light · GPT-6.3 Astra (Persistent) Startup Banner",
+                CaptureStartupBanner("GPT-6.3 Astra (Persistent)", "GPT-6.3 Astra · Persist", "codex", light: true)),
+            ("8. Light · GPT-6.3 Astra (Ultra) Startup Banner",
+                CaptureStartupBanner("GPT-6.3 Astra (Ultra)", "GPT-6.3 Astra · Ultra", "codex", light: true)),
+            ("9. Light · GPT-6.3 Astra (Max) Startup Banner",
+                CaptureStartupBanner("GPT-6.3 Astra (Max)", "GPT-6.3 Astra · Max", "codex", light: true)),
+            ("10. Dark · ReducedMotion Static Snapshot (GPT-6.3 Astra (Max) · 0% CPU)",
+                CaptureStartupBanner("GPT-6.3 Astra (Max)", "GPT-6.3 Astra · Max", "codex", light: false, reducedMotion: true)),
+        };
+
+        MotionPreferences.ReducedMotionOverrideForTest = false;
+        win.OnReducedMotionChanged();
+        win.ApplyAgySnapshotForBannerTest(bannerSnapBase with { Running = [] }, isRunning: false);
+
+        var sheet3Path = Path.Combine(shotDir, "wpf-model-tier-fx-startup-banner-2x.png");
+        SaveDualColumnBannerSheet(
+            sheet3Path,
+            "Shima Right-Side AI Startup Model Banner (2.2s) — Model Tier Flowing-Light FX (2x Real WPF)",
+            "1px-Inset Stadium Clip · Zero Outer Glow · 4.4s Master-Clock Sync · Dot Flare + Iridescent Text + 11 Typography-Safe Particles",
+            darkBanners,
+            lightBanners);
+
+        check("2× 真实 WPF 截图 3 导出（深/浅双岛 4 档高阶右侧 AI 启动弹出横幅 + High 基线 + 减弱动态静态帧）",
+            File.Exists(sheet3Path) && new FileInfo(sheet3Path).Length > 20_000,
+            sheet3Path);
+    }
+
+    private static void SaveDualColumnBannerSheet(
+        string outPath,
+        string title,
+        string subtitle,
+        (string Label, BitmapSource Image)[] leftRows,
+        (string Label, BitmapSource Image)[] rightRows)
+    {
+        const double scale = 2.0;
+        const double pad = 24.0;
+        const double headerH = 54.0;
+        const double colW = 580.0;
+        const double colGap = 24.0;
+        const double rowH = 98.0;
+
+        var rowsCount = Math.Max(leftRows.Length, rightRows.Length);
+        var sheetW = (pad * 2) + (colW * 2) + colGap;
+        var sheetH = pad + headerH + (rowsCount * rowH) + pad;
+
+        var titleFace = new Typeface(new FontFamily("Segoe UI, Microsoft YaHei UI"), FontStyles.Normal, FontWeights.SemiBold, FontStretches.Normal);
+        var bodyFace = new Typeface(new FontFamily("Segoe UI, Microsoft YaHei UI"), FontStyles.Normal, FontWeights.Normal, FontStretches.Normal);
+        var bgBrush = new LinearGradientBrush(Color.FromRgb(0x16, 0x1A, 0x24), Color.FromRgb(0x0E, 0x11, 0x18), 90.0);
+        var cardDark = new SolidColorBrush(Color.FromArgb(0x28, 0xFF, 0xFF, 0xFF));
+        var cardLight = new SolidColorBrush(Color.FromRgb(0xD5, 0xDC, 0xE8));
+        var labelDark = new SolidColorBrush(Color.FromArgb(0xD8, 0xE2, 0xE8, 0xF0));
+        var labelLight = new SolidColorBrush(Color.FromRgb(0x1A, 0x20, 0x2C));
+
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.DrawRectangle(bgBrush, null, new Rect(0, 0, sheetW, sheetH));
+            dc.DrawText(new FormattedText(title, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, titleFace, 15.5, Brushes.White, scale), new Point(pad, pad));
+            dc.DrawText(new FormattedText(subtitle, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, bodyFace, 11.5, labelDark, scale), new Point(pad, pad + 24));
+
+            for (var i = 0; i < leftRows.Length; i++)
+            {
+                var y = pad + headerH + (i * rowH);
+                dc.DrawRoundedRectangle(cardDark, null, new Rect(pad, y, colW, rowH - 8), 12, 12);
+                dc.DrawText(new FormattedText(leftRows[i].Label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, bodyFace, 10.5, labelDark, scale), new Point(pad + 12, y + 6));
+                dc.DrawImage(leftRows[i].Image, new Rect(pad + 10, y + 22, 560, 68));
+            }
+
+            var rx = pad + colW + colGap;
+            for (var i = 0; i < rightRows.Length; i++)
+            {
+                var y = pad + headerH + (i * rowH);
+                var isLightCard = i < 4;
+                dc.DrawRoundedRectangle(isLightCard ? cardLight : cardDark, null, new Rect(rx, y, colW, rowH - 8), 12, 12);
+                dc.DrawText(new FormattedText(rightRows[i].Label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, bodyFace, 10.5, isLightCard ? labelLight : labelDark, scale), new Point(rx + 12, y + 6));
+                dc.DrawImage(rightRows[i].Image, new Rect(rx + 10, y + 22, 560, 68));
+            }
+        }
+
+        var rtb = new RenderTargetBitmap(
+            (int)Math.Ceiling(sheetW * scale),
+            (int)Math.Ceiling(sheetH * scale),
+            96.0 * scale,
+            96.0 * scale,
+            PixelFormats.Pbgra32);
+        rtb.Render(dv);
+        rtb.Freeze();
+
+        var enc = new PngBitmapEncoder();
+        enc.Frames.Add(BitmapFrame.Create(rtb));
+        using var fs = File.Create(outPath);
+        enc.Save(fs);
     }
 
     private static IReadOnlyList<AgyRunningTaskInfo> BuildFiveMixedTierTasks(long nowMs)

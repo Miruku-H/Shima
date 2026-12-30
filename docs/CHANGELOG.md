@@ -6,7 +6,7 @@
 
 ### 中文
 
-- **模型档位流光**。紧凑胶囊只在推理档位文字上显示流光，保留原有背景。小球和展开面板保留柔光与微粒，悬停和改变尺寸时动效连续。
+- **模型档位流光**。紧凑胶囊只在推理档位文字上显示流光，保留原有背景；AI 启动时右侧弹出的 2.2 秒模型横幅、运行小球与展开任务面板均同步呈现内腔柔光、随机微粒、状态点光晕与流光文字，悬停、收缩交接与改变尺寸时动效连续（非高阶模型与减弱动态下严格 0% 空闲 CPU）。
 - **更新介绍的欢迎动画**。在「查看更新」末页点击「结束」，页面会收拢成屏幕中央的金色 Shima 字样和当前版本号。点击或按 Esc 可跳过，开启减弱动态或高对比度时会直接关闭。
 - 花譜新曲开场会等概率选用「绯樱星轨」或「蝶渡星海」，展开卡徽章与本次开场一致。
 - **纯音乐中文铭文精简为「纯音乐」**：将中文界面下纯音乐「圣殿光棱」胶囊中央的衬线铭文由「纯音乐 · 请欣赏」精简为「纯音乐」，英文界面保持 `I N S T R U M E N T A L` 不变。
@@ -35,7 +35,7 @@
 
 ### English
 
-- **Model tier shimmer**. On the compact island, the shimmer follows the reasoning effort label and leaves the background unchanged. The orb and expanded panel keep their soft glow and particles as you hover or resize.
+- **Model tier shimmer**. On the compact island, the shimmer follows the reasoning effort label and leaves the background unchanged; the 2.2s right-side AI startup model banner, detached running orb, and expanded tasks panel all synchronize interior glow, randomized micro-particles, status-dot flare, and iridescent model text seamlessly across hover, shrink-to-orb handoffs, and resizes (0% idle CPU for standard tiers and Reduced Motion).
 - **A welcome at the end of What's New**. Select Done on the last page to watch the page gather into gold lettering with the current Shima version at the center of your display. Click or press Esc to skip. With reduced motion or high contrast enabled, the window closes immediately.
 - KAF tracks now randomly open with either the cherry blossom or the butterfly. The expanded player keeps the matching emblem.
 - **Shortened Chinese instrumental pill inscription to 「纯音乐」**: Simplified the Chinese serif inscription inside the instrumental prism capsule from `纯音乐 · 请欣赏` to `纯音乐` while keeping the English `I N S T R U M E N T A L` inscription unchanged.

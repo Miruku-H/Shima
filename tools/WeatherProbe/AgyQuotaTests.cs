@@ -3298,7 +3298,9 @@ public static class AgyQuotaTests
                     AgyQuotaSnapshot MakeBannerSnap(params AgyRunningConversation[] running) =>
                         baseDemo with { Running = running };
 
-                    var convGem = new AgyRunningConversation("b-gem-1", "Gemini 4 Neon (XHigh)", "G4 Neon · XHigh", "gemini", "generating");
+                    // Use baseline High tier here so right-split banner static 0-CPU dwell assertions stay isolated
+                    // (XHigh startup banner flowing-light + particle animation is tested in ModelTierFxTests).
+                    var convGem = new AgyRunningConversation("b-gem-1", "Gemini 4 Neon (High)", "G4 Neon · High", "gemini", "generating");
                     var convOpus = new AgyRunningConversation("b-3p-1", "Claude Opus 5.5 (High)", "Opus 5.5 · High", "3p", "generating");
                     var convFallback = new AgyRunningConversation("b-t1-1", AgyUsageReader.FallbackRunningModelName, AgyUsageReader.FallbackRunningModelName, "gemini", "tool");
 
@@ -3309,7 +3311,7 @@ public static class AgyQuotaTests
                     var basePillWidth = bannerWin.CurrentWidth;
                     var winWidthOk = Math.Abs(bannerWin.Width - 880.0) < 0.5;
 
-                    // 1) stopped -> running with "Gemini 4 Neon (XHigh)"
+                    // 1) stopped -> running with "Gemini 4 Neon (High)"
                     bannerWin.ApplyAgySnapshotForBannerTest(MakeBannerSnap(convGem), isRunning: true);
                     for (var i = 0; i < 200 && bannerWin.IsRenderHooked; i++)
                         bannerWin.StepRenderFrameForTest(0.016);
@@ -3320,7 +3322,7 @@ public static class AgyQuotaTests
                     var gemBannerOk = winWidthOk
                         && bannerWin.IsAgyBannerActive
                         && bannerWin.IsAgyBannerDisplayed
-                        && bannerWin.AgyBannerText == "Gemini 4 Neon (XHigh)"
+                        && bannerWin.AgyBannerText == "Gemini 4 Neon (High)"
                         && gemDotOk
                         && bannerWin.AgyBannerBubbleWidth > 120.0
                         && bannerWin.AgyBannerBubbleWidth <= 250.0
@@ -3454,7 +3456,7 @@ public static class AgyQuotaTests
                     }
 
                     // Adding a 3rd running conversation with an existing model updates the spinner badge live to "3" without re-popping banner
-                    var convGem2 = new AgyRunningConversation("conv-gem-2", "Gemini 4 Neon (XHigh)", "G4 Neon · XHigh", "gemini", "tool");
+                    var convGem2 = new AgyRunningConversation("conv-gem-2", "Gemini 4 Neon (High)", "G4 Neon · High", "gemini", "tool");
                     bannerWin.ApplyAgySnapshotForBannerTest(MakeBannerSnap(convGem, convGem2, convOpus), isRunning: true);
                     for (var i = 0; i < 20; i++)
                         bannerWin.StepRenderFrameForTest(0.016);
@@ -3503,7 +3505,7 @@ public static class AgyQuotaTests
                         bannerWin.StepRenderFrameForTest(0.016);
                     var upgradeTriggeredBannerOk = bannerWin.IsAgyBannerActive
                         && bannerWin.IsAgyBannerDisplayed
-                        && bannerWin.AgyBannerText == "Gemini 4 Neon (XHigh)"
+                        && bannerWin.AgyBannerText == "Gemini 4 Neon (High)"
                         && Math.Abs(bannerWin.CurrentSplitWidth - bannerWin.AgyBannerBubbleWidth) < 0.5
                         && bannerWin.AgySplitBannerHost.Opacity > 0.95
                         && !bannerWin.IsAgyAnimating

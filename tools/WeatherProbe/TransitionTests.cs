@@ -427,16 +427,16 @@ public static class TransitionTests
                 $"init={mediaInitOk}, silent={mediaSameSilent}, swap=(f0:{mediaSwapFrame0},midP:{mediaMidPanelOp:F2},midS:{mediaMidSnapOp:F2},w:{mediaWBefore:F1}->{mediaMidSplitW:F1}->{win.MediaBannerBubbleWidth:F1},set:{mediaSwapSettled}), "
                 + $"art=(f0:{bannerArtFrame0},mid:{bannerArtMidOp:F2},set:{bannerArtSettled},sameSilent:{bannerArtSameSilent})"));
 
-            // ---- 3b. AGY Model Banner 连续替换交叉淡化 ----
+            // ---- 3b. AGY Model Banner 连续替换交叉淡化（使用 High 基线隔离 0 CPU 静态断言；高阶横幅流光动效见 ModelTierFxTests）----
             var baseDemo = AgyQuotaProvider.CreateDemoSnapshot(1_795_760_000_000L);
-            var convGem = new AgyRunningConversation("tr-1", "Gemini 4 Neon (XHigh)", "G4 Neon · XHigh", "gemini", "generating");
+            var convGem = new AgyRunningConversation("tr-1", "Gemini 4 Neon (High)", "G4 Neon · High", "gemini", "generating");
             var convOpus = new AgyRunningConversation("tr-2", "Claude Opus 5.5 (High)", "Opus 5.5 · High", "3p", "generating");
 
             win.ApplyAgySnapshotForBannerTest(baseDemo with { Running = [convGem] }, isRunning: true);
             StepUntilRest(win);
 
             // 同模型同池重复触发 -> 静默
-            win.TriggerAgyBannerForTest("Gemini 4 Neon (XHigh)", "gemini");
+            win.TriggerAgyBannerForTest("Gemini 4 Neon (High)", "gemini");
             var agySameSilent = !win.IsAgyBannerSwapActive
                 && !win.IsRenderHooked
                 && win.AgySplitBannerSwapSnapshot.Source is null;
