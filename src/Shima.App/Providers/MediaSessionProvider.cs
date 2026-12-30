@@ -1,14 +1,7 @@
-using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Security.Cryptography;
-using System.Text.Json;
 using System.Windows.Media;
-using System.Windows.Media.Imaging;
 using Shima.Contracts;
 using Shima.Core;
-using Shima.Interop;
-using Microsoft.Win32;
+using Shima.Providers.Media;
 using Windows.Media.Control;
 using Windows.Storage.Streams;
 using PlaybackStatus = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
@@ -38,33 +31,21 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private const string ProviderId = "media";
 
     /// <summary>
-    /// 追查缩略图的间隔（毫秒，逐次递增）。累计约 15 秒。
-    ///
-    /// 前几档对付"换歌时播放器晚几百毫秒才换图"；后两档是给
-    /// **图还在下载**的情形留的 —— 流媒体播放器首次播一首歌时，
-    /// 封面可能要好几秒才落地。每一档只是一次属性读取，成功或换歌立刻取消，
-    /// 所以尾巴拉长几乎不花什么。
-    /// </summary>
-    private static readonly int[] ChaseDelaysMs = [180, 400, 800, 1500, 2600, 4000, 6000];
-
-    private const ulong MaxThumbnailBytes = 16 * 1024 * 1024;
-
-    /// <summary>
     /// 持有 <see cref="_refreshGate"/> 期间每个 WinRT 调用的超时上限。
     /// 卡死的播放器/浏览器会话会让 IAsyncOperation 永不完成，闸门随之永不释放，
     /// 之后所有刷新只会置 pending 标志 —— 超时后放弃本轮刷新，保证闸门总能释放。
     /// </summary>
     private static readonly TimeSpan WinRtCallTimeout = TimeSpan.FromSeconds(2);
     private static readonly TimeSpan WinRtRetryCallTimeout = TimeSpan.FromSeconds(3);
-    internal static readonly int[] MetadataRetryDelaysMs = [500, 1000, 2000, 4000];
-    internal static readonly int[] StrongReconcileDelaysMs = [600, 1200, 2000, 3000, 4000];
-    internal static readonly int[] LightReconcileDelaysMs = [1000, 2500, 5000];
-    internal const long SuspectedSwitchQuarantineMs = 4_000;
-    internal const long SuspectedSwitchQuarantineExtendedMs = 6_000;
-    internal const long MetadataReconcileCooldownMs = 1_000;
-    internal const long PastEndWatchdogThresholdMs = 1_500;
-    internal static readonly long[] PastEndWatchdogBackoffMs = [1_500, 3_000, 6_000, 12_000];
-    internal const long NoTimelineReconcileIntervalMs = 5_000;
+    internal static readonly int[] MetadataRetryDelaysMs = LyricsTimingCalibrator.MetadataRetryDelaysMs;
+    internal static readonly int[] StrongReconcileDelaysMs = LyricsTimingCalibrator.StrongReconcileDelaysMs;
+    internal static readonly int[] LightReconcileDelaysMs = LyricsTimingCalibrator.LightReconcileDelaysMs;
+    internal const long SuspectedSwitchQuarantineMs = LyricsTimingCalibrator.SuspectedSwitchQuarantineMs;
+    internal const long SuspectedSwitchQuarantineExtendedMs = LyricsTimingCalibrator.SuspectedSwitchQuarantineExtendedMs;
+    internal const long MetadataReconcileCooldownMs = LyricsTimingCalibrator.MetadataReconcileCooldownMs;
+    internal const long PastEndWatchdogThresholdMs = LyricsTimingCalibrator.PastEndWatchdogThresholdMs;
+    internal static readonly long[] PastEndWatchdogBackoffMs = LyricsTimingCalibrator.PastEndWatchdogBackoffMs;
+    internal const long NoTimelineReconcileIntervalMs = LyricsTimingCalibrator.NoTimelineReconcileIntervalMs;
 
     internal enum TimelineDivergenceKind
     {
@@ -78,13 +59,6 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         TransientFailure = 0,
         Unchanged = 1,
         TrackChanged = 2,
-    }
-
-    private enum ReconcileStrength
-    {
-        None = 0,
-        Light = 1,
-        Strong = 2,
     }
 
     private readonly SemaphoreSlim _refreshGate = new(1, 1);
@@ -109,36 +83,13 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private const int MaxAttachFailureAutoRepicks = 2;
     private const int AttachFailureRepickDelayMs = 200;
 
-    // 元数据超时重试、时间轴分歧隔离与延后对账状态（均受 _stateLock 保护，CTS 用 Interlocked 锁外取消）
-    private bool _metadataRefreshFailedPending;
-    private bool _metadataRefreshInFlight;
-    private int _metadataRetryAttempt;
-    private CancellationTokenSource? _metadataRetryCts;
-    private CancellationTokenSource? _reconcileFollowupCts;
-    private long _reconcileGeneration;
-    private long _reconcileRunId;
-    private ReconcileStrength _activeReconcileStrength;
-    private long _lastMetadataReconcileKickTickMs;
-    private long _lastPastEndReconcileTickMs;
-    private int _pastEndWatchdogStep;
-    private long _lastNoTimelineReconcileTickMs;
-    private bool _quarantineActive;
-    private long _quarantineStartedTickMs;
-    private TimeSpan? _quarantinedRaw;
-    private TimeSpan? _quarantinedDuration;
-    private DateTime _quarantinedUpdatedUtc = DateTime.MinValue;
-    private TimeSpan? _preQuarantineDuration;
-    private DateTime _preQuarantineTimelineUpdatedUtc = DateTime.MinValue;
-    private bool _quarantineExpiredForCurrentEpisode;
-    private TimeSpan? _confirmedSameTrackDuration;
-    private DateTime _confirmedSameTrackUpdatedUtc = DateTime.MinValue;
-    private DateTime _reconcileTriggerTimelineUpdatedUtc = DateTime.MinValue;
-    private TimeSpan? _reconcileTriggerDuration;
-    private long _reconcileTriggerTickMs;
-    private const long ReconcileTriggerMatchWindowMs = 60_000;
-    private DateTime _prevSwitchBaselineTimelineUpdatedUtc = DateTime.MinValue;
-    private TimeSpan? _prevSwitchBaselineDuration;
-    private DateTime _acceptedSwitchTimelineMinUtc = DateTime.MinValue;
+    // 三个解耦子模块：封面抓取/缓存、歌词延迟与时间轴锚点/对账、网易云与曲目解析
+    private readonly MediaArtworkCache _artworkCache = new();
+    private readonly MediaCoverArtFetcher _coverArtFetcher = new();
+    private readonly MediaArtworkCoordinatorAdapter _artworkHost;
+    private readonly LyricsTimingCalibrator _timingCalibrator = new();
+    private readonly MediaTimelineAnchorEngine _timelineEngine = new();
+    private readonly MetadataReconcileScheduler _reconcileScheduler = new();
 
     internal Func<DateTime>? UtcClockForTest { get; set; }
     internal Action<TimelineDivergenceKind>? MetadataReconcileTriggeredForTest { get; set; }
@@ -148,13 +99,6 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     internal int[]? LightReconcileDelaysOverrideForTest { get; set; }
 
     private DateTime UtcNow() => UtcClockForTest?.Invoke() ?? DateTime.UtcNow;
-
-    private static readonly object PidNameCacheLock = new();
-    private static readonly Dictionary<uint, (string? Name, long ExpiresAtMs)> PidNameCache = new();
-    private const long PidNameCacheValidTtlMs = 5_000;
-    private const long PidNameCacheMissTtlMs = 1_500;
-    private const int MaxPidNameCacheEntries = 64;
-    private const int ErrorInsufficientBuffer = 122;
 
     /// <summary>
     /// 快照发布重入门闩（0 = 空闲，1 = 发布中）与合并挂起标志。
@@ -166,10 +110,6 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private int _publishPending;
     private int _deferredMtaPublish;
 
-    // 封面解码开销大，用缩略图内容的哈希判断是否真的换了图
-    private ImageSource? _cachedArtwork;
-    private byte[]? _cachedArtworkBytes;
-    private Color? _cachedAccent;
     private string _cachedTitle = "";
     private string _cachedArtist = "";
     private string _cachedSearchArtist = "";
@@ -178,23 +118,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private TimeSpan? _cachedDuration;
     // 时间线可能先于媒体元数据切换，版本比对保留上一份已提交快照的时长。
     private TimeSpan? _committedDuration;
-    private string _cachedThumbnailHash = "";
-    private string _staleTrackThumbHash = "";
     private bool _cachedHasRealTitle;
     private bool _cachedSessionActive;
     private bool _cachedSessionPlaying;
     private double _cachedPlaybackRate = 1.0;
     private bool _cachedCanSeekControl = true;
-    private TimeSpan? _cachedTimelineRaw;
-    private DateTime _cachedTimelineUpdatedUtc = DateTime.MinValue;
-    private long _optimisticSeekToken;
-    private long _timelineEventSeq;
-    private long _lastConsumedTimelineEventSeq;
     private bool _trackNotifyBaselineEstablished;
     private bool _currentTrackRecorded;
     private bool _suppressCurrentTrackRecordUntilChange;
     private string _lastRecordedKey = "";
-    private long _artVersion;
 
     private enum PublishedMediaState { None, Playing, PausedDwell }
     private readonly NetEasePlaybackEvidence _netEaseEvidence = new();
@@ -203,7 +135,6 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private readonly Func<long> _unbiasedClockMs;
     private bool _netEaseAudioConfirmed;
     private long _audioDeviceGeneration;
-    private string? _authoritativeOutputDeviceId;
     private PublishedMediaState _lastPublishedMediaState;
     private bool _syntheticSessionAttached;
     internal int LastScheduledTickDelayMsForTest { get; private set; } = -1;
@@ -227,7 +158,6 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private long _recentWriteGeneration;
     private bool _recentWriteClosed;
 
-    private CancellationTokenSource? _chaseCts;
     private bool _languageSubscribed;
     private bool _hasActiveOrPausedMedia;
     private bool _ignoreBrowserMedia;
@@ -349,13 +279,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     } = LyricTranslationMode.Both;
 
-    private int _lyricOffsetMs;
-    private int _outputLatencyMs;
-    private readonly PipelineLatencyCalibrator _pipelineCalibrator = new();
     private readonly RoseInterludeStabilizer _roseStabilizer = new();
-    private AudioPulse? _audioPulse;
-    private Action<long>? _audioOnsetHandler;
-    private int _currentPipelineCalibrationDeltaMs;
     internal Func<string?, string?, bool?>? PlayerAudioActiveProbeForTest { get; set; }
     internal Func<(bool Available, long ReadyTickMs, long LastSignalTickMs, string? DeviceId)>? AudioPulseStateProbeForTest { get; set; }
     internal Func<long>? AudioStutterTickProbeForTest { get; set; }
@@ -407,14 +331,14 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     }
 
     /// <summary>当前活跃播放器经 WASAPI 首帧出声实测自校准的管道延迟修正量（ms，0 表示尚未完成采样或与基准一致）。</summary>
-    public int CurrentPipelineCalibrationDeltaMs => Volatile.Read(ref _currentPipelineCalibrationDeltaMs);
+    public int CurrentPipelineCalibrationDeltaMs => _timingCalibrator.CurrentPipelineCalibrationDeltaMs;
 
     /// <summary>播放器管道延迟自校准值更新时触发（供设置页状态行刷新）。</summary>
     public event Action<int>? PipelineCalibrationChanged;
 
     private void UpdatePipelineCalibrationDelta(int nextDelta, bool republish)
     {
-        var prev = Interlocked.Exchange(ref _currentPipelineCalibrationDeltaMs, nextDelta);
+        var (prev, _) = _timingCalibrator.ExchangeCalibrationDelta(nextDelta);
         if (prev != nextDelta && !IsDisposed)
         {
             try { PipelineCalibrationChanged?.Invoke(nextDelta); }
@@ -428,11 +352,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     }
 
     private void SyncAudioPulseCalibrationArmed()
-    {
-        AudioPulse? pulse;
-        lock (_stateLock) pulse = _audioPulse;
-        pulse?.SetCalibrationArmed(_pipelineCalibrator.HasPendingResume);
-    }
+        => _timingCalibrator.SyncAudioPulseCalibrationArmed(_stateLock);
 
     /// <summary>设置当前音频输出设备 ID，按设备隔离自校准样本桶并作废跨设备残留待采样臂。</summary>
     public void SetAudioOutputDeviceId(string? outputDeviceId)
@@ -443,316 +363,45 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         lock (_stateLock)
         {
             if (_disposed) return;
-            _authoritativeOutputDeviceId = normalized;
+            _timingCalibrator.SetAuthoritativeOutputDeviceLocked(normalized);
             active = _cachedSessionActive && (_session is not null || _syntheticSessionAttached);
             appId = _cachedSourceAppId;
             genre = _cachedGenre;
         }
-        _pipelineCalibrator.SetOutputDevice(normalized);
-        SyncAudioPulseCalibrationArmed();
 
-        var nextDelta = active
-            ? _pipelineCalibrator.GetCalibrationDeltaMs(appId, SourcePipelineLeadMs(appId, genre), genre)
-            : 0;
+        var nextDelta = _timingCalibrator.ApplyOutputDeviceChange(
+            normalized, isAudioOutputChangedEvent: false, active, appId, genre, _stateLock, out _);
         UpdatePipelineCalibrationDelta(nextDelta, republish: false);
     }
 
     internal void HandleAudioOnset(long onsetTickMs)
     {
-        if (IsDisposed || !_pipelineCalibrator.HasPendingResume) return;
-
-        string activeAppId;
-        string activeGenre;
-        string? authoritativeDeviceId;
-        bool hasRealSession;
-        AudioPulse? pulse;
-        lock (_stateLock)
-        {
-            if (_disposed || !_cachedSessionActive || !_cachedSessionPlaying
-                || (_session is null && !_syntheticSessionAttached))
+        var updated = _timingCalibrator.HandleAudioOnset(
+            _stateLock,
+            () => IsDisposed,
+            () =>
             {
-                _pipelineCalibrator.InvalidatePending(resetPauseBaseline: false);
-                _audioPulse?.SetCalibrationArmed(false);
-                return;
-            }
-            activeAppId = _cachedSourceAppId;
-            activeGenre = _cachedGenre;
-            authoritativeDeviceId = _authoritativeOutputDeviceId;
-            hasRealSession = _session is not null;
-            pulse = _audioPulse;
-        }
+                if (_disposed || !_cachedSessionActive || !_cachedSessionPlaying
+                    || (_session is null && !_syntheticSessionAttached))
+                {
+                    return (false, "", "", false);
+                }
+                return (true, _cachedSourceAppId, _cachedGenre, _session is not null);
+            },
+            onsetTickMs,
+            AudioPulseStateProbeForTest,
+            PlayerAudioActiveProbeForTest,
+            AudioStutterTickProbeForTest,
+            out var newDelta,
+            out var hasRealSession);
 
-        var liveDeviceId = AudioPulseStateProbeForTest?.Invoke().DeviceId ?? pulse?.CurrentDeviceId;
-        if (!string.IsNullOrWhiteSpace(authoritativeDeviceId))
-        {
-            if (!string.IsNullOrWhiteSpace(liveDeviceId)
-                && !string.Equals(liveDeviceId.Trim(), authoritativeDeviceId, StringComparison.OrdinalIgnoreCase))
-            {
-                // AudioPulse 尚未切到新输出设备（仍停留在旧设备会话），忽略滞后的首帧出声，绝不把设备桶回退到旧设备
-                _pipelineCalibrator.InvalidatePending(resetPauseBaseline: false);
-                pulse?.SetCalibrationArmed(false);
-                return;
-            }
-        }
-        else if (!string.IsNullOrWhiteSpace(liveDeviceId))
-        {
-            _pipelineCalibrator.SetOutputDevice(liveDeviceId);
-        }
-
-        // 防系统提示音/其他应用误触发：实机会话下核验当前播放器自身音频会话确实有电平输出
-        bool? playerAudible = PlayerAudioActiveProbeForTest is not null
-            ? PlayerAudioActiveProbeForTest(activeAppId, activeGenre)
-            : (hasRealSession ? IsPlayerAudioSessionAudible(activeAppId, activeGenre) : true);
-        if (playerAudible == false)
-        {
-            _pipelineCalibrator.InvalidatePending(resetPauseBaseline: false);
-            pulse?.SetCalibrationArmed(false);
-            return;
-        }
-
-        var lastStutterTickMs = AudioStutterTickProbeForTest?.Invoke() ?? pulse?.LastStutterTickMs ?? 0;
-        var updated = _pipelineCalibrator.ObserveAudioOnset(
-            onsetTickMs, activeAppId, out _, out var newDelta, activeGenre, lastStutterTickMs);
-        pulse?.SetCalibrationArmed(_pipelineCalibrator.HasPendingResume);
         if (updated)
-        {
             UpdatePipelineCalibrationDelta(newDelta, republish: hasRealSession);
-        }
     }
 
     /// <summary>绑定 WASAPI 音频脉冲采集器以启用中途续播首帧出声管道延迟自校准。</summary>
     public void BindAudioPulse(AudioPulse? audioPulse)
-    {
-        AudioPulse? prevPulse = null;
-        Action<long>? prevHandler = null;
-        Action<long>? nextHandler = null;
-
-        lock (_stateLock)
-        {
-            if (_disposed) return;
-            if (ReferenceEquals(_audioPulse, audioPulse)) return;
-
-            prevPulse = _audioPulse;
-            prevHandler = _audioOnsetHandler;
-            _audioPulse = audioPulse;
-
-            if (audioPulse is null)
-            {
-                _audioOnsetHandler = null;
-            }
-            else
-            {
-                nextHandler = HandleAudioOnset;
-                _audioOnsetHandler = nextHandler;
-            }
-        }
-
-        if (prevPulse is not null && prevHandler is not null)
-        {
-            prevPulse.AudioOnsetDetected -= prevHandler;
-            prevPulse.SetCalibrationArmed(false);
-        }
-
-        if (audioPulse is not null && nextHandler is not null)
-        {
-            audioPulse.AudioOnsetDetected += nextHandler;
-            bool rollback;
-            lock (_stateLock)
-                rollback = _disposed || !ReferenceEquals(_audioPulse, audioPulse);
-            if (rollback)
-                audioPulse.AudioOnsetDetected -= nextHandler;
-        }
-    }
-
-    [ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface ICalAudioSessionControl2
-    {
-        void GetState(); void GetDisplayName(); void SetDisplayName(); void GetIconPath(); void SetIconPath();
-        void GetGroupingParam(); void SetGroupingParam(); void Register(); void Unregister();
-        void GetSessionIdentifier(); void GetSessionInstanceIdentifier();
-        [PreserveSig] int GetProcessId(out uint processId);
-    }
-
-    [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface ICalAudioMeterInformation
-    {
-        [PreserveSig] int GetPeakValue(out float level);
-    }
-
-    [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface ICalSimpleAudioVolume
-    {
-        void SetMasterVolume();
-        [PreserveSig] int GetMasterVolume(out float volume);
-        void SetMute();
-        [PreserveSig] int GetMute([MarshalAs(UnmanagedType.Bool)] out bool muted);
-    }
-
-    private static string? TryExtractPlayerProcessName(string? sourceAppId, string? genreTag)
-    {
-        if (LyricsService.IsNetEaseSource(sourceAppId, genreTag))
-            return "cloudmusic";
-        if (string.IsNullOrWhiteSpace(sourceAppId)) return null;
-        var raw = sourceAppId.Trim().Trim('"');
-        if (raw.Contains('!')) return null;
-        var file = Path.GetFileName(raw);
-        if (string.IsNullOrWhiteSpace(file)) return null;
-        if (file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            return file[..^4];
-        return null;
-    }
-
-    private static string? TryGetProcessNameFast(uint pid)
-    {
-        if (pid == 0) return null;
-
-        var now = Environment.TickCount64;
-        lock (PidNameCacheLock)
-        {
-            if (PidNameCache.TryGetValue(pid, out var cached) && now < cached.ExpiresAtMs)
-                return cached.Name;
-        }
-
-        string? resolved = null;
-        var hProc = NativeMethods.OpenProcess(NativeMethods.PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
-        if (hProc != IntPtr.Zero)
-        {
-            try
-            {
-                var buf = new char[512];
-                var len = (uint)buf.Length;
-                var ok = NativeMethods.QueryFullProcessImageName(hProc, 0, buf, ref len);
-                if (!ok && Marshal.GetLastWin32Error() == ErrorInsufficientBuffer)
-                {
-                    buf = new char[2048];
-                    len = (uint)buf.Length;
-                    ok = NativeMethods.QueryFullProcessImageName(hProc, 0, buf, ref len);
-                }
-                if (ok && len > 0)
-                {
-                    var stem = Path.GetFileNameWithoutExtension(buf.AsSpan(0, (int)len));
-                    if (!stem.IsWhiteSpace())
-                        resolved = stem.ToString();
-                }
-            }
-            catch { }
-            finally
-            {
-                _ = NativeMethods.CloseHandle(hProc);
-            }
-        }
-
-        var ttl = resolved is not null ? PidNameCacheValidTtlMs : PidNameCacheMissTtlMs;
-        var expiresAt = now + ttl;
-        lock (PidNameCacheLock)
-        {
-            if (PidNameCache.Count >= MaxPidNameCacheEntries && !PidNameCache.ContainsKey(pid))
-            {
-                List<uint>? expired = null;
-                foreach (var kv in PidNameCache)
-                {
-                    if (now >= kv.Value.ExpiresAtMs)
-                    {
-                        expired ??= new List<uint>();
-                        expired.Add(kv.Key);
-                    }
-                }
-                if (expired is not null)
-                {
-                    foreach (var k in expired) PidNameCache.Remove(k);
-                }
-                if (PidNameCache.Count >= MaxPidNameCacheEntries)
-                    PidNameCache.Clear();
-            }
-            PidNameCache[pid] = (resolved, expiresAt);
-        }
-
-        return resolved;
-    }
-
-    private static bool? IsPlayerAudioSessionAudible(string? sourceAppId, string? genreTag)
-    {
-        var procName = TryExtractPlayerProcessName(sourceAppId, genreTag);
-        if (string.IsNullOrEmpty(procName)) return null;
-        if (Thread.CurrentThread.GetApartmentState() != ApartmentState.MTA) return null;
-
-        AudioInterop.IMMDeviceEnumerator? devices = null;
-        AudioInterop.IMMDeviceCollection? outputs = null;
-        try
-        {
-            devices = (AudioInterop.IMMDeviceEnumerator)new AudioInterop.MMDeviceEnumerator();
-            if (devices.EnumAudioEndpoints(AudioInterop.ERender, AudioInterop.DEVICE_STATE_ACTIVE, out var ptr) != 0
-                || ptr == IntPtr.Zero) return null;
-            try { outputs = (AudioInterop.IMMDeviceCollection)Marshal.GetObjectForIUnknown(ptr); }
-            finally { Marshal.Release(ptr); }
-            if (outputs.GetCount(out uint total) != 0) return null;
-
-            for (uint i = 0; i < total; i++)
-            {
-                AudioInterop.IMMDevice? device = null;
-                AudioInterop.IAudioSessionEnumerator? sessions = null;
-                object? manager = null;
-                try
-                {
-                    var iid = AudioInterop.IID_IAudioSessionManager2;
-                    if (outputs.Item(i, out device) != 0 || device is null
-                        || device.Activate(ref iid, AudioInterop.CLSCTX_ALL, IntPtr.Zero, out manager) != 0
-                        || manager is not AudioInterop.IAudioSessionManager2 mgr
-                        || mgr.GetSessionEnumerator(out sessions) != 0 || sessions is null
-                        || sessions.GetCount(out int count) != 0) continue;
-
-                    for (int j = 0; j < count; j++)
-                    {
-                        AudioInterop.IAudioSessionControl? session = null;
-                        try
-                        {
-                            if (sessions.GetSession(j, out session) != 0 || session is null) continue;
-                            if (session.GetState(out int state) != 0 || state != AudioInterop.AudioSessionStateActive) continue;
-                            if (session is not ICalAudioSessionControl2 info || info.GetProcessId(out uint pid) != 0
-                                || pid is 0 or > int.MaxValue) continue;
-
-                            var sessionProcName = TryGetProcessNameFast(pid);
-                            if (!string.Equals(sessionProcName, procName, StringComparison.OrdinalIgnoreCase))
-                                continue;
-
-                            if (session is ICalSimpleAudioVolume vol
-                                && vol.GetMute(out bool muted) == 0
-                                && vol.GetMasterVolume(out float gain) == 0
-                                && session is ICalAudioMeterInformation meter
-                                && meter.GetPeakValue(out float peak) == 0
-                                && !muted && float.IsFinite(gain) && gain > 0f && float.IsFinite(peak) && peak > 0f)
-                            {
-                                return true;
-                            }
-                        }
-                        catch (Exception ex) when (ex is COMException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
-                        finally
-                        {
-                            if (session is not null && Marshal.IsComObject(session)) Marshal.ReleaseComObject(session);
-                        }
-                    }
-                }
-                catch (COMException) { }
-                finally
-                {
-                    if (sessions is not null && Marshal.IsComObject(sessions)) Marshal.ReleaseComObject(sessions);
-                    if (manager is not null && Marshal.IsComObject(manager)) Marshal.ReleaseComObject(manager);
-                    if (device is not null && Marshal.IsComObject(device)) Marshal.ReleaseComObject(device);
-                }
-            }
-
-            return false;
-        }
-        catch (Exception ex) when (ex is COMException or InvalidCastException or InvalidOperationException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-        finally
-        {
-            if (outputs is not null && Marshal.IsComObject(outputs)) Marshal.ReleaseComObject(outputs);
-            if (devices is not null && Marshal.IsComObject(devices)) Marshal.ReleaseComObject(devices);
-        }
-    }
+        => _timingCalibrator.BindAudioPulse(_stateLock, () => _disposed, audioPulse, HandleAudioOnset);
 
     /// <summary>
     /// 用户歌词微调偏移（毫秒）。正数延后、负数提前。由 App 按当前输出设备（扬声器 / 耳机）
@@ -760,16 +409,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     /// </summary>
     public int LyricOffsetMs
     {
-        get => Volatile.Read(ref _lyricOffsetMs);
+        get => _timingCalibrator.LyricOffsetMs;
         set
         {
-            bool changed;
-            lock (_stateLock)
-            {
-                changed = _lyricOffsetMs != value;
-                _lyricOffsetMs = value;
-            }
-            if (changed) SchedulePublishFromCache();
+            if (_timingCalibrator.TrySetLyricOffset(_stateLock, value))
+                SchedulePublishFromCache();
         }
     }
 
@@ -779,16 +423,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     /// </summary>
     public int OutputLatencyMs
     {
-        get => Volatile.Read(ref _outputLatencyMs);
+        get => _timingCalibrator.OutputLatencyMs;
         set
         {
-            bool changed;
-            lock (_stateLock)
-            {
-                changed = _outputLatencyMs != value;
-                _outputLatencyMs = value;
-            }
-            if (changed) SchedulePublishFromCache();
+            if (_timingCalibrator.TrySetOutputLatency(_stateLock, value))
+                SchedulePublishFromCache();
         }
     }
 
@@ -797,14 +436,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     /// </summary>
     public void SetLyricTiming(int userOffsetMs, int outputLatencyMs)
     {
-        bool changed;
-        lock (_stateLock)
-        {
-            changed = _lyricOffsetMs != userOffsetMs || _outputLatencyMs != outputLatencyMs;
-            _lyricOffsetMs = userOffsetMs;
-            _outputLatencyMs = outputLatencyMs;
-        }
-        if (changed) SchedulePublishFromCache();
+        if (_timingCalibrator.TrySetLyricTiming(_stateLock, userOffsetMs, outputLatencyMs))
+            SchedulePublishFromCache();
     }
 
     /// <summary>将快照发布异步派发到线程池，避免设置页滑块/切换音频设备等 UI 线程回调同步调用 WinRT 导致卡死。</summary>
@@ -825,89 +458,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     /// <summary>SMTC 的 Genre 字段。InfLink 会把网易云歌曲 ID 塞在这里。</summary>
     private string _cachedGenre = "";
 
-    /// <summary>
-    /// 换歌后歌名的驻留时长。歌词一上来就顶掉歌名的话，用户根本没看清在放什么歌 ——
-    /// 而"换歌了，是这首"恰恰是这一刻最该传达的信息。
-    /// 实现方式是这段时间内不给歌词（返回 null），岛体那边看到 null 自然显示歌名。
-    /// </summary>
-    private const int TitleHoldMs = 1500;
-
-    /// <summary>
-    /// 歌词换句动画的独立视觉前瞻（毫秒）。
-    /// 对应岛体 <c>_lyricSwap</c> 弹簧（k=680, c=31）到达清晰可读态所需的 ~85–104ms 加上约 10ms 唤醒与渲染耗时，
-    /// 使新一句在人声落地瞬间刚好清晰可读，与播放器上报领先量及输出设备音频延迟相互正交。
-    /// </summary>
-    internal const int LyricAnimationLeadMs = 110;
-
-    /// <summary>
-    /// 精准行边界唤醒的最小等待时长（毫秒），避免极短余量触发高频空转。
-    /// </summary>
-    internal const int MinLyricWakeDelayMs = 15;
-
-    /// <summary>
-    /// 网易云上报位置领先实际出声的毫秒数，查询歌词时扣掉。
-    ///
-    /// 2026-12-11 实测：用本地 flac 原文件的包络与网易云音频会话的峰值电平做互相关，
-    /// InfLink 上报（经本类外推）的位置稳定领先混音器出声约 275ms
-    /// （8 段各约 14s，260～295ms，相关系数最高 0.96）。
-    /// 只对网易云生效：其他播放器没有实测数据，不乱补。
-    /// </summary>
-    internal const int NeteasePipelineLeadMs = 275;
-
-    /// <summary>
-    /// 发布间隔。歌词开启时必须细得多 —— 500ms 一次的话切句时刻最多偏半秒，
-    /// 完全跟不上唱。开启歌词时以 110ms 为基准周期，并在下一句行边界进入 110ms 窗口时动态缩短唤醒间隔。
-    /// </summary>
-    internal const int TickWithLyricsMs = 110, TickPlainMs = 500;
-
-    /// <summary>本首歌开始播的时刻，用于 <see cref="TitleHoldMs"/> 的驻留计时。</summary>
-    private DateTimeOffset _trackChangedAt = DateTimeOffset.MinValue;
-    private long _trackChangedTickMs;
-    private DateTime _trackChangedUtc = DateTime.MinValue;
-    private bool _trackSwitchFromPrevious;
-    private DateTime _prevTrackTimelineUpdatedUtc = DateTime.MinValue;
-    private TimeSpan? _prevTrackDuration;
-
-    // ===== 无 timeline 时的内置计时器 =====
-    //
-    // 网易云（不装 InfLink）、酷狗等压根不上报 timeline，位置无从得知，
-    // 歌词就完全显示不出来 —— 功能等于没有。所以回落成自己数秒：
-    // 从"这首歌开始播"起累计，暂停时冻结。
-    //
-    // 代价很明确：**用户拖动进度条之后会错位**，因为播放器不会告诉我们它跳了。
-    // 这也是为什么有 timeline 时一定优先用真实值，计时器只是兜底。
-
-    /// <summary>本次连续播放起算时的单调时钟（ms）；0 表示当前暂停或未起算。</summary>
-    private long _timerLastTickMs;
-
-    /// <summary>此前累计的播放时长（跨暂停累加）。</summary>
-    private TimeSpan _timerElapsed;
-
-    /// <summary>上一次发布时的播放态，用于识别暂停/恢复的跳变。</summary>
-    private bool _timerWasPlaying;
-
-    // 平滑位置外推基线与容错缓存（均在 _stateLock 内读写）
-    private TimeSpan _lastReportedPosition = TimeSpan.MinValue;
-    private DateTime _lastReportedAtUtc = DateTime.MinValue;
-    private DateTime _lastTimelineUpdatedUtc = DateTime.MinValue;
-    private bool _posWasPlaying;
-    private long _lastReportedTickMs;
-    private long _lastTickMs;
-    private long _lastUnbiasedTickMs;
-    private double _lastPosPlaybackRate = 1.0;
-    private double _timelineBlockedNegativeMs;
-    private long _lastTimelineSampleTickMs;
-    private TimeSpan? _lastValidPosition;
-    private long _lastValidPositionTickMs;
-
-    // 主动拖动/点击进度条后的乐观锚点：在 GSMTC 推送下一次 TimelinePropertiesChanged 前防止进度条回弹
-    private const int OptimisticSeekHoldMs = 1500;
-    private TimeSpan? _optimisticSeekPosition;
-    private long _optimisticSeekTickMs;
-    private TimeSpan? _optimisticSeekBaseRaw;
-    private DateTime _optimisticSeekBaseUpdatedUtc = DateTime.MinValue;
-    private bool _awaitingPostSeekTimeline;
-    private long _postSeekBypassUntilTickMs;
+    private const int TitleHoldMs = LyricsTimingCalibrator.TitleHoldMs;
+    internal const int LyricAnimationLeadMs = LyricsTimingCalibrator.LyricAnimationLeadMs;
+    internal const int MinLyricWakeDelayMs = LyricsTimingCalibrator.MinLyricWakeDelayMs;
+    internal const int NeteasePipelineLeadMs = LyricsTimingCalibrator.NeteasePipelineLeadMs;
+    internal const int TickWithLyricsMs = LyricsTimingCalibrator.TickWithLyricsMs;
+    internal const int TickPlainMs = LyricsTimingCalibrator.TickPlainMs;
 
     // 诊断日志节流时间戳（毫秒单调时钟），避免高频刷新刷屏
     private readonly Dictionary<string, long> _diagLastLogTicks = new(StringComparer.Ordinal);
@@ -1036,40 +592,21 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         Func<long>? unbiasedClockMs = null,
         MusicPlayerIconResolver? iconResolver = null)
     {
+        _artworkHost = new MediaArtworkCoordinatorAdapter(this);
         _netEaseSignalProbe = netEaseSignalProbe;
         _clockMs = clockMs ?? (static () => Environment.TickCount64);
-        _unbiasedClockMs = unbiasedClockMs ?? (clockMs is not null ? _clockMs : QueryUnbiasedClockMs);
+        _unbiasedClockMs = unbiasedClockMs ?? (clockMs is not null ? _clockMs : LyricsTimingCalibrator.QueryUnbiasedClockMs);
         _tickTimer = new System.Threading.Timer(_ => OnPublishTimerTick(), null, Timeout.Infinite, Timeout.Infinite);
         _recentStore = recentStore ?? DefaultRecentStore;
         _iconResolver = iconResolver ?? MusicPlayerIconResolver.Shared;
         _recentStore.Changed += OnRecentStoreChanged;
     }
 
-    [LibraryImport("kernel32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool QueryUnbiasedInterruptTime(out ulong unbiasedTime);
-
-    private static long QueryUnbiasedClockMs()
-    {
-        try
-        {
-            if (QueryUnbiasedInterruptTime(out var unbiased100Ns))
-                return (long)(unbiased100Ns / 10_000UL);
-        }
-        catch { }
-        return Environment.TickCount64;
-    }
-
     /// <summary>
     /// 基于总单调时钟与不含系统休眠时间的无偏中断时钟之差，提取真实 OS 休眠/挂起时长（ms）。
-    /// 仅在总跨度 &gt; 30s 且真实休眠差值 &gt; 5s 时扣除，避免把全屏隐藏/息屏等视觉挂起误判为系统休眠。
     /// </summary>
     internal static long ComputeOsSleepGapMs(long tickGapMs, long unbiasedGapMs)
-    {
-        if (tickGapMs <= 30_000 || unbiasedGapMs < 0) return 0;
-        var sleepMs = tickGapMs - unbiasedGapMs;
-        return sleepMs > 5_000 ? Math.Min(sleepMs, tickGapMs) : 0;
-    }
+        => LyricsTimingCalibrator.ComputeOsSleepGapMs(tickGapMs, unbiasedGapMs);
 
     /// <summary>
     /// 音频输出设备变化时调用：立即清空网易云 Opened 音频证据缓存、作废管道自校准待采样臂并切换设备桶，
@@ -1087,7 +624,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         {
             if (_disposed) return;
             _audioDeviceGeneration++;
-            _authoritativeOutputDeviceId = normalized;
+            _timingCalibrator.SetAuthoritativeOutputDeviceLocked(normalized);
             var wasFallback = _netEaseAudioConfirmed;
             _netEaseEvidence.Reset();
             hasRealSession = _session is not null;
@@ -1101,12 +638,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     PlaybackStatus.Opened));
         }
 
-        _pipelineCalibrator.OnAudioOutputChanged(normalized);
-        SyncAudioPulseCalibrationArmed();
-        var nextDelta = active
-            ? _pipelineCalibrator.GetCalibrationDeltaMs(appId, SourcePipelineLeadMs(appId, genre), genre)
-            : 0;
-        var prevDelta = Volatile.Read(ref _currentPipelineCalibrationDeltaMs);
+        var nextDelta = _timingCalibrator.ApplyOutputDeviceChange(
+            normalized, isAudioOutputChangedEvent: true, active, appId, genre, _stateLock, out var prevDelta);
         UpdatePipelineCalibrationDelta(nextDelta, republish: hasRealSession && (shouldRepublish || prevDelta != nextDelta));
     }
 
@@ -1249,7 +782,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             {
                 lock (_stateLock)
                 {
-                    _cachedArtworkBytes = null;
+                    _artworkCache.DropBytes();
                     _currentTrackRecorded = false;
                     _suppressCurrentTrackRecordUntilChange = _cachedHasRealTitle;
                     _lastRecordedKey = "";
@@ -1375,18 +908,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         bool prevHasRealTitle,
         string nextTitle,
         string nextArtist)
-    {
-        if (!baselineEstablished || !hasRealTitle) return false;
-        if (!prevHasRealTitle) return true;
-        if (!string.Equals(nextTitle, prevTitle, StringComparison.Ordinal)) return true;
-        if (!string.IsNullOrEmpty(prevArtist)
-            && !string.IsNullOrEmpty(nextArtist)
-            && !string.Equals(nextArtist, prevArtist, StringComparison.Ordinal))
-        {
-            return true;
-        }
-        return false;
-    }
+        => NetEaseTrackResolver.ShouldNotifyTrackChange(
+            baselineEstablished, hasRealTitle, prevTitle, prevArtist, prevHasRealTitle, nextTitle, nextArtist);
 
     /// <summary>
     /// 检测是否从"未在听歌（无会话或已停止）"首次进入播放态。
@@ -1397,24 +920,10 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         bool nowPlaying,
         bool nowPaused,
         out bool nextHadSessionOrPaused)
-    {
-        if (nowPlaying)
-        {
-            nextHadSessionOrPaused = true;
-            return !prevHadSessionOrPaused;
-        }
+        => NetEaseTrackResolver.DetectFreshPlaybackStart(
+            prevHadSessionOrPaused, nowPlaying, nowPaused, out nextHadSessionOrPaused);
 
-        nextHadSessionOrPaused = nowPaused;
-        return false;
-    }
-
-    /// <summary>
-    /// 判断本次媒体状态是否应当写入最近播放历史（纯函数，对齐 <see cref="ShouldNotifyTrackChange"/> 的元数据卫生规则）：
-    /// - 拒绝空标题/占位标题、拒绝未处于播放态的瞬时会话；
-    /// - 允许冷启动时捕获已经在播放的曲目（<paramref name="currentTrackRecorded"/> 为 false）；
-    /// - 允许同曲首次补齐艺人名时原地升级；
-    /// - 同曲重复事件不重复刷盘。
-    /// </summary>
+    /// <summary>判断本次媒体状态是否应当写入最近播放历史（纯函数）。</summary>
     internal static bool ShouldRecordRecentTrack(
         bool hasRealTitle,
         bool isPlaying,
@@ -1425,36 +934,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         bool prevHasRealTitle,
         string nextTitle,
         string nextArtist)
-    {
-        if (!hasRealTitle || !isPlaying || string.IsNullOrWhiteSpace(nextTitle))
-            return false;
-
-        if (!currentTrackRecorded)
-            return true;
-
-        if (prevHasRealTitle
-            && string.Equals(nextTitle, prevTitle, StringComparison.Ordinal)
-            && string.IsNullOrEmpty(prevArtist)
-            && !string.IsNullOrEmpty(nextArtist))
-        {
-            return true;
-        }
-
-        if (ShouldNotifyTrackChange(
-            baselineEstablished: true,
-            hasRealTitle: true,
-            prevTitle: prevTitle,
-            prevArtist: prevArtist,
-            prevHasRealTitle: prevHasRealTitle,
-            nextTitle: nextTitle,
-            nextArtist: nextArtist))
-        {
-            return true;
-        }
-
-        var nextKey = RecentMediaStore.BuildTrackKey(nextTitle, nextArtist);
-        return !string.Equals(nextKey, lastRecordedKey, StringComparison.Ordinal);
-    }
+        => NetEaseTrackResolver.ShouldRecordRecentTrack(
+            hasRealTitle, isPlaying, currentTrackRecorded, lastRecordedKey,
+            prevTitle, prevArtist, prevHasRealTitle, nextTitle, nextArtist);
 
 #if DEBUG
     /// <summary>诊断计数：属性变更事件 / 被闸门丢弃 / 实际解码封面 / 追查命中。</summary>
@@ -1636,15 +1118,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             _disposed = true;
             _hasActiveOrPausedMedia = false;
 
-            if (_audioPulse is not null && _audioOnsetHandler is not null)
-            {
-                _audioPulse.AudioOnsetDetected -= _audioOnsetHandler;
-                _audioPulse.SetCalibrationArmed(false);
-                _audioOnsetHandler = null;
-                _audioPulse = null;
-            }
-            _pipelineCalibrator.InvalidatePending(resetPauseBaseline: true);
-            Interlocked.Exchange(ref _currentPipelineCalibrationDeltaMs, 0);
+            _timingCalibrator.UnbindOnStopLocked();
 
             lyricsToDispose = _lyrics;
             _lyrics = null;
@@ -1836,13 +1310,14 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             if (_netEaseAudioConfirmed)
                 return new MediaTimelineSnapshot(TimeSpan.Zero, TimeSpan.Zero, CanSeek: false, IsPlaying: isPlaying);
 
-            var duration = (_quarantineActive ? _preQuarantineDuration : null) ?? _cachedDuration ?? TimeSpan.Zero;
+            var duration = (_timelineEngine.QuarantineActive ? _timelineEngine.PreQuarantineDuration : null)
+                ?? _cachedDuration ?? TimeSpan.Zero;
             if (duration <= TimeSpan.Zero)
                 return new MediaTimelineSnapshot(TimeSpan.Zero, TimeSpan.Zero, CanSeek: false, IsPlaying: isPlaying);
 
-            if (_quarantineActive)
+            if (_timelineEngine.QuarantineActive)
             {
-                var frozen = ClampPosition(_lastValidPosition ?? _timerElapsed, duration);
+                var frozen = ClampPosition(_timelineEngine.LastValidPosition ?? _timelineEngine.TimerElapsed, duration);
                 return new MediaTimelineSnapshot(
                     frozen,
                     duration,
@@ -1850,8 +1325,14 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     IsPlaying: isPlaying);
             }
 
-            var position = InterpolateSnapshotPositionLocked(
-                _cachedTimelineRaw, _cachedTimelineUpdatedUtc, isPlaying, duration, nowUtc, nowTick);
+            var position = _timelineEngine.InterpolateSnapshotPosition(
+                _timelineEngine.CachedTimelineRaw,
+                _timelineEngine.CachedTimelineUpdatedUtc,
+                isPlaying,
+                duration,
+                nowUtc,
+                nowTick,
+                _cachedPlaybackRate);
 
             return new MediaTimelineSnapshot(
                 position,
@@ -1882,15 +1363,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             cachedDuration = _cachedDuration;
 
             // 先于 await 分配独占令牌并写入乐观锚点，杜绝并发旧 seek 覆盖较新 seek 或 500ms 定时器弹回旧位置
-            optimisticToken = ++_optimisticSeekToken;
+            optimisticToken = _timelineEngine.AllocateOptimisticSeekToken();
             if (cachedDuration is { } preDur && preDur > TimeSpan.Zero)
             {
                 var preClamped = ClampPosition(targetPosition, preDur);
-                var preTick = _clockMs();
-                _optimisticSeekPosition = preClamped;
-                _optimisticSeekTickMs = preTick;
-                _optimisticSeekBaseRaw = _cachedTimelineRaw;
-                _optimisticSeekBaseUpdatedUtc = _cachedTimelineUpdatedUtc;
+                _timelineEngine.SetOptimisticSeek(
+                    preClamped,
+                    _clockMs(),
+                    _timelineEngine.CachedTimelineRaw,
+                    _timelineEngine.CachedTimelineUpdatedUtc);
             }
         }
 
@@ -1900,9 +1381,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             var rolledBack = false;
             lock (_stateLock)
             {
-                if (_optimisticSeekToken == optimisticToken)
+                if (_timelineEngine.OptimisticSeekToken == optimisticToken)
                 {
-                    ClearOptimisticSeekLocked();
+                    _timelineEngine.ClearOptimisticSeek();
                     rolledBack = true;
                 }
             }
@@ -1912,38 +1393,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         try
         {
             // 把同步 WinRT GetPlaybackInfo/GetTimelineProperties 与异步 Seek 全部卸载到线程池，确保 UI 线程零同步 WinRT 阻塞
-            var seekPrep = await Task.Run(() =>
-            {
-                GlobalSystemMediaTransportControlsSessionPlaybackInfo? playback = null;
-                try { playback = session.GetPlaybackInfo(); } catch { }
-
-                var status = playback?.PlaybackStatus;
-                if (status is null
-                    or GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed
-                    or GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped)
-                {
-                    return (Valid: false, StartTime: TimeSpan.Zero, Duration: TimeSpan.Zero, CurrentRaw: (TimeSpan?)null, UpdatedUtc: DateTime.MinValue);
-                }
-
-                GlobalSystemMediaTransportControlsSessionTimelineProperties? timeline = null;
-                try { timeline = session.GetTimelineProperties(); } catch { }
-
-                var hasValidTimeline = timeline is not null && timeline.EndTime - timeline.StartTime > TimeSpan.Zero;
-                var startTime = hasValidTimeline ? timeline!.StartTime : TimeSpan.Zero;
-                var duration = hasValidTimeline
-                    ? timeline!.EndTime - timeline!.StartTime
-                    : (cachedDuration ?? TimeSpan.Zero);
-
-                if (duration <= TimeSpan.Zero)
-                    return (Valid: false, StartTime: TimeSpan.Zero, Duration: TimeSpan.Zero, CurrentRaw: (TimeSpan?)null, UpdatedUtc: DateTime.MinValue);
-
-                TimeSpan? currentRaw = hasValidTimeline
-                    ? ClampPosition(timeline!.Position - timeline.StartTime, duration)
-                    : null;
-                var currentTimelineUpdatedUtc = timeline?.LastUpdatedTime.UtcDateTime ?? DateTime.MinValue;
-                return (Valid: true, StartTime: startTime, Duration: duration, CurrentRaw: currentRaw, UpdatedUtc: currentTimelineUpdatedUtc);
-            }).ConfigureAwait(false);
-
+            var seekPrep = await LyricsTimingCalibrator.PrepareSeekAsync(session, cachedDuration).ConfigureAwait(false);
             if (!seekPrep.Valid)
             {
                 RollbackOptimisticIfOwned();
@@ -1957,50 +1407,28 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             lock (_stateLock)
             {
                 if (_disposed || expectedGeneration != _seekGeneration || !ReferenceEquals(_session, session)
-                    || _optimisticSeekToken != optimisticToken)
+                    || _timelineEngine.OptimisticSeekToken != optimisticToken)
                 {
-                    if (_optimisticSeekToken == optimisticToken) ClearOptimisticSeekLocked();
+                    if (_timelineEngine.OptimisticSeekToken == optimisticToken)
+                        _timelineEngine.ClearOptimisticSeek();
                     return false;
                 }
 
-                var nowTick = _clockMs();
                 _cachedDuration = duration;
-                _optimisticSeekPosition = clamped;
-                _optimisticSeekTickMs = nowTick;
-                _optimisticSeekBaseRaw = seekPrep.CurrentRaw;
-                _optimisticSeekBaseUpdatedUtc = seekPrep.UpdatedUtc;
+                _timelineEngine.SetOptimisticSeek(clamped, _clockMs(), seekPrep.CurrentRaw, seekPrep.UpdatedUtc);
             }
 
             // WinRT RPC 必须在锁外发起并受超时保护，避免卡死播放器阻断 _stateLock 或永久挂起
-            var seekOp = session.TryChangePlaybackPositionAsync(seekTargetTicks);
-            var seekTask = seekOp.AsTask();
-            bool ok;
-            try
-            {
-                ok = await seekTask.WaitAsync(WinRtCallTimeout).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                try { seekOp.Cancel(); } catch { }
-                _ = seekTask.ContinueWith(
-                    static t => _ = t.Exception,
-                    CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-                RollbackOptimisticIfOwned();
-                LogDiagRateLimited(
-                    "seek",
-                    $"TryChangePlaybackPositionAsync 超时 (target={FormatTrackTime(clamped)}/{FormatTrackTime(duration)})",
-                    minIntervalMs: 1000);
-                return false;
-            }
-
+            var (ok, timedOut) = await LyricsTimingCalibrator.TryChangePlaybackPositionWithTimeoutAsync(
+                session, seekTargetTicks, WinRtCallTimeout).ConfigureAwait(false);
             if (!ok)
             {
                 RollbackOptimisticIfOwned();
                 LogDiagRateLimited(
                     "seek",
-                    $"TryChangePlaybackPositionAsync 返回 false (target={FormatTrackTime(clamped)}/{FormatTrackTime(duration)})",
+                    timedOut
+                        ? $"TryChangePlaybackPositionAsync 超时 (target={FormatTrackTime(clamped)}/{FormatTrackTime(duration)})"
+                        : $"TryChangePlaybackPositionAsync 返回 false (target={FormatTrackTime(clamped)}/{FormatTrackTime(duration)})",
                     minIntervalMs: 1000);
                 return false;
             }
@@ -2045,30 +1473,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         long nowTick,
         DateTime nowUtc)
     {
-        if (expectedGeneration != _seekGeneration || _optimisticSeekToken != optimisticToken)
+        if (expectedGeneration != _seekGeneration || _timelineEngine.OptimisticSeekToken != optimisticToken)
             return false;
 
-        _reconcileGeneration++;
-        ClearDivergenceAndQuarantineLocked();
+        _reconcileScheduler.BumpGenerationLocked();
+        _reconcileScheduler.ClearStrengthAndCooldownLocked();
         _cachedDuration = duration;
-        _lastReportedPosition = clamped;
-        _lastReportedAtUtc = nowUtc;
-        _lastReportedTickMs = nowTick;
-        _lastValidPosition = clamped;
-        _lastValidPositionTickMs = nowTick;
-        _timerElapsed = clamped;
-        _timerLastTickMs = _timerWasPlaying ? nowTick : 0;
-        _timelineBlockedNegativeMs = 0;
-        _awaitingPostSeekTimeline = true;
-        _postSeekBypassUntilTickMs = nowTick + OptimisticSeekHoldMs + 1500;
-        _pipelineCalibrator.InvalidatePending(resetPauseBaseline: true);
+        _timelineEngine.CommitSeekBaseline(clamped, nowTick, nowUtc, baseRaw, baseUpdatedUtc);
+        _timingCalibrator.InvalidatePendingLocked(resetPauseBaseline: true);
         _roseStabilizer.Reset();
-        _audioPulse?.SetCalibrationArmed(false);
-
-        _optimisticSeekPosition = clamped;
-        _optimisticSeekTickMs = nowTick;
-        _optimisticSeekBaseRaw = baseRaw;
-        _optimisticSeekBaseUpdatedUtc = baseUpdatedUtc;
         return true;
     }
 
@@ -2076,13 +1489,14 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     {
         lock (_stateLock)
         {
-            var token = ++_optimisticSeekToken;
+            var token = _timelineEngine.AllocateOptimisticSeekToken();
             var clamped = ClampPosition(targetPosition, duration);
             _cachedDuration = duration;
-            _optimisticSeekPosition = clamped;
-            _optimisticSeekTickMs = _clockMs();
-            _optimisticSeekBaseRaw = _cachedTimelineRaw;
-            _optimisticSeekBaseUpdatedUtc = _cachedTimelineUpdatedUtc;
+            _timelineEngine.SetOptimisticSeek(
+                clamped,
+                _clockMs(),
+                _timelineEngine.CachedTimelineRaw,
+                _timelineEngine.CachedTimelineUpdatedUtc);
             _roseStabilizer.Reset();
             return (_seekGeneration, token);
         }
@@ -2104,8 +1518,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 optimisticToken,
                 ClampPosition(targetPosition, duration),
                 duration,
-                baseRaw ?? _cachedTimelineRaw,
-                baseUpdatedUtc ?? _cachedTimelineUpdatedUtc,
+                baseRaw ?? _timelineEngine.CachedTimelineRaw,
+                baseUpdatedUtc ?? _timelineEngine.CachedTimelineUpdatedUtc,
                 _clockMs(),
                 DateTime.UtcNow);
         }
@@ -2128,7 +1542,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
     internal (long Generation, bool Playing) GetEarStateForTest()
     {
-        lock (_stateLock) return (_earPlaybackGeneration, _cachedSessionPlaying || _timerWasPlaying);
+        lock (_stateLock) return (_earPlaybackGeneration, _cachedSessionPlaying || _timelineEngine.TimerWasPlaying);
     }
 
     internal (TimeSpan? CachedDuration, TimeSpan? CommittedDuration, LyricLine[]? CachedLines, long LyricConfigGeneration) GetTrackLyricStateForTest()
@@ -2137,48 +1551,17 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     }
 
     internal static TimeSpan ComputeSeekPosition(double fraction, TimeSpan duration)
-    {
-        if (duration <= TimeSpan.Zero || double.IsNaN(fraction))
-            return TimeSpan.Zero;
-
-        var clampedFraction = Math.Clamp(fraction, 0.0, 1.0);
-        var ticks = (long)Math.Round(duration.Ticks * clampedFraction);
-        if (ticks <= 0) return TimeSpan.Zero;
-        if (ticks >= duration.Ticks) return duration;
-        return TimeSpan.FromTicks(ticks);
-    }
+        => LyricsTimingCalibrator.ComputeSeekPosition(fraction, duration);
 
     internal static string FormatTrackTime(TimeSpan value)
-    {
-        if (value <= TimeSpan.Zero) return "00:00";
-
-        var totalSeconds = (long)value.TotalSeconds;
-        var hours = totalSeconds / 3600;
-        var minutes = (totalSeconds % 3600) / 60;
-        var seconds = totalSeconds % 60;
-
-        return hours > 0
-            ? $"{hours}:{minutes:D2}:{seconds:D2}"
-            : $"{minutes:D2}:{seconds:D2}";
-    }
+        => LyricsTimingCalibrator.FormatTrackTime(value);
 
     private static TimeSpan ClampPosition(TimeSpan position, TimeSpan duration)
-    {
-        if (position <= TimeSpan.Zero || duration <= TimeSpan.Zero) return TimeSpan.Zero;
-        return position >= duration ? duration : position;
-    }
+        => LyricsTimingCalibrator.ClampPosition(position, duration);
 
     private static (TimeSpan? Raw, TimeSpan? Duration, DateTime UpdatedUtc) ExtractTimelineMetrics(
         GlobalSystemMediaTransportControlsSessionTimelineProperties? timeline)
-    {
-        if (timeline is null || timeline.EndTime - timeline.StartTime <= TimeSpan.Zero)
-            return (null, null, DateTime.MinValue);
-
-        var duration = timeline.EndTime - timeline.StartTime;
-        var raw = timeline.Position - timeline.StartTime;
-        if (raw < TimeSpan.Zero) raw = TimeSpan.Zero;
-        return (raw, duration, timeline.LastUpdatedTime.UtcDateTime);
-    }
+        => LyricsTimingCalibrator.ExtractTimelineMetrics(timeline);
 
     /// <summary>
     /// 恢复播放或启动最近播放条目对应的来源应用并自动续播对应曲目：
@@ -2217,15 +1600,17 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             // 1. 优先尝试在当前活跃 SMTC 会话中恢复播放
             if (manager is not null || attached is not null)
             {
-                var candidates = CollectResumeCandidates(manager, attached, targetAppId);
+                var candidates = MediaPlayerLaunchResolver.CollectResumeCandidates(manager, attached, targetAppId);
                 foreach (var session in candidates)
                 {
                     if (!string.IsNullOrEmpty(ncmSongId) && targetItem is not null)
                     {
-                        var loadedTitle = await TryReadSessionTitleAsync(session).ConfigureAwait(false);
-                        if (!IsSameTrackTitle(loadedTitle, targetItem.Title) && TryLaunchNetEaseSongUri(ncmSongId))
+                        var loadedTitle = await MediaPlayerLaunchResolver.TryReadSessionTitleAsync(session, WinRtCallTimeout).ConfigureAwait(false);
+                        if (!IsSameTrackTitle(loadedTitle, targetItem.Title) && NetEaseTrackResolver.TryLaunchNetEaseSongUri(ncmSongId))
                         {
-                            await WaitAndEnsureSessionPlayingAsync(manager, targetAppId, targetItem.Title, ncmSongId: null, maxWaitMs: 3_000).ConfigureAwait(false);
+                            await MediaPlayerLaunchResolver.WaitAndEnsureSessionPlayingAsync(
+                                manager, targetAppId, targetItem.Title, ncmSongId: null, maxWaitMs: 3_000,
+                                WinRtCallTimeout, () => _disposed, TryResumeSessionAsync).ConfigureAwait(false);
                             return true;
                         }
                     }
@@ -2241,15 +1626,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             // 2. 播放器已关闭：优先网易云精准协议拉起，否则按 SourceAppId 安全启动
             var launched = false;
             var launchedViaOrpheus = false;
-            if (!string.IsNullOrEmpty(ncmSongId) && IsOrpheusProtocolRegistered())
+            if (!string.IsNullOrEmpty(ncmSongId) && NetEaseTrackResolver.IsOrpheusProtocolRegistered())
             {
-                launched = await Task.Run(() => TryLaunchNetEaseSongUri(ncmSongId)).ConfigureAwait(false);
+                launched = await Task.Run(() => NetEaseTrackResolver.TryLaunchNetEaseSongUri(ncmSongId)).ConfigureAwait(false);
                 launchedViaOrpheus = launched;
             }
 
             if (!launched && !string.IsNullOrWhiteSpace(targetAppId))
             {
-                launched = await Task.Run(() => TryLaunchSourceApp(targetAppId)).ConfigureAwait(false);
+                launched = await Task.Run(() => MediaPlayerLaunchResolver.TryLaunchSourceApp(targetAppId)).ConfigureAwait(false);
             }
 
             if (!launched)
@@ -2261,12 +1646,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 : (!string.IsNullOrEmpty(ncmSongId) ? "cloudmusic.exe" : "");
             if (manager is not null && !string.IsNullOrWhiteSpace(effectiveAppId))
             {
-                WaitAndEnsureSessionPlayingAsync(
+                MediaPlayerLaunchResolver.WaitAndEnsureSessionPlayingAsync(
                     manager,
                     effectiveAppId,
                     targetItem?.Title,
                     ncmSongId: launchedViaOrpheus || !string.IsNullOrEmpty(ncmSongId) ? ncmSongId : null,
-                    maxWaitMs: 10_000)
+                    maxWaitMs: 10_000,
+                    WinRtCallTimeout,
+                    () => _disposed,
+                    TryResumeSessionAsync)
                     .SafeFireAndForget("Media.WaitAndEnsurePlaying");
             }
 
@@ -2279,356 +1667,25 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     }
 
-    private async Task WaitAndEnsureSessionPlayingAsync(
-        GlobalSystemMediaTransportControlsSessionManager? manager,
-        string targetAppId,
-        string? expectedTitle,
-        string? ncmSongId,
-        int maxWaitMs)
-    {
-        if (manager is null || _disposed) return;
-
-        var deadline = Environment.TickCount64 + maxWaitMs;
-        var reSentOrpheus = false;
-        var playAttempts = 0;
-
-        while (!_disposed && Environment.TickCount64 < deadline)
-        {
-            await Task.Delay(400).ConfigureAwait(false);
-            if (_disposed) return;
-
-            var candidates = CollectResumeCandidates(manager, attached: null, targetAppId);
-            if (candidates.Count == 0) continue;
-
-            var session = candidates[0];
-            try
-            {
-                var status = session.GetPlaybackInfo()?.PlaybackStatus;
-                var loadedTitle = await TryReadSessionTitleAsync(session).ConfigureAwait(false);
-
-                // 冷启动的网易云有时在 CEF 未就绪时丢掉首条 --webcmd，会话刚上线且曲目不对时补发一次精确协议
-                if (!reSentOrpheus
-                    && !string.IsNullOrEmpty(ncmSongId)
-                    && !string.IsNullOrWhiteSpace(expectedTitle)
-                    && !IsSameTrackTitle(loadedTitle, expectedTitle))
-                {
-                    reSentOrpheus = true;
-                    TryLaunchNetEaseSongUri(ncmSongId);
-                    await Task.Delay(900).ConfigureAwait(false);
-                    continue;
-                }
-
-                if (status == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing)
-                    return;
-
-                if (await TryResumeSessionAsync(session).ConfigureAwait(false))
-                {
-                    playAttempts++;
-                    await Task.Delay(600).ConfigureAwait(false);
-                    var after = session.GetPlaybackInfo()?.PlaybackStatus;
-                    if (after == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing || playAttempts >= 3)
-                        return;
-                }
-            }
-            catch
-            {
-                // 启动瞬间 WinRT 会话可能尚在初始化，等待下一轮重试
-            }
-        }
-    }
-
-    private static async Task<GlobalSystemMediaTransportControlsSessionMediaProperties?> TryGetMediaPropertiesWithTimeoutAsync(
+    private static Task<GlobalSystemMediaTransportControlsSessionMediaProperties?> TryGetMediaPropertiesWithTimeoutAsync(
         GlobalSystemMediaTransportControlsSession session,
         TimeSpan timeout)
-    {
-        var propsOp = session.TryGetMediaPropertiesAsync();
-        var propsTask = propsOp.AsTask();
-        try
-        {
-            return await propsTask.WaitAsync(timeout).ConfigureAwait(false);
-        }
-        catch (TimeoutException)
-        {
-            try { propsOp.Cancel(); } catch { }
-            _ = propsTask.ContinueWith(
-                static t => _ = t.Exception,
-                CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
-            throw;
-        }
-    }
-
-    private static async Task<string?> TryReadSessionTitleAsync(GlobalSystemMediaTransportControlsSession session)
-    {
-        try
-        {
-            var props = await TryGetMediaPropertiesWithTimeoutAsync(session, WinRtCallTimeout).ConfigureAwait(false);
-            return props?.Title?.Trim();
-        }
-        catch
-        {
-            return null;
-        }
-    }
+        => MediaPlayerLaunchResolver.TryGetMediaPropertiesWithTimeoutAsync(session, timeout);
 
     internal static bool IsSameTrackTitle(string? a, string? b)
-    {
-        if (string.IsNullOrWhiteSpace(a) || string.IsNullOrWhiteSpace(b))
-            return false;
-        return string.Equals(
-            RecentMediaStore.NormalizeKeyPart(a),
-            RecentMediaStore.NormalizeKeyPart(b),
-            StringComparison.Ordinal);
-    }
+        => NetEaseTrackResolver.IsSameTrackTitle(a, b);
 
     internal static bool IsNetEaseSource(string? sourceAppId, string? sourceAppDisplayName = null)
-    {
-        var combined = $"{sourceAppId} {sourceAppDisplayName}";
-        if (string.IsNullOrWhiteSpace(combined)) return false;
-        return combined.Contains("cloudmusic", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("netease", StringComparison.OrdinalIgnoreCase)
-            || combined.Contains("网易云", StringComparison.OrdinalIgnoreCase);
-    }
+        => NetEaseTrackResolver.IsNetEaseSource(sourceAppId, sourceAppDisplayName);
 
     internal static string? ExtractSourceTrackId(string? sourceAppId, string? genre)
-    {
-        var ncmId = LyricsService.ExtractNcmId(genre);
-        if (!string.IsNullOrEmpty(ncmId) && IsNetEaseSource(sourceAppId))
-            return $"ncm:{ncmId}";
-        return null;
-    }
+        => NetEaseTrackResolver.ExtractSourceTrackId(sourceAppId, genre);
 
     internal static string? BuildNetEasePlayUri(string? songId)
-    {
-        if (string.IsNullOrWhiteSpace(songId)) return null;
-        var clean = songId.Trim();
-        if (clean.Length is 0 or > 20) return null;
-        for (var i = 0; i < clean.Length; i++)
-        {
-            if (clean[i] is < '0' or > '9') return null;
-        }
-        return $"orpheus://song/{clean}/?autoplay=1";
-    }
+        => NetEaseTrackResolver.BuildNetEasePlayUri(songId);
 
-    /// <summary>
-    /// 解析网易云歌曲数字 ID：优先读 <see cref="RecentMediaItem.SourceTrackId"/>（<c>ncm:{id}</c>），
-    /// 缺失时只读查询本机 <c>%LOCALAPPDATA%\Netease\CloudMusic\webdata\file\playingList</c> 按规范歌名/艺人匹配。
-    /// </summary>
     internal static string? ResolveNetEaseSongId(RecentMediaItem item, string? playingListPathOverride = null)
-    {
-        if (item is null || !IsNetEaseSource(string.IsNullOrWhiteSpace(item.SourceAppId)
-                ? item.SourceAppDisplayName : item.SourceAppId))
-            return null;
-
-        if (!string.IsNullOrWhiteSpace(item.SourceTrackId)
-            && item.SourceTrackId.StartsWith("ncm:", StringComparison.OrdinalIgnoreCase))
-        {
-            var digits = item.SourceTrackId[4..].Trim();
-            if (BuildNetEasePlayUri(digits) is not null)
-                return digits;
-        }
-
-        var path = playingListPathOverride;
-        if (string.IsNullOrWhiteSpace(path))
-        {
-            var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            if (string.IsNullOrWhiteSpace(localAppData)) return null;
-            path = Path.Combine(localAppData, "Netease", "CloudMusic", "webdata", "file", "playingList");
-        }
-
-        try
-        {
-            var info = new FileInfo(path);
-            if (!info.Exists || info.Length <= 2 || info.Length > 16 * 1024 * 1024)
-                return null;
-
-            var targetTitle = RecentMediaStore.NormalizeKeyPart(item.Title);
-            var targetArtist = RecentMediaStore.NormalizeKeyPart(item.Artist);
-            var targetAlbum = RecentMediaStore.NormalizeKeyPart(item.Album);
-            if (string.IsNullOrEmpty(targetTitle)) return null;
-
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var doc = System.Text.Json.JsonDocument.Parse(stream);
-            if (!doc.RootElement.TryGetProperty("list", out var listProp)
-                || listProp.ValueKind != System.Text.Json.JsonValueKind.Array)
-            {
-                return null;
-            }
-
-            string? bestId = null;
-            int bestScore = -1;
-            foreach (var entry in listProp.EnumerateArray())
-            {
-                if (entry.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
-                if (!entry.TryGetProperty("track", out var track) || track.ValueKind != System.Text.Json.JsonValueKind.Object)
-                    continue;
-                if (!track.TryGetProperty("name", out var nameProp) || nameProp.ValueKind != System.Text.Json.JsonValueKind.String)
-                    continue;
-
-                var candTitle = RecentMediaStore.NormalizeKeyPart(nameProp.GetString());
-                if (!string.Equals(candTitle, targetTitle, StringComparison.Ordinal))
-                    continue;
-
-                string? candId = null;
-                if (track.TryGetProperty("id", out var tidProp))
-                {
-                    candId = tidProp.ValueKind == System.Text.Json.JsonValueKind.String
-                        ? tidProp.GetString()
-                        : tidProp.ValueKind == System.Text.Json.JsonValueKind.Number
-                            ? tidProp.GetRawText()
-                            : null;
-                }
-                if (string.IsNullOrEmpty(candId) && entry.TryGetProperty("id", out var eidProp))
-                {
-                    candId = eidProp.ValueKind == System.Text.Json.JsonValueKind.String
-                        ? eidProp.GetString()
-                        : eidProp.ValueKind == System.Text.Json.JsonValueKind.Number
-                            ? eidProp.GetRawText()
-                            : null;
-                }
-
-                if (BuildNetEasePlayUri(candId) is null)
-                    continue;
-
-                // 历史中没有曲号时，也不能用旧专辑的同名曲目重新补回错误 ID。
-                // 元数据不全的老歌单仍可使用，但优先选有匹配依据的版本。
-                int score = 0;
-                if (targetAlbum.Length > 0 && track.TryGetProperty("album", out var album)
-                    && album.ValueKind == JsonValueKind.Object && album.TryGetProperty("name", out var albumName)
-                    && albumName.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(albumName.GetString()))
-                {
-                    if (RecentMediaStore.NormalizeKeyPart(albumName.GetString()) != targetAlbum) continue;
-                    score++;
-                }
-                if (item.DurationSeconds is > 0 && track.TryGetProperty("duration", out var duration)
-                    && duration.ValueKind == JsonValueKind.Number && duration.TryGetDouble(out var ms) && ms > 0)
-                {
-                    if (RecentMediaStore.DurationChanged(item.DurationSeconds, ms / 1000)) continue;
-                    score++;
-                }
-
-                if (targetArtist.Length > 0 && track.TryGetProperty("artists", out var artistsProp)
-                    && artistsProp.ValueKind == System.Text.Json.JsonValueKind.Array)
-                {
-                    bool knownArtist = false, artistMatches = false;
-                    foreach (var art in artistsProp.EnumerateArray())
-                    {
-                        if (art.ValueKind == System.Text.Json.JsonValueKind.Object
-                            && art.TryGetProperty("name", out var an)
-                            && an.ValueKind == System.Text.Json.JsonValueKind.String)
-                        {
-                            var candArt = RecentMediaStore.NormalizeKeyPart(an.GetString());
-                            if (string.IsNullOrEmpty(candArt)) continue;
-                            knownArtist = true;
-                            if (targetArtist.Contains(candArt, StringComparison.Ordinal)
-                                || candArt.Contains(targetArtist, StringComparison.Ordinal))
-                            {
-                                artistMatches = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (knownArtist && !artistMatches) continue;
-                    if (artistMatches) score += 4;
-                }
-                if (score > bestScore)
-                {
-                    bestId = candId!.Trim();
-                    bestScore = score;
-                }
-            }
-
-            return bestId;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static bool IsOrpheusProtocolRegistered()
-    {
-        try
-        {
-            using var hkcu = Registry.CurrentUser.OpenSubKey(@"Software\Classes\orpheus\shell\open\command");
-            if (!string.IsNullOrWhiteSpace(hkcu?.GetValue(null) as string)) return true;
-            using var hklm = Registry.LocalMachine.OpenSubKey(@"Software\Classes\orpheus\shell\open\command");
-            return !string.IsNullOrWhiteSpace(hklm?.GetValue(null) as string);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool TryLaunchNetEaseSongUri(string songId)
-    {
-        var uri = BuildNetEasePlayUri(songId);
-        if (uri is null) return false;
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = uri,
-                UseShellExecute = true,
-            });
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static List<GlobalSystemMediaTransportControlsSession> CollectResumeCandidates(
-        GlobalSystemMediaTransportControlsSessionManager? manager,
-        GlobalSystemMediaTransportControlsSession? attached,
-        string targetAppId)
-    {
-        var result = new List<GlobalSystemMediaTransportControlsSession>();
-        var hasTargetApp = !string.IsNullOrWhiteSpace(targetAppId);
-
-        void TryAdd(GlobalSystemMediaTransportControlsSession? session)
-        {
-            if (session is null) return;
-            foreach (var existing in result)
-            {
-                if (ReferenceEquals(existing, session)) return;
-            }
-
-            try
-            {
-                var status = session.GetPlaybackInfo()?.PlaybackStatus;
-                if (status is null or GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed)
-                    return;
-
-                if (hasTargetApp && !MatchesSessionForResume(session.SourceAppUserModelId, targetAppId))
-                    return;
-
-                result.Add(session);
-            }
-            catch { }
-        }
-
-        TryAdd(attached);
-
-        if (manager is not null)
-        {
-            try { TryAdd(manager.GetCurrentSession()); } catch { }
-            try
-            {
-                var sessions = manager.GetSessions();
-                if (sessions is not null)
-                {
-                    foreach (var s in sessions) TryAdd(s);
-                }
-            }
-            catch { }
-        }
-
-        return result;
-    }
+        => NetEaseTrackResolver.ResolveNetEaseSongId(item, playingListPathOverride);
 
     private Task<bool> TryResumeSessionAsync(GlobalSystemMediaTransportControlsSession session)
     {
@@ -2640,40 +1697,13 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             () => !IsDisposed && generation == SeekGeneration);
     }
 
-    internal static async Task<bool> TryResumePlaybackAsync(
+    internal static Task<bool> TryResumePlaybackAsync(
         Func<PlaybackStatus?> readStatus, Func<Task<bool>> play, Func<Task<bool>> toggle, Func<bool> stillCurrent)
-    {
-        try
-        {
-            if (!stillCurrent()) return false;
-            var status = readStatus();
-            if (status == PlaybackStatus.Playing) return true;
-            if (status is null or PlaybackStatus.Closed) return false;
-            if (await play().ConfigureAwait(false)) return true;
-
-            // Play 等待期间用户可能手动恢复或切换播放器。只对同一会话的最新暂停状态兜底。
-            if (!stillCurrent()) return false;
-            var latest = readStatus();
-            if (latest == PlaybackStatus.Playing) return true;
-            return latest == PlaybackStatus.Paused && stillCurrent() && await toggle().ConfigureAwait(false);
-        }
-        catch { return false; }
-    }
+        => MediaPlayerLaunchResolver.TryResumePlaybackAsync(readStatus, play, toggle, stillCurrent);
 
     /// <summary>判断实时 SMTC 会话的 AppId 是否与目标历史条目的来源应用匹配。</summary>
     internal static bool MatchesSessionForResume(string? sessionAppId, string? targetAppId)
-    {
-        if (string.IsNullOrWhiteSpace(sessionAppId) || string.IsNullOrWhiteSpace(targetAppId))
-            return false;
-
-        if (MediaSessionPick.IsSameSource(sessionAppId, targetAppId))
-            return true;
-
-        var d1 = RecentMediaStore.ResolveSourceAppDisplayName(sessionAppId);
-        var d2 = RecentMediaStore.ResolveSourceAppDisplayName(targetAppId);
-        return !string.IsNullOrEmpty(d1)
-            && string.Equals(d1, d2, StringComparison.OrdinalIgnoreCase);
-    }
+        => MediaPlayerLaunchResolver.MatchesSessionForResume(sessionAppId, targetAppId);
 
     internal readonly record struct LaunchPlan(
         string FileName,
@@ -2681,11 +1711,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         string? WorkingDirectory,
         bool UseShellExecute);
 
-    /// <summary>
-    /// 将 SMTC <c>SourceAppId</c> 解析为安全的启动方案（纯逻辑可注入依赖，便于离线单测）。
-    /// 支持：绝对 exe 路径、KnownFolder <c>{GUID}\...</c> 路径、Packaged AUMID（含 <c>!</c>）、
-    /// App Paths 注册表、常见播放器默认路径、开始菜单快捷方式及已注册短 AUMID（如 MSEdge / Chrome）。
-    /// </summary>
+    /// <summary>将 SMTC <c>SourceAppId</c> 解析为安全的启动方案（纯逻辑可注入依赖，便于离线单测）。</summary>
     internal static LaunchPlan? ResolveLaunchPlan(
         string? sourceAppId,
         Func<string, bool>? fileExists = null,
@@ -2693,457 +1719,18 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         Func<string, string?>? lookupAppPath = null,
         Func<string, string?>? lookupStartMenuShortcut = null)
     {
-        if (string.IsNullOrWhiteSpace(sourceAppId)) return null;
-
-        var raw = sourceAppId.Trim().Trim('"');
-        if (raw.Length == 0 || raw.IndexOfAny(['\r', '\n', '\0']) >= 0) return null;
-
-        var exists = fileExists ?? File.Exists;
-        var knownFolder = resolveKnownFolder ?? ResolveKnownFolderPath;
-        var appPathLookup = lookupAppPath ?? LookupAppPathRegistry;
-        var shortcutLookup = lookupStartMenuShortcut ?? LookupStartMenuShortcut;
-
-        // SourceAppId 来自任意进程的 SMTC 会话：所有 exe 方案都必须是本地盘符绝对路径，
-        // 拒绝 UNC/网络路径（\\host\share、//host、\\?\UNC\…），避免点击时触发 SMB/NTLM 认证与远程启动
-        static LaunchPlan? ExePlan(string path)
-            => IsSafeLocalExePath(path)
-                ? new LaunchPlan(path, null, Path.GetDirectoryName(path), UseShellExecute: true)
-                : null;
-
-        // 1. 直接绝对 exe 路径（如 D:\Apps\VLC\vlc.exe）
-        if (Path.IsPathRooted(raw))
-        {
-            if (raw.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) && exists(raw))
-            {
-                return ExePlan(raw);
-            }
-            return null;
-        }
-
-        // 2. KnownFolder GUID 路径（如 {6D809377-6AF0-444B-8957-A3773F02200E}\NetEase\CloudMusic\cloudmusic.exe）
-        if (raw.StartsWith('{'))
-        {
-            var resolved = TryExpandKnownFolderPath(raw, knownFolder);
-            if (!string.IsNullOrEmpty(resolved)
-                && resolved.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-                && exists(resolved))
-            {
-                return ExePlan(resolved);
-            }
-
-            // 路径对应文件被移走时，尝试按文件名走后续查找（如重装到别的盘）
-            var fallbackFile = Path.GetFileName(raw);
-            if (!string.IsNullOrEmpty(fallbackFile) && fallbackFile.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-            {
-                var found = TryLocateExeByName(fallbackFile, exists, appPathLookup, shortcutLookup);
-                if (found is not null)
-                    return ExePlan(found);
-            }
-            return null;
-        }
-
-        // 3. Packaged UWP / Store / MSIX AUMID（包含 '!'）
-        if (raw.Contains('!'))
-        {
-            return IsSafeAppsFolderAumid(raw)
-                ? new LaunchPlan("explorer.exe", $@"shell:AppsFolder\{raw}", null, UseShellExecute: false)
-                : null;
-        }
-
-        // 4. 已知别名或裸 exe 名（如 cloudmusic.exe / Spotify.exe / MSEdge / Chrome）
-        foreach (var candidateExe in GetCandidateExeNames(raw))
-        {
-            var found = TryLocateExeByName(candidateExe, exists, appPathLookup, shortcutLookup);
-            if (found is not null)
-            {
-                return ExePlan(found);
-            }
-        }
-
-        // 5. 已注册的知名短 AUMID 兜底（如 MSEdge / Chrome）
-        if (IsKnownShortAppsFolderId(raw) && IsSafeAppsFolderAumid(raw))
-        {
-            return new LaunchPlan("explorer.exe", $@"shell:AppsFolder\{raw}", null, UseShellExecute: false);
-        }
-
-        return null;
+        var plan = MediaPlayerLaunchResolver.ResolveLaunchPlan(
+            sourceAppId, fileExists, resolveKnownFolder, lookupAppPath, lookupStartMenuShortcut);
+        return plan is { } p
+            ? new LaunchPlan(p.FileName, p.Argument, p.WorkingDirectory, p.UseShellExecute)
+            : null;
     }
 
-    /// <summary>
-    /// 纯字符串校验：仅接受 <c>X:\...\*.exe</c> 形式的本地盘符绝对路径。
-    /// 拒绝 UNC（<c>\\</c>、<c>//</c>）、设备/长路径前缀（<c>\\?\</c>、<c>\\.\</c>，含 <c>\\?\UNC\</c>）、相对路径与非 exe。
-    /// </summary>
     internal static bool IsSafeLocalExePath(string? path)
-    {
-        if (string.IsNullOrWhiteSpace(path)) return false;
-        if (path.Length < 4 || path.IndexOfAny(['\r', '\n', '\0', '"']) >= 0) return false;
-        if (!char.IsAsciiLetter(path[0]) || path[1] != ':' || (path[2] != '\\' && path[2] != '/')) return false;
-        // 盘符之后不应再出现 UNC/设备前缀或备用数据流（如 C:\x.exe:ads）
-        if (path.IndexOf(':', 2) >= 0) return false;
-        return path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase);
-    }
-
-    /// <summary>运行时再确认：本地固定盘上真实存在的 exe（可移动盘/网络映射盘/光驱一律拒绝）。</summary>
-    private static bool IsLaunchableLocalExe(string path)
-    {
-        if (!IsSafeLocalExePath(path)) return false;
-        try
-        {
-            var full = Path.GetFullPath(path);
-            if (!IsSafeLocalExePath(full)) return false;
-            var root = Path.GetPathRoot(full);
-            if (string.IsNullOrEmpty(root)) return false;
-            if (new DriveInfo(root).DriveType != DriveType.Fixed) return false;
-            return File.Exists(full);
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private static bool TryLaunchSourceApp(string sourceAppId)
-    {
-        var plan = ResolveLaunchPlan(sourceAppId);
-        if (plan is null) return false;
-
-        // exe 方案在 Process.Start 前再校验一次（explorer.exe + AppsFolder AUMID 方案不受影响）
-        if (plan.Value.UseShellExecute && !IsLaunchableLocalExe(plan.Value.FileName))
-        {
-            System.Diagnostics.Debug.WriteLine($"[media] 拒绝启动非本地 exe: {plan.Value.FileName}");
-            return false;
-        }
-
-        try
-        {
-            var psi = new ProcessStartInfo(plan.Value.FileName)
-            {
-                UseShellExecute = plan.Value.UseShellExecute,
-            };
-
-            if (!string.IsNullOrWhiteSpace(plan.Value.WorkingDirectory))
-                psi.WorkingDirectory = plan.Value.WorkingDirectory;
-
-            if (!string.IsNullOrWhiteSpace(plan.Value.Argument))
-                psi.ArgumentList.Add(plan.Value.Argument);
-
-            Process.Start(psi);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"[media] 启动播放器失败 ({sourceAppId}): {ex.Message}");
-            return false;
-        }
-    }
-
-    private static string? TryExpandKnownFolderPath(string raw, Func<Guid, string?> resolveKnownFolder)
-    {
-        var closeBrace = raw.IndexOf('}');
-        if (closeBrace <= 1 || closeBrace + 1 >= raw.Length) return null;
-
-        var guidText = raw[1..closeBrace];
-        if (!Guid.TryParse(guidText, out var folderId)) return null;
-
-        var tail = raw[(closeBrace + 1)..].TrimStart('\\', '/');
-        if (string.IsNullOrWhiteSpace(tail) || tail.Contains("..", StringComparison.Ordinal))
-            return null;
-
-        var baseDir = resolveKnownFolder(folderId);
-        if (string.IsNullOrWhiteSpace(baseDir)) return null;
-
-        try
-        {
-            return Path.Combine(baseDir, tail);
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    private static string? TryLocateExeByName(
-        string exeName,
-        Func<string, bool> fileExists,
-        Func<string, string?> lookupAppPath,
-        Func<string, string?> lookupStartMenuShortcut)
-    {
-        if (string.IsNullOrWhiteSpace(exeName)) return null;
-
-        // 1) Windows App Paths 注册表
-        var fromReg = lookupAppPath(exeName);
-        if (!string.IsNullOrWhiteSpace(fromReg) && fileExists(fromReg))
-            return fromReg;
-
-        // 2) 常见播放器标准安装目录
-        foreach (var candidate in GetKnownInstallCandidates(exeName))
-        {
-            if (fileExists(candidate)) return candidate;
-        }
-
-        // 3) 开始菜单快捷方式目标解析（兼容用户装在 D:\Apps 等自定义路径的程序）
-        var fromStartMenu = lookupStartMenuShortcut(exeName);
-        if (!string.IsNullOrWhiteSpace(fromStartMenu) && fileExists(fromStartMenu))
-            return fromStartMenu;
-
-        return null;
-    }
-
-    private static IReadOnlyList<string> GetCandidateExeNames(string sourceAppId)
-    {
-        var lower = sourceAppId.ToLowerInvariant();
-        if (lower.Contains("cloudmusic") || lower.Contains("netease") || lower.Contains("inflink"))
-            return ["cloudmusic.exe"];
-        if (lower.Contains("spotify"))
-            return ["Spotify.exe"];
-        if (lower.Contains("qqmusic"))
-            return ["QQMusic.exe"];
-        if (lower.Contains("kugou"))
-            return ["KuGou.exe"];
-        if (lower.Contains("kwmusic") || lower.Contains("kuwo"))
-            return ["kwmusic.exe"];
-        if (lower.Contains("msedge") || lower.Contains("microsoftedge"))
-            return ["msedge.exe"];
-        if (lower.Contains("chrome") && !lower.Contains("edge"))
-            return ["chrome.exe"];
-        if (lower.Contains("firefox"))
-            return ["firefox.exe"];
-        if (lower.Contains("brave"))
-            return ["brave.exe"];
-        if (lower.Contains("vlc"))
-            return ["vlc.exe"];
-        if (lower.Contains("potplayer"))
-            return ["PotPlayerMini64.exe", "PotPlayerMini.exe", "PotPlayer64.exe"];
-        if (lower.Contains("bilibili"))
-            return ["bilibili.exe"];
-        if (lower.Contains("yesplaymusic"))
-            return ["YesPlayMusic.exe"];
-        if (lower.Contains("lx-music"))
-            return ["lx-music-desktop.exe"];
-        if (lower.Contains("foobar2000"))
-            return ["foobar2000.exe"];
-        if (lower.Contains("musicbee"))
-            return ["MusicBee.exe"];
-
-        var file = Path.GetFileName(sourceAppId);
-        if (!string.IsNullOrWhiteSpace(file)
-            && file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)
-            && file.IndexOfAny(Path.GetInvalidFileNameChars()) < 0)
-        {
-            return [file];
-        }
-
-        return [];
-    }
-
-    private static IEnumerable<string> GetKnownInstallCandidates(string exeName)
-    {
-        var pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-        var pf86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
-        var local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var roaming = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
-
-        if (exeName.Equals("cloudmusic.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!string.IsNullOrEmpty(pf)) yield return Path.Combine(pf, "NetEase", "CloudMusic", "cloudmusic.exe");
-            if (!string.IsNullOrEmpty(pf86)) yield return Path.Combine(pf86, "NetEase", "CloudMusic", "cloudmusic.exe");
-            if (!string.IsNullOrEmpty(local)) yield return Path.Combine(local, "NetEase", "CloudMusic", "cloudmusic.exe");
-        }
-        else if (exeName.Equals("Spotify.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!string.IsNullOrEmpty(roaming)) yield return Path.Combine(roaming, "Spotify", "Spotify.exe");
-            if (!string.IsNullOrEmpty(local)) yield return Path.Combine(local, "Microsoft", "WindowsApps", "Spotify.exe");
-        }
-        else if (exeName.Equals("msedge.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!string.IsNullOrEmpty(pf86)) yield return Path.Combine(pf86, "Microsoft", "Edge", "Application", "msedge.exe");
-            if (!string.IsNullOrEmpty(pf)) yield return Path.Combine(pf, "Microsoft", "Edge", "Application", "msedge.exe");
-        }
-        else if (exeName.Equals("chrome.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!string.IsNullOrEmpty(pf)) yield return Path.Combine(pf, "Google", "Chrome", "Application", "chrome.exe");
-            if (!string.IsNullOrEmpty(pf86)) yield return Path.Combine(pf86, "Google", "Chrome", "Application", "chrome.exe");
-            if (!string.IsNullOrEmpty(local)) yield return Path.Combine(local, "Google", "Chrome", "Application", "chrome.exe");
-        }
-        else if (exeName.Equals("QQMusic.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!string.IsNullOrEmpty(pf86)) yield return Path.Combine(pf86, "Tencent", "QQMusic", "QQMusic.exe");
-            if (!string.IsNullOrEmpty(pf)) yield return Path.Combine(pf, "Tencent", "QQMusic", "QQMusic.exe");
-        }
-        else if (exeName.Equals("vlc.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!string.IsNullOrEmpty(pf)) yield return Path.Combine(pf, "VideoLAN", "VLC", "vlc.exe");
-            if (!string.IsNullOrEmpty(pf86)) yield return Path.Combine(pf86, "VideoLAN", "VLC", "vlc.exe");
-        }
-        else if (exeName.Equals("firefox.exe", StringComparison.OrdinalIgnoreCase))
-        {
-            if (!string.IsNullOrEmpty(pf)) yield return Path.Combine(pf, "Mozilla Firefox", "firefox.exe");
-            if (!string.IsNullOrEmpty(pf86)) yield return Path.Combine(pf86, "Mozilla Firefox", "firefox.exe");
-        }
-    }
-
-    private static bool IsKnownShortAppsFolderId(string raw)
-        => raw.Equals("MSEdge", StringComparison.OrdinalIgnoreCase)
-            || raw.Equals("Chrome", StringComparison.OrdinalIgnoreCase);
+        => MediaPlayerLaunchResolver.IsSafeLocalExePath(path);
 
     internal static bool IsSafeAppsFolderAumid(string raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw) || raw.Length > 256) return false;
-        if (raw.Contains("..", StringComparison.Ordinal)) return false;
-
-        foreach (var c in raw)
-        {
-            if (!(char.IsLetterOrDigit(c) || c is '.' or '_' or '-' or '!'))
-                return false;
-        }
-
-        return true;
-    }
-
-    private static string? LookupAppPathRegistry(string exeName)
-    {
-        var subKey = $@"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exeName}";
-        foreach (var root in new[] { Registry.CurrentUser, Registry.LocalMachine })
-        {
-            try
-            {
-                using var key = root.OpenSubKey(subKey);
-                if (key?.GetValue(null) is string value && !string.IsNullOrWhiteSpace(value))
-                {
-                    var trimmed = value.Trim().Trim('"');
-                    if (trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
-                        return trimmed;
-                }
-            }
-            catch { }
-        }
-        return null;
-    }
-
-    private static string? LookupStartMenuShortcut(string exeName)
-    {
-        string[] roots =
-        [
-            Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-            Environment.GetFolderPath(Environment.SpecialFolder.CommonPrograms),
-        ];
-
-        foreach (var root in roots)
-        {
-            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
-            try
-            {
-                foreach (var lnk in Directory.EnumerateFiles(root, "*.lnk", SearchOption.AllDirectories))
-                {
-                    var lnkName = Path.GetFileNameWithoutExtension(lnk);
-                    if (lnkName.Contains("uninstall", StringComparison.OrdinalIgnoreCase)
-                        || lnkName.Contains("卸载", StringComparison.Ordinal))
-                    {
-                        continue;
-                    }
-
-                    var target = TryReadShortcutTarget(lnk);
-                    if (string.IsNullOrWhiteSpace(target)) continue;
-
-                    if (string.Equals(Path.GetFileName(target), exeName, StringComparison.OrdinalIgnoreCase))
-                        return target;
-                }
-            }
-            catch { }
-        }
-
-        return null;
-    }
-
-    private static string? ResolveKnownFolderPath(Guid folderId)
-    {
-        var id = folderId;
-        IntPtr ptr = IntPtr.Zero;
-        try
-        {
-            var hr = SHGetKnownFolderPath(in id, 0, IntPtr.Zero, out ptr);
-            return hr == 0 && ptr != IntPtr.Zero ? Marshal.PtrToStringUni(ptr) : null;
-        }
-        catch
-        {
-            return null;
-        }
-        finally
-        {
-            if (ptr != IntPtr.Zero) Marshal.FreeCoTaskMem(ptr);
-        }
-    }
-
-    [LibraryImport("shell32.dll")]
-    private static partial int SHGetKnownFolderPath(
-        in Guid rfid,
-        uint dwFlags,
-        IntPtr hToken,
-        out IntPtr ppszPath);
-
-    private static string? TryReadShortcutTarget(string linkPath)
-    {
-        try
-        {
-            var link = (IShellLinkW)new ShellLink();
-            ((IPersistFile)link).Load(linkPath, 0);
-
-            var buffer = new char[260];
-            link.GetPath(buffer, buffer.Length, IntPtr.Zero, 4);
-
-            var end = Array.IndexOf(buffer, '\0');
-            var path = new string(buffer, 0, end < 0 ? buffer.Length : end).Trim();
-            return string.IsNullOrEmpty(path) ? null : path;
-        }
-        catch
-        {
-            return null;
-        }
-    }
-
-    [ComImport, Guid("00021401-0000-0000-C000-000000000046")]
-    private class ShellLink { }
-
-    [ComImport,
-     InterfaceType(ComInterfaceType.InterfaceIsIUnknown),
-     Guid("000214F9-0000-0000-C000-000000000046")]
-    private interface IShellLinkW
-    {
-        void GetPath([Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] char[] pszFile,
-            int cch, IntPtr pfd, uint fFlags);
-        void GetIDList(out IntPtr ppidl);
-        void SetIDList(IntPtr pidl);
-        void GetDescription([Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] char[] pszName, int cch);
-        void SetDescription([MarshalAs(UnmanagedType.LPWStr)] string pszName);
-        void GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] char[] pszDir, int cch);
-        void SetWorkingDirectory([MarshalAs(UnmanagedType.LPWStr)] string pszDir);
-        void GetArguments([Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] char[] pszArgs, int cch);
-        void SetArguments([MarshalAs(UnmanagedType.LPWStr)] string pszArgs);
-        void GetHotkey(out short pwHotkey);
-        void SetHotkey(short wHotkey);
-        void GetShowCmd(out int piShowCmd);
-        void SetShowCmd(int iShowCmd);
-        void GetIconLocation([Out, MarshalAs(UnmanagedType.LPArray, SizeParamIndex = 1)] char[] pszIconPath,
-            int cch, out int piIcon);
-        void SetIconLocation([MarshalAs(UnmanagedType.LPWStr)] string pszIconPath, int iIcon);
-        void SetRelativePath([MarshalAs(UnmanagedType.LPWStr)] string pszPathRel, uint dwReserved);
-        void Resolve(IntPtr hwnd, uint fFlags);
-        void SetPath([MarshalAs(UnmanagedType.LPWStr)] string pszFile);
-    }
-
-    [ComImport,
-     InterfaceType(ComInterfaceType.InterfaceIsIUnknown),
-     Guid("0000010B-0000-0000-C000-000000000046")]
-    private interface IPersistFile
-    {
-        void GetClassID(out Guid pClassID);
-        [PreserveSig] int IsDirty();
-        void Load([MarshalAs(UnmanagedType.LPWStr)] string pszFileName, uint dwMode);
-        void Save([MarshalAs(UnmanagedType.LPWStr)] string pszFileName,
-            [MarshalAs(UnmanagedType.Bool)] bool fRemember);
-        void SaveCompleted([MarshalAs(UnmanagedType.LPWStr)] string pszFileName);
-        void GetCurFile([MarshalAs(UnmanagedType.LPWStr)] out string ppszFileName);
-    }
+        => MediaPlayerLaunchResolver.IsSafeAppsFolderAumid(raw);
 
     // 两个事件都走同一条复选路径：会话集合变了、或系统认为的"当前"变了，
     // 都要重新挑一次。故意不 await —— 事件回调里 await 会把 WinRT 的事件线程占住。
@@ -3229,204 +1816,20 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         string? currentAppId,
         int currentStatus,
         string? currentTitle)
-    {
-        // 1. 优先跨全列表匹配引用相等
-        for (var i = 0; i < candidates.Count; i++)
-        {
-            if (candidates[i].IsRef) return i;
-        }
+        => MediaPlayerLaunchResolver.MatchCurrentIndex(candidates, currentAppId, currentStatus, currentTitle);
 
-        if (string.IsNullOrEmpty(currentAppId)) return -1;
-
-        var statusAndTitleMatch = -1;
-        var statusMatch = -1;
-        var appIdMatch = -1;
-
-        for (var i = 0; i < candidates.Count; i++)
-        {
-            var c = candidates[i];
-            if (!string.Equals(c.AppId, currentAppId, StringComparison.OrdinalIgnoreCase)) continue;
-
-            if (appIdMatch < 0) appIdMatch = i;
-
-            if (c.PlaybackStatus == currentStatus)
-            {
-                if (statusMatch < 0) statusMatch = i;
-
-                if (!string.IsNullOrWhiteSpace(currentTitle)
-                    && string.Equals(c.Title, currentTitle, StringComparison.Ordinal))
-                {
-                    statusAndTitleMatch = i;
-                    break;
-                }
-            }
-        }
-
-        return statusAndTitleMatch >= 0 ? statusAndTitleMatch
-            : statusMatch >= 0 ? statusMatch
-            : appIdMatch;
-    }
-
-    /// <summary>
-    /// 挑一个会话接管。判据在 <see cref="MediaSessionPick"/> 里（纯函数，有自检），
-    /// 这里只负责把 WinRT 会话读成它要的特征、再把结论映射回真会话。
-    ///
-    /// 单个会话读属性失败就当它"什么都没有"，不能让一个正在消失的会话把整条链路带崩。
-    /// </summary>
+    /// <summary>挑一个会话接管，委托至 <see cref="MediaPlayerLaunchResolver.PickSessionAsync"/> 并同步诊断字段。</summary>
     private async Task<GlobalSystemMediaTransportControlsSession?> PickSessionAsync(
         GlobalSystemMediaTransportControlsSessionManager manager)
     {
-        var ignoreBrowser = IgnoreBrowserMedia;
-        try
-        {
-            var rawSessions = manager.GetSessions();
-            var current = manager.GetCurrentSession();
-            if (current is not null && ShouldIgnoreSessionSource(current.SourceAppUserModelId, ignoreBrowser))
-            {
-                current = null;
-            }
-
-            List<GlobalSystemMediaTransportControlsSession> sessions;
-            if (ignoreBrowser)
-            {
-                sessions = new List<GlobalSystemMediaTransportControlsSession>(rawSessions.Count);
-                for (var i = 0; i < rawSessions.Count; i++)
-                {
-                    var candidate = rawSessions[i];
-                    string? appId = null;
-                    try { appId = candidate.SourceAppUserModelId; } catch { }
-                    if (!IsBrowserSource(appId))
-                        sessions.Add(candidate);
-                }
-            }
-            else
-            {
-                sessions = [.. rawSessions];
-            }
-
-            if (sessions.Count == 0)
-            {
-                DebugSessionPick = ignoreBrowser && rawSessions.Count > 0
-                    ? $"{rawSessions.Count}sess/browser-ignored"
-                    : "0sess/trust";
-                return null;
-            }
-
-            // 只有一个（绝大多数情况）就没什么可挑的，直接沿用系统的判断（若系统未选定则取该会话）。
-            // 顺带省掉 N 次 TryGetMediaPropertiesAsync
-            if (sessions.Count == 1)
-            {
-                DebugSessionPick = ignoreBrowser && rawSessions.Count != 1
-                    ? $"1/{rawSessions.Count}sess/filtered"
-                    : "1sess/trust";
-                return current ?? sessions[0];
-            }
-
-            var currentId = current?.SourceAppUserModelId;
-            var currentStatus = -1;
-            if (current is not null)
-            {
-                try { currentStatus = (int)(current.GetPlaybackInfo()?.PlaybackStatus ?? 0); } catch { }
-            }
-
-            // 并发读取各会话属性并设 WinRtCallTimeout（2s）超时，防止单个卡住的浏览器/第三方会话阻塞选歌与开播，
-            // 同时避免对 current 会话重复发起两次 TryGetMediaPropertiesAsync。
-            var probeTasks = new Task<(MediaSessionInfo Info, (string AppId, int PlaybackStatus, string? Title, bool IsRef) Candidate)>[sessions.Count];
-            for (var i = 0; i < sessions.Count; i++)
-            {
-                var idx = i;
-                var s = sessions[idx];
-                probeTasks[idx] = ProbeSessionAsync(idx, s, current);
-            }
-
-            var probed = await Task.WhenAll(probeTasks).ConfigureAwait(false);
-            var infos = new List<MediaSessionInfo>(probed.Length);
-            var candidates = new List<(string AppId, int PlaybackStatus, string? Title, bool IsRef)>(probed.Length);
-            var hasRefMatch = false;
-            foreach (var item in probed)
-            {
-                infos.Add(item.Info);
-                candidates.Add(item.Candidate);
-                if (item.Candidate.IsRef) hasRefMatch = true;
-            }
-
-            string? currentTitle = null;
-            if (current is not null && !hasRefMatch)
-            {
-                try
-                {
-                    var curProps = await TryGetMediaPropertiesWithTimeoutAsync(current, WinRtCallTimeout).ConfigureAwait(false);
-                    currentTitle = curProps?.Title?.Trim();
-                }
-                catch { }
-            }
-
-            var currentIndex = current is not null
-                ? MatchCurrentIndex(candidates, currentId, currentStatus, currentTitle)
-                : -1;
-
-            var pick = MediaSessionPick.Choose(infos, currentIndex);
-
-            // 探针要能看出"系统给的是哪个、我们改成了哪个、依据是什么"。
-            // 只报结论的话，挑错时根本无从判断是判据错了还是特征读错了
-            DebugSessionPick = $"{sessions.Count}sess/cur{currentIndex}/pick{pick}/"
-                + string.Concat(infos.Select(x => MediaSessionPick.Score(x).ToString("X1")));
-
-            return pick >= 0 ? sessions[pick] : (current ?? sessions[0]);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"[media] 会话选取失败，回落 GetCurrentSession: {ex.Message}");
-            DebugSessionPick = $"fail/{ex.GetType().Name}";
-            try
-            {
-                var fallback = manager.GetCurrentSession();
-                return fallback is not null && ShouldIgnoreSessionSource(fallback.SourceAppUserModelId, ignoreBrowser)
-                    ? null
-                    : fallback;
-            }
-            catch
-            {
-                return null;
-            }
-        }
+        var (picked, debugPick) = await MediaPlayerLaunchResolver.PickSessionAsync(
+            manager, IgnoreBrowserMedia, WinRtCallTimeout).ConfigureAwait(false);
+        DebugSessionPick = debugPick;
+        return picked;
     }
 
     internal static bool HasPositiveTimelineDuration(TimeSpan startTime, TimeSpan endTime)
-        => endTime - startTime > TimeSpan.Zero;
-
-    private static async Task<(MediaSessionInfo Info, (string AppId, int PlaybackStatus, string? Title, bool IsRef) Candidate)>
-        ProbeSessionAsync(
-            int index,
-            GlobalSystemMediaTransportControlsSession session,
-            GlobalSystemMediaTransportControlsSession? current)
-    {
-        var appId = session.SourceAppUserModelId ?? "";
-        var isRef = current is not null && ReferenceEquals(session, current);
-
-        bool hasTimeline = false, hasGenre = false, hasTitle = false;
-        var pbStatus = -1;
-        string? title = null;
-
-        try
-        {
-            var tl = session.GetTimelineProperties();
-            hasTimeline = tl is not null && HasPositiveTimelineDuration(tl.StartTime, tl.EndTime);
-
-            try { pbStatus = (int)(session.GetPlaybackInfo()?.PlaybackStatus ?? 0); } catch { }
-
-            var props = await TryGetMediaPropertiesWithTimeoutAsync(session, WinRtCallTimeout).ConfigureAwait(false);
-            title = props?.Title?.Trim();
-            hasTitle = !string.IsNullOrWhiteSpace(title);
-            hasGenre = props?.Genres is { Count: > 0 };
-        }
-        catch { /* 会话正在消失或响应超时，按当前已知字段计分 */ }
-
-        var isPlaying = pbStatus == (int)GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-        return (
-            new MediaSessionInfo(index, appId, hasTimeline, hasGenre, hasTitle, isPlaying),
-            (appId, pbStatus, title, isRef));
-    }
+        => MediaPlayerLaunchResolver.HasPositiveTimelineDuration(startTime, endTime);
 
     /// <summary>
     /// 会话选取的调试状态：几个会话、系统认为哪个是当前、我们挑了哪个、各自的评分。
@@ -3435,13 +1838,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     /// </summary>
     internal static string DebugSessionPick = "-";
 
-    private void ClearOptimisticSeekLocked()
-    {
-        _optimisticSeekPosition = null;
-        _optimisticSeekTickMs = 0;
-        _optimisticSeekBaseRaw = null;
-        _optimisticSeekBaseUpdatedUtc = DateTime.MinValue;
-    }
+    private void ClearOptimisticSeekLocked() => _timelineEngine.ClearOptimisticSeek();
 
     private bool ShouldRetainArtworkBytesLocked(string sourceAppId, bool hasRealTitle)
         => !_currentTrackRecorded
@@ -3449,33 +1846,13 @@ public sealed partial class MediaSessionProvider : IIslandProvider
            && hasRealTitle
            && !ShouldIgnoreSessionSource(sourceAppId, _ignoreBrowserMedia);
 
-    private void ClearCachedArtworkLocked()
-    {
-        _cachedArtwork = null;
-        _cachedArtworkBytes = null;
-        _cachedAccent = null;
-        _cachedThumbnailHash = "";
-    }
+    private void ClearCachedArtworkLocked() => _artworkCache.Clear();
 
-    private void ApplyArtworkOutcomeLocked(ArtworkOutcome outcome, bool retainBytes)
-    {
-        if (outcome.Cleared)
-        {
-            ClearCachedArtworkLocked();
-            _staleTrackThumbHash = "";
-        }
-        else if (outcome.Updated)
-        {
-            _cachedThumbnailHash = outcome.Hash!;
-            _staleTrackThumbHash = "";
-            _cachedArtwork = outcome.Image;
-            _cachedArtworkBytes = retainBytes ? outcome.Bytes : null;
-            _cachedAccent = outcome.Accent;
-        }
-    }
+    private void ApplyArtworkOutcomeLocked(MediaArtworkOutcome outcome, bool retainBytes)
+        => _artworkCache.Apply(outcome, retainBytes);
 
     private void ApplyLateArtworkLocked(
-        ArtworkOutcome outcome,
+        MediaArtworkOutcome outcome,
         bool hasRealTitle,
         out bool shouldUpdateRecentArt,
         out long writeGen,
@@ -3495,12 +1872,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
     internal bool HasCachedArtworkBytesForTest
     {
-        get { lock (_stateLock) return _cachedArtworkBytes is { Length: > 0 }; }
+        get { lock (_stateLock) return _artworkCache.HasBytes; }
     }
 
     internal bool HasCachedArtworkImageForTest
     {
-        get { lock (_stateLock) return _cachedArtwork is not null; }
+        get { lock (_stateLock) return _artworkCache.HasImage; }
     }
 
     internal void CommitTrackForTest(
@@ -3550,8 +1927,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
             if (artworkBytes is { Length: > 0 } || artworkImage is not null)
             {
-                _cachedArtwork = artworkImage;
-                _cachedAccent = accent;
+                _artworkCache.ApplyDirectForTest(artworkImage, accent);
             }
 
             CommitRecentTrackDecisionLocked(
@@ -3619,7 +1995,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 title,
                 artist,
                 sourceAppId,
-                _cachedAccent,
+                _artworkCache.Accent,
                 out artBytes,
                 out accentHex);
         }
@@ -3647,7 +2023,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             title = _cachedTitle;
             artist = _cachedArtist;
             seekGen = _seekGeneration;
-            var outcome = new ArtworkOutcome(Updated: true, Cleared: false, Hash: "test-late", Image: image, Bytes: bytes, Accent: accent);
+            var outcome = new MediaArtworkOutcome(Updated: true, Cleared: false, Hash: "test-late", Image: image, Bytes: bytes, Accent: accent);
             ApplyLateArtworkLocked(outcome, _cachedHasRealTitle, out shouldUpdateRecentArt, out writeGen, out writeEpoch);
         }
 
@@ -3700,9 +2076,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             shouldRecordRecent = true;
             _currentTrackRecorded = true;
             _lastRecordedKey = RecentMediaStore.BuildTrackKey(nextTitle, nextArtist);
-            artBytesToRecord = freshArtBytes is { Length: > 0 } ? freshArtBytes : _cachedArtworkBytes;
-            _cachedArtworkBytes = null;
-            accentToRecord = _cachedAccent;
+            artBytesToRecord = _artworkCache.TakeBytesForRecord(freshArtBytes);
+            accentToRecord = _artworkCache.Accent;
         }
         else if (!suppressRecentForBrowser
             && !_suppressCurrentTrackRecordUntilChange
@@ -3711,7 +2086,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         {
             shouldUpdateRecentArt = true;
             artBytesToRecord = freshArtBytes;
-            _cachedArtworkBytes = null;
+            _artworkCache.DropBytes();
             accentToRecord = freshArtAccent;
         }
         else if (!suppressRecentForBrowser
@@ -3720,16 +2095,15 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             && trackDuration is { } updatedDur && updatedDur > TimeSpan.Zero)
         {
             shouldUpdateRecentDuration = true;
-            _cachedArtworkBytes = null;
+            _artworkCache.DropBytes();
         }
         else if (ShouldRetainArtworkBytesLocked(sourceAppId, hasRealTitle))
         {
-            if (freshArtBytes is { Length: > 0 })
-                _cachedArtworkBytes = freshArtBytes;
+            _artworkCache.RetainBytesIfPresent(freshArtBytes);
         }
         else
         {
-            _cachedArtworkBytes = null;
+            _artworkCache.DropBytes();
         }
     }
 
@@ -3754,8 +2128,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
         _currentTrackRecorded = true;
         _lastRecordedKey = RecentMediaStore.BuildTrackKey(title, artist);
-        artBytesToRecord = _cachedArtworkBytes;
-        _cachedArtworkBytes = null;
+        artBytesToRecord = _artworkCache.TakeBytesForRecord(freshBytes: null);
         accentHexToRecord = RecentMediaStore.FormatAccentHex(accent);
         return true;
     }
@@ -3867,26 +2240,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
     private void ClearDivergenceAndQuarantineLocked()
     {
-        _activeReconcileStrength = ReconcileStrength.None;
-        _lastMetadataReconcileKickTickMs = 0;
-        _lastPastEndReconcileTickMs = 0;
-        _pastEndWatchdogStep = 0;
-        _lastNoTimelineReconcileTickMs = 0;
-        _quarantineActive = false;
-        _quarantineStartedTickMs = 0;
-        _quarantinedRaw = null;
-        _quarantinedDuration = null;
-        _quarantinedUpdatedUtc = DateTime.MinValue;
-        _preQuarantineDuration = null;
-        _preQuarantineTimelineUpdatedUtc = DateTime.MinValue;
-        _quarantineExpiredForCurrentEpisode = false;
-        _confirmedSameTrackDuration = null;
-        _confirmedSameTrackUpdatedUtc = DateTime.MinValue;
-        _reconcileTriggerTimelineUpdatedUtc = DateTime.MinValue;
-        _reconcileTriggerDuration = null;
-        _reconcileTriggerTickMs = 0;
-        _prevSwitchBaselineTimelineUpdatedUtc = DateTime.MinValue;
-        _prevSwitchBaselineDuration = null;
+        _reconcileScheduler.ClearStrengthAndCooldownLocked();
+        _timelineEngine.ClearDivergenceAndQuarantine();
     }
 
     private void ResetCachedStateLocked(bool clearTrackAndArtwork)
@@ -3902,62 +2257,28 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             _committedDuration = null;
             _cachedGenre = "";
             _cachedHasRealTitle = false;
-            ClearCachedArtworkLocked();
-            _staleTrackThumbHash = "";
+            _artworkCache.ClearAll();
             _currentTrackRecorded = false;
             _suppressCurrentTrackRecordUntilChange = false;
             _lyricLines = null;
-            _timerElapsed = TimeSpan.Zero;
-            _timerLastTickMs = 0;
-            _timerWasPlaying = false;
-            _trackChangedAt = DateTimeOffset.MinValue;
-            _trackChangedTickMs = 0;
-            _trackChangedUtc = DateTime.MinValue;
-            _trackSwitchFromPrevious = false;
-            _prevTrackTimelineUpdatedUtc = DateTime.MinValue;
-            _prevTrackDuration = null;
-            _acceptedSwitchTimelineMinUtc = DateTime.MinValue;
-            _metadataRefreshFailedPending = false;
-            _metadataRetryAttempt = 0;
+            _reconcileScheduler.ClearFailureStateLocked();
         }
 
         _cachedSessionActive = false;
         _cachedSessionPlaying = false;
         _cachedPlaybackRate = 1.0;
         _cachedCanSeekControl = true;
-        _cachedTimelineRaw = null;
-        _cachedTimelineUpdatedUtc = DateTime.MinValue;
-        _lastReportedPosition = TimeSpan.MinValue;
-        _lastReportedAtUtc = DateTime.MinValue;
-        _lastTimelineUpdatedUtc = DateTime.MinValue;
-        _posWasPlaying = false;
-        _lastReportedTickMs = 0;
-        _lastTickMs = 0;
-        _lastUnbiasedTickMs = 0;
-        _lastPosPlaybackRate = 1.0;
-        _timelineBlockedNegativeMs = 0;
-        _lastTimelineSampleTickMs = 0;
-        _lastConsumedTimelineEventSeq = _timelineEventSeq;
-        _lastValidPosition = null;
-        _lastValidPositionTickMs = 0;
-        _awaitingPostSeekTimeline = false;
-        _postSeekBypassUntilTickMs = 0;
-        ClearDivergenceAndQuarantineLocked();
-        _pipelineCalibrator.InvalidatePending(resetPauseBaseline: true);
+        _reconcileScheduler.ClearStrengthAndCooldownLocked();
+        _timelineEngine.ResetForSessionChange(clearTrackTiming: clearTrackAndArtwork);
+        _timingCalibrator.InvalidatePendingLocked(resetPauseBaseline: true);
         _roseStabilizer.Reset();
-        _audioPulse?.SetCalibrationArmed(false);
         _netEaseEvidence.Reset();
         if (clearTrackAndArtwork)
             _netEaseAudioConfirmed = false;
-        ClearOptimisticSeekLocked();
     }
 
     internal static bool ShouldClearCachedTrackOnAttach(string previousAppId, string? nextAppId)
-    {
-        if (string.IsNullOrWhiteSpace(nextAppId)) return true;
-        if (string.IsNullOrWhiteSpace(previousAppId)) return false;
-        return !string.Equals(previousAppId.Trim(), nextAppId.Trim(), StringComparison.OrdinalIgnoreCase);
-    }
+        => NetEaseTrackResolver.ShouldClearCachedTrackOnAttach(previousAppId, nextAppId);
 
     private void AttachSession(GlobalSystemMediaTransportControlsSession? session)
     {
@@ -4022,10 +2343,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 }
                 else
                 {
-                    _reconcileGeneration++;
-                    _metadataRefreshFailedPending = false;
-                    _metadataRetryAttempt = 0;
-                    _acceptedSwitchTimelineMinUtc = DateTime.MinValue;
+                    _reconcileScheduler.BumpGenerationLocked();
+                    _reconcileScheduler.ClearFailureStateLocked();
+                    _timelineEngine.ClearAcceptedSwitchTimelineMinUtc();
                     ResetCachedStateLocked(clearTrackAndArtwork: false);
                 }
             }
@@ -4148,12 +2468,10 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             _session = null;
             _seekGeneration++;
             _earPlaybackGeneration++;
-            _reconcileGeneration++;
-            _metadataRefreshFailedPending = false;
-            _metadataRetryAttempt = 0;
+            _reconcileScheduler.BumpGenerationLocked();
+            _reconcileScheduler.ClearFailureStateLocked();
             ClearDivergenceAndQuarantineLocked();
-            _pipelineCalibrator.InvalidatePending(resetPauseBaseline: true);
-            _audioPulse?.SetCalibrationArmed(false);
+            _timingCalibrator.InvalidatePendingLocked(resetPauseBaseline: true);
 
             if (_cachedHasRealTitle
                 && !string.IsNullOrWhiteSpace(_cachedTitle)
@@ -4163,7 +2481,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 saveAppId = _cachedSourceAppId;
                 saveAlbum = _cachedAlbum;
                 saveArtist = _cachedArtist;
-                savePos = _lastValidPosition?.TotalSeconds ?? (_timerElapsed > TimeSpan.Zero ? _timerElapsed.TotalSeconds : null);
+                savePos = _timelineEngine.LastValidPosition?.TotalSeconds
+                    ?? (_timelineEngine.TimerElapsed > TimeSpan.Zero ? _timelineEngine.TimerElapsed.TotalSeconds : null);
                 saveDur = _cachedDuration?.TotalSeconds;
                 saveTrackId = ExtractSourceTrackId(_cachedSourceAppId, _cachedGenre);
                 saveGen = Interlocked.Read(ref _recentWriteGeneration);
@@ -4246,14 +2565,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         lock (_stateLock)
         {
             if (_disposed || !SessionMatchesLocked()) return;
-            var matchedPreDelivered = _acceptedSwitchTimelineMinUtc.Year >= 2020
-                && tlUpdatedUtc.Year >= 2020
-                && tlUpdatedUtc >= _acceptedSwitchTimelineMinUtc;
-            var stalePreSwitch = IsStalePreSwitchTimeline(
-                _trackSwitchFromPrevious, _trackChangedUtc, _trackChangedTickMs, _prevTrackTimelineUpdatedUtc, tlUpdatedUtc, nowTick,
-                sampleRaw: newRaw, prevTrackDuration: _prevTrackDuration, sampleDuration: newDuration,
-                timelineMatchedPreDeliveredSwitch: matchedPreDelivered);
-            var suspectedSwitch = EvaluateTimelineUpdateDivergenceLocked(newRaw, newDuration, tlUpdatedUtc, nowTick);
+            var stalePreSwitch = _timelineEngine.IsStalePreSwitchSample(tlUpdatedUtc, nowTick, newRaw, newDuration);
+            var suspectedSwitch = (TimelineDivergenceKind)_timelineEngine.EvaluateTimelineUpdateDivergence(
+                newRaw, newDuration, tlUpdatedUtc, nowTick,
+                _cachedSessionPlaying, _cachedHasRealTitle,
+                _reconcileScheduler.MetadataRefreshFailedPending, _reconcileScheduler.MetadataRefreshInFlight,
+                _committedDuration ?? _cachedDuration);
             if (suspectedSwitch != TimelineDivergenceKind.QuarantineAndReconcile
                 && !stalePreSwitch
                 && newDuration is { } dur
@@ -4280,30 +2597,29 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 }
                 if (_disposed || !SessionMatchesLocked()) return;
 
-                _timelineEventSeq++;
-                var divergence = EvaluateTimelineUpdateDivergenceLocked(newRaw, newDuration, tlUpdatedUtc, nowTick);
+                _timelineEngine.IncrementTimelineEventSeq();
+                var baselineDur = _committedDuration ?? _cachedDuration;
+                var divergence = (TimelineDivergenceKind)_timelineEngine.EvaluateTimelineUpdateDivergence(
+                    newRaw, newDuration, tlUpdatedUtc, nowTick,
+                    _cachedSessionPlaying, _cachedHasRealTitle,
+                    _reconcileScheduler.MetadataRefreshFailedPending, _reconcileScheduler.MetadataRefreshInFlight,
+                    baselineDur);
                 if (divergence == TimelineDivergenceKind.QuarantineAndReconcile)
                 {
-                    EnterOrUpdateQuarantineLocked(newRaw, newDuration, tlUpdatedUtc, nowTick);
+                    _timelineEngine.EnterOrUpdateQuarantine(newRaw, newDuration, tlUpdatedUtc, nowTick, baselineDur);
                     reconcileToKick = divergence;
                 }
                 else
                 {
                     if (divergence == TimelineDivergenceKind.TriggerReconcile)
                     {
-                        RecordReconcileTriggerLocked(newDuration, tlUpdatedUtc, nowTick);
+                        _timelineEngine.RecordReconcileTrigger(newDuration, tlUpdatedUtc, nowTick, baselineDur);
                         reconcileToKick = divergence;
                     }
 
                     if (newDuration is { } dur)
                     {
-                        var matchedPreDelivered = _acceptedSwitchTimelineMinUtc.Year >= 2020
-                            && tlUpdatedUtc.Year >= 2020
-                            && tlUpdatedUtc >= _acceptedSwitchTimelineMinUtc;
-                        var stalePreSwitch = IsStalePreSwitchTimeline(
-                            _trackSwitchFromPrevious, _trackChangedUtc, _trackChangedTickMs, _prevTrackTimelineUpdatedUtc, tlUpdatedUtc, nowTick,
-                            sampleRaw: newRaw, prevTrackDuration: _prevTrackDuration, sampleDuration: dur,
-                            timelineMatchedPreDeliveredSwitch: matchedPreDelivered);
+                        var stalePreSwitch = _timelineEngine.IsStalePreSwitchSample(tlUpdatedUtc, nowTick, newRaw, dur);
                         if (!stalePreSwitch)
                         {
                             var invalidateLyrics = ShouldInvalidateLyricsOnDurationChange(_committedDuration, dur, _cachedGenre);
@@ -4347,171 +2663,6 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     }
 
-    private TimelineDivergenceKind EvaluateTimelineUpdateDivergenceLocked(
-        TimeSpan? newRaw,
-        TimeSpan? newDuration,
-        DateTime tlUpdatedUtc,
-        long nowTick)
-    {
-        if (_quarantineActive)
-        {
-            if (!_cachedSessionPlaying)
-                return TimelineDivergenceKind.None;
-            var maxQuarantineMs = (_metadataRefreshFailedPending || _metadataRefreshInFlight)
-                ? SuspectedSwitchQuarantineExtendedMs
-                : SuspectedSwitchQuarantineMs;
-            if (nowTick >= _quarantineStartedTickMs && nowTick - _quarantineStartedTickMs < maxQuarantineMs)
-                return TimelineDivergenceKind.QuarantineAndReconcile;
-            return TimelineDivergenceKind.None;
-        }
-
-        if (_quarantineExpiredForCurrentEpisode)
-        {
-            if (newDuration is { } nd && _quarantinedDuration is { } qd
-                && RecentMediaStore.DurationChanged(qd.TotalSeconds, nd.TotalSeconds))
-            {
-                _quarantineExpiredForCurrentEpisode = false;
-            }
-            else
-            {
-                return TimelineDivergenceKind.None;
-            }
-        }
-
-        var hasSeekBypass = _optimisticSeekPosition is not null
-            || (_awaitingPostSeekTimeline && nowTick <= _postSeekBypassUntilTickMs);
-        var validUpdated = tlUpdatedUtc.Year >= 2020;
-        var isConfirmedSame = IsConfirmedSameTrackSampleLocked(newDuration, tlUpdatedUtc, validUpdated);
-        var baselineDur = _committedDuration ?? _cachedDuration;
-        var sampleChanged = newRaw is null
-            || _lastReportedPosition == TimeSpan.MinValue
-            || newRaw.Value != _lastReportedPosition
-            || (validUpdated && tlUpdatedUtc != _lastTimelineUpdatedUtc);
-
-        return DetectTimelineMetadataDivergence(
-            _cachedHasRealTitle,
-            _cachedSessionPlaying,
-            hasSeekBypass,
-            _metadataRefreshFailedPending,
-            baselineDur,
-            _lastValidPosition,
-            newRaw,
-            newDuration,
-            sampleChanged,
-            forceFreshSample: true,
-            isConfirmedSame);
-    }
-
-    private bool IsConfirmedSameTrackSampleLocked(TimeSpan? sampleDuration, DateTime sampleUpdatedUtc, bool validUpdated)
-    {
-        if (_confirmedSameTrackDuration is not { } confirmedDur)
-            return false;
-        if (sampleDuration is { } sd && sd > TimeSpan.Zero
-            && RecentMediaStore.DurationChanged(confirmedDur.TotalSeconds, sd.TotalSeconds))
-        {
-            return false;
-        }
-        return _confirmedSameTrackUpdatedUtc == DateTime.MinValue
-            || (validUpdated && sampleUpdatedUtc == _confirmedSameTrackUpdatedUtc);
-    }
-
-    private void EnterOrUpdateQuarantineLocked(
-        TimeSpan? sampleRaw,
-        TimeSpan? sampleDuration,
-        DateTime sampleUpdatedUtc,
-        long nowTick)
-    {
-        if (!_quarantineActive)
-        {
-            _preQuarantineDuration = _committedDuration ?? _cachedDuration;
-            _preQuarantineTimelineUpdatedUtc = _lastTimelineUpdatedUtc != DateTime.MinValue
-                ? _lastTimelineUpdatedUtc
-                : _cachedTimelineUpdatedUtc;
-            if (_prevSwitchBaselineDuration is null)
-                _prevSwitchBaselineDuration = _preQuarantineDuration;
-            if (_prevSwitchBaselineTimelineUpdatedUtc == DateTime.MinValue)
-                _prevSwitchBaselineTimelineUpdatedUtc = _preQuarantineTimelineUpdatedUtc;
-            _quarantineActive = true;
-            _quarantineStartedTickMs = nowTick;
-        }
-
-        _quarantinedRaw = sampleRaw;
-        if (sampleDuration is { } sd && sd > TimeSpan.Zero)
-        {
-            _quarantinedDuration = sd;
-            _reconcileTriggerDuration = sd;
-        }
-        if (sampleUpdatedUtc.Year >= 2020)
-        {
-            _quarantinedUpdatedUtc = sampleUpdatedUtc;
-            _reconcileTriggerTimelineUpdatedUtc = sampleUpdatedUtc;
-        }
-        _reconcileTriggerTickMs = nowTick;
-    }
-
-    private void RecordReconcileTriggerLocked(TimeSpan? sampleDuration, DateTime sampleUpdatedUtc, long nowTick)
-    {
-        if (_prevSwitchBaselineTimelineUpdatedUtc == DateTime.MinValue)
-        {
-            _prevSwitchBaselineTimelineUpdatedUtc = _lastTimelineUpdatedUtc != DateTime.MinValue
-                ? _lastTimelineUpdatedUtc
-                : _cachedTimelineUpdatedUtc;
-        }
-        if (_prevSwitchBaselineDuration is null)
-            _prevSwitchBaselineDuration = _committedDuration ?? _cachedDuration;
-        if (sampleUpdatedUtc.Year >= 2020)
-            _reconcileTriggerTimelineUpdatedUtc = sampleUpdatedUtc;
-        if (sampleDuration is { } sd && sd > TimeSpan.Zero)
-            _reconcileTriggerDuration = sd;
-        _reconcileTriggerTickMs = nowTick;
-    }
-
-    private bool MatchesPreDeliveredSwitchTimelineLocked(
-        DateTime sampleUpdatedUtc,
-        TimeSpan? sampleDuration,
-        long nowTick,
-        out DateTime acceptedMinUtc)
-    {
-        acceptedMinUtc = DateTime.MinValue;
-        var hasValidSample = sampleUpdatedUtc.Year >= 2020;
-
-        if (_quarantineActive)
-        {
-            if (hasValidSample && _quarantinedUpdatedUtc.Year >= 2020 && sampleUpdatedUtc >= _quarantinedUpdatedUtc)
-            {
-                acceptedMinUtc = _quarantinedUpdatedUtc;
-                return true;
-            }
-            if (sampleDuration is { } sd && sd > TimeSpan.Zero
-                && _quarantinedDuration is { } qd && qd > TimeSpan.Zero
-                && !RecentMediaStore.DurationChanged(qd.TotalSeconds, sd.TotalSeconds))
-            {
-                acceptedMinUtc = hasValidSample ? sampleUpdatedUtc : _quarantinedUpdatedUtc;
-                return true;
-            }
-        }
-
-        if (_reconcileTriggerTimelineUpdatedUtc.Year >= 2020
-            && hasValidSample
-            && sampleUpdatedUtc >= _reconcileTriggerTimelineUpdatedUtc
-            && _reconcileTriggerTickMs > 0
-            && nowTick >= _reconcileTriggerTickMs
-            && nowTick - _reconcileTriggerTickMs <= ReconcileTriggerMatchWindowMs)
-        {
-            acceptedMinUtc = _reconcileTriggerTimelineUpdatedUtc;
-            return true;
-        }
-
-        return false;
-    }
-
-    /// <summary>
-    /// 纯判据：检测 SMTC 时间轴与当前缓存曲目元数据之间的分歧：
-    /// - <see cref="TimelineDivergenceKind.QuarantineAndReconcile"/>：总时长发生实质变化且进度明显回跳（或此前元数据刷新刚超时失败且回到曲首），
-    ///   高置信度为已切歌但 MediaProperties 尚未送达，立即隔离以防旧歌回到 00:00 重唱并触发强对账；
-    /// - <see cref="TimelineDivergenceKind.TriggerReconcile"/>：同曲长回跳到曲首（如单曲循环或同曲长切歌）或播放中总时长变化，
-    ///   不阻塞立即归零（保留 TL-08 单曲循环零延迟），同时在后台触发轻量元数据对账。
-    /// </summary>
     internal static TimelineDivergenceKind DetectTimelineMetadataDivergence(
         bool hasRealTitle,
         bool isPlaying,
@@ -4524,52 +2675,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         bool sampleChanged,
         bool forceFreshSample,
         bool isConfirmedSameTrackSample)
-    {
-        if (!hasRealTitle || !isPlaying || hasOptimisticOrPostSeekBypass || isConfirmedSameTrackSample)
-            return TimelineDivergenceKind.None;
+        => (TimelineDivergenceKind)LyricsTimingCalibrator.DetectTimelineMetadataDivergence(
+            hasRealTitle, isPlaying, hasOptimisticOrPostSeekBypass, metadataRefreshFailedPending,
+            committedDuration, prevValidPosition, sampleRaw, sampleDuration,
+            sampleChanged, forceFreshSample, isConfirmedSameTrackSample);
 
-        var hasDurShift = committedDuration is { } prevDur && prevDur > TimeSpan.Zero
-            && sampleDuration is { } nextDur && nextDur > TimeSpan.Zero
-            && RecentMediaStore.DurationChanged(prevDur.TotalSeconds, nextDur.TotalSeconds);
-
-        var nearStart = sampleRaw is { } raw && raw <= TimeSpan.FromSeconds(10);
-        var strictNearStart = sampleRaw is { } rawStrict && rawStrict <= TimeSpan.FromSeconds(5);
-        var wrappedBack = sampleRaw is { } rWrap && prevValidPosition is { } pWrap
-            && pWrap > rWrap + TimeSpan.FromSeconds(5);
-        var largeBackJump = sampleRaw is { } rBig && prevValidPosition is { } pBig
-            && (pBig - rBig) >= TimeSpan.FromSeconds(15);
-        var wasPastIntro = prevValidPosition is { } prevPos && prevPos >= TimeSpan.FromSeconds(10);
-        var wasFarAlong = prevValidPosition is { } prevPosFar && prevPosFar >= TimeSpan.FromSeconds(15);
-        var wasNearEnd = committedDuration is { } pdEnd && pdEnd > TimeSpan.Zero
-            && prevValidPosition is { } ppEnd
-            && ppEnd >= TimeSpan.FromSeconds(5)
-            && (pdEnd - ppEnd) <= TimeSpan.FromSeconds(15)
-            && wrappedBack;
-
-        if (hasDurShift && (wasPastIntro || wasNearEnd) && ((nearStart && wrappedBack) || largeBackJump))
-            return TimelineDivergenceKind.QuarantineAndReconcile;
-
-        if (metadataRefreshFailedPending && nearStart && wasPastIntro && wrappedBack)
-            return TimelineDivergenceKind.QuarantineAndReconcile;
-
-        if ((sampleChanged || forceFreshSample) && wasFarAlong
-            && ((strictNearStart && wrappedBack)
-                || (sampleRaw is { } rLag && rLag <= TimeSpan.FromSeconds(30)
-                    && prevValidPosition is { } pLag && (pLag - rLag) >= TimeSpan.FromSeconds(20))))
-        {
-            return TimelineDivergenceKind.TriggerReconcile;
-        }
-
-        if (hasDurShift && prevValidPosition is { } ppMid && ppMid >= TimeSpan.FromSeconds(5))
-            return TimelineDivergenceKind.TriggerReconcile;
-
-        return TimelineDivergenceKind.None;
-    }
-
-    /// <summary>
-    /// 纯判据：连续播放中外推位置超过曲长 + 1.5s 仍被钳位在曲尾时，按退避间隔触发轻量元数据对账，
-    /// 兜底 MediaPropertiesChanged 与 TimelinePropertiesChanged 同时丢失/延迟的场景。
-    /// </summary>
     internal static bool ShouldTriggerPastEndWatchdog(
         bool isPlaying,
         TimeSpan? duration,
@@ -4577,20 +2687,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         long nowTick,
         long lastPastEndReconcileTickMs,
         int pastEndStep)
-    {
-        if (!isPlaying || duration is not { } dur || dur <= TimeSpan.Zero)
-            return false;
-
-        if (unclampedPositionMs - dur.TotalMilliseconds < PastEndWatchdogThresholdMs)
-            return false;
-
-        if (lastPastEndReconcileTickMs <= 0)
-            return true;
-
-        var idx = Math.Clamp(pastEndStep - 1, 0, PastEndWatchdogBackoffMs.Length - 1);
-        var requiredGapMs = PastEndWatchdogBackoffMs[idx];
-        return nowTick < lastPastEndReconcileTickMs || nowTick - lastPastEndReconcileTickMs >= requiredGapMs;
-    }
+        => LyricsTimingCalibrator.ShouldTriggerPastEndWatchdog(
+            isPlaying, duration, unclampedPositionMs, nowTick, lastPastEndReconcileTickMs, pastEndStep);
 
     private void RequestRefreshMode(bool reconcileOnly)
     {
@@ -4604,25 +2702,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     }
 
-    private void CancelMetadataRetry()
-    {
-        var cts = Interlocked.Exchange(ref _metadataRetryCts, null);
-        if (cts is null) return;
-        try { cts.Cancel(); } catch { }
-        cts.Dispose();
-    }
+    private void CancelMetadataRetry() => _reconcileScheduler.CancelMetadataRetry();
 
-    private void CancelReconcileFollowup()
-    {
-        var cts = Interlocked.Exchange(ref _reconcileFollowupCts, null);
-        lock (_stateLock)
-        {
-            _activeReconcileStrength = ReconcileStrength.None;
-        }
-        if (cts is null) return;
-        try { cts.Cancel(); } catch { }
-        cts.Dispose();
-    }
+    private void CancelReconcileFollowup() => _reconcileScheduler.CancelReconcileFollowup(_stateLock);
 
     private void TriggerMetadataReconcile(
         GlobalSystemMediaTransportControlsSession? session,
@@ -4631,240 +2713,34 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         TimelineDivergenceKind kind,
         long nowTick)
     {
-        if (IsDisposed) return;
-
-        bool shouldKickImmediate = false;
-        bool shouldStartFollowup = false;
-        long expectedGen = 0;
-        long runId = 0;
-
-        lock (_stateLock)
-        {
-            if (_disposed) return;
-            if (isSynthetic ? !_syntheticSessionAttached : !ReferenceEquals(_session, session))
-                return;
-
-            var alreadyRunningAtLeast = _activeReconcileStrength >= strength
-                && Volatile.Read(ref _reconcileFollowupCts) is not null;
-            if (alreadyRunningAtLeast)
-                return;
-
-            var upgrading = strength > _activeReconcileStrength;
-            var cooldownPassed = _lastMetadataReconcileKickTickMs == 0
-                || nowTick < _lastMetadataReconcileKickTickMs
-                || nowTick - _lastMetadataReconcileKickTickMs >= MetadataReconcileCooldownMs;
-
-            if (!upgrading && !cooldownPassed)
-                return;
-
-            _lastMetadataReconcileKickTickMs = nowTick;
-            _activeReconcileStrength = strength;
-            expectedGen = _reconcileGeneration;
-            runId = ++_reconcileRunId;
-            shouldKickImmediate = true;
-            shouldStartFollowup = !isSynthetic || MetadataRefreshProbeForTest is not null;
-        }
-
-        if (!shouldKickImmediate) return;
-
-        MetadataReconcileTriggeredForTest?.Invoke(kind);
-
-        if (isSynthetic && MetadataRefreshProbeForTest is null)
-            return;
-
-        _ = RefreshAsync(reconcileOnly: true);
-
-        if (!shouldStartFollowup || IsDisposed)
-            return;
-
-        var delays = strength == ReconcileStrength.Strong
-            ? (StrongReconcileDelaysOverrideForTest ?? StrongReconcileDelaysMs)
-            : (LightReconcileDelaysOverrideForTest ?? LightReconcileDelaysMs);
-        if (delays.Length == 0)
-            return;
-
-        var cts = new CancellationTokenSource();
-        var prev = Interlocked.Exchange(ref _reconcileFollowupCts, cts);
-        if (prev is not null)
-        {
-            try { prev.Cancel(); } catch { }
-            prev.Dispose();
-        }
-        bool stillValidAfterInstall;
-        lock (_stateLock)
-        {
-            stillValidAfterInstall = !_disposed
-                && expectedGen == _reconcileGeneration
-                && runId == _reconcileRunId
-                && (isSynthetic ? _syntheticSessionAttached : ReferenceEquals(_session, session));
-        }
-        if (!stillValidAfterInstall)
-        {
-            CancelReconcileFollowup();
-            return;
-        }
-
-        RunReconcileFollowupAsync(session, isSynthetic, expectedGen, runId, delays, cts.Token)
-            .SafeFireAndForget("Media.ReconcileFollowup");
-    }
-
-    private async Task RunReconcileFollowupAsync(
-        GlobalSystemMediaTransportControlsSession? session,
-        bool isSynthetic,
-        long expectedGen,
-        long runId,
-        int[] delays,
-        CancellationToken ct)
-    {
-        var completedAllSteps = false;
-        try
-        {
-            foreach (var delayMs in delays)
-            {
-                if (delayMs > 0)
-                    await Task.Delay(delayMs, ct).ConfigureAwait(false);
-
-                if (IsDisposed || ct.IsCancellationRequested)
-                    return;
-
-                bool stillRelevant;
-                lock (_stateLock)
-                {
-                    stillRelevant = !_disposed
-                        && expectedGen == _reconcileGeneration
-                        && runId == _reconcileRunId
-                        && (isSynthetic ? _syntheticSessionAttached : ReferenceEquals(_session, session))
-                        && _cachedSessionPlaying;
-                }
-                if (!stillRelevant)
-                    return;
-
-                await RefreshAsync(reconcileOnly: true).ConfigureAwait(false);
-
-                lock (_stateLock)
-                {
-                    if (_disposed || expectedGen != _reconcileGeneration || runId != _reconcileRunId)
-                        return;
-                }
-            }
-
-            completedAllSteps = true;
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-        finally
-        {
-            var shouldRepublish = false;
-            lock (_stateLock)
-            {
-                if (runId == _reconcileRunId)
-                {
-                    _activeReconcileStrength = ReconcileStrength.None;
-                    if (completedAllSteps && !_disposed && expectedGen == _reconcileGeneration)
-                    {
-                        // 全部后续探针确认曲目未变：解除隔离并记下本次已确认样本，防止反复隔离同一变化；
-                        // 保留受 60s 时效保护的 _reconcileTriggerTimelineUpdatedUtc，以便极端延迟切歌稍后落地时仍能正确识别新曲时间轴。
-                        shouldRepublish = _quarantineActive;
-                        _confirmedSameTrackDuration = _quarantinedDuration ?? _reconcileTriggerDuration ?? _cachedDuration;
-                        _confirmedSameTrackUpdatedUtc = _quarantinedUpdatedUtc != DateTime.MinValue
-                            ? _quarantinedUpdatedUtc
-                            : _reconcileTriggerTimelineUpdatedUtc;
-                        _quarantineActive = false;
-                        _quarantineExpiredForCurrentEpisode = false;
-                        _quarantinedRaw = null;
-                        _quarantinedDuration = null;
-                        _quarantinedUpdatedUtc = DateTime.MinValue;
-                        _preQuarantineDuration = null;
-                        _preQuarantineTimelineUpdatedUtc = DateTime.MinValue;
-                    }
-                }
-            }
-
-            if (shouldRepublish && !IsDisposed && !isSynthetic)
-                SchedulePublishFromCache();
-        }
+        _reconcileScheduler.TriggerReconcile(
+            _stateLock,
+            () => IsDisposed,
+            () => isSynthetic ? _syntheticSessionAttached : ReferenceEquals(_session, session),
+            () => _cachedSessionPlaying,
+            isSynthetic,
+            hasTestRefreshProbe: MetadataRefreshProbeForTest is not null,
+            strength,
+            (TimelineDivergenceDecision)kind,
+            nowTick,
+            StrongReconcileDelaysOverrideForTest,
+            LightReconcileDelaysOverrideForTest,
+            MetadataReconcileTriggeredForTest is { } cb ? d => cb((TimelineDivergenceKind)d) : null,
+            reconcileOnly => RefreshAsync(reconcileOnly),
+            () => _timelineEngine.CompleteConfirmedSameTrackReconcile(_cachedDuration),
+            SchedulePublishFromCache);
     }
 
     private void HandleMetadataRefreshFailure(
         GlobalSystemMediaTransportControlsSession? session,
         bool isSynthetic)
     {
-        int delayMs;
-        long expectedGen;
-        lock (_stateLock)
-        {
-            if (_disposed) return;
-            if (isSynthetic ? !_syntheticSessionAttached : !ReferenceEquals(_session, session))
-                return;
-
-            var delays = MetadataRetryDelaysOverrideForTest ?? MetadataRetryDelaysMs;
-            if (_metadataRetryAttempt >= delays.Length)
-            {
-                _metadataRetryAttempt = 0;
-                _metadataRefreshFailedPending = false;
-                return;
-            }
-
-            _metadataRefreshFailedPending = true;
-            delayMs = delays[_metadataRetryAttempt++];
-            expectedGen = _reconcileGeneration;
-        }
-
-        var cts = new CancellationTokenSource();
-        var prev = Interlocked.Exchange(ref _metadataRetryCts, cts);
-        if (prev is not null)
-        {
-            try { prev.Cancel(); } catch { }
-            prev.Dispose();
-        }
-        bool stillValidAfterInstall;
-        lock (_stateLock)
-        {
-            stillValidAfterInstall = !_disposed
-                && expectedGen == _reconcileGeneration
-                && (isSynthetic ? _syntheticSessionAttached : ReferenceEquals(_session, session));
-        }
-        if (!stillValidAfterInstall)
-        {
-            CancelMetadataRetry();
-            return;
-        }
-
-        ScheduleMetadataRetryAsync(session, isSynthetic, expectedGen, delayMs, cts.Token)
-            .SafeFireAndForget("Media.MetadataRetry");
-    }
-
-    private async Task ScheduleMetadataRetryAsync(
-        GlobalSystemMediaTransportControlsSession? session,
-        bool isSynthetic,
-        long expectedGen,
-        int delayMs,
-        CancellationToken ct)
-    {
-        try
-        {
-            if (delayMs > 0)
-                await Task.Delay(delayMs, ct).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-            return;
-        }
-
-        if (IsDisposed || ct.IsCancellationRequested)
-            return;
-
-        lock (_stateLock)
-        {
-            if (_disposed || expectedGen != _reconcileGeneration)
-                return;
-            if (isSynthetic ? !_syntheticSessionAttached : !ReferenceEquals(_session, session))
-                return;
-        }
-
-        await RefreshAsync(reconcileOnly: false).ConfigureAwait(false);
+        _reconcileScheduler.HandleMetadataRefreshFailure(
+            _stateLock,
+            () => IsDisposed,
+            () => isSynthetic ? _syntheticSessionAttached : ReferenceEquals(_session, session),
+            MetadataRetryDelaysOverrideForTest,
+            reconcileOnly => RefreshAsync(reconcileOnly));
     }
 
     internal Task TriggerSyntheticRefreshForTestAsync(bool reconcileOnly = false)
@@ -4876,10 +2752,10 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         lock (_stateLock)
         {
             return (
-                _quarantineActive,
-                _metadataRefreshFailedPending,
-                _activeReconcileStrength != ReconcileStrength.None,
-                _reconcileTriggerTimelineUpdatedUtc);
+                _timelineEngine.QuarantineActive,
+                _reconcileScheduler.MetadataRefreshFailedPending,
+                _reconcileScheduler.ActiveReconcileStrength != ReconcileStrength.None,
+                _timelineEngine.ReconcileTriggerTimelineUpdatedUtc);
         }
     }
 
@@ -4896,13 +2772,6 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         DateTime TimelineUpdatedUtc,
         string Genre,
         IRandomAccessStreamReference? Thumbnail);
-
-    private readonly record struct InitialArtworkResult(
-        bool ArtReady,
-        bool InitialTrackChanged,
-        string BaselineThumbHash,
-        ArtworkOutcome Outcome,
-        Task<ArtworkOutcome> Task);
 
     private readonly record struct MediaCommitResult(
         bool TrackChanged,
@@ -4984,30 +2853,29 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             lock (_stateLock)
             {
                 if (_disposed || !_syntheticSessionAttached) return;
-                testTimeout = _metadataRefreshFailedPending ? WinRtRetryCallTimeout : WinRtCallTimeout;
-                _metadataRefreshInFlight = true;
+                testTimeout = _reconcileScheduler.MetadataRefreshFailedPending ? WinRtRetryCallTimeout : WinRtCallTimeout;
+                _reconcileScheduler.MetadataRefreshInFlight = true;
             }
 
-        try
-        {
-            var outcome = await testProbe(reconcileOnly, testTimeout, CancellationToken.None).ConfigureAwait(false);
-            if (outcome == SyntheticRefreshOutcome.TransientFailure)
+            try
             {
-                HandleMetadataRefreshFailure(session: null, isSynthetic: true);
-                return;
-            }
+                var outcome = await testProbe(reconcileOnly, testTimeout, CancellationToken.None).ConfigureAwait(false);
+                if (outcome == SyntheticRefreshOutcome.TransientFailure)
+                {
+                    HandleMetadataRefreshFailure(session: null, isSynthetic: true);
+                    return;
+                }
 
-            lock (_stateLock)
-            {
-                _metadataRefreshFailedPending = false;
-                _metadataRetryAttempt = 0;
+                lock (_stateLock)
+                {
+                    _reconcileScheduler.ClearFailureStateLocked();
+                }
+                CancelMetadataRetry();
             }
-            CancelMetadataRetry();
-        }
-        finally
-        {
-            lock (_stateLock) _metadataRefreshInFlight = false;
-        }
+            finally
+            {
+                lock (_stateLock) _reconcileScheduler.MetadataRefreshInFlight = false;
+            }
             return;
         }
 
@@ -5017,8 +2885,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         {
             session = _session;
             if (session is null || _disposed) return;
-            callTimeout = _metadataRefreshFailedPending ? WinRtRetryCallTimeout : WinRtCallTimeout;
-            _metadataRefreshInFlight = true;
+            callTimeout = _reconcileScheduler.MetadataRefreshFailedPending ? WinRtRetryCallTimeout : WinRtCallTimeout;
+            _reconcileScheduler.MetadataRefreshInFlight = true;
         }
 
         try
@@ -5033,8 +2901,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
             lock (_stateLock)
             {
-                _metadataRefreshFailedPending = false;
-                _metadataRetryAttempt = 0;
+                _reconcileScheduler.ClearFailureStateLocked();
             }
             CancelMetadataRetry();
 
@@ -5048,51 +2915,20 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
         finally
         {
-            lock (_stateLock) _metadataRefreshInFlight = false;
+            lock (_stateLock) _reconcileScheduler.MetadataRefreshInFlight = false;
         }
     }
 
     /// <summary>判断 SMTC 来源 AppId 是否属于 Apple Music / iTunes。</summary>
     internal static bool IsAppleMusicSource(string? sourceAppId)
-    {
-        if (string.IsNullOrWhiteSpace(sourceAppId)) return false;
-        return sourceAppId.Contains("applemusic", StringComparison.OrdinalIgnoreCase)
-            || sourceAppId.Contains("itunes", StringComparison.OrdinalIgnoreCase);
-    }
+        => NetEaseTrackResolver.IsAppleMusicSource(sourceAppId);
 
-    /// <summary>
-    /// 规范化 SMTC 艺人/专辑元数据：
-    /// Apple Music for Windows / iTunes 常将“艺人 — 专辑”（带空白的 U+2014 长破折号）拼入 Artist 字段并留空 AlbumTitle；
-    /// 仅当来源为 Apple Music / iTunes 且原始 AlbumTitle 为空时，在首个带空白的 U+2014 处拆分（且两侧裁剪后均非空才生效），
-    /// 避免污染歌词检索、艺人展示与最近播放记录。
-    /// </summary>
+    /// <summary>规范化 SMTC 艺人/专辑元数据（拆分 Apple Music / iTunes 合并艺人字段）。</summary>
     internal static (string Artist, string Album) NormalizeTrackMetadata(
         string? sourceAppId,
         string? rawArtist,
         string? rawAlbum)
-    {
-        var artist = (rawArtist ?? "").Trim();
-        var album = (rawAlbum ?? "").Trim();
-
-        if (!IsAppleMusicSource(sourceAppId) || album.Length > 0 || string.IsNullOrEmpty(rawArtist))
-            return (artist, album);
-
-        for (var i = 1; i < rawArtist.Length - 1; i++)
-        {
-            if (rawArtist[i] == '\u2014'
-                && char.IsWhiteSpace(rawArtist[i - 1])
-                && char.IsWhiteSpace(rawArtist[i + 1]))
-            {
-                var splitArtist = rawArtist[..i].Trim();
-                var splitAlbum = rawArtist[(i + 1)..].Trim();
-                if (splitArtist.Length > 0 && splitAlbum.Length > 0)
-                    return (splitArtist, splitAlbum);
-                break;
-            }
-        }
-
-        return (artist, album);
-    }
+        => NetEaseTrackResolver.NormalizeTrackMetadata(sourceAppId, rawArtist, rawAlbum);
 
     private async Task<(MediaSnapshot? Snapshot, bool TransientFailure)> TryReadMediaSnapshotAsync(
         GlobalSystemMediaTransportControlsSession session,
@@ -5162,18 +2998,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             props.Thumbnail), false);
     }
 
-    /// <summary>切歌后过滤上一首遗留旧时间轴的宽限窗口（毫秒）；超过该窗口仍无新时间轴时回退放行，避免永久空位置。</summary>
-    internal const int StalePreSwitchTimelineGraceMs = 2000;
+    /// <summary>切歌后过滤上一首遗留旧时间轴的宽限窗口（毫秒）。</summary>
+    internal const int StalePreSwitchTimelineGraceMs = LyricsTimingCalibrator.StalePreSwitchTimelineGraceMs;
 
     /// <summary>切歌时间戳与 SMTC LastUpdatedTime 之间的时钟偏移容差（毫秒）。</summary>
-    internal const int PreSwitchClockSkewToleranceMs = 500;
+    internal const int PreSwitchClockSkewToleranceMs = LyricsTimingCalibrator.PreSwitchClockSkewToleranceMs;
 
-    /// <summary>
-    /// 纯判据：切歌到新曲后，SMTC 在短时间内仍返回的上一首时间轴（LastUpdatedTime 早于切歌时刻或与上一首完全一致）应视为陈旧样本。
-    /// 若播放器先发新曲时间轴（已被隔离/对账追踪，或时间戳严格晚于上一首且已归零 ≤1.5s / 总时长实质变化，或在切歌前 ≤500ms 内）
-    /// 再延迟发 MediaPropertiesChanged，则视为新曲有效时间轴放行。
-    /// 冷启动中途接入（<paramref name="switchedFromPreviousTrack"/> 为 false）绝不触发拦截。
-    /// </summary>
     internal static bool IsStalePreSwitchTimeline(
         bool switchedFromPreviousTrack,
         DateTime trackChangedUtc,
@@ -5185,65 +3015,16 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         TimeSpan? prevTrackDuration = null,
         TimeSpan? sampleDuration = null,
         bool timelineMatchedPreDeliveredSwitch = false)
-    {
-        if (!switchedFromPreviousTrack || sampleUpdatedUtc.Year < 2020) return false;
-        if (timelineMatchedPreDeliveredSwitch) return false;
-        if (trackChangedTickMs > 0 && nowTick >= trackChangedTickMs
-            && nowTick - trackChangedTickMs > StalePreSwitchTimelineGraceMs)
-        {
-            return false;
-        }
+        => LyricsTimingCalibrator.IsStalePreSwitchTimeline(
+            switchedFromPreviousTrack, trackChangedUtc, trackChangedTickMs, prevTrackTimelineUpdatedUtc,
+            sampleUpdatedUtc, nowTick, sampleRaw, prevTrackDuration, sampleDuration, timelineMatchedPreDeliveredSwitch);
 
-        var resetToTrackStart = sampleRaw is { } raw && raw <= TimeSpan.FromSeconds(1.5);
-        var durationChanged = prevTrackDuration is { } pd && pd > TimeSpan.Zero
-            && sampleDuration is { } sd && sd > TimeSpan.Zero
-            && RecentMediaStore.DurationChanged(pd.TotalSeconds, sd.TotalSeconds);
-
-        var withinSkew = trackChangedUtc.Year >= 2020
-            && Math.Abs((trackChangedUtc - sampleUpdatedUtc).TotalMilliseconds) <= PreSwitchClockSkewToleranceMs;
-        if (prevTrackTimelineUpdatedUtc.Year >= 2020 && sampleUpdatedUtc == prevTrackTimelineUpdatedUtc)
-        {
-            if (withinSkew && (resetToTrackStart || durationChanged))
-                return false;
-            return true;
-        }
-
-        // 高负载下 MediaProperties 可能晚于新曲 TimelineProperties 数秒才送达：
-        // 若样本时间戳严格晚于上一首基线且具备新曲特征（归零起播或总时长实质变化）且处于合理曲长滞后窗口内，直接放行。
-        if (prevTrackTimelineUpdatedUtc.Year >= 2020
-            && sampleUpdatedUtc > prevTrackTimelineUpdatedUtc
-            && (resetToTrackStart || durationChanged))
-        {
-            var lagMs = trackChangedUtc.Year >= 2020
-                ? (trackChangedUtc - sampleUpdatedUtc).TotalMilliseconds
-                : 0.0;
-            var maxLagMs = sampleDuration is { } sdLag && sdLag > TimeSpan.Zero
-                ? Math.Clamp(sdLag.TotalMilliseconds + 5000.0, 5000.0, 3_600_000.0)
-                : 300_000.0;
-            if (lagMs >= -PreSwitchClockSkewToleranceMs && lagMs <= maxLagMs)
-                return false;
-        }
-
-        return trackChangedUtc.Year >= 2020
-            && (trackChangedUtc - sampleUpdatedUtc).TotalMilliseconds > PreSwitchClockSkewToleranceMs;
-    }
-
-    /// <summary>
-    /// 纯判据：非 NCM-ID 曲目在同曲目下首次获知有效总时长或总时长发生实质变化（&gt;2s）时，
-    /// 应失效旧歌词缓存并按新总时长重新匹配（带精确 NCM-ID 的曲目不受影响）。
-    /// </summary>
     internal static bool ShouldInvalidateLyricsOnDurationChange(
         TimeSpan? previousDuration,
         TimeSpan? nextDuration,
         string? genre)
-    {
-        if (nextDuration is not { } next || next <= TimeSpan.Zero) return false;
-        if (LyricsService.ExtractNcmId(genre) is not null) return false;
-        if (previousDuration is not { } prev || prev <= TimeSpan.Zero) return true;
-        return RecentMediaStore.DurationChanged(prev.TotalSeconds, next.TotalSeconds);
-    }
+        => NetEaseTrackResolver.ShouldInvalidateLyricsOnDurationChange(previousDuration, nextDuration, genre);
 
-    /// <summary>纯判据：两份曲目元数据是否代表曲目切换（不包含纯总时长微调/增长与迟到的 NCM-ID 补全）。</summary>
     internal static bool IsTrackIdentityChanged(
         string prevTitle,
         string prevArtist,
@@ -5257,43 +3038,32 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         string nextAlbum,
         string nextSourceAppId,
         string nextGenre)
-    {
-        if (nextTitle != prevTitle
-            || nextArtist != prevArtist
-            || nextSearchArtist != prevSearchArtist
-            || nextAlbum != prevAlbum
-            || !string.Equals(nextSourceAppId, prevSourceAppId, StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
+        => NetEaseTrackResolver.IsTrackIdentityChanged(
+            prevTitle, prevArtist, prevSearchArtist, prevAlbum, prevSourceAppId, prevGenre,
+            nextTitle, nextArtist, nextSearchArtist, nextAlbum, nextSourceAppId, nextGenre);
 
-        // 同歌刚切入时 InfLink 可能稍晚补写 NCM-ID（"" -> "NCM-12345"）；
-        // 仅当新旧都带有效 NCM-ID 且 ID 不同时才视为换歌（同名不同版本）。
-        var prevNcm = LyricsService.ExtractNcmId(prevGenre);
-        var nextNcm = LyricsService.ExtractNcmId(nextGenre);
-        return !string.IsNullOrEmpty(prevNcm)
-            && !string.IsNullOrEmpty(nextNcm)
-            && !string.Equals(prevNcm, nextNcm, StringComparison.Ordinal);
-    }
-
-    /// <summary>纯判据：同歌场景下是否从无 NCM-ID 升级为带精确 NCM-ID（仅触发精确搜词，不重置歌名驻留/封面/耳检代次）。</summary>
     internal static bool IsNcmIdEnriched(string prevGenre, string nextGenre)
-    {
-        var prevNcm = LyricsService.ExtractNcmId(prevGenre);
-        var nextNcm = LyricsService.ExtractNcmId(nextGenre);
-        return string.IsNullOrEmpty(prevNcm) && !string.IsNullOrEmpty(nextNcm);
-    }
+        => NetEaseTrackResolver.IsNcmIdEnriched(prevGenre, nextGenre);
 
-    /// <summary>纯判据：切歌初始读缩略图与追查期应当沿用的基线哈希，防止旧歌缩略图被当成新封面直接采信并取消追查。</summary>
     internal static string ResolveArtworkBaselineHash(string cachedThumbHash, string staleTrackThumbHash)
-        => !string.IsNullOrEmpty(cachedThumbHash) ? cachedThumbHash : staleTrackThumbHash;
+        => MediaCoverArtFetcher.ResolveBaselineHash(cachedThumbHash, staleTrackThumbHash);
 
     private bool TrackChangedLocked(MediaSnapshot snap)
         => IsTrackIdentityChanged(
             _cachedTitle, _cachedArtist, _cachedSearchArtist, _cachedAlbum, _cachedSourceAppId, _cachedGenre,
             snap.Title, snap.Artist, snap.RawArtist, snap.Album, snap.SourceAppId, snap.Genre);
 
-    private async Task<InitialArtworkResult?> ResolveInitialArtworkAsync(
+    private static void RecordDebugArtworkDecoded(string hash)
+    {
+#if DEBUG
+        Interlocked.Increment(ref DebugArtLoadCount);
+        DebugThumbHash = hash;
+#else
+        _ = hash;
+#endif
+    }
+
+    private async Task<InitialArtworkResolution?> ResolveInitialArtworkAsync(
         GlobalSystemMediaTransportControlsSession session,
         MediaSnapshot snap,
         bool reconcileOnly)
@@ -5307,52 +3077,23 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             trackChanged = TrackChangedLocked(snap);
             ncmEnriched = !trackChanged && IsNcmIdEnriched(_cachedGenre, snap.Genre);
             // 轻量对账刷新在曲目未变且已有封面时跳过缩略图读取与哈希，避免高负载下的多余磁盘/WIC 争用
-            skipArtworkIo = reconcileOnly && !trackChanged && !ncmEnriched && _cachedArtwork is not null;
-            // 切歌时保留上一首缩略图哈希作为基线：播放器尚未换图时会返回同一批字节，
-            // 由此被识别为"未更新"→ 清空显示并启动追查，而不是误把上一首封面绑定给新歌并取消追查。
-            baselineThumbHash = ResolveArtworkBaselineHash(_cachedThumbnailHash, _staleTrackThumbHash);
+            skipArtworkIo = reconcileOnly && !trackChanged && !ncmEnriched && _artworkCache.HasImage;
+            baselineThumbHash = _artworkCache.ResolveBaselineHash();
         }
 
-        if (skipArtworkIo)
-        {
-            return new InitialArtworkResult(
-                ArtReady: true,
-                InitialTrackChanged: false,
-                BaselineThumbHash: baselineThumbHash,
-                Outcome: default,
-                Task: Task.FromResult(default(ArtworkOutcome)));
-        }
-
-        // 先在锁外启动缩略图 I/O 与解码；所有含缩略图引用的刷新均限时 120ms，超时则先提交元数据并释放 _refreshGate，
-        // 封面就绪后再由 CompleteDeferredArtworkAsync 异步补发，避免高负载下同曲/切歌封面流阻塞后续真切歌。
-        var artTask = PrepareArtworkAsync(snap.Thumbnail, baselineThumbHash);
-        ArtworkOutcome artOutcome = default;
-        var artReady = true;
-
-        if (snap.Thumbnail is not null)
-        {
-            var done = await Task.WhenAny(artTask, Task.Delay(120)).ConfigureAwait(false);
-            if (done == artTask)
-            {
-                artOutcome = await artTask.ConfigureAwait(false);
-            }
-            else
-            {
-                artReady = false;
-            }
-        }
-        else
-        {
-            artOutcome = await artTask.ConfigureAwait(false);
-        }
-
-        return new InitialArtworkResult(artReady, trackChanged, baselineThumbHash, artOutcome, artTask);
+        return await MediaCoverArtFetcher.ResolveInitialAsync(
+            snap.Thumbnail,
+            baselineThumbHash,
+            skipArtworkIo,
+            trackChanged,
+            WinRtCallTimeout,
+            RecordDebugArtworkDecoded).ConfigureAwait(false);
     }
 
     private MediaCommitResult? CommitMediaSnapshot(
         GlobalSystemMediaTransportControlsSession session,
         MediaSnapshot snap,
-        InitialArtworkResult art)
+        InitialArtworkResolution art)
     {
         var shouldChase = false;
         var shouldFallbackArtwork = false;
@@ -5378,7 +3119,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             var preTrackChanged = TrackChangedLocked(snap);
             var preNcmEnriched = !preTrackChanged && IsNcmIdEnriched(_cachedGenre, snap.Genre);
             var preDurInvalidate = !preTrackChanged
-                && !_quarantineActive
+                && !_timelineEngine.QuarantineActive
                 && ShouldInvalidateLyricsOnDurationChange(_committedDuration, snap.TrackDuration, snap.Genre);
             if ((preTrackChanged || preNcmEnriched || preDurInvalidate) && _lyrics is not null)
             {
@@ -5405,19 +3146,14 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 var prevTitle = _cachedTitle;
                 var prevArtist = _cachedArtist;
                 var prevHasRealTitle = _cachedHasRealTitle;
-                var prevThumbHash = ResolveArtworkBaselineHash(_cachedThumbnailHash, _staleTrackThumbHash);
+                var prevThumbHash = _artworkCache.ResolveBaselineHash();
                 var hadPreviousTrack = prevHasRealTitle || !string.IsNullOrEmpty(prevTitle);
-                var rawPrevTimelineUpdatedUtc = _lastTimelineUpdatedUtc != DateTime.MinValue
-                    ? _lastTimelineUpdatedUtc
-                    : _cachedTimelineUpdatedUtc;
-                var prevTimelineUpdatedUtc = _prevSwitchBaselineTimelineUpdatedUtc != DateTime.MinValue
-                    ? _prevSwitchBaselineTimelineUpdatedUtc
-                    : rawPrevTimelineUpdatedUtc;
+                var prevTimelineUpdatedUtc = _timelineEngine.GetEffectivePrevTimelineUpdatedUtc();
 
                 // 若等待期间状态又变了，重新以当前缓存计算变化标记
                 trackChanged = TrackChangedLocked(snap);
                 var ncmEnriched = !trackChanged && IsNcmIdEnriched(_cachedGenre, snap.Genre);
-                var quarantinedUnchanged = !trackChanged && _quarantineActive;
+                var quarantinedUnchanged = !trackChanged && _timelineEngine.QuarantineActive;
                 var durationChanged = !trackChanged
                     && !quarantinedUnchanged
                     && RecentMediaStore.DurationChanged(_committedDuration?.TotalSeconds, snap.TrackDuration?.TotalSeconds);
@@ -5426,13 +3162,13 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     && ShouldInvalidateLyricsOnDurationChange(_committedDuration, snap.TrackDuration, snap.Genre);
                 if (trackChanged) _earPlaybackGeneration++;
 
-                var prevDuration = _prevSwitchBaselineDuration ?? (_committedDuration ?? _cachedDuration);
+                var prevDuration = _timelineEngine.PrevSwitchBaselineDuration ?? (_committedDuration ?? _cachedDuration);
                 var nowUtc = UtcNow();
                 var nowTick = _clockMs();
                 effectiveDuration = quarantinedUnchanged ? null : snap.TrackDuration;
                 DateTime acceptedSwitchMinUtc = DateTime.MinValue;
                 var matchedPreDeliveredSwitch = trackChanged
-                    && MatchesPreDeliveredSwitchTimelineLocked(snap.TimelineUpdatedUtc, snap.TrackDuration, nowTick, out acceptedSwitchMinUtc);
+                    && _timelineEngine.MatchesPreDeliveredSwitchTimeline(snap.TimelineUpdatedUtc, snap.TrackDuration, nowTick, out acceptedSwitchMinUtc);
                 if (trackChanged && IsStalePreSwitchTimeline(
                     hadPreviousTrack, nowUtc, nowTick, prevTimelineUpdatedUtc, snap.TimelineUpdatedUtc, nowTick,
                     sampleRaw: snap.TrackPosition, prevTrackDuration: prevDuration, sampleDuration: snap.TrackDuration,
@@ -5459,38 +3195,34 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 if (trackChanged)
                 {
                     _seekGeneration++;
-                    _reconcileGeneration++;
+                    _reconcileScheduler.BumpGenerationLocked();
                     _lyricLines = null;
                     lyricSourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
-                    _timerElapsed = TimeSpan.Zero;
-                    _timerLastTickMs = 0;
-                    _timerWasPlaying = false;
-                    _trackChangedAt = DateTimeOffset.Now;   // 歌名驻留从此刻起算
-                    _trackChangedTickMs = nowTick;
-                    _trackChangedUtc = nowUtc;
-                    _trackSwitchFromPrevious = hadPreviousTrack;
-                    _prevTrackTimelineUpdatedUtc = prevTimelineUpdatedUtc;
-                    _prevTrackDuration = prevDuration;
                     _currentTrackRecorded = false;
                     _suppressCurrentTrackRecordUntilChange = false;
 
-                    ResetCachedStateLocked(clearTrackAndArtwork: false);
-                    _acceptedSwitchTimelineMinUtc = matchedPreDeliveredSwitch ? acceptedSwitchMinUtc : DateTime.MinValue;
+                    _cachedSessionActive = false;
+                    _cachedSessionPlaying = false;
+                    _cachedPlaybackRate = 1.0;
+                    _cachedCanSeekControl = true;
+                    _reconcileScheduler.ClearStrengthAndCooldownLocked();
+                    _timelineEngine.RecordTrackSwitch(
+                        hadPreviousTrack, nowUtc, nowTick, prevTimelineUpdatedUtc, prevDuration,
+                        matchedPreDeliveredSwitch, acceptedSwitchMinUtc, snap.IsPlayingNow);
+                    _timingCalibrator.InvalidatePendingLocked(resetPauseBaseline: true);
+                    _roseStabilizer.Reset();
+                    _netEaseEvidence.Reset();
 
                     // 连续播歌切曲时同步保留在播态，防止 CaptureEarTarget 误读 playing=false 或后续 Publish 二次递增耳检代次
                     if (snap.IsPlayingNow)
                     {
                         _cachedSessionActive = true;
                         _cachedSessionPlaying = true;
-                        _timerWasPlaying = true;
-                        _timerLastTickMs = nowTick;
                     }
 
                     if (!art.ArtReady || !art.Outcome.Updated)
                     {
-                        ClearCachedArtworkLocked();
-                        // 保留旧歌哈希供追查比对；只有真正换了字节才采信，若追查耗尽仍相同再作同专辑兜底
-                        _staleTrackThumbHash = prevThumbHash;
+                        _artworkCache.ClearForTrackSwitch(prevThumbHash);
                     }
                 }
                 else if (ncmEnriched || lyricDurationInvalidate)
@@ -5508,9 +3240,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
                     var hasThumbRef = snap.Thumbnail is not null;
                     var artworkChanged = art.Outcome.Updated || art.Outcome.Cleared;
-                    shouldChase = !artworkChanged && (trackChanged || (hasThumbRef && _cachedArtwork is null));
+                    shouldChase = !artworkChanged && (trackChanged || (hasThumbRef && !_artworkCache.HasImage));
                     shouldFallbackArtwork = ShouldRequestOnlineFallbackArtwork(
-                        _lyrics is not null, snap.HasRealTitle, _cachedArtwork is not null, hasThumbRef);
+                        _lyrics is not null, snap.HasRealTitle, _artworkCache.HasImage, hasThumbRef);
                 }
 
                 if (!_trackNotifyBaselineEstablished)
@@ -5526,7 +3258,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     nextTitle: snap.Title,
                     nextArtist: snap.Artist))
                 {
-                    trackBannerToNotify = new MediaTrackBannerInfo(snap.Title, snap.Artist, _cachedArtwork, _cachedAccent);
+                    trackBannerToNotify = new MediaTrackBannerInfo(snap.Title, snap.Artist, _artworkCache.Artwork, _artworkCache.Accent);
                 }
 
                 CommitRecentTrackDecisionLocked(
@@ -5548,7 +3280,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     out artBytesToRecord,
                     out accentToRecord);
 
-                artVersion = ++_artVersion;
+                artVersion = _artworkCache.NextVersion();
                 seekGeneration = _seekGeneration;
                 recentWriteGen = Interlocked.Read(ref _recentWriteGeneration);
                 recentWriteEpoch = _recentStore.CurrentWriteEpoch;
@@ -5592,7 +3324,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private void PublishAndScheduleFollowups(
         GlobalSystemMediaTransportControlsSession session,
         MediaSnapshot snap,
-        InitialArtworkResult art,
+        InitialArtworkResolution art,
         MediaCommitResult commit)
     {
         // PublishFromCache 内部已根据下一句歌词边界与歌名驻留精准排程，不再多调一次 RestartTick 覆盖为 110ms
@@ -5644,20 +3376,23 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         if (!art.ArtReady)
         {
             if (commit.TrackChanged) CancelChase();
-            _ = CompleteDeferredArtworkAsync(
-                session,
-                snap.Title,
-                snap.Artist,
-                snap.RawArtist,
-                snap.Album,
-                commit.EffectiveDuration,
-                snap.Genre,
-                snap.HasRealTitle,
-                snap.Thumbnail,
-                art.BaselineThumbHash,
-                commit.TrackChanged,
-                commit.ArtVersion,
-                art.Task);
+            _ = _coverArtFetcher.CompleteDeferredAsync(
+                _artworkHost,
+                new DeferredArtworkRequest(
+                    session,
+                    snap.Title,
+                    snap.Artist,
+                    snap.RawArtist,
+                    snap.Album,
+                    commit.EffectiveDuration,
+                    snap.Genre,
+                    snap.HasRealTitle,
+                    snap.Thumbnail,
+                    art.BaselineThumbHash,
+                    commit.TrackChanged,
+                    commit.ArtVersion,
+                    art.Task),
+                WinRtCallTimeout);
             return;
         }
 
@@ -5666,547 +3401,19 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
         if (commit.ShouldFallbackArtwork)
         {
-            _ = FetchFallbackArtworkAsync(
+            _ = MediaCoverArtFetcher.FetchOnlineFallbackAsync(
+                _artworkHost,
                 snap.Title, snap.Artist, snap.RawArtist, snap.Genre, snap.Album, commit.EffectiveDuration);
-        }
-    }
-
-    private async Task CompleteDeferredArtworkAsync(
-        GlobalSystemMediaTransportControlsSession session,
-        string title,
-        string artist,
-        string searchArtist,
-        string album,
-        TimeSpan? trackDuration,
-        string genre,
-        bool hasRealTitle,
-        IRandomAccessStreamReference? thumbnail,
-        string baselineThumbHash,
-        bool hadTrackChange,
-        long expectedArtVersion,
-        Task<ArtworkOutcome> artTask)
-    {
-        try
-        {
-            var artOutcome = await artTask.ConfigureAwait(false);
-            if (_disposed) return;
-
-            bool shouldChase;
-            bool shouldFallbackArtwork;
-            bool shouldUpdateRecentArt = false;
-            long artGeneration = 0;
-            long artWriteGen = 0;
-            long artWriteEpoch = 0;
-            var hasThumbRef = thumbnail is not null;
-
-            lock (_stateLock)
-            {
-                if (_disposed || !ReferenceEquals(session, _session)
-                    || _artVersion != expectedArtVersion
-                    || _cachedTitle != title || _cachedArtist != artist
-                    || _cachedSearchArtist != searchArtist || _cachedGenre != genre)
-                {
-                    return;
-                }
-
-                ApplyLateArtworkLocked(artOutcome, hasRealTitle, out shouldUpdateRecentArt, out artWriteGen, out artWriteEpoch);
-                if (artOutcome.Updated)
-                {
-                    artGeneration = _seekGeneration;
-                }
-
-                var artworkChanged = artOutcome.Updated || artOutcome.Cleared;
-                shouldChase = !artworkChanged && (hadTrackChange || (hasThumbRef && _cachedArtwork is null));
-                shouldFallbackArtwork = ShouldRequestOnlineFallbackArtwork(
-                    _lyrics is not null, hasRealTitle, _cachedArtwork is not null, hasThumbRef);
-            }
-
-            if (artOutcome.Updated || artOutcome.Cleared)
-            {
-                CancelChase();
-                PublishFromCache();
-                if (shouldUpdateRecentArt)
-                {
-                    EnqueueRecentArtworkUpdate(
-                        artGeneration, title, artist, artOutcome.Bytes, artOutcome.Accent, DateTimeOffset.UtcNow,
-                        artWriteGen, artWriteEpoch);
-                }
-                if (artOutcome.Updated && hasRealTitle && !IsDisposed)
-                {
-                    TrackArtworkUpdated?.Invoke(new MediaTrackBannerInfo(title, artist, artOutcome.Image, artOutcome.Accent));
-                }
-            }
-            else if (shouldChase)
-            {
-                StartArtworkChase();
-            }
-
-            if (shouldFallbackArtwork)
-            {
-                _ = FetchFallbackArtworkAsync(title, artist, searchArtist, genre, album, trackDuration);
-            }
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"[media] 延迟封面加载失败: {ex.Message}");
-            LogDiagRateLimited("art-deferred", $"延迟封面加载失败 ({ex.GetType().Name}): {ex.Message}");
         }
     }
 
     internal static bool ShouldRequestOnlineFallbackArtwork(
         bool lyricsEnabled, bool hasRealTitle, bool hasCachedArtwork, bool hasThumbRef)
-        => lyricsEnabled && hasRealTitle && !hasCachedArtwork && !hasThumbRef;
+        => MediaCoverArtFetcher.ShouldRequestOnlineFallback(lyricsEnabled, hasRealTitle, hasCachedArtwork, hasThumbRef);
 
-    private readonly record struct ArtworkOutcome(bool Updated, bool Cleared, string? Hash, ImageSource? Image, Color? Accent, byte[]? Bytes);
+    private void StartArtworkChase() => _coverArtFetcher.StartChase(_artworkHost, WinRtCallTimeout);
 
-    /// <summary>
-    /// 读取缩略图并在内容真的变化时解码（不直接修改实例字段，便于原子提交）。
-    /// </summary>
-    private static async Task<ArtworkOutcome> PrepareArtworkAsync(
-        IRandomAccessStreamReference? thumbnail, string currentHash)
-    {
-        if (thumbnail is null)
-        {
-            return currentHash.Length == 0
-                ? default
-                : new ArtworkOutcome(Updated: false, Cleared: true, Hash: null, Image: null, Accent: null, Bytes: null);
-        }
-
-        var bytes = await ReadThumbnailBytesAsync(thumbnail).ConfigureAwait(false);
-        if (bytes is null || bytes.Length == 0) return default;
-
-        var hash = Convert.ToHexString(SHA256.HashData(bytes), 0, 8);
-        if (hash == currentHash) return default;
-
-        var (image, accent) = DecodeArtwork(bytes);
-
-        // 解码失败时不记哈希（避免固化一次偶发失败），也不取消追查
-        if (image is null) return default;
-
-#if DEBUG
-        Interlocked.Increment(ref DebugArtLoadCount);
-        DebugThumbHash = hash;
-#endif
-        return new ArtworkOutcome(Updated: true, Cleared: false, Hash: hash, Image: image, Accent: accent, Bytes: bytes);
-    }
-
-    private static async Task<byte[]?> ReadThumbnailBytesAsync(IRandomAccessStreamReference thumbnail)
-    {
-        try
-        {
-            // 两步 WinRT 调用都带超时：超时后主动取消操作，并在后台完成时安全 Dispose 原生流防句柄泄漏
-            var openOp = thumbnail.OpenReadAsync();
-            var openTask = openOp.AsTask();
-            Windows.Storage.Streams.IRandomAccessStreamWithContentType stream;
-            try
-            {
-                stream = await openTask.WaitAsync(WinRtCallTimeout).ConfigureAwait(false);
-            }
-            catch (TimeoutException)
-            {
-                try { openOp.Cancel(); } catch { }
-                _ = openTask.ContinueWith(
-                    static t =>
-                    {
-                        if (t.IsCompletedSuccessfully)
-                        {
-                            try { t.Result?.Dispose(); } catch { }
-                        }
-                    },
-                    CancellationToken.None,
-                    TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
-                return null;
-            }
-
-            using (stream)
-            {
-                if (stream.Size == 0 || stream.Size > MaxThumbnailBytes) return null;
-
-                var requested = (uint)stream.Size;
-                using var reader = new DataReader(stream);
-                var loadOp = reader.LoadAsync(requested);
-                uint loaded;
-                try
-                {
-                    loaded = await loadOp.AsTask().WaitAsync(WinRtCallTimeout).ConfigureAwait(false);
-                }
-                catch (TimeoutException)
-                {
-                    try { loadOp.Cancel(); } catch { }
-                    return null;
-                }
-
-                if (loaded == 0) return null;
-
-                var bytes = new byte[loaded];
-                reader.ReadBytes(bytes);
-                reader.DetachStream();
-                return bytes;
-            }
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"[media] 缩略图读取失败: {ex.Message}");
-            return null;
-        }
-    }
-
-    private static (ImageSource?, Color?) DecodeArtwork(byte[] bytes)
-    {
-        try
-        {
-            using var ms = new MemoryStream(bytes);
-            var bitmap = new BitmapImage();
-            bitmap.BeginInit();
-            bitmap.StreamSource = ms;
-            bitmap.CacheOption = BitmapCacheOption.OnLoad;
-            bitmap.DecodePixelWidth = 192;   // 展开态最大只用到 88px，192 足够且省内存
-            bitmap.EndInit();
-            bitmap.Freeze();                 // 冻结后可跨线程传给 UI
-
-            return (bitmap, ArtworkColor.Extract(bitmap));
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"[media] 封面解码失败: {ex.Message}");
-            return (null, null);
-        }
-    }
-
-    // ================= 缩略图追查 =================
-
-    private void StartArtworkChase()
-    {
-        CancelChase();
-        if (IsDisposed) return;
-
-        var cts = new CancellationTokenSource();
-        var prev = Interlocked.Exchange(ref _chaseCts, cts);
-        if (prev is not null)
-        {
-            try { prev.Cancel(); } catch { }
-            prev.Dispose();
-        }
-        if (IsDisposed)
-        {
-            CancelChase();
-            return;
-        }
-        ChaseArtworkAsync(cts.Token).SafeFireAndForget("Media.ChaseArtwork");
-    }
-
-    private void CancelChase()
-    {
-        var cts = Interlocked.Exchange(ref _chaseCts, null);
-        if (cts is null) return;
-
-        try { cts.Cancel(); } catch { }
-        cts.Dispose();
-    }
-
-    /// <summary>在几个递增的时刻重查缩略图，直到它真的换了图或次数用尽。</summary>
-    private async Task ChaseArtworkAsync(CancellationToken ct)
-    {
-        foreach (var delay in ChaseDelaysMs)
-        {
-            try { await Task.Delay(delay, ct); }
-            catch (OperationCanceledException) { return; }
-
-            if (IsDisposed || ct.IsCancellationRequested) return;
-
-            var session = GetSession();
-            if (session is null) return;
-
-            // 与 RefreshAsync 共用闸门，避免并发改缓存字段
-            if (!await _refreshGate.WaitAsync(400, CancellationToken.None)) continue;
-
-            try
-            {
-                if (IsDisposed || ct.IsCancellationRequested || !ReferenceEquals(session, GetSession())) return;
-
-                var props = await TryGetMediaPropertiesWithTimeoutAsync(session, WinRtCallTimeout).ConfigureAwait(false);
-                if (props is null) continue;
-
-                var propsSourceAppId = "";
-                try { propsSourceAppId = (session.SourceAppUserModelId ?? "").Trim(); } catch { }
-                var propsHasRealTitle = !string.IsNullOrWhiteSpace(props.Title);
-                var propsTitle = propsHasRealTitle ? props.Title!.Trim() : Loc.Island.UnknownTrack;
-                var (propsRawArtist, propsAlbum) = NormalizeTrackMetadata(propsSourceAppId, props.Artist, props.AlbumTitle);
-                var propsArtist = !string.IsNullOrWhiteSpace(propsRawArtist) ? propsRawArtist : propsAlbum;
-                var propsGenre = props.Genres is { Count: > 0 } ? string.Join(" ", props.Genres) : "";
-
-                long chaseGeneration;
-                string snapHash, snapTitle, snapArtist, snapGenre;
-                bool trackChangedDuringChase;
-                lock (_stateLock)
-                {
-                    if (_disposed || !ReferenceEquals(session, _session)) return;
-                    trackChangedDuringChase = IsTrackIdentityChanged(
-                        _cachedTitle, _cachedArtist, _cachedSearchArtist, _cachedAlbum, _cachedSourceAppId, _cachedGenre,
-                        propsTitle, propsArtist, propsRawArtist, propsAlbum, propsSourceAppId, propsGenre);
-                    chaseGeneration = _seekGeneration;
-                    snapHash = ResolveArtworkBaselineHash(_cachedThumbnailHash, _staleTrackThumbHash);
-                    snapTitle = _cachedTitle;
-                    snapArtist = _cachedArtist;
-                    snapGenre = _cachedGenre;
-                }
-
-                if (trackChangedDuringChase)
-                {
-                    // 追查封面时已发现曲目切换（可能错过 MediaPropertiesChanged）：立刻转交完整刷新并退出追查
-                    RequestRefreshMode(reconcileOnly: false);
-                    return;
-                }
-
-                var outcome = await PrepareArtworkAsync(props.Thumbnail, snapHash).ConfigureAwait(false);
-                if (!outcome.Updated && !outcome.Cleared) continue;
-
-                var committed = false;
-                var shouldUpdateRecentArt = false;
-                long chaseWriteGen = 0;
-                long chaseWriteEpoch = 0;
-                lock (_stateLock)
-                {
-                    if (!_disposed && ReferenceEquals(session, _session)
-                        && chaseGeneration == _seekGeneration && _cachedTitle == snapTitle && _cachedArtist == snapArtist && _cachedGenre == snapGenre)
-                    {
-                        ApplyLateArtworkLocked(outcome, _cachedHasRealTitle, out shouldUpdateRecentArt, out chaseWriteGen, out chaseWriteEpoch);
-                        committed = true;
-                    }
-                }
-
-                if (committed)
-                {
-#if DEBUG
-                    if (outcome.Updated) Interlocked.Increment(ref DebugChaseHitCount);
-#endif
-                    PublishFromCache();
-                    if (outcome.Updated)
-                    {
-                        if (shouldUpdateRecentArt)
-                        {
-                            EnqueueRecentArtworkUpdate(
-                                chaseGeneration, snapTitle, snapArtist, outcome.Bytes, outcome.Accent, DateTimeOffset.UtcNow,
-                                chaseWriteGen, chaseWriteEpoch);
-                        }
-                        if (!string.IsNullOrWhiteSpace(snapTitle) && !IsDisposed)
-                            TrackArtworkUpdated?.Invoke(new MediaTrackBannerInfo(snapTitle, snapArtist, outcome.Image, outcome.Accent));
-                        return;
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                // 含 TimeoutException：放弃这一步，闸门在 finally 中释放
-                System.Diagnostics.Debug.WriteLine($"[media] 追查缩略图失败: {ex.Message}");
-            }
-            finally
-            {
-                _refreshGate.Release();
-                // RefreshAsync 抢闸失败时只置 pending、依赖持闸者补跑；追查也持闸，
-                // 释放后必须接手，否则追查期间到达的 MediaPropertiesChanged 会被吞掉
-                if (!IsDisposed && Volatile.Read(ref _refreshPendingMode) != 0)
-                {
-                    RunPendingRefresh();
-                }
-            }
-        }
-
-        // 同专辑连续切歌兜底：若追查全部耗尽仍无新封面，且播放器依然返回与旧歌一致的有效缩略图，
-        // 说明两首歌本来共用同一张专辑封面，此时补采信它，避免同专辑曲目永久停在空白音符。
-        if (!IsDisposed && !ct.IsCancellationRequested)
-        {
-            var sameAlbumSession = GetSession();
-            if (sameAlbumSession is not null && await _refreshGate.WaitAsync(400, CancellationToken.None))
-            {
-                try
-                {
-                    long fallbackGen = 0;
-                    string fbSameTitle = "", fbSameArtist = "", fbSameGenre = "";
-                    bool needsSameAlbumAccept = false;
-                    lock (_stateLock)
-                    {
-                        if (!_disposed && ReferenceEquals(sameAlbumSession, _session)
-                            && _cachedArtwork is null && !string.IsNullOrEmpty(_staleTrackThumbHash))
-                        {
-                            needsSameAlbumAccept = true;
-                            fallbackGen = _seekGeneration;
-                            fbSameTitle = _cachedTitle;
-                            fbSameArtist = _cachedArtist;
-                            fbSameGenre = _cachedGenre;
-                        }
-                    }
-
-                    if (needsSameAlbumAccept)
-                    {
-                        var props = await TryGetMediaPropertiesWithTimeoutAsync(sameAlbumSession, WinRtCallTimeout).ConfigureAwait(false);
-                        if (props is not null)
-                        {
-                            var sameAppId = "";
-                            try { sameAppId = (sameAlbumSession.SourceAppUserModelId ?? "").Trim(); } catch { }
-                            var sameHasTitle = !string.IsNullOrWhiteSpace(props.Title);
-                            var sameTitle = sameHasTitle ? props.Title!.Trim() : Loc.Island.UnknownTrack;
-                            var (sameRawArtist, sameAlbum) = NormalizeTrackMetadata(sameAppId, props.Artist, props.AlbumTitle);
-                            var sameArtist = !string.IsNullOrWhiteSpace(sameRawArtist) ? sameRawArtist : sameAlbum;
-                            var sameGenre = props.Genres is { Count: > 0 } ? string.Join(" ", props.Genres) : "";
-                            bool sameTrackChanged;
-                            lock (_stateLock)
-                            {
-                                sameTrackChanged = !_disposed && ReferenceEquals(sameAlbumSession, _session)
-                                    && IsTrackIdentityChanged(
-                                        _cachedTitle, _cachedArtist, _cachedSearchArtist, _cachedAlbum, _cachedSourceAppId, _cachedGenre,
-                                        sameTitle, sameArtist, sameRawArtist, sameAlbum, sameAppId, sameGenre);
-                            }
-                            if (sameTrackChanged)
-                            {
-                                RequestRefreshMode(reconcileOnly: false);
-                                return;
-                            }
-                        }
-                        if (props?.Thumbnail is not null)
-                        {
-                            var sameOutcome = await PrepareArtworkAsync(props.Thumbnail, "").ConfigureAwait(false);
-                            if (sameOutcome.Updated)
-                            {
-                                var committed = false;
-                                var shouldUpdateRecentArt = false;
-                                long chaseWriteGen = 0, chaseWriteEpoch = 0;
-                                lock (_stateLock)
-                                {
-                                    if (!_disposed && ReferenceEquals(sameAlbumSession, _session)
-                                        && _cachedArtwork is null
-                                        && fallbackGen == _seekGeneration
-                                        && _cachedTitle == fbSameTitle && _cachedArtist == fbSameArtist && _cachedGenre == fbSameGenre)
-                                    {
-                                        ApplyLateArtworkLocked(sameOutcome, _cachedHasRealTitle, out shouldUpdateRecentArt, out chaseWriteGen, out chaseWriteEpoch);
-                                        committed = true;
-                                    }
-                                }
-
-                                if (committed)
-                                {
-                                    PublishFromCache();
-                                    if (shouldUpdateRecentArt)
-                                    {
-                                        EnqueueRecentArtworkUpdate(
-                                            fallbackGen, fbSameTitle, fbSameArtist, sameOutcome.Bytes, sameOutcome.Accent, DateTimeOffset.UtcNow,
-                                            chaseWriteGen, chaseWriteEpoch);
-                                    }
-                                    if (!string.IsNullOrWhiteSpace(fbSameTitle) && !IsDisposed)
-                                        TrackArtworkUpdated?.Invoke(new MediaTrackBannerInfo(fbSameTitle, fbSameArtist, sameOutcome.Image, sameOutcome.Accent));
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-                catch { }
-                finally
-                {
-                    _refreshGate.Release();
-                    if (!IsDisposed && Volatile.Read(ref _refreshPendingMode) != 0)
-                        RunPendingRefresh();
-                }
-            }
-        }
-
-        // 追查用尽后如果依然没有封面，且用户开启了歌词/联网权限且曲目名有效，尝试在线兜底拉取
-        string? fbTitle = null, fbArtist = null, fbSearchArtist = null, fbAlbum = null, fbGenre = null;
-        TimeSpan? fbDuration = null;
-        var shouldFallback = false;
-        lock (_stateLock)
-        {
-            if (!_disposed && _cachedArtwork is null && _cachedHasRealTitle && _lyrics is not null)
-            {
-                shouldFallback = true;
-                fbTitle = _cachedTitle;
-                fbArtist = _cachedArtist;
-                fbSearchArtist = _cachedSearchArtist;
-                fbAlbum = _cachedAlbum;
-                fbDuration = _cachedDuration;
-                fbGenre = _cachedGenre;
-            }
-        }
-
-        if (shouldFallback)
-        {
-            _ = FetchFallbackArtworkAsync(fbTitle!, fbArtist!, fbSearchArtist!, fbGenre!, fbAlbum, fbDuration);
-        }
-    }
-
-    /// <summary>
-    /// 当本地媒体控件未提供封面时，异步从网易云获取高清专辑封面兜底（受 LyricsEnabled 隐私开关约束）。
-    /// </summary>
-    private async Task FetchFallbackArtworkAsync(
-        string title, string artist, string searchArtist, string genre, string? album, TimeSpan? duration)
-    {
-        try
-        {
-            long generation;
-            LyricsService? lyrics;
-            lock (_stateLock)
-            {
-                generation = _seekGeneration;
-                if (_disposed || _lyrics is null || !_cachedHasRealTitle
-                    || _cachedAlbum != album || _cachedSearchArtist != searchArtist
-                    || RecentMediaStore.DurationChanged(_committedDuration?.TotalSeconds, duration?.TotalSeconds)
-                    || _cachedTitle != title || _cachedArtist != artist || _cachedGenre != genre
-                    || _cachedArtwork is not null)
-                {
-                    return;
-                }
-                lyrics = _lyrics;
-            }
-
-            var bytes = await lyrics.FetchAlbumArtworkBytesAsync(
-                title, searchArtist, genre, album, duration).ConfigureAwait(false);
-            if (bytes is null || bytes.Length == 0) return;
-
-            var (image, accent) = DecodeArtwork(bytes);
-            if (image is null) return;
-
-            var committed = false;
-            var shouldUpdateRecentArt = false;
-            long fbWriteGen = 0;
-            long fbWriteEpoch = 0;
-            lock (_stateLock)
-            {
-                // 切歌（含同名不同艺人/流派）、已注销、关闭联网或本地缩略图已解析成功，则不覆盖
-                if (!_disposed && ReferenceEquals(_lyrics, lyrics) && _cachedHasRealTitle && generation == _seekGeneration
-                    && _cachedTitle == title && _cachedArtist == artist && _cachedGenre == genre
-                    && _cachedArtwork is null)
-                {
-                    _cachedArtwork = image;
-                    _cachedArtworkBytes = ShouldRetainArtworkBytesLocked(_cachedSourceAppId, _cachedHasRealTitle)
-                        ? bytes
-                        : null;
-                    _cachedAccent = accent;
-                    shouldUpdateRecentArt = _currentTrackRecorded
-                        && !_suppressCurrentTrackRecordUntilChange
-                        && !ShouldIgnoreSessionSource(_cachedSourceAppId, _ignoreBrowserMedia);
-                    fbWriteGen = Interlocked.Read(ref _recentWriteGeneration);
-                    fbWriteEpoch = _recentStore.CurrentWriteEpoch;
-                    committed = true;
-                }
-            }
-
-            if (committed)
-            {
-                PublishFromCache();
-                if (shouldUpdateRecentArt)
-                {
-                    EnqueueRecentArtworkUpdate(generation, title, artist, bytes, accent, DateTimeOffset.UtcNow, fbWriteGen, fbWriteEpoch);
-                }
-                if (!IsDisposed)
-                    TrackArtworkUpdated?.Invoke(new MediaTrackBannerInfo(title, artist, image, accent));
-            }
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine($"[media] 封面兜底拉取失败: {ex.Message}");
-        }
-    }
+    private void CancelChase() => _coverArtFetcher.CancelChase();
 
     /// <summary>
     /// 非阻塞快照发布闸门（纯逻辑，支持独立并发单测与零分配热路径）：
@@ -6331,8 +3538,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         if (session is null)
         {
             NotifyCurrentTrackChangedIfNeeded(null);
-            _pipelineCalibrator.InvalidatePending(resetPauseBaseline: true);
-            SyncAudioPulseCalibrationArmed();
+            _timingCalibrator.InvalidatePending(_stateLock, resetPauseBaseline: true);
             UpdatePipelineCalibrationDelta(0, republish: false);
             // 压根没有媒体会话，和"歌词功能被关掉"是两件事。
             // 不区分的话探针停在初始值 off，而 off 在文档里的含义是"功能未开启" ——
@@ -6412,7 +3618,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 cleanTitle, cleanArtist, cleanRawArtist, cleanAlbum, cleanAppId, cleanGenre);
             var preNcmEnriched = !preTrackChanged && IsNcmIdEnriched(_cachedGenre, cleanGenre);
             var preDurInvalidate = !preTrackChanged
-                && !_quarantineActive
+                && !_timelineEngine.QuarantineActive
                 && ShouldInvalidateLyricsOnDurationChange(_committedDuration, trackDuration, cleanGenre);
             if ((preTrackChanged || preNcmEnriched || preDurInvalidate) && _lyrics is not null)
             {
@@ -6443,32 +3649,27 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 _syntheticSessionAttached = true;
 
                 var hadPreviousTrack = _cachedHasRealTitle || !string.IsNullOrEmpty(_cachedTitle);
-                var rawPrevTimelineUpdatedUtc = _lastTimelineUpdatedUtc != DateTime.MinValue
-                    ? _lastTimelineUpdatedUtc
-                    : _cachedTimelineUpdatedUtc;
-                var prevTimelineUpdatedUtc = _prevSwitchBaselineTimelineUpdatedUtc != DateTime.MinValue
-                    ? _prevSwitchBaselineTimelineUpdatedUtc
-                    : rawPrevTimelineUpdatedUtc;
+                var prevTimelineUpdatedUtc = _timelineEngine.GetEffectivePrevTimelineUpdatedUtc();
 
                 var trackChanged = IsTrackIdentityChanged(
                     _cachedTitle, _cachedArtist, _cachedSearchArtist, _cachedAlbum, _cachedSourceAppId, _cachedGenre,
                     cleanTitle, cleanArtist, cleanRawArtist, cleanAlbum, cleanAppId, cleanGenre);
                 committedTrackChanged = trackChanged;
                 var ncmEnriched = !trackChanged && IsNcmIdEnriched(_cachedGenre, cleanGenre);
-                var quarantinedUnchanged = !trackChanged && _quarantineActive;
+                var quarantinedUnchanged = !trackChanged && _timelineEngine.QuarantineActive;
                 var lyricDurationInvalidate = !trackChanged
                     && !quarantinedUnchanged
                     && ShouldInvalidateLyricsOnDurationChange(_committedDuration, trackDuration, cleanGenre);
                 if (trackChanged) _earPlaybackGeneration++;
 
-                var prevDuration = _prevSwitchBaselineDuration ?? (_committedDuration ?? _cachedDuration);
+                var prevDuration = _timelineEngine.PrevSwitchBaselineDuration ?? (_committedDuration ?? _cachedDuration);
                 var nowUtc = trackChangedUtc ?? UtcNow();
                 var nowTick = _clockMs();
                 var effectiveDuration = quarantinedUnchanged ? null : trackDuration;
                 var sampleUpdatedUtc = timelineUpdatedUtc ?? DateTime.MinValue;
                 DateTime acceptedSwitchMinUtc = DateTime.MinValue;
                 var matchedPreDeliveredSwitch = trackChanged
-                    && MatchesPreDeliveredSwitchTimelineLocked(sampleUpdatedUtc, trackDuration, nowTick, out acceptedSwitchMinUtc);
+                    && _timelineEngine.MatchesPreDeliveredSwitchTimeline(sampleUpdatedUtc, trackDuration, nowTick, out acceptedSwitchMinUtc);
                 if (trackChanged && IsStalePreSwitchTimeline(
                     hadPreviousTrack, nowUtc, nowTick, prevTimelineUpdatedUtc, sampleUpdatedUtc, nowTick,
                     sampleRaw: trackPosition, prevTrackDuration: prevDuration, sampleDuration: trackDuration,
@@ -6494,30 +3695,28 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 if (trackChanged)
                 {
                     _seekGeneration++;
-                    _reconcileGeneration++;
-                    _metadataRefreshFailedPending = false;
-                    _metadataRetryAttempt = 0;
+                    _reconcileScheduler.BumpGenerationLocked();
+                    _reconcileScheduler.ClearFailureStateLocked();
                     _lyricLines = null;
                     sourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
-                    _timerElapsed = TimeSpan.Zero;
-                    _timerLastTickMs = 0;
-                    _timerWasPlaying = false;
-                    _trackChangedAt = DateTimeOffset.Now;
-                    _trackChangedTickMs = nowTick;
-                    _trackChangedUtc = nowUtc;
-                    _trackSwitchFromPrevious = hadPreviousTrack;
-                    _prevTrackTimelineUpdatedUtc = prevTimelineUpdatedUtc;
-                    _prevTrackDuration = prevDuration;
                     _currentTrackRecorded = false;
-                    ResetCachedStateLocked(clearTrackAndArtwork: false);
-                    _acceptedSwitchTimelineMinUtc = matchedPreDeliveredSwitch ? acceptedSwitchMinUtc : DateTime.MinValue;
+
+                    _cachedSessionActive = false;
+                    _cachedSessionPlaying = false;
+                    _cachedPlaybackRate = 1.0;
+                    _cachedCanSeekControl = true;
+                    _reconcileScheduler.ClearStrengthAndCooldownLocked();
+                    _timelineEngine.RecordTrackSwitch(
+                        hadPreviousTrack, nowUtc, nowTick, prevTimelineUpdatedUtc, prevDuration,
+                        matchedPreDeliveredSwitch, acceptedSwitchMinUtc, isPlayingNow);
+                    _timingCalibrator.InvalidatePendingLocked(resetPauseBaseline: true);
+                    _roseStabilizer.Reset();
+                    _netEaseEvidence.Reset();
 
                     if (isPlayingNow)
                     {
                         _cachedSessionActive = true;
                         _cachedSessionPlaying = true;
-                        _timerWasPlaying = true;
-                        _timerLastTickMs = nowTick;
                     }
                 }
                 else if (ncmEnriched || lyricDurationInvalidate)
@@ -6557,7 +3756,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             _lyricConfigGeneration++;
             _roseStabilizer.Reset();
             if (bypassTitleHold)
-                _trackChangedAt = DateTimeOffset.Now.AddMilliseconds(-(TitleHoldMs + 500));
+                _timelineEngine.TrackChangedAt = DateTimeOffset.Now.AddMilliseconds(-(TitleHoldMs + 500));
             TrySetCurrentLyricSourceLocked(lines is { Length: > 0 } ? LyricSourceKind.NetEaseLrc : LyricSourceKind.None);
         }
     }
@@ -6576,7 +3775,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             lock (_stateLock)
             {
                 if (!_disposed && _syntheticSessionAttached)
-                    _timelineEventSeq++;
+                    _timelineEngine.IncrementTimelineEventSeq();
             }
         }
         PublishStateCore(
@@ -6599,7 +3798,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             _syntheticSessionAttached = false;
             _hasActiveOrPausedMedia = false;
             _lastPublishedMediaState = PublishedMediaState.None;
-            _reconcileGeneration++;
+            _reconcileScheduler.BumpGenerationLocked();
             ResetCachedStateLocked(clearTrackAndArtwork: true);
             sourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
             LastScheduledTickDelayMsForTest = -1;
@@ -6647,9 +3846,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     _hasActiveOrPausedMedia = false;
                     _cachedSessionActive = false;
                     _cachedSessionPlaying = false;
-                    _reconcileGeneration++;
-                    _metadataRefreshFailedPending = false;
-                    _metadataRetryAttempt = 0;
+                    _reconcileScheduler.BumpGenerationLocked();
+                    _reconcileScheduler.ClearFailureStateLocked();
                     ClearDivergenceAndQuarantineLocked();
                     _netEaseEvidence.Reset();
                     _netEaseAudioConfirmed = false;
@@ -6660,8 +3858,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             CancelMetadataRetry();
             CancelReconcileFollowup();
             if (stoppedSourceReset) NotifyLyricSourceChanged(LyricSourceKind.None);
-            _pipelineCalibrator.InvalidatePending(resetPauseBaseline: true);
-            SyncAudioPulseCalibrationArmed();
+            _timingCalibrator.InvalidatePending(_stateLock, resetPauseBaseline: true);
             UpdatePipelineCalibrationDelta(0, republish: false);
             StopTick();
             if (!IsDisposed) ActivityChanged?.Invoke(null);
@@ -6782,58 +3979,23 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 var wasConfirmed = _netEaseAudioConfirmed;
                 _netEaseAudioConfirmed = confirmed;
 
-                if (confirmed)
+                var fb = NetEaseTrackResolver.EvaluateOpenedFallbackTransition(
+                    confirmed, wasConfirmed, measuredSignal, (int)_lastPublishedMediaState);
+                usingNetEaseFallback = fb.UsingFallback;
+                isPlaying = fb.IsPlaying;
+                isPaused = fb.IsPaused;
+                if (!confirmed)
                 {
-                    usingNetEaseFallback = true;
-                    isPlaying = true;
-                    isPaused = false;
-                }
-                else
-                {
-                    usingNetEaseFallback = false;
-                    isPlaying = false;
-                    isPaused = false;
                     _cachedSessionActive = false;
                     _cachedSessionPlaying = false;
                     _cachedCanSeekControl = false;
-                    _cachedTimelineRaw = null;
-                    _cachedTimelineUpdatedUtc = DateTime.MinValue;
-                    AdvanceTimerLocked(false, sampleTick, osSleepMs: 0, playbackRate: 1.0);
-                    _lastValidPosition = null;
-                    _lastValidPositionTickMs = 0;
-                    _posWasPlaying = false;
-                    ClearOptimisticSeekLocked();
+                    _timelineEngine.ClearForFallbackSilenceOrActive(sampleTick, _cachedDuration);
                     fallbackSourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
-
-                    if (measuredSignal == NetEasePlaybackEvidence.Signal.Muted)
-                    {
-                        _hasActiveOrPausedMedia = false;
-                        if (_lastPublishedMediaState != PublishedMediaState.None)
-                        {
-                            _lastPublishedMediaState = PublishedMediaState.None;
-                            emitNullInstead = true;
-                        }
-                        else
-                        {
-                            suppressEmit = true;
-                        }
-                    }
-                    else if (wasConfirmed)
-                    {
-                        _hasActiveOrPausedMedia = false;
-                        _lastPublishedMediaState = PublishedMediaState.PausedDwell;
-                        emitExitedFallbackPaused = true;
-                    }
-                    else if (_lastPublishedMediaState == PublishedMediaState.Playing)
-                    {
-                        _hasActiveOrPausedMedia = false;
-                        _lastPublishedMediaState = PublishedMediaState.None;
-                        emitNullInstead = true;
-                    }
-                    else
-                    {
-                        suppressEmit = true;
-                    }
+                    if (fb.ResetActiveOrPausedMedia) _hasActiveOrPausedMedia = false;
+                    _lastPublishedMediaState = (PublishedMediaState)fb.NextPublishedState;
+                    suppressEmit = fb.SuppressEmit;
+                    emitNullInstead = fb.EmitNullInstead;
+                    emitExitedFallbackPaused = fb.EmitExitedFallbackPaused;
                 }
             }
 
@@ -6844,19 +4006,18 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             album = _cachedAlbum;
             sourceAppId = _cachedSourceAppId;
             genre = _cachedGenre;
-            artwork = _cachedArtwork;
-            accent = _cachedAccent;
+            artwork = _artworkCache.Artwork;
+            accent = _artworkCache.Accent;
             lyrics = _lyrics;
             lines = _lyricLines;
             lyricFetchSuspended = _lyricFetchSuspendDepth > 0;
             cachedLyricSource = CurrentLyricSource;
-            trackChangedAt = _trackChangedAt;
+            trackChangedAt = _timelineEngine.TrackChangedAt;
             publishGeneration = _seekGeneration;
             lyricConfigGeneration = _lyricConfigGeneration;
             publishWriteGen = Interlocked.Read(ref _recentWriteGeneration);
             publishWriteEpoch = _recentStore.CurrentWriteEpoch;
-            lyricOffsetMs = _lyricOffsetMs;
-            outputLatencyMs = _outputLatencyMs;
+            (lyricOffsetMs, outputLatencyMs) = _timingCalibrator.ReadTimingLocked();
 
             if (suppressEmit || emitNullInstead || emitExitedFallbackPaused)
             {
@@ -6874,16 +4035,10 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 _cachedSessionActive = true;
                 _cachedSessionPlaying = true;
                 _cachedCanSeekControl = false;
-                _cachedTimelineRaw = null;
-                _cachedTimelineUpdatedUtc = DateTime.MinValue;
                 _lastPublishedMediaState = PublishedMediaState.Playing;
 
                 // 网易云 Opened 音频证据兜底：不推进内置假计时器、不外推静止时间轴、不伪造进度与歌词
-                AdvanceTimerLocked(false, _clockMs(), osSleepMs: 0, playbackRate: 1.0);
-                _lastValidPosition = null;
-                _lastValidPositionTickMs = 0;
-                _posWasPlaying = false;
-                ClearOptimisticSeekLocked();
+                _timelineEngine.ClearForFallbackSilenceOrActive(_clockMs(), _cachedDuration);
                 fallbackSourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
 
                 position = null;
@@ -6901,17 +4056,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     out artBytesToRecord,
                     out accentHexToRecord);
 
-                var fallbackTick = _clockMs();
-                if (_lastNoTimelineReconcileTickMs == 0)
-                {
-                    _lastNoTimelineReconcileTickMs = fallbackTick;
-                }
-                else if (fallbackTick < _lastNoTimelineReconcileTickMs
-                    || fallbackTick - _lastNoTimelineReconcileTickMs >= NoTimelineReconcileIntervalMs)
-                {
-                    _lastNoTimelineReconcileTickMs = fallbackTick;
-                    noTimelineReconcileDue = true;
-                }
+                noTimelineReconcileDue = _timelineEngine.CheckNoTimelineReconcileDue(_clockMs());
             }
             else
             {
@@ -6927,52 +4072,38 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 var posNowTick = _clockMs();
                 publishPosTickMs = posNowTick;
                 var posNowUnbiased = _unbiasedClockMs();
-                osSleepMs = SampleOsSleepGapLocked(posNowTick, posNowUnbiased);
+                osSleepMs = _timelineEngine.SampleOsSleepGap(posNowTick, posNowUnbiased);
 
-                explicitSeekForLyric = _optimisticSeekPosition is not null
-                    || (_awaitingPostSeekTimeline && posNowTick <= _postSeekBypassUntilTickMs);
+                explicitSeekForLyric = _timelineEngine.IsExplicitSeekActive(posNowTick);
 
-                if (isPlaying && !_timerWasPlaying) _earPlaybackGeneration++;
-                AdvanceTimerLocked(isPlaying, posNowTick, osSleepMs, playbackRate);
-                (position, duration) = ComputePositionLocked(
-                    snapRaw, snapDur, snapUpdatedUtc, isPlaying, playbackRate, posNowTick, osSleepMs,
-                    out divergenceToReconcile, out pastEndWatchdogDue, out var quarantined);
+                if (isPlaying && !_timelineEngine.TimerWasPlaying) _earPlaybackGeneration++;
+                _timelineEngine.AdvanceFallbackTimer(isPlaying, posNowTick, osSleepMs, playbackRate, _cachedDuration);
+                (position, duration) = _timelineEngine.ComputePosition(
+                    snapRaw, snapDur, snapUpdatedUtc, isPlaying, playbackRate, UtcNow(), posNowTick, osSleepMs,
+                    _cachedHasRealTitle, _cachedDuration, _committedDuration,
+                    _reconcileScheduler.MetadataRefreshFailedPending, _reconcileScheduler.MetadataRefreshInFlight,
+                    out var divergenceDecision, out pastEndWatchdogDue, out var quarantined);
+                divergenceToReconcile = (TimelineDivergenceKind)divergenceDecision;
 
                 if (!quarantined)
                 {
-                    _cachedTimelineRaw = snapRaw;
-                    _cachedTimelineUpdatedUtc = snapUpdatedUtc;
+                    _timelineEngine.CachedTimelineRaw = snapRaw;
+                    _timelineEngine.CachedTimelineUpdatedUtc = snapUpdatedUtc;
                 }
 
                 if (!isPlaying && !quarantined)
                 {
                     // 暂停时停止背景对账与超时看门狗，保证暂停态零后台轮询（0% 空闲 CPU）
-                    _pastEndWatchdogStep = 0;
-                    _lastPastEndReconcileTickMs = 0;
-                    _lastNoTimelineReconcileTickMs = 0;
-                    if (_activeReconcileStrength != ReconcileStrength.None)
-                    {
-                        _reconcileGeneration++;
-                        _activeReconcileStrength = ReconcileStrength.None;
-                        cancelFollowupOnPause = true;
-                    }
+                    _timelineEngine.ResetPauseWatchdogs();
+                    cancelFollowupOnPause = _reconcileScheduler.TryCancelFollowupOnPauseLocked();
                 }
                 else if (isPlaying && !quarantined && (snapRaw is null || snapDur is not { } validSnapDur || validSnapDur <= TimeSpan.Zero))
                 {
-                    if (_lastNoTimelineReconcileTickMs == 0)
-                    {
-                        _lastNoTimelineReconcileTickMs = posNowTick;
-                    }
-                    else if (posNowTick < _lastNoTimelineReconcileTickMs
-                        || posNowTick - _lastNoTimelineReconcileTickMs >= NoTimelineReconcileIntervalMs)
-                    {
-                        _lastNoTimelineReconcileTickMs = posNowTick;
-                        noTimelineReconcileDue = true;
-                    }
+                    noTimelineReconcileDue = _timelineEngine.CheckNoTimelineReconcileDue(posNowTick);
                 }
                 else if (isPlaying && snapRaw is not null && snapDur is { } activeSnapDur && activeSnapDur > TimeSpan.Zero)
                 {
-                    _lastNoTimelineReconcileTickMs = 0;
+                    _timelineEngine.ResetNoTimelineWatchdog();
                 }
 
                 if (!quarantined && duration is { } d && d > TimeSpan.Zero)
@@ -7000,8 +4131,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 }
 
                 cachedDuration = duration ?? _cachedDuration;
-                lastValidPosition = _lastValidPosition;
-                timerElapsed = _timerElapsed;
+                lastValidPosition = _timelineEngine.LastValidPosition;
+                timerElapsed = _timelineEngine.TimerElapsed;
 
                 // 若歌曲先以 Paused 接入、随后用户按播放恢复，补记进最近播放历史（同时释放原始封面字节）
                 shouldRecordOnResume = TryTakeResumeRecordLocked(
@@ -7118,68 +4249,17 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         else
         {
             var calEffective = position ?? (lastValidPosition ?? timerElapsed);
-            var baseLeadMs = SourcePipelineLeadMs(sourceAppId, genre);
-            AudioPulse? pulse;
-            string? authoritativeDeviceId;
-            lock (_stateLock)
-            {
-                pulse = _audioPulse;
-                authoritativeDeviceId = _authoritativeOutputDeviceId;
-            }
-
-            bool audioCaptureReady;
-            long captureReadyTickMs;
-            long lastAudioSignalTickMs;
-            string? liveDeviceId;
-            if (AudioPulseStateProbeForTest is { } probe)
-            {
-                (audioCaptureReady, captureReadyTickMs, lastAudioSignalTickMs, liveDeviceId) = probe();
-            }
-            else if (pulse is not null)
-            {
-                audioCaptureReady = pulse.IsAvailable;
-                captureReadyTickMs = pulse.CaptureReadyTickMs;
-                lastAudioSignalTickMs = pulse.LastSignalTickMs;
-                liveDeviceId = pulse.CurrentDeviceId;
-            }
-            else
-            {
-                audioCaptureReady = false;
-                captureReadyTickMs = 0;
-                lastAudioSignalTickMs = 0;
-                liveDeviceId = null;
-            }
-
-            if (!string.IsNullOrWhiteSpace(authoritativeDeviceId))
-            {
-                // 已有权威输出设备 ID 时，若 AudioPulse 仍挂在旧设备会话上，视作采集未就绪，绝不把设备桶回退到旧设备
-                if (!string.IsNullOrWhiteSpace(liveDeviceId)
-                    && !string.Equals(liveDeviceId.Trim(), authoritativeDeviceId, StringComparison.OrdinalIgnoreCase))
-                {
-                    audioCaptureReady = false;
-                }
-            }
-            else if (!string.IsNullOrWhiteSpace(liveDeviceId))
-            {
-                _pipelineCalibrator.SetOutputDevice(liveDeviceId);
-            }
-
-            var lastStutterTickMs = AudioStutterTickProbeForTest?.Invoke() ?? pulse?.LastStutterTickMs ?? 0;
-            _pipelineCalibrator.ObservePlayback(
+            var pipelineCalDeltaMs = _timingCalibrator.ObservePlaybackAndCalibrate(
+                _stateLock,
                 sourceAppId,
                 isPlaying,
                 calEffective,
                 cachedDuration,
-                baseLeadMs,
                 _clockMs(),
-                lastAudioSignalTickMs,
-                audioCaptureReady,
-                captureReadyTickMs,
                 genre,
-                lastStutterTickMs,
-                osSleepMs);
-            pulse?.SetCalibrationArmed(_pipelineCalibrator.HasPendingResume);
-            var pipelineCalDeltaMs = _pipelineCalibrator.GetCalibrationDeltaMs(sourceAppId, baseLeadMs, genre);
+                osSleepMs,
+                AudioPulseStateProbeForTest,
+                AudioStutterTickProbeForTest);
             UpdatePipelineCalibrationDelta(pipelineCalDeltaMs, republish: false);
 
             if (!isPlaying)
@@ -7205,17 +4285,49 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
             staleDurationLyricsToCancel?.CancelPendingLyricFetches();
 
-            (lyric, lyricSub, lyricPhonetic, lyricOriginal) = CurrentLyric(
-                lyrics, ref lines, cachedLyricSource, hasRealTitle, title, searchArtist, album, cachedDuration, genre,
-                trackChangedAt, position, lastValidPosition, timerElapsed, sourceAppId,
-                effectiveLyricOffsetMs, outputLatencyMs, pipelineCalDeltaMs,
-                isPlaying, playbackRate, publishPosTickMs, explicitSeekForLyric,
-                out lyricQueryPosition, out titleHoldRemainingMs, out var resolvedLyricSource, out cue, out isInstrumental,
-                out introVocalEnd,
+            var resolved = NetEaseTrackResolver.ResolveCurrentLyric(
+                lyrics,
+                _roseStabilizer,
+                lines,
+                cachedLyricSource,
+                TranslationMode,
+                hasRealTitle,
+                title,
+                searchArtist,
+                album,
+                cachedDuration,
+                genre,
+                trackChangedAt,
+                position,
+                lastValidPosition,
+                timerElapsed,
+                sourceAppId,
+                effectiveLyricOffsetMs,
+                outputLatencyMs,
+                pipelineCalDeltaMs,
+                isPlaying,
+                playbackRate,
+                publishPosTickMs,
+                explicitSeekForLyric,
+                PublishFromCache,
                 suppressNewFetch: lyricFetchSuspended);
 
+            lines = resolved.Lines;
+            lyric = resolved.Main;
+            lyricSub = resolved.Sub;
+            lyricPhonetic = resolved.Phonetic;
+            lyricOriginal = resolved.Original;
+            lyricQueryPosition = resolved.QueryPosition;
+            titleHoldRemainingMs = resolved.TitleHoldRemainingMs;
+            cue = resolved.Cue;
+            isInstrumental = resolved.IsInstrumental;
+            introVocalEnd = resolved.IntroVocalEnd;
+            if (resolved.DebugState is not null) DebugLyricState = resolved.DebugState;
+            if (resolved.MissDiagnosticMessage is not null)
+                LogDiagRateLimited($"lyric:{title}", resolved.MissDiagnosticMessage, minIntervalMs: 30_000);
+
             LyricSourceKind? lyricSourceToNotify = null;
-            if (resolvedLyricSource is { } nextSrc)
+            if (resolved.ResolvedLyricSource is { } nextSrc)
             {
                 lock (_stateLock)
                 {
@@ -7297,7 +4409,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     sourceAppId,
                     effectiveLyricOffsetMs,
                     outputLatencyMs,
-                    Volatile.Read(ref _currentPipelineCalibrationDeltaMs),
+                    _timingCalibrator.CurrentPipelineCalibrationDeltaMs,
                     genre);
             var (resolvedAppId, resolvedAppName, resolvedAppIcon) = ResolveSourceAppPresentation(sourceAppId);
             ActivityChanged?.Invoke(BuildIslandActivity(
@@ -7415,190 +4527,18 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         MainSlotWeight = isPlaying ? IslandSlotWeights.MediaPlaying : IslandSlotWeights.MediaPaused,
     };
 
-    internal static string FormatTranslationCode(LyricTranslationMode mode) => mode switch
-    {
-        LyricTranslationMode.Both => "bo",
-        LyricTranslationMode.TranslationOnly => "tr",
-        LyricTranslationMode.OriginalOnly => "or",
-        _ => "??",
-    };
+    // 供同类型 partial 文件 MediaSessionProvider.Ear.cs 读取内置计时器播放态（保持零改动兼容）
+    private bool _timerWasPlaying => _timelineEngine.TimerWasPlaying;
 
-    internal static string FormatLyricSourceCode(LyricSourceKind source) => source switch
-    {
-        LyricSourceKind.AmllTtml => "amll",
-        LyricSourceKind.NetEaseYrc => "yrc",
-        LyricSourceKind.NetEaseLrc => "lrc",
-        LyricSourceKind.Lrclib => "lrclib",
-        LyricSourceKind.LrclibWithNetEaseTranslation => "lrclib+t",
-        _ => "none",
-    };
+    internal static string FormatTranslationCode(LyricTranslationMode mode)
+        => NetEaseTrackResolver.FormatTranslationCode(mode);
 
-    /// <summary>
-    /// 当前该显示的那句歌词。
-    ///
-    /// **完全依赖播放器上报 timeline**：没有位置就无从知道唱到哪了，
-    /// 这时返回 null 而不是从第一句开始猜 —— 一句对不上的歌词比没有歌词更碍眼。
-    /// 网易云需要装 InfLink 插件才有 timeline（见 README）。
-    /// </summary>
-    private (string? Main, string? Sub, string? Phonetic, string? Original) CurrentLyric(
-        LyricsService? lyrics,
-        ref LyricLine[]? lines,
-        LyricSourceKind cachedSource,
-        bool hasRealTitle,
-        string title,
-        string searchArtist,
-        string? album,
-        TimeSpan? duration,
-        string genre,
-        DateTimeOffset trackChangedAt,
-        TimeSpan? reported,
-        TimeSpan? lastValidPosition,
-        TimeSpan timerElapsed,
-        string? sourceAppId,
-        int lyricOffsetMs,
-        int outputLatencyMs,
-        int pipelineCalibrationDeltaMs,
-        bool isPlaying,
-        double playbackRate,
-        long nowTickMs,
-        bool explicitSeek,
-        out TimeSpan? queryPosition,
-        out double? titleHoldRemainingMs,
-        out LyricSourceKind? resolvedLyricSource,
-        out LyricCue? cue,
-        out bool isInstrumental,
-        out TimeSpan? introVocalEnd,
-        bool suppressNewFetch = false)
-    {
-        cue = null;
-        isInstrumental = false;
-        introVocalEnd = null;
-        queryPosition = null;
-        titleHoldRemainingMs = null;
-        resolvedLyricSource = null;
+    internal static string FormatLyricSourceCode(LyricSourceKind source)
+        => NetEaseTrackResolver.FormatLyricSourceCode(source);
 
-        if (lyrics is null)
-        {
-            resolvedLyricSource = LyricSourceKind.None;
-            DebugLyricState = "off";
-            return (null, null, null, null);
-        }
+    internal static int SourcePipelineLeadMs(string? sourceAppId, string? genreTag = null)
+        => LyricsTimingCalibrator.SourcePipelineLeadMs(sourceAppId, genreTag);
 
-        if (!hasRealTitle && LyricsService.ExtractNcmId(genre) is null)
-        {
-            resolvedLyricSource = LyricSourceKind.None;
-            DebugLyricState = "notitle";
-            return (null, null, null, null);
-        }
-
-        var activeSource = cachedSource;
-
-        // 缓存里没有就顺手触发一次后台拉取，拉到后回调重新发布；切歌取消在途请求期间暂停新拉取，防误杀新曲请求
-        if (lines is null)
-        {
-            if (suppressNewFetch)
-                return (null, null, null, null);
-
-            if (!lyrics.TryGetWithSource(
-                title,
-                searchArtist,
-                genre,
-                sourceAppId,
-                TranslationMode != LyricTranslationMode.OriginalOnly,
-                out var fetched,
-                out var fetchedSource,
-                PublishFromCache,
-                album,
-                duration))
-            {
-                resolvedLyricSource = LyricSourceKind.None;
-                DebugLyricState = $"fetching/c{lyrics.CacheHits}/n{lyrics.Fetches}";
-                return (null, null, null, null);
-            }
-
-            lines = fetched;
-            activeSource = fetched is { Length: > 0 } ? fetchedSource : LyricSourceKind.None;
-            resolvedLyricSource = activeSource;
-        }
-
-        var stat = $"c{lyrics.CacheHits}/n{lyrics.Fetches}/m{lyrics.Misses}"
-            + (genre.Contains("NCM-", StringComparison.OrdinalIgnoreCase) ? "/id" : "/search")
-            + $"/{FormatLyricSourceCode(activeSource)}";
-
-        if (lines is null || lines.Length == 0)
-        {
-            DebugLyricState = $"nomatch/{stat}/{lyrics.LastError}";
-            if (!string.IsNullOrWhiteSpace(lyrics.LastError) && lyrics.LastError != "-")
-            {
-                LogDiagRateLimited(
-                    $"lyric:{title}",
-                    $"歌词未命中 title={title} stat={stat} err={lyrics.LastError}",
-                    minIntervalMs: 30_000);
-            }
-            return (null, null, null, null);
-        }
-
-        // 换歌后先让歌名站一会儿。返回 null，岛体那边就显示「歌名 + 艺人」——
-        // 与"前奏还没唱到第一句"走的是同一条路径，不需要额外的状态。
-        var held = (DateTimeOffset.Now - trackChangedAt).TotalMilliseconds;
-        if (held < TitleHoldMs)
-        {
-            var remaining = TitleHoldMs - held;
-            titleHoldRemainingMs = remaining;
-            DebugLyricState = $"{lines.Length}line/hold{remaining:F0}ms/{stat}";
-            return (null, null, null, null);
-        }
-
-        // 真实 timeline 优先；没有就用 3s 容错平滑值或自己数的秒兜底。
-        // 叠加独立动画前瞻，再扣掉播放器上报领先出声的固定量、输出设备自动延迟与用户微调偏移。
-        var effective = reported ?? (lastValidPosition ?? timerElapsed);
-        var rawPosition = ComputeLyricQueryPosition(effective, sourceAppId, lyricOffsetMs, outputLatencyMs, pipelineCalibrationDeltaMs, genre);
-        var source = reported is not null ? "smtc" : (lastValidPosition is not null ? "smooth" : "timer");
-
-        var (line, resolvedCue, position) = _roseStabilizer.Resolve(
-            lines,
-            rawPosition,
-            isPlaying,
-            playbackRate,
-            nowTickMs,
-            lyricOffsetMs + outputLatencyMs,
-            explicitSeek);
-        queryPosition = position;
-        cue = resolvedCue;
-        isInstrumental = line is { Text: var rawText } && Lyrics.IsInstrumentalNotice(rawText);
-        if (!isInstrumental && line is null && resolvedCue is null
-            && Lyrics.ResolveIntroVocalTime(lines, duration) is { } firstVocal
-            && position < firstVocal)
-        {
-            introVocalEnd = firstVocal;
-        }
-        var (main, sub) = Lyrics.Present(line, TranslationMode);
-        var phonetic = !isInstrumental && line is { Text: var t, Phonetic: var ph }
-            && !string.IsNullOrWhiteSpace(t) && !string.IsNullOrWhiteSpace(ph)
-            ? ph.Trim()
-            : null;
-        var original = !isInstrumental && line is { Text: var orig } && !string.IsNullOrWhiteSpace(orig)
-            ? orig.Trim()
-            : null;
-
-        DebugLyricState = $"{lines.Length}line/{source}@{position.TotalSeconds:F0}s/{stat}"
-            + $"/{FormatTranslationCode(TranslationMode)}"
-            + (sub is not null ? "+t" : "")
-            + (isInstrumental ? "/inst" : cue?.End is not null ? "/rose" : line is null ? "/intro-or-outro" : $"/x{cue?.Repeat}");
-
-        return (main, sub, phonetic, original);
-    }
-
-    /// <summary>该播放器上报位置领先实际出声的固定毫秒数；没有实测数据的播放器返回 0。</summary>
-    internal static int SourcePipelineLeadMs(string? sourceAppId, string? genreTag = null) =>
-        LyricsService.IsNetEaseSource(sourceAppId, genreTag)
-            ? NeteasePipelineLeadMs
-            : 0;
-
-    /// <summary>
-    /// 纯函数：与歌词共享同一听感时间轴口径的单曲实时位置（含动画前瞻、播放器管道领先+自校准夹紧、蓝牙输出延迟及用户分设备手动微调），
-    /// 钳位在 ≥0 供单曲演出五幕与重音卡点使用。
-    /// </summary>
     internal static TimeSpan ComputeAudibleTrackPosition(
         TimeSpan effective,
         string? sourceAppId,
@@ -7607,37 +4547,19 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         int pipelineCalibrationDeltaMs = 0,
         string? genreTag = null,
         int visualLeadMs = LyricAnimationLeadMs)
-    {
-        var ms = effective.TotalMilliseconds
-            + visualLeadMs
-            - Math.Clamp(SourcePipelineLeadMs(sourceAppId, genreTag) + pipelineCalibrationDeltaMs, 0, 500)
-            - outputLatencyMs
-            - offsetMs;
-        return TimeSpan.FromMilliseconds(Math.Max(0.0, ms));
-    }
+        => LyricsTimingCalibrator.ComputeAudibleTrackPosition(
+            effective, sourceAppId, offsetMs, outputLatencyMs, pipelineCalibrationDeltaMs, genreTag, visualLeadMs);
 
-    /// <summary>
-    /// 纯函数：拿去查歌词的位置 = 播放位置 + 动画视觉前瞻 − 播放器固定领先量 − 输出设备自动延迟 − 用户偏移（正数延后）。
-    /// 结果可以为负（开头一小段），<see cref="Lyrics.LineAt"/> 会当作前奏处理。
-    /// </summary>
     internal static TimeSpan ComputeLyricQueryPosition(
         TimeSpan effective,
         string? sourceAppId,
         int offsetMs,
         int outputLatencyMs = 0,
         int pipelineCalibrationDeltaMs = 0,
-        string? genreTag = null) =>
-        effective + TimeSpan.FromMilliseconds(
-            LyricAnimationLeadMs
-            - Math.Clamp(SourcePipelineLeadMs(sourceAppId, genreTag) + pipelineCalibrationDeltaMs, 0, 500)
-            - outputLatencyMs
-            - offsetMs);
+        string? genreTag = null)
+        => LyricsTimingCalibrator.ComputeLyricQueryPosition(
+            effective, sourceAppId, offsetMs, outputLatencyMs, pipelineCalibrationDeltaMs, genreTag);
 
-    /// <summary>
-    /// 纯函数：计算下一次发布定时器的唤醒延迟（毫秒）。
-    /// 暂停返回 -1；关闭歌词返回 <see cref="TickPlainMs"/>；开启歌词时以 <see cref="TickWithLyricsMs"/> 为上限，
-    /// 当歌名驻留结束、彩窗 280ms 预展开边界或下一句歌词边界落在 &lt;110ms 窗口内时，缩短唤醒至边界后 +2ms（不低于 <see cref="MinLyricWakeDelayMs"/>）。
-    /// </summary>
     internal static int ComputeNextTickDelayMs(
         bool isPlaying,
         bool hasLyrics,
@@ -7646,95 +4568,9 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         double? titleHoldRemainingMs,
         LyricCue? activeCue = null,
         double playbackRate = 1.0)
-    {
-        if (!isPlaying) return -1;
-        if (!hasLyrics) return TickPlainMs;
+        => LyricsTimingCalibrator.ComputeNextTickDelayMs(
+            isPlaying, hasLyrics, lines, queryPosition, titleHoldRemainingMs, activeCue, playbackRate);
 
-        if (titleHoldRemainingMs is > 0)
-        {
-            if (titleHoldRemainingMs.Value < TickWithLyricsMs)
-                return Math.Clamp((int)Math.Ceiling(titleHoldRemainingMs.Value) + 2, MinLyricWakeDelayMs, TickWithLyricsMs);
-            return TickWithLyricsMs;
-        }
-
-        var rate = NormalizePlaybackRate(playbackRate);
-        var bestDueMs = (double)TickWithLyricsMs;
-
-        if (queryPosition is { } pos)
-        {
-            if (activeCue is { End: { } interludeEnd })
-            {
-                var preOpenAt = interludeEnd - TimeSpan.FromMilliseconds(IslandActivity.RosePreOpenLeadMs);
-                var remPreOpen = (preOpenAt - pos).TotalMilliseconds / rate;
-                if (remPreOpen > 0 && remPreOpen < bestDueMs)
-                    bestDueMs = remPreOpen;
-            }
-
-            if (lines is { Length: > 0 } && Lyrics.NextLineTime(lines, pos) is { } nextTime)
-            {
-                var rem = (nextTime - pos).TotalMilliseconds / rate;
-                if (rem > 0 && rem < bestDueMs)
-                    bestDueMs = rem;
-            }
-        }
-
-        if (bestDueMs < TickWithLyricsMs)
-            return Math.Clamp((int)Math.Ceiling(bestDueMs) + 2, MinLyricWakeDelayMs, TickWithLyricsMs);
-
-        return TickWithLyricsMs;
-    }
-
-    private long SampleOsSleepGapLocked(long nowTick, long nowUnbiased)
-    {
-        var prevTick = _lastTickMs;
-        var prevUnbiased = _lastUnbiasedTickMs;
-        _lastTickMs = nowTick;
-        _lastUnbiasedTickMs = nowUnbiased;
-
-        if (prevTick <= 0 || prevUnbiased <= 0) return 0;
-        var tickGap = nowTick - prevTick;
-        var unbiasedGap = nowUnbiased - prevUnbiased;
-        return ComputeOsSleepGapMs(tickGap, unbiasedGap);
-    }
-
-    /// <summary>
-    /// 维护内置计时器。每次发布都要调 —— 它靠"上一次是不是在播"来识别暂停与恢复，
-    /// 仅扣除真实 OS 休眠时长（由无偏中断时钟识别），不会在全屏/视觉挂起 &gt;30s 时丢掉后台播放时长。
-    /// </summary>
-    private void AdvanceTimerLocked(bool isPlaying, long nowTick, long osSleepMs, double playbackRate)
-    {
-        if (isPlaying)
-        {
-            if (!_timerWasPlaying || _timerLastTickMs == 0)
-            {
-                _timerLastTickMs = nowTick;
-            }
-            else
-            {
-                var rawDeltaMs = nowTick - _timerLastTickMs;
-                var awakeDeltaMs = Math.Max(0L, rawDeltaMs - Math.Max(0L, osSleepMs));
-                if (awakeDeltaMs > 0)
-                {
-                    var scaledMs = awakeDeltaMs * NormalizePlaybackRate(playbackRate);
-                    _timerElapsed += TimeSpan.FromMilliseconds(scaledMs);
-                    if (_cachedDuration is { } dur && dur > TimeSpan.Zero && _timerElapsed > dur)
-                        _timerElapsed = dur;
-                }
-                _timerLastTickMs = nowTick;
-            }
-        }
-        else
-        {
-            _timerLastTickMs = 0;
-        }
-
-        _timerWasPlaying = isPlaying;
-    }
-
-    /// <summary>
-    /// 纯函数：根据 SMTC 原始位置、时长、播放状态与上次上报基线推算当前位置。
-    /// 无 10 秒截断上限，依靠 <paramref name="duration"/> 钳位；只在上报值变化或非播放时刷新基线。
-    /// </summary>
     internal static (TimeSpan? Position, TimeSpan? Duration) ComputeTimelinePosition(
         TimeSpan raw,
         TimeSpan? duration,
@@ -7743,57 +4579,19 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         DateTime nowUtc,
         TimeSpan? prevReported,
         DateTime prevReportedAtUtc)
-    {
-        if (raw < TimeSpan.Zero) raw = TimeSpan.Zero;
+        => LyricsTimingCalibrator.ComputeTimelinePosition(
+            raw, duration, isPlaying, lastUpdatedUtc, nowUtc, prevReported, prevReportedAtUtc);
 
-        var validDuration = duration is { } d && d > TimeSpan.Zero ? d : (TimeSpan?)null;
-        TimeSpan position;
-
-        if (!isPlaying)
-        {
-            position = raw;
-        }
-        else
-        {
-            var baselineAt = prevReported is { } prev && prev == raw && prevReportedAtUtc != DateTime.MinValue
-                ? prevReportedAtUtc
-                : nowUtc;
-            var elapsed = nowUtc - baselineAt;
-            position = elapsed > TimeSpan.Zero ? raw + elapsed : raw;
-        }
-
-        if (validDuration is { } dur && position > dur)
-        {
-            position = dur;
-        }
-
-        return (position, validDuration);
-    }
-
-    /// <summary>连续播放时区分小幅 SMTC 抖动与真实进度跳转的阈值（毫秒）。</summary>
-    internal const double TimelineJitterSeekThresholdMs = 350.0;
-
-    /// <summary>连续播放遇到小幅 SMTC 漂移（≤ 350ms）时的阻尼收敛系数。</summary>
-    internal const double TimelineJitterBlendFactor = 0.35;
-
-    /// <summary>两次 SMTC 样本间隔超过该值（ms）视为非周期单次事件，不套用周期抖动阻尼。</summary>
-    internal const long TimelineOneShotUpdateGapMs = 2500;
-
-    /// <summary>原始上报位置显式回退达到该阈值（ms）时视为真实短距回拖而非抖动。</summary>
-    internal const double ExplicitBackwardRawSeekMs = 150.0;
-
-    internal const double MinPlaybackRate = 0.25;
-    internal const double MaxPlaybackRate = 4.0;
+    internal const double TimelineJitterSeekThresholdMs = LyricsTimingCalibrator.TimelineJitterSeekThresholdMs;
+    internal const double TimelineJitterBlendFactor = LyricsTimingCalibrator.TimelineJitterBlendFactor;
+    internal const long TimelineOneShotUpdateGapMs = LyricsTimingCalibrator.TimelineOneShotUpdateGapMs;
+    internal const double ExplicitBackwardRawSeekMs = LyricsTimingCalibrator.ExplicitBackwardRawSeekMs;
+    internal const double MinPlaybackRate = LyricsTimingCalibrator.MinPlaybackRate;
+    internal const double MaxPlaybackRate = LyricsTimingCalibrator.MaxPlaybackRate;
 
     internal static double NormalizePlaybackRate(double? rate)
-    {
-        if (rate is not { } r || !double.IsFinite(r) || r <= 0.0) return 1.0;
-        return Math.Clamp(r, MinPlaybackRate, MaxPlaybackRate);
-    }
+        => LyricsTimingCalibrator.NormalizePlaybackRate(rate);
 
-    /// <summary>
-    /// 推进带状态的 SMTC 时间轴追踪器（兼容旧 12 参单测签名，转发至含速率与防棘轮状态的完整版本）。
-    /// </summary>
     internal static (TimeSpan? Position, TimeSpan? Duration) AdvanceTimelinePosition(
         TimeSpan raw,
         TimeSpan duration,
@@ -7807,34 +4605,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         ref long lastReportedTickMs,
         ref bool wasPlaying,
         TimeSpan? lastValidPosition = null)
-    {
-        double blockedNeg = 0;
-        long lastSampleTick = 0;
-        return AdvanceTimelinePosition(
-            raw,
-            duration,
-            isPlaying,
-            timelineUpdatedUtc,
-            nowUtc,
-            nowTick,
-            ref lastReportedPosition,
-            ref lastReportedAtUtc,
-            ref lastTimelineUpdatedUtc,
-            ref lastReportedTickMs,
-            ref wasPlaying,
-            ref blockedNeg,
-            ref lastSampleTick,
-            lastValidPosition);
-    }
+        => LyricsTimingCalibrator.AdvanceTimelinePosition(
+            raw, duration, isPlaying, timelineUpdatedUtc, nowUtc, nowTick,
+            ref lastReportedPosition, ref lastReportedAtUtc, ref lastTimelineUpdatedUtc,
+            ref lastReportedTickMs, ref wasPlaying, lastValidPosition);
 
-    /// <summary>
-    /// 推进带状态的 SMTC 时间轴追踪器（纯函数，可直接单测）：
-    /// - 暂停时若播放器未刷新位置和时间戳，冻结已推算的进度；恢复时按当前倍速补回已播放的部分；
-    /// - 首次接入或新鲜时间轴刷新时按倍速补偿 SMTC 上报滞后；
-    /// - 曲首缓冲归零（raw==0 重置）、歌名驻留期、主动 seek 后首个落地帧、显式短距回拖、非周期单次更新与 &gt;350ms 跳转均立即对齐；
-    /// - 周期小幅抖动（±350ms）按 0.35 阻尼平滑收敛且不倒走，同时累计被 floorPos 拦截的负向修正抵消后续正向尖峰，杜绝不对称正向棘轮漂移；
-    /// - 无有效 LastUpdatedTime 时通过显式事件序号（forceFreshSample）支持单曲循环 / 归零重播。
-    /// </summary>
     internal static (TimeSpan? Position, TimeSpan? Duration) AdvanceTimelinePosition(
         TimeSpan raw,
         TimeSpan duration,
@@ -7854,177 +4629,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         double prevPlaybackRate = 1.0,
         bool bypassJitterDamping = false,
         bool forceFreshSample = false)
-    {
-        var rate = NormalizePlaybackRate(playbackRate);
-        var prevRate = NormalizePlaybackRate(prevPlaybackRate);
-        if (raw < TimeSpan.Zero) raw = TimeSpan.Zero;
-        var validUpdated = timelineUpdatedUtc.Year >= 2020;
-        var hasPrev = lastReportedPosition != TimeSpan.MinValue && lastReportedTickMs != 0;
-        var rawChanged = !hasPrev || raw != lastReportedPosition;
-        var updatedChanged = validUpdated && timelineUpdatedUtc != lastTimelineUpdatedUtc;
-        var sameSample = !rawChanged && !updatedChanged;
-        var validDuration = duration > TimeSpan.Zero ? duration : (TimeSpan?)null;
-
-        if (sameSample && forceFreshSample && !validUpdated && raw == TimeSpan.Zero && hasPrev && lastReportedPosition == TimeSpan.Zero)
-        {
-            var currentEst = wasPlaying
-                ? raw + TimeSpan.FromMilliseconds(Math.Max(-TimelineJitterSeekThresholdMs, (nowTick - lastReportedTickMs) * prevRate))
-                : (lastValidPosition ?? TimeSpan.Zero);
-            if (currentEst > TimeSpan.FromSeconds(1))
-            {
-                sameSample = false;
-                bypassJitterDamping = true;
-            }
-        }
-
-        if (!isPlaying)
-        {
-            blockedNegativeMs = 0;
-            // 有些播放器只在曲首或跳转时更新 raw。首次暂停算到这一刻，后续重复通知保持冻结。
-            var frozen = raw;
-            if (sameSample)
-            {
-                if (wasPlaying)
-                {
-                    var elapsedMediaMs = Math.Max(-TimelineJitterSeekThresholdMs, (nowTick - lastReportedTickMs) * prevRate);
-                    frozen = raw + TimeSpan.FromMilliseconds(elapsedMediaMs);
-                    if (frozen < TimeSpan.Zero) frozen = TimeSpan.Zero;
-                    if (lastValidPosition is { } prevValid && frozen < prevValid) frozen = prevValid;
-                }
-                else
-                {
-                    frozen = lastValidPosition ?? raw;
-                }
-            }
-            if (validDuration is { } dur && frozen > dur) frozen = dur;
-            lastReportedPosition = raw;
-            lastReportedTickMs = nowTick;
-            lastReportedAtUtc = nowUtc;
-            if (validUpdated) lastTimelineUpdatedUtc = timelineUpdatedUtc;
-            if (!sameSample) lastSampleReceivedTickMs = nowTick;
-            wasPlaying = false;
-            return ComputeTimelinePosition(
-                frozen, duration, isPlaying: false, timelineUpdatedUtc, nowUtc, frozen, nowUtc);
-        }
-
-        if (sameSample && wasPlaying && Math.Abs(rate - prevRate) > 1e-4)
-        {
-            // 播放中切换倍速且播放器未发新时间轴样本：先按旧倍速结算到此刻，再按新倍速重锚基线，避免倍速切换瞬间跳秒
-            var currentElapsedMediaMs = Math.Max(-TimelineJitterSeekThresholdMs, (nowTick - lastReportedTickMs) * prevRate);
-            var currentPos = raw + TimeSpan.FromMilliseconds(currentElapsedMediaMs);
-            if (currentPos < TimeSpan.Zero) currentPos = TimeSpan.Zero;
-            if (validDuration is { } dRate && currentPos > dRate) currentPos = dRate;
-            var reanchoredWallMs = (long)Math.Round((currentPos - raw).TotalMilliseconds / rate);
-            lastReportedTickMs = nowTick - reanchoredWallMs;
-            lastReportedAtUtc = nowUtc.AddMilliseconds(-reanchoredWallMs);
-            blockedNegativeMs = 0;
-        }
-        else if (!sameSample || !wasPlaying)
-        {
-            long anchorWallMs = 0;
-            if (sameSample && lastValidPosition is { } paused)
-            {
-                // 保留原始上报值用于识别下一次跳转，只把暂停前已播放的时间按新倍速折算进新基线。
-                anchorWallMs = (long)Math.Round((paused - raw).TotalMilliseconds / rate);
-                blockedNegativeMs = 0;
-            }
-            else if (updatedChanged)
-            {
-                var lagMs = (nowUtc - timelineUpdatedUtc).TotalMilliseconds;
-                // 首次中途接入或连续播放中收到严格更新的 LastUpdatedTime 时，
-                // 若系统高负载导致读样滞后 >5s，只要推算位置仍在当前曲目时长窗口内（且 ≤ 1 小时防陈旧时间戳），按真实滞后外推；
-                // 暂停→恢复（!wasPlaying）或乱序旧时间戳仍维持 5s 紧上限，防止暂停时长误外推成跳秒。
-                var isNewerStamp = lastTimelineUpdatedUtc == DateTime.MinValue || timelineUpdatedUtc > lastTimelineUpdatedUtc;
-                var allowFullWindowLag = duration > TimeSpan.Zero && (!hasPrev || (wasPlaying && isNewerStamp));
-                var maxAllowedLagMs = allowFullWindowLag
-                    ? Math.Clamp((duration - raw).TotalMilliseconds / rate + 5000.0, 5000.0, 3_600_000.0)
-                    : 5000.0;
-                if (lagMs >= -500 && lagMs < maxAllowedLagMs)
-                {
-                    anchorWallMs = Math.Max(0, (long)Math.Round(lagMs));
-                }
-            }
-
-            if (wasPlaying && hasPrev && !sameSample)
-            {
-                var isTrackStartReset = raw == TimeSpan.Zero && updatedChanged && lastReportedPosition == TimeSpan.Zero;
-                var isExplicitBackwardRaw = raw < lastReportedPosition - TimeSpan.FromMilliseconds(ExplicitBackwardRawSeekMs);
-                var isOneShotUpdate = lastSampleReceivedTickMs > 0
-                    && nowTick - lastSampleReceivedTickMs > TimelineOneShotUpdateGapMs;
-
-                if (bypassJitterDamping || isTrackStartReset || isExplicitBackwardRaw || isOneShotUpdate)
-                {
-                    blockedNegativeMs = 0;
-                }
-                else
-                {
-                    var prevElapsedMediaMs = Math.Max(-TimelineJitterSeekThresholdMs, (nowTick - lastReportedTickMs) * prevRate);
-                    var predicted = lastReportedPosition + TimeSpan.FromMilliseconds(prevElapsedMediaMs);
-                    if (predicted < TimeSpan.Zero) predicted = TimeSpan.Zero;
-                    if (validDuration is { } dPred && predicted > dPred) predicted = dPred;
-
-                    var samplePos = raw + TimeSpan.FromMilliseconds(anchorWallMs * rate);
-                    if (validDuration is { } dSamp && samplePos > dSamp) samplePos = dSamp;
-
-                    var driftMs = (samplePos - predicted).TotalMilliseconds;
-                    // validPos 来自上一 tick，正常 500ms 步进时 samplePos - validPos 本就会超过 350ms；
-                    // 前向大跳已由 Math.Abs(driftMs) 捕获，此处仅拦截相对已展示位置大幅倒退的真实回跳。
-                    var validDriftOk = lastValidPosition is not { } validPos
-                        || (validPos - samplePos).TotalMilliseconds <= TimelineJitterSeekThresholdMs;
-                    if (Math.Abs(driftMs) <= TimelineJitterSeekThresholdMs && validDriftOk)
-                    {
-                        var stepMs = driftMs * TimelineJitterBlendFactor;
-                        if (stepMs > 0 && blockedNegativeMs > 0)
-                        {
-                            var absorbed = Math.Min(stepMs, blockedNegativeMs);
-                            stepMs -= absorbed;
-                            blockedNegativeMs -= absorbed;
-                        }
-
-                        var blended = predicted + TimeSpan.FromMilliseconds(stepMs);
-                        var floorPos = lastValidPosition ?? predicted;
-                        if (blended < floorPos)
-                        {
-                            blockedNegativeMs = Math.Min(
-                                TimelineJitterSeekThresholdMs,
-                                blockedNegativeMs + (floorPos - blended).TotalMilliseconds);
-                            blended = floorPos;
-                        }
-                        else if (stepMs < 0)
-                        {
-                            blockedNegativeMs = Math.Max(0, blockedNegativeMs + stepMs);
-                        }
-
-                        if (blended < TimeSpan.Zero) blended = TimeSpan.Zero;
-                        if (validDuration is { } dBlend && blended > dBlend) blended = dBlend;
-                        anchorWallMs = (long)Math.Round((blended - raw).TotalMilliseconds / rate);
-                    }
-                    else
-                    {
-                        blockedNegativeMs = 0;
-                    }
-                }
-            }
-            else if (!wasPlaying)
-            {
-                blockedNegativeMs = 0;
-            }
-
-            lastReportedPosition = raw;
-            lastReportedTickMs = nowTick - anchorWallMs;
-            lastReportedAtUtc = nowUtc.AddMilliseconds(-anchorWallMs);
-            if (validUpdated) lastTimelineUpdatedUtc = timelineUpdatedUtc;
-            if (!sameSample) lastSampleReceivedTickMs = nowTick;
-        }
-
-        wasPlaying = true;
-
-        var effectiveMediaMs = Math.Max(-TimelineJitterSeekThresholdMs, (nowTick - lastReportedTickMs) * rate);
-        var effectivePos = raw + TimeSpan.FromMilliseconds(effectiveMediaMs);
-        if (effectivePos < TimeSpan.Zero) effectivePos = TimeSpan.Zero;
-        if (validDuration is { } clampedDur && effectivePos > clampedDur) effectivePos = clampedDur;
-        return (effectivePos, validDuration);
-    }
+        => LyricsTimingCalibrator.AdvanceTimelinePosition(
+            raw, duration, isPlaying, timelineUpdatedUtc, nowUtc, nowTick,
+            ref lastReportedPosition, ref lastReportedAtUtc, ref lastTimelineUpdatedUtc,
+            ref lastReportedTickMs, ref wasPlaying, ref blockedNegativeMs, ref lastSampleReceivedTickMs,
+            lastValidPosition, playbackRate, prevPlaybackRate, bypassJitterDamping, forceFreshSample);
 
     internal static bool IsOptimisticSeekSuperseded(
         TimeSpan? raw,
@@ -8034,59 +4643,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         TimeSpan? baseRaw,
         DateTime baseUpdatedUtc,
         long nowTick)
-    {
-        if (nowTick < optimisticTickMs || nowTick - optimisticTickMs >= OptimisticSeekHoldMs)
-            return true;
-
-        if (raw is not { } r)
-            return false;
-
-        var hasValidUpdated = timelineUpdatedUtc.Year >= 2020;
-        var updatedAdvanced = hasValidUpdated
-            && (baseUpdatedUtc == DateTime.MinValue || timelineUpdatedUtc > baseUpdatedUtc);
-        var movedFromBase = baseRaw is null
-            || Math.Abs((r - baseRaw.Value).TotalMilliseconds) >= 400;
-        var nearTarget = Math.Abs((r - optimisticTarget).TotalMilliseconds) < 1200;
-
-        return (updatedAdvanced && movedFromBase) || (nearTarget && movedFromBase);
-    }
-
-    private static TimeSpan? TryComputeOptimisticSeekPosition(
-        TimeSpan? raw,
-        TimeSpan? duration,
-        DateTime timelineUpdatedUtc,
-        bool isPlaying,
-        TimeSpan? optimisticSeekPosition,
-        long optimisticSeekTickMs,
-        TimeSpan? baseRaw,
-        DateTime baseUpdatedUtc,
-        long nowTick,
-        double playbackRate = 1.0)
-    {
-        if (optimisticSeekPosition is not { } optPos)
-            return null;
-
-        if (IsOptimisticSeekSuperseded(
-            raw,
-            timelineUpdatedUtc,
-            optPos,
-            optimisticSeekTickMs,
-            baseRaw,
-            baseUpdatedUtc,
-            nowTick))
-        {
-            return null;
-        }
-
-        var rate = NormalizePlaybackRate(playbackRate);
-        var elapsed = isPlaying
-            ? TimeSpan.FromMilliseconds(Math.Max(0, nowTick - optimisticSeekTickMs) * rate)
-            : TimeSpan.Zero;
-        var extrapolated = optPos + elapsed;
-        return duration is { } d && d > TimeSpan.Zero
-            ? ClampPosition(extrapolated, d)
-            : extrapolated;
-    }
+        => LyricsTimingCalibrator.IsOptimisticSeekSuperseded(
+            raw, timelineUpdatedUtc, optimisticTarget, optimisticTickMs, baseRaw, baseUpdatedUtc, nowTick);
 
     internal static TimeSpan InterpolateTimelinePosition(
         TimeSpan? timelineRaw,
@@ -8107,347 +4665,293 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         DateTime nowUtc,
         long nowTick,
         double playbackRate = 1.0)
-    {
-        if (duration <= TimeSpan.Zero) return TimeSpan.Zero;
-        var rate = NormalizePlaybackRate(playbackRate);
-
-        if (TryComputeOptimisticSeekPosition(
-            timelineRaw,
-            duration,
-            timelineUpdatedUtc,
-            isPlaying,
-            optimisticSeekPosition,
-            optimisticSeekTickMs,
-            optimisticSeekBaseRaw,
-            optimisticSeekBaseUpdatedUtc,
-            nowTick,
-            rate) is { } optPos)
-        {
-            return optPos;
-        }
-
-        if (timelineRaw is { } raw)
-        {
-            var repPos = lastReportedPosition;
-            var repUtc = lastReportedAtUtc;
-            var tlUtc = lastTimelineUpdatedUtc;
-            var repTick = lastReportedTickMs;
-            var wasPlay = wasPlaying;
-            double blockedNeg = 0;
-            long lastSampleTick = 0;
-
-            var (pos, _) = AdvanceTimelinePosition(
-                raw,
-                duration,
-                isPlaying,
-                timelineUpdatedUtc,
-                nowUtc,
-                nowTick,
-                ref repPos,
-                ref repUtc,
-                ref tlUtc,
-                ref repTick,
-                ref wasPlay,
-                ref blockedNeg,
-                ref lastSampleTick,
-                lastValidPosition,
-                playbackRate: rate,
-                prevPlaybackRate: rate);
-
-            return ClampPosition(pos ?? TimeSpan.Zero, duration);
-        }
-
-        if (isPlaying && lastValidPosition is { } lastPos && lastValidPositionTickMs > 0)
-        {
-            var graceMs = nowTick - lastValidPositionTickMs;
-            if (graceMs >= 0 && graceMs < 3000)
-                return ClampPosition(lastPos + TimeSpan.FromMilliseconds(graceMs * rate), duration);
-        }
-
-        if (!isPlaying && lastValidPosition is { } pausedPos)
-            return ClampPosition(pausedPos, duration);
-
-        return TimeSpan.Zero;
-    }
-
-    private TimeSpan InterpolateSnapshotPositionLocked(
-        TimeSpan? raw,
-        DateTime tlUpdatedUtc,
-        bool isPlaying,
-        TimeSpan effectiveDuration,
-        DateTime nowUtc,
-        long nowTick)
-    {
-        return InterpolateTimelinePosition(
-            raw,
-            effectiveDuration,
-            tlUpdatedUtc,
-            isPlaying,
-            _lastReportedPosition,
-            _lastReportedAtUtc,
-            _lastTimelineUpdatedUtc,
-            _lastReportedTickMs,
-            _posWasPlaying,
-            _lastValidPosition,
-            _lastValidPositionTickMs,
-            _optimisticSeekPosition,
-            _optimisticSeekTickMs,
-            _optimisticSeekBaseRaw,
-            _optimisticSeekBaseUpdatedUtc,
-            nowUtc,
-            nowTick,
-            _cachedPlaybackRate);
-    }
-
-    /// <summary>
-    /// 实时播放位置与总时长。与 <see cref="ComputeProgress"/> 共用单次 timeline 读取。
-    /// </summary>
-    private (TimeSpan? Position, TimeSpan? Duration) ComputePositionLocked(
-        TimeSpan? rawOpt,
-        TimeSpan? tlDurOpt,
-        DateTime tlUpdatedOpt,
-        bool isPlaying,
-        double playbackRate,
-        long nowTick,
-        long osSleepMs,
-        out TimelineDivergenceKind divergenceToReconcile,
-        out bool pastEndWatchdogDue,
-        out bool quarantined)
-    {
-        divergenceToReconcile = TimelineDivergenceKind.None;
-        pastEndWatchdogDue = false;
-        quarantined = false;
-
-        var nowUtc = UtcNow();
-        var rate = NormalizePlaybackRate(playbackRate);
-        var freshTimelineEvent = _timelineEventSeq != _lastConsumedTimelineEventSeq;
-        _lastConsumedTimelineEventSeq = _timelineEventSeq;
-
-        // 仅扣除真实 OS 休眠时长（由 QueryUnbiasedInterruptTime 区分），绝不误扣全屏隐藏/息屏等视觉挂起期间的真实播放
-        if (_posWasPlaying && osSleepMs > 0 && _lastReportedTickMs > 0)
-        {
-            _lastReportedTickMs += osSleepMs;
-            if (_lastReportedAtUtc != DateTime.MinValue)
-                _lastReportedAtUtc = _lastReportedAtUtc.AddMilliseconds(osSleepMs);
-        }
-
-        if (_optimisticSeekPosition is not null)
-        {
-            var dur = tlDurOpt ?? _cachedDuration;
-            if (TryComputeOptimisticSeekPosition(
-                rawOpt,
-                dur,
-                tlUpdatedOpt,
-                isPlaying,
-                _optimisticSeekPosition,
-                _optimisticSeekTickMs,
-                _optimisticSeekBaseRaw,
-                _optimisticSeekBaseUpdatedUtc,
-                nowTick,
-                rate) is { } optPos)
-            {
-                _lastValidPosition = optPos;
-                _lastValidPositionTickMs = nowTick;
-                _timerElapsed = optPos;
-                _posWasPlaying = isPlaying;
-                _lastPosPlaybackRate = rate;
-                return (optPos, dur);
-            }
-
-            ClearOptimisticSeekLocked();
-        }
-
-        if (rawOpt is { } raw && tlDurOpt is { } duration && duration > TimeSpan.Zero)
-        {
-            var inTitleHold = _trackChangedTickMs > 0 && nowTick >= _trackChangedTickMs
-                && nowTick - _trackChangedTickMs < TitleHoldMs;
-            var postSeekBypass = _awaitingPostSeekTimeline && nowTick <= _postSeekBypassUntilTickMs;
-            if (_awaitingPostSeekTimeline && nowTick > _postSeekBypassUntilTickMs)
-                _awaitingPostSeekTimeline = false;
-
-            var validUpdated = tlUpdatedOpt.Year >= 2020;
-            var hasPrev = _lastReportedPosition != TimeSpan.MinValue && _lastReportedTickMs != 0;
-            if (!hasPrev && _trackSwitchFromPrevious)
-            {
-                var matchedPreDelivered = _acceptedSwitchTimelineMinUtc.Year >= 2020
-                    && validUpdated
-                    && tlUpdatedOpt >= _acceptedSwitchTimelineMinUtc;
-                if (IsStalePreSwitchTimeline(
-                    _trackSwitchFromPrevious, _trackChangedUtc, _trackChangedTickMs, _prevTrackTimelineUpdatedUtc, tlUpdatedOpt, nowTick,
-                    sampleRaw: raw, prevTrackDuration: _prevTrackDuration, sampleDuration: duration,
-                    timelineMatchedPreDeliveredSwitch: matchedPreDelivered))
-                {
-                    _posWasPlaying = isPlaying;
-                    _lastPosPlaybackRate = rate;
-                    return (null, null);
-                }
-                _trackSwitchFromPrevious = false;
-                _acceptedSwitchTimelineMinUtc = DateTime.MinValue;
-            }
-
-            var sampleChanged = !hasPrev || raw != _lastReportedPosition
-                || (validUpdated && tlUpdatedOpt != _lastTimelineUpdatedUtc);
-
-            // 检查是否处于疑似未刷新切歌的时间轴隔离窗口（防止旧歌退回 00:00 重唱前段歌词）
-            if (_quarantineActive)
-            {
-                if (!isPlaying)
-                {
-                    _quarantineActive = false;
-                    _quarantineExpiredForCurrentEpisode = false;
-                }
-                else
-                {
-                    var maxQuarantineMs = (_metadataRefreshFailedPending || _metadataRefreshInFlight)
-                        ? SuspectedSwitchQuarantineExtendedMs
-                        : SuspectedSwitchQuarantineMs;
-                    if (nowTick >= _quarantineStartedTickMs && nowTick - _quarantineStartedTickMs < maxQuarantineMs)
-                    {
-                        EnterOrUpdateQuarantineLocked(raw, duration, tlUpdatedOpt, nowTick);
-                        quarantined = true;
-                        divergenceToReconcile = TimelineDivergenceKind.QuarantineAndReconcile;
-                        _posWasPlaying = isPlaying;
-                        _lastPosPlaybackRate = rate;
-                        var holdDur = _preQuarantineDuration ?? _committedDuration ?? _cachedDuration ?? duration;
-                        var holdPos = ClampPosition(_lastValidPosition ?? _timerElapsed, holdDur);
-                        return (holdPos, holdDur);
-                    }
-
-                    // 隔离期届满：解除视觉冻结防死锁，但保留对账触发时间戳与旧曲基线，供后续切歌落地时直接采信新曲时间轴
-                    _quarantineActive = false;
-                    _quarantineExpiredForCurrentEpisode = true;
-                    if (validUpdated && (_reconcileTriggerTimelineUpdatedUtc == DateTime.MinValue
-                        || tlUpdatedOpt > _reconcileTriggerTimelineUpdatedUtc))
-                    {
-                        _reconcileTriggerTimelineUpdatedUtc = tlUpdatedOpt;
-                    }
-                    _reconcileTriggerDuration = duration;
-                    _reconcileTriggerTickMs = nowTick;
-                }
-            }
-            else
-            {
-                if (_quarantineExpiredForCurrentEpisode
-                    && _quarantinedDuration is { } qd
-                    && RecentMediaStore.DurationChanged(qd.TotalSeconds, duration.TotalSeconds))
-                {
-                    _quarantineExpiredForCurrentEpisode = false;
-                }
-
-                if (!_quarantineExpiredForCurrentEpisode)
-                {
-                    var isConfirmedSame = IsConfirmedSameTrackSampleLocked(duration, tlUpdatedOpt, validUpdated);
-                    var div = DetectTimelineMetadataDivergence(
-                        _cachedHasRealTitle,
-                        isPlaying,
-                        postSeekBypass,
-                        _metadataRefreshFailedPending,
-                        _committedDuration ?? _cachedDuration,
-                        _lastValidPosition,
-                        raw,
-                        duration,
-                        sampleChanged,
-                        freshTimelineEvent,
-                        isConfirmedSame);
-
-                    if (div == TimelineDivergenceKind.QuarantineAndReconcile)
-                    {
-                        EnterOrUpdateQuarantineLocked(raw, duration, tlUpdatedOpt, nowTick);
-                        quarantined = true;
-                        divergenceToReconcile = div;
-                        _posWasPlaying = isPlaying;
-                        _lastPosPlaybackRate = rate;
-                        var holdDur = _preQuarantineDuration ?? _committedDuration ?? _cachedDuration ?? duration;
-                        var holdPos = ClampPosition(_lastValidPosition ?? _timerElapsed, holdDur);
-                        return (holdPos, holdDur);
-                    }
-
-                    if (div == TimelineDivergenceKind.TriggerReconcile)
-                    {
-                        RecordReconcileTriggerLocked(duration, tlUpdatedOpt, nowTick);
-                        divergenceToReconcile = div;
-                    }
-                }
-            }
-
-            var (pos, dur) = AdvanceTimelinePosition(
-                raw,
-                duration,
-                isPlaying,
-                tlUpdatedOpt,
-                nowUtc,
-                nowTick,
-                ref _lastReportedPosition,
-                ref _lastReportedAtUtc,
-                ref _lastTimelineUpdatedUtc,
-                ref _lastReportedTickMs,
-                ref _posWasPlaying,
-                ref _timelineBlockedNegativeMs,
-                ref _lastTimelineSampleTickMs,
-                _lastValidPosition,
-                playbackRate: rate,
-                prevPlaybackRate: _lastPosPlaybackRate,
-                bypassJitterDamping: inTitleHold || postSeekBypass,
-                forceFreshSample: freshTimelineEvent);
-
-            _lastPosPlaybackRate = rate;
-            if (postSeekBypass && sampleChanged)
-                _awaitingPostSeekTimeline = false;
-
-            if (pos is { } validPos)
-            {
-                _lastValidPosition = validPos;
-                _lastValidPositionTickMs = nowTick;
-                _timerElapsed = validPos;   // 实时同步计时器基线，杜绝回落时产生时钟跳跃
-            }
-
-            if (isPlaying && dur is { } activeDur && activeDur > TimeSpan.Zero)
-            {
-                var unclampedMs = _lastReportedPosition.TotalMilliseconds
-                    + Math.Max(0.0, (nowTick - _lastReportedTickMs) * rate);
-                if (ShouldTriggerPastEndWatchdog(
-                    isPlaying, activeDur, unclampedMs, nowTick, _lastPastEndReconcileTickMs, _pastEndWatchdogStep))
-                {
-                    _lastPastEndReconcileTickMs = nowTick;
-                    _pastEndWatchdogStep++;
-                    pastEndWatchdogDue = true;
-                }
-                else if (unclampedMs < activeDur.TotalMilliseconds + PastEndWatchdogThresholdMs)
-                {
-                    _lastPastEndReconcileTickMs = 0;
-                    _pastEndWatchdogStep = 0;
-                }
-            }
-
-            return (pos, dur);
-        }
-
-        _posWasPlaying = isPlaying;
-        _lastPosPlaybackRate = rate;
-
-        // 容错与平滑过渡：若刚刚还在有效播放（3 秒内），继续沿着上一次有效位置按当前倍速外推
-        if (isPlaying && _lastValidPosition is { } lastPos && _lastValidPositionTickMs > 0)
-        {
-            var graceMs = nowTick - _lastValidPositionTickMs;
-            if (graceMs >= 0 && graceMs < 3000)
-            {
-                var smooth = lastPos + TimeSpan.FromMilliseconds(graceMs * rate);
-                if (_cachedDuration is { } dSmooth && dSmooth > TimeSpan.Zero && smooth > dSmooth)
-                    smooth = dSmooth;
-                _timerElapsed = smooth;
-                return (smooth, null);
-            }
-        }
-
-        // 宽限期过期（或暂停）：清空 _lastValidPosition，使 CurrentLyric 回落到 _timerElapsed
-        _lastValidPosition = null;
-        _lastValidPositionTickMs = 0;
-        return (null, null);
-    }
+        => LyricsTimingCalibrator.InterpolateTimelinePosition(
+            timelineRaw, duration, timelineUpdatedUtc, isPlaying,
+            lastReportedPosition, lastReportedAtUtc, lastTimelineUpdatedUtc, lastReportedTickMs, wasPlaying,
+            lastValidPosition, lastValidPositionTickMs, optimisticSeekPosition, optimisticSeekTickMs,
+            optimisticSeekBaseRaw, optimisticSeekBaseUpdatedUtc, nowUtc, nowTick, playbackRate);
 
     internal static double? ComputeProgress(TimeSpan? position, TimeSpan? duration)
+        => LyricsTimingCalibrator.ComputeProgress(position, duration);
+
+    /// <summary>向解耦后的 <see cref="MediaCoverArtFetcher"/> 暴露最小化的协调器宿主桥接。</summary>
+    private sealed class MediaArtworkCoordinatorAdapter(MediaSessionProvider owner) : IMediaArtworkCoordinator
     {
-        if (position is null || duration is not { } d || d <= TimeSpan.Zero) return null;
-        return Math.Clamp(position.Value.TotalSeconds / d.TotalSeconds, 0, 1);
+        public bool IsDisposed => owner.IsDisposed;
+
+        public Task<bool> TryEnterRefreshGateAsync(int timeoutMs)
+            => owner._refreshGate.WaitAsync(timeoutMs, CancellationToken.None);
+
+        public void ExitRefreshGateAndDrainPending()
+        {
+            owner._refreshGate.Release();
+            if (!owner.IsDisposed && Volatile.Read(ref owner._refreshPendingMode) != 0)
+                owner.RunPendingRefresh();
+        }
+
+        public GlobalSystemMediaTransportControlsSession? GetCurrentSession() => owner.GetSession();
+
+        public ChaseInspectionResult InspectChaseState(
+            GlobalSystemMediaTransportControlsSession session,
+            ChaseTrackIdentity observed)
+        {
+            lock (owner._stateLock)
+            {
+                if (owner._disposed || !ReferenceEquals(session, owner._session))
+                    return default;
+
+                var changed = IsTrackIdentityChanged(
+                    owner._cachedTitle, owner._cachedArtist, owner._cachedSearchArtist,
+                    owner._cachedAlbum, owner._cachedSourceAppId, owner._cachedGenre,
+                    observed.Title, observed.Artist, observed.SearchArtist,
+                    observed.Album, observed.SourceAppId, observed.Genre);
+                return new ChaseInspectionResult(
+                    Valid: true,
+                    TrackChanged: changed,
+                    Generation: owner._seekGeneration,
+                    BaselineHash: owner._artworkCache.ResolveBaselineHash(),
+                    Title: owner._cachedTitle,
+                    Artist: owner._cachedArtist,
+                    Genre: owner._cachedGenre);
+            }
+        }
+
+        public void RequestFullRefresh() => owner.RequestRefreshMode(reconcileOnly: false);
+
+        public void OnArtworkDecoded(string hash) => RecordDebugArtworkDecoded(hash);
+
+        public bool TryCommitChaseArtwork(
+            GlobalSystemMediaTransportControlsSession session,
+            long generation,
+            string title,
+            string artist,
+            string genre,
+            MediaArtworkOutcome outcome,
+            bool isSameAlbumFallback)
+        {
+            var committed = false;
+            var shouldUpdateRecentArt = false;
+            long chaseWriteGen = 0;
+            long chaseWriteEpoch = 0;
+            lock (owner._stateLock)
+            {
+                if (!owner._disposed
+                    && ReferenceEquals(session, owner._session)
+                    && (!isSameAlbumFallback || !owner._artworkCache.HasImage)
+                    && generation == owner._seekGeneration
+                    && owner._cachedTitle == title
+                    && owner._cachedArtist == artist
+                    && owner._cachedGenre == genre)
+                {
+                    owner.ApplyLateArtworkLocked(
+                        outcome, owner._cachedHasRealTitle,
+                        out shouldUpdateRecentArt, out chaseWriteGen, out chaseWriteEpoch);
+                    committed = true;
+                }
+            }
+
+            if (!committed) return false;
+
+#if DEBUG
+            if (!isSameAlbumFallback && outcome.Updated)
+                Interlocked.Increment(ref DebugChaseHitCount);
+#endif
+            owner.PublishFromCache();
+            if (outcome.Updated)
+            {
+                if (shouldUpdateRecentArt)
+                {
+                    owner.EnqueueRecentArtworkUpdate(
+                        generation, title, artist, outcome.Bytes, outcome.Accent, DateTimeOffset.UtcNow,
+                        chaseWriteGen, chaseWriteEpoch);
+                }
+                if (!string.IsNullOrWhiteSpace(title) && !owner.IsDisposed)
+                    owner.TrackArtworkUpdated?.Invoke(new MediaTrackBannerInfo(title, artist, outcome.Image, outcome.Accent));
+            }
+            return true;
+        }
+
+        public SameAlbumFallbackState TryGetSameAlbumFallbackState(GlobalSystemMediaTransportControlsSession session)
+        {
+            lock (owner._stateLock)
+            {
+                if (!owner._disposed
+                    && ReferenceEquals(session, owner._session)
+                    && !owner._artworkCache.HasImage
+                    && !string.IsNullOrEmpty(owner._artworkCache.StaleTrackThumbHash))
+                {
+                    return new SameAlbumFallbackState(
+                        NeedsAccept: true,
+                        Generation: owner._seekGeneration,
+                        Title: owner._cachedTitle,
+                        Artist: owner._cachedArtist,
+                        Genre: owner._cachedGenre);
+                }
+                return default;
+            }
+        }
+
+        public bool IsTrackChangedDuringSameAlbumFallback(
+            GlobalSystemMediaTransportControlsSession session,
+            ChaseTrackIdentity observed)
+        {
+            lock (owner._stateLock)
+            {
+                return !owner._disposed
+                    && ReferenceEquals(session, owner._session)
+                    && IsTrackIdentityChanged(
+                        owner._cachedTitle, owner._cachedArtist, owner._cachedSearchArtist,
+                        owner._cachedAlbum, owner._cachedSourceAppId, owner._cachedGenre,
+                        observed.Title, observed.Artist, observed.SearchArtist,
+                        observed.Album, observed.SourceAppId, observed.Genre);
+            }
+        }
+
+        public OnlineArtworkFallbackRequest TryGetOnlineFallbackRequest()
+        {
+            lock (owner._stateLock)
+            {
+                if (!owner._disposed && !owner._artworkCache.HasImage
+                    && owner._cachedHasRealTitle && owner._lyrics is not null)
+                {
+                    return new OnlineArtworkFallbackRequest(
+                        ShouldFetch: true,
+                        Title: owner._cachedTitle,
+                        Artist: owner._cachedArtist,
+                        SearchArtist: owner._cachedSearchArtist,
+                        Genre: owner._cachedGenre,
+                        Album: owner._cachedAlbum,
+                        Duration: owner._cachedDuration);
+                }
+                return default;
+            }
+        }
+
+        public OnlineArtworkBeginResult TryBeginOnlineFallback(
+            string title,
+            string artist,
+            string searchArtist,
+            string genre,
+            string? album,
+            TimeSpan? duration)
+        {
+            lock (owner._stateLock)
+            {
+                var generation = owner._seekGeneration;
+                if (owner._disposed || owner._lyrics is null || !owner._cachedHasRealTitle
+                    || owner._cachedAlbum != album || owner._cachedSearchArtist != searchArtist
+                    || RecentMediaStore.DurationChanged(owner._committedDuration?.TotalSeconds, duration?.TotalSeconds)
+                    || owner._cachedTitle != title || owner._cachedArtist != artist || owner._cachedGenre != genre
+                    || owner._artworkCache.HasImage)
+                {
+                    return default;
+                }
+                return new OnlineArtworkBeginResult(Valid: true, Generation: generation, Lyrics: owner._lyrics);
+            }
+        }
+
+        public void TryCommitOnlineFallback(
+            LyricsService lyrics,
+            long generation,
+            string title,
+            string artist,
+            string genre,
+            ImageSource image,
+            Color? accent,
+            byte[] bytes)
+        {
+            var committed = false;
+            var shouldUpdateRecentArt = false;
+            long fbWriteGen = 0;
+            long fbWriteEpoch = 0;
+            lock (owner._stateLock)
+            {
+                if (!owner._disposed && ReferenceEquals(owner._lyrics, lyrics) && owner._cachedHasRealTitle
+                    && generation == owner._seekGeneration
+                    && owner._cachedTitle == title && owner._cachedArtist == artist && owner._cachedGenre == genre
+                    && !owner._artworkCache.HasImage)
+                {
+                    owner._artworkCache.ApplyOnlineFallback(
+                        image, accent, bytes,
+                        owner.ShouldRetainArtworkBytesLocked(owner._cachedSourceAppId, owner._cachedHasRealTitle));
+                    shouldUpdateRecentArt = owner._currentTrackRecorded
+                        && !owner._suppressCurrentTrackRecordUntilChange
+                        && !ShouldIgnoreSessionSource(owner._cachedSourceAppId, owner._ignoreBrowserMedia);
+                    fbWriteGen = Interlocked.Read(ref owner._recentWriteGeneration);
+                    fbWriteEpoch = owner._recentStore.CurrentWriteEpoch;
+                    committed = true;
+                }
+            }
+
+            if (committed)
+            {
+                owner.PublishFromCache();
+                if (shouldUpdateRecentArt)
+                {
+                    owner.EnqueueRecentArtworkUpdate(
+                        generation, title, artist, bytes, accent, DateTimeOffset.UtcNow, fbWriteGen, fbWriteEpoch);
+                }
+                if (!owner.IsDisposed)
+                    owner.TrackArtworkUpdated?.Invoke(new MediaTrackBannerInfo(title, artist, image, accent));
+            }
+        }
+
+        public DeferredArtworkCommitResult TryCommitDeferredArtwork(
+            DeferredArtworkRequest request,
+            MediaArtworkOutcome outcome,
+            Action cancelChaseBeforePublish)
+        {
+            bool shouldChase;
+            bool shouldFallbackArtwork;
+            bool shouldUpdateRecentArt = false;
+            long artGeneration = 0;
+            long artWriteGen = 0;
+            long artWriteEpoch = 0;
+            var hasThumbRef = request.Thumbnail is not null;
+
+            lock (owner._stateLock)
+            {
+                if (owner._disposed || !ReferenceEquals(request.Session, owner._session)
+                    || owner._artworkCache.ArtVersion != request.ExpectedArtVersion
+                    || owner._cachedTitle != request.Title || owner._cachedArtist != request.Artist
+                    || owner._cachedSearchArtist != request.SearchArtist || owner._cachedGenre != request.Genre)
+                {
+                    return default;
+                }
+
+                owner.ApplyLateArtworkLocked(
+                    outcome, request.HasRealTitle,
+                    out shouldUpdateRecentArt, out artWriteGen, out artWriteEpoch);
+                if (outcome.Updated)
+                    artGeneration = owner._seekGeneration;
+
+                var artworkChanged = outcome.Updated || outcome.Cleared;
+                shouldChase = !artworkChanged && (request.HadTrackChange || (hasThumbRef && !owner._artworkCache.HasImage));
+                shouldFallbackArtwork = ShouldRequestOnlineFallbackArtwork(
+                    owner._lyrics is not null, request.HasRealTitle, owner._artworkCache.HasImage, hasThumbRef);
+            }
+
+            if (outcome.Updated || outcome.Cleared)
+            {
+                cancelChaseBeforePublish();
+                owner.PublishFromCache();
+                if (shouldUpdateRecentArt)
+                {
+                    owner.EnqueueRecentArtworkUpdate(
+                        artGeneration, request.Title, request.Artist, outcome.Bytes, outcome.Accent,
+                        DateTimeOffset.UtcNow, artWriteGen, artWriteEpoch);
+                }
+                if (outcome.Updated && request.HasRealTitle && !owner.IsDisposed)
+                {
+                    owner.TrackArtworkUpdated?.Invoke(
+                        new MediaTrackBannerInfo(request.Title, request.Artist, outcome.Image, outcome.Accent));
+                }
+            }
+
+            return new DeferredArtworkCommitResult(Matched: true, ShouldChase: shouldChase, ShouldFallbackArtwork: shouldFallbackArtwork);
+        }
+
+        public void LogDiag(string category, string message)
+            => owner.LogDiagRateLimited(category, message);
     }
 }
