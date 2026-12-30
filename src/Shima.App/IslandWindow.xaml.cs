@@ -7051,8 +7051,11 @@ public partial class IslandWindow : Window
             WifiLiquidPill.Opacity = 0;
         }
 
-        // 右侧悬浮气泡高阶模型流光层（位于 BodyShape 上方、AgyOrbMusicAura 与 AgySplitSpinner 下方，严格 1px 内缩无外发光）
+        // 右侧悬浮气泡高阶模型流光层（位于 BodyShape 上方、AgyOrbMusicAura 与 AgySplitSpinner / AgySplitBannerHost 下方，严格 1px 内缩无外发光）
+        var agyBannerBgOp = agyOpRaw * splitReveal * agyBannerCrossGate
+            * Math.Clamp(1.0 - (1.8 * Math.Max(transientOp, privacyOp)), 0, 1);
         ApplyOrbModelTierVisuals(bubbleCenter, bubbleW, split, agySpinnerOp, frameDt);
+        ApplyBannerModelTierVisuals(bubbleCenter, bubbleW, split, agyBannerBgOp, frameDt);
 
         // 右侧全部悬浮气泡统一音乐融合层（始终生效，覆盖 Pill / Expanded / Dot 与 Wi-Fi/U盘/蓝牙摘戴/音量/隐私/通知/插件/Agent 全气泡，位于 BodyShape 上方、全部前景下方）
         if (split > 0.01 && AgyOrbMusicAura.IsVisualActive && splitReveal > 0.001)
@@ -7414,6 +7417,9 @@ public partial class IslandWindow : Window
             {
                 _agyBannerDisplayed = false;
                 if (_agyBannerSwapActive) EndAgyBannerSwapTransition();
+                AgyBannerModelFx.Opacity = 0;
+                AgyBannerModelFx.Visibility = Visibility.Collapsed;
+                AgySplitBannerDotFlare.Configure(ModelTierKind.None, _lightSurface.Current > 0.5);
                 AgySplitBannerHost.Opacity = 0;
                 AgySplitBannerHost.Clip = null;
                 _lastBannerClipW = -1;
@@ -7986,10 +7992,13 @@ public partial class IslandWindow : Window
             ApplyAirPodsTheme();
             SyncModelTierFxState();
         }
-        else if (_compactModelTier != ModelTierKind.None)
+        else if (_compactModelTier != ModelTierKind.None || _bannerModelTier != ModelTierKind.None)
         {
-            // Keep special-tier compact title/subtitle/icon-well locked on top during surface fade
-            ApplyCompactModelTierTypographyAndWell(isLight);
+            // Keep special-tier compact title and right startup banner typography locked on top during surface fade
+            if (_compactModelTier != ModelTierKind.None)
+                ApplyCompactModelTierTypographyAndWell(isLight);
+            if (_bannerModelTier != ModelTierKind.None)
+                ApplyAgyBannerModelTierTypography(isLight);
         }
     }
 

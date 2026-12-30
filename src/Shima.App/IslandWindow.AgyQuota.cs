@@ -3243,7 +3243,7 @@ public partial class IslandWindow
             _agyBannerSwapHostWidth = Math.Max(oldHostW, newBubbleWidth);
             AgySplitBannerHost.Width = _agyBannerSwapHostWidth;
             AgySplitBannerDot.Background = GetAgyQuotaPoolDotBrush(poolKey);
-            AgySplitBannerText.Text = text;
+            ApplyAgyBannerModelTierTypography(_lightSurface.Current > 0.5, force: true);
 
             if (AgySplitBannerSwapSnapshot.Source is not null)
             {
@@ -3265,7 +3265,7 @@ public partial class IslandWindow
             _agyBannerBubbleWidth = newBubbleWidth;
             AgySplitBannerHost.Width = _agyBannerBubbleWidth;
             AgySplitBannerDot.Background = GetAgyQuotaPoolDotBrush(poolKey);
-            AgySplitBannerText.Text = text;
+            ApplyAgyBannerModelTierTypography(_lightSurface.Current > 0.5, force: true);
         }
 
         _agyBannerActive = true;
@@ -3353,9 +3353,12 @@ public partial class IslandWindow
 
     private static double MeasureAgyBannerBubbleWidth(string text, double pixelsPerDip)
     {
+        var weight = ModelTierClassifier.ClassifyTitle(text) != ModelTierKind.None
+            ? FontWeights.SemiBold
+            : FontWeights.Medium;
         var textW = Math.Min(
             AgyBannerMaxTextWidth,
-            MeasureText(text, AgyBannerFontSize, FontWeights.Medium, pixelsPerDip));
+            MeasureText(text, AgyBannerFontSize, weight, pixelsPerDip));
         return Math.Clamp(Math.Ceiling(10 + 6.5 + 6 + textW + 11), AgyBannerMinWidth, AgyBannerMaxWidth);
     }
 

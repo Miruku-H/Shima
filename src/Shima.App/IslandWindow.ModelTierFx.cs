@@ -1,5 +1,6 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using Shima.Core;
 using Shima.Plugins;
@@ -24,6 +25,7 @@ public partial class IslandWindow
     private bool _compactModelTierRunning;
     private bool _compactModelTierIsCodexPeek;
     private ModelTierKind _orbModelTier;
+    private ModelTierKind _bannerModelTier;
     private bool _agyHasModelTierFxRow;
 
     // Reusable flowing effort-tier brush for compact pill (rebuilt only on tier/light change, zero per-frame alloc).
@@ -36,12 +38,27 @@ public partial class IslandWindow
     private bool _compactAgyTitleFxApplied;
     private bool _pluginPeekTitleFxApplied;
 
+    // Reusable flowing iridescent brushes for the right-side 2.2s AI startup model banner (AgySplitBannerHost).
+    private ModelTierKind _bannerFlowTier;
+    private bool _bannerFlowLight;
+    private LinearGradientBrush? _bannerBaseFlowBrush;
+    private TranslateTransform? _bannerBaseFlowTransform;
+    private LinearGradientBrush? _bannerEffortFlowBrush;
+    private TranslateTransform? _bannerEffortFlowTransform;
+    private string _bannerStyledText = string.Empty;
+    private ModelTierKind _bannerStyledTier;
+    private bool _bannerStyledLight;
+
     internal ModelTierKind ActiveCompactModelTierForTest => _compactModelTier;
     internal ModelTierKind ActiveOrbModelTierForTest => _orbModelTier;
+    internal ModelTierKind ActiveBannerModelTierForTest => _bannerModelTier;
     internal bool IsCompactModelTierRunningForTest => _compactModelTierRunning;
     internal ModelTierFxLayer CompactModelTierFxView => CompactModelTierFx;
     internal ModelTierFxLayer AgyOrbModelFxView => AgyOrbModelFx;
+    internal ModelTierFxLayer AgyBannerModelFxView => AgyBannerModelFx;
+    internal ModelTierDotFlare AgySplitBannerDotFlareView => AgySplitBannerDotFlare;
     internal double CompactEffortFlowShiftForTest => _compactEffortFlowTransform?.X ?? double.NaN;
+    internal double BannerFlowShiftForTest => _bannerEffortFlowTransform?.X ?? double.NaN;
     internal MarqueeText PluginPeekTitleViewForTest => PluginPeekTitle;
     internal TextBlock CompactSubtitleViewForTest => CompactSubtitle;
     internal Border CompactArtBackdropViewForTest => CompactArtBackdrop;
@@ -61,6 +78,14 @@ public partial class IslandWindow
         && _split.Current > 0.01
         && _agySpinnerOpacity.Current > 0.005;
 
+    private bool IsBannerModelTierFxAnimating =>
+        !_renderingSuspended
+        && !MotionPreferences.IsReducedMotion
+        && _bannerModelTier != ModelTierKind.None
+        && _agyBannerDisplayed
+        && _split.Current > 0.01
+        && _agyBannerOpacity.Current > 0.005;
+
     private bool IsPopoverModelTierFxAnimating =>
         !_renderingSuspended
         && !MotionPreferences.IsReducedMotion
@@ -70,6 +95,7 @@ public partial class IslandWindow
     internal bool IsModelTierFxAnimating =>
         IsCompactModelTierFxAnimating
         || IsOrbModelTierFxAnimating
+        || IsBannerModelTierFxAnimating
         || IsPopoverModelTierFxAnimating;
 
     /// <summary>
@@ -120,16 +146,26 @@ public partial class IslandWindow
         }
 
         var nextOrbTier = ResolveActiveOrbModelTier(nextCompactTier);
+        var bannerEligible = !specialBanner
+            && state == IslandVisualState.Pill
+            && ResolveAgyRunning()
+            && (_agyBannerActive || _agyBannerDisplayed)
+            && !string.IsNullOrWhiteSpace(_agyBannerLastText);
+        var nextBannerTier = bannerEligible
+            ? ModelTierClassifier.ClassifyTitle(_agyBannerLastText)
+            : ModelTierKind.None;
 
         var compactChanged = nextCompactTier != _compactModelTier
             || nextCompactRunning != _compactModelTierRunning
             || nextIsCodexPeek != _compactModelTierIsCodexPeek;
         var orbChanged = nextOrbTier != _orbModelTier;
+        var bannerChanged = nextBannerTier != _bannerModelTier;
 
         _compactModelTier = nextCompactTier;
         _compactModelTierRunning = nextCompactRunning;
         _compactModelTierIsCodexPeek = nextIsCodexPeek;
         _orbModelTier = nextOrbTier;
+        _bannerModelTier = nextBannerTier;
 
         // 1. Detached (N) spinner arc & track tinting (automatically yields to Warning/Critical context tones!)
         AgySplitSpinner.SetModelTier(nextOrbTier);
@@ -161,7 +197,25 @@ public partial class IslandWindow
                 intensityScale: ResolveOrbModelFxIntensityScale());
         }
 
-        if ((compactChanged || orbChanged) && IsModelTierFxAnimating && !_renderHooked)
+        // 6. Right-side 2.2s AI startup model banner FX layer + dot flare + flowing iridescent typography
+        if (nextBannerTier == ModelTierKind.None)
+        {
+            AgyBannerModelFx.Configure(ModelTierKind.None, isLight, staticOnly: true);
+            if (AgyBannerModelFx.Opacity != 0.0) AgyBannerModelFx.Opacity = 0.0;
+            if (AgyBannerModelFx.Visibility != Visibility.Collapsed) AgyBannerModelFx.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            AgyBannerModelFx.Configure(
+                nextBannerTier,
+                isLight,
+                staticOnly: MotionPreferences.IsReducedMotion,
+                intensityScale: ResolveBannerModelFxIntensityScale());
+            AgySplitBannerDotFlare.InvalidateVisual();
+        }
+        ApplyAgyBannerModelTierTypography(isLight);
+
+        if ((compactChanged || orbChanged || bannerChanged) && IsModelTierFxAnimating && !_renderHooked)
             HookRender();
     }
 
@@ -237,6 +291,128 @@ public partial class IslandWindow
             ? 0.68
             : 1.0;
         return alertDamp * musicDamp;
+    }
+
+    private double ResolveBannerModelFxIntensityScale() =>
+        AgyOrbMusicAura.IsVisualActive && AgyOrbMusicAura.Opacity > 0.05
+            ? 0.68
+            : 1.0;
+
+    private void EnsureBannerFlowBrushes(ModelTierKind tier, bool isLight)
+    {
+        if (tier == ModelTierKind.None) return;
+        if (_bannerFlowTier == tier
+            && _bannerFlowLight == isLight
+            && _bannerBaseFlowBrush is not null
+            && _bannerEffortFlowBrush is not null)
+        {
+            return;
+        }
+
+        var pal = ModelTierPalette.Get(tier, isLight);
+        if (pal is null) return;
+
+        (_bannerBaseFlowBrush, _bannerBaseFlowTransform) = ModelTierPalette.CreateFlowingTextBrush(pal.TextBaseStops, angleTiltY: 0.0);
+        (_bannerEffortFlowBrush, _bannerEffortFlowTransform) = ModelTierPalette.CreateFlowingTextBrush(pal.TextEffortStops, angleTiltY: 0.0);
+        _bannerFlowTier = tier;
+        _bannerFlowLight = isLight;
+        UpdateBannerFlowPhase(isStatic: MotionPreferences.IsReducedMotion);
+    }
+
+    private void UpdateBannerFlowPhase(bool isStatic)
+    {
+        var phase = isStatic ? 0.38 : ModelTierFxClock.NormalizedPhase;
+        var shift = -phase;
+        var moved = false;
+        if (_bannerBaseFlowTransform is not null && Math.Abs(_bannerBaseFlowTransform.X - shift) > 1e-4)
+        {
+            _bannerBaseFlowTransform.X = shift;
+            moved = true;
+        }
+        if (_bannerEffortFlowTransform is not null && Math.Abs(_bannerEffortFlowTransform.X - shift) > 1e-4)
+        {
+            _bannerEffortFlowTransform.X = shift;
+            moved = true;
+        }
+        if (moved && _agyBannerDisplayed && AgySplitBannerHost.Opacity > 0.001)
+            AgySplitBannerText.InvalidateVisual();
+    }
+
+    /// <summary>
+    /// Applies (or clears) high-tier dot flare and flowing iridescent Run typography on
+    /// <c>AgySplitBannerHost</c> while keeping <c>AgySplitBannerText.Text</c> exact for tests
+    /// and preserving unified <c>CharacterEllipsis</c> trimming.
+    /// </summary>
+    private void ApplyAgyBannerModelTierTypography(bool isLight, bool force = false)
+    {
+        var text = _agyBannerLastText ?? string.Empty;
+        var tier = string.IsNullOrWhiteSpace(text)
+            ? ModelTierKind.None
+            : ModelTierClassifier.ClassifyTitle(text);
+
+        AgySplitBannerDotFlare.Configure(tier, isLight);
+
+        if (!force
+            && _bannerStyledTier == tier
+            && _bannerStyledLight == isLight
+            && string.Equals(_bannerStyledText, text, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _bannerStyledText = text;
+        _bannerStyledTier = tier;
+        _bannerStyledLight = isLight;
+
+        if (tier == ModelTierKind.None)
+        {
+            AgySplitBannerText.Inlines.Clear();
+            AgySplitBannerText.Text = text;
+            AgySplitBannerText.Foreground = LerpFrozenBrush(
+                Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF),
+                Color.FromArgb(0xF2, 0x1D, 0x1D, 0x1F),
+                Math.Clamp(_lightSurface.Current, 0.0, 1.0));
+            return;
+        }
+
+        EnsureBannerFlowBrushes(tier, isLight);
+        var pal = ModelTierPalette.Get(tier, isLight);
+        if (pal is null || _bannerBaseFlowBrush is null || _bannerEffortFlowBrush is null)
+        {
+            AgySplitBannerText.Inlines.Clear();
+            AgySplitBannerText.Text = text;
+            return;
+        }
+
+        AgySplitBannerText.Inlines.Clear();
+        var seg = ModelTierClassifier.FindEffortSegment(text, tier);
+        if (seg.HasEffort)
+        {
+            if (seg.SepStart >= 0 && seg.SepLength > 0)
+            {
+                if (seg.SepStart > 0)
+                    AgySplitBannerText.Inlines.Add(new Run(text[..seg.SepStart]) { Foreground = _bannerBaseFlowBrush, FontWeight = FontWeights.Medium });
+                AgySplitBannerText.Inlines.Add(new Run(text.Substring(seg.SepStart, seg.SepLength)) { Foreground = pal.SeparatorBrush, FontWeight = FontWeights.Medium });
+            }
+            else if (seg.EffortStart > 0)
+            {
+                AgySplitBannerText.Inlines.Add(new Run(text[..seg.EffortStart]) { Foreground = _bannerBaseFlowBrush, FontWeight = FontWeights.Medium });
+            }
+
+            AgySplitBannerText.Inlines.Add(new Run(text.Substring(seg.EffortStart, seg.EffortLength))
+            {
+                Foreground = _bannerEffortFlowBrush,
+                FontWeight = FontWeights.SemiBold,
+            });
+
+            var afterIdx = seg.EffortStart + seg.EffortLength;
+            if (afterIdx < text.Length)
+                AgySplitBannerText.Inlines.Add(new Run(text[afterIdx..]) { Foreground = _bannerBaseFlowBrush, FontWeight = FontWeights.Medium });
+        }
+        else
+        {
+            AgySplitBannerText.Inlines.Add(new Run(text) { Foreground = _bannerBaseFlowBrush, FontWeight = FontWeights.Medium });
+        }
     }
 
     private void EnsureCompactFlowBrushes(ModelTierKind tier, bool isLight)
@@ -427,6 +603,64 @@ public partial class IslandWindow
         {
             if (AgyOrbModelFx.Opacity != 0.0) AgyOrbModelFx.Opacity = 0.0;
             if (AgyOrbModelFx.Visibility != Visibility.Collapsed) AgyOrbModelFx.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    /// <summary>
+    /// Updates the right-side 2.2s AI startup model banner (<c>AgySplitBannerHost</c>) interior flowing-light
+    /// wash + randomized 4-variant micro-particles, dot flare, and flowing text gradient in 4.4s clock lockstep.
+    /// Cross-fades smoothly into <see cref="AgyOrbModelFx"/> when the banner shrinks into the (N) orb.
+    /// </summary>
+    private void ApplyBannerModelTierVisuals(
+        Point bubbleCenter,
+        double bubbleW,
+        double split,
+        double agyBannerBgOp,
+        double frameDt)
+    {
+        if (split > 0.01 && _agyBannerDisplayed && agyBannerBgOp > 0.001 && _bannerModelTier != ModelTierKind.None)
+        {
+            var isLight = _lightSurface.Current > 0.5;
+            var bannerW = Math.Clamp(bubbleW, SplitDotSize, 260.0);
+            var layoutW = Math.Clamp(Math.Max(_agyBannerBubbleWidth, bannerW), SplitDotSize, 260.0);
+            var effScale = Math.Abs(split - 1.0) < 0.001 ? 1.0 : split;
+
+            AgyBannerModelFx.Configure(
+                _bannerModelTier,
+                isLight,
+                staticOnly: MotionPreferences.IsReducedMotion,
+                intensityScale: ResolveBannerModelFxIntensityScale());
+            AgyBannerModelFx.SetBannerBubbleWidth(bannerW, layoutW);
+
+            SetUniformScaleIfChanged(AgyBannerModelFxScale, bannerW / 2.0, SplitDotSize / 2.0, effScale);
+            var bx = bubbleCenter.X - (bannerW / 2.0);
+            var by = bubbleCenter.Y - (SplitDotSize / 2.0);
+            if (effScale == 1.0)
+            {
+                var ppd = GetPixelsPerDip();
+                bx = Math.Round(bx * ppd) / ppd;
+                by = Math.Round(by * ppd) / ppd;
+            }
+            SetTranslateIfChanged(AgyBannerModelFxShift, bx, by);
+
+            if (AgyBannerModelFx.Visibility != Visibility.Visible)
+                AgyBannerModelFx.Visibility = Visibility.Visible;
+            SetOpacityIfChanged(AgyBannerModelFx, agyBannerBgOp);
+
+            var isStatic = MotionPreferences.IsReducedMotion;
+            EnsureBannerFlowBrushes(_bannerModelTier, isLight);
+            UpdateBannerFlowPhase(isStatic);
+
+            if (frameDt > 0.0 && IsBannerModelTierFxAnimating)
+            {
+                AgyBannerModelFx.Step(frameDt);
+                AgySplitBannerDotFlare.InvalidateVisual();
+            }
+        }
+        else
+        {
+            if (AgyBannerModelFx.Opacity != 0.0) AgyBannerModelFx.Opacity = 0.0;
+            if (AgyBannerModelFx.Visibility != Visibility.Collapsed) AgyBannerModelFx.Visibility = Visibility.Collapsed;
         }
     }
 

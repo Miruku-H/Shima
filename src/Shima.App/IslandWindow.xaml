@@ -220,6 +220,23 @@
                     </r:ModelTierFxLayer.RenderTransform>
                 </r:ModelTierFxLayer>
 
+                <!-- Split 态右侧 AI 启动模型名横幅（2.2s）内高阶模型流光与随机微粒子层（strict 1px 跑道内缩裁切，零外发光，与 4.4s 主时钟同步并无缝衔接至 (N) 球）。 -->
+                <r:ModelTierFxLayer x:Name="AgyBannerModelFx"
+                                    Role="Banner"
+                                    Width="260" Height="32"
+                                    HorizontalAlignment="Left"
+                                    VerticalAlignment="Top"
+                                    Opacity="0"
+                                    Visibility="Collapsed"
+                                    IsHitTestVisible="False">
+                    <r:ModelTierFxLayer.RenderTransform>
+                        <TransformGroup>
+                            <ScaleTransform x:Name="AgyBannerModelFxScale"/>
+                            <TranslateTransform x:Name="AgyBannerModelFxShift"/>
+                        </TransformGroup>
+                    </r:ModelTierFxLayer.RenderTransform>
+                </r:ModelTierFxLayer>
+
                 <!-- Split 态右侧悬浮气泡内的音乐律动融合层（琉璃光球 + 环轨共振丝弦，位于 BodyShape 上方、全部右侧前景下方并裁切于气泡内腔）。 -->
                 <r:AgyOrbMusicAura x:Name="AgyOrbMusicAura"
                                    Width="260" Height="32"
@@ -631,11 +648,20 @@
                         <StackPanel.RenderTransform>
                             <TranslateTransform x:Name="AgySplitBannerSwapInShift"/>
                         </StackPanel.RenderTransform>
-                        <Border x:Name="AgySplitBannerDot"
-                                Width="6.5" Height="6.5"
-                                CornerRadius="3.25"
-                                VerticalAlignment="Center"
-                                Margin="0,0,6,0"/>
+                        <Grid Width="15" Height="15"
+                              VerticalAlignment="Center"
+                              Margin="-4.25,0,1.75,0"
+                              ClipToBounds="False">
+                            <r:ModelTierDotFlare x:Name="AgySplitBannerDotFlare"
+                                                 HorizontalAlignment="Center"
+                                                 VerticalAlignment="Center"
+                                                 Visibility="Collapsed"/>
+                            <Border x:Name="AgySplitBannerDot"
+                                    Width="6.5" Height="6.5"
+                                    CornerRadius="3.25"
+                                    HorizontalAlignment="Center"
+                                    VerticalAlignment="Center"/>
+                        </Grid>
                         <TextBlock x:Name="AgySplitBannerText"
                                    FontFamily="{StaticResource UiFont}"
                                    FontSize="11.5"
