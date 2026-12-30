@@ -229,7 +229,7 @@ public sealed class ActivityScheduler : IDisposable
         // 只在**明显等了**才记。媒体开着歌词每 110ms 推一次，
         // 每次都记会把日志刷成噪音，而锁竞争恰恰是卡死最经典的诱因 ——
         // 平时 0ms，一旦有人长时间持锁这里就会跳出来
-        var wait = System.Diagnostics.Stopwatch.StartNew();
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
         ActivitySet toNotify;
 
         lock (_current)
@@ -238,8 +238,9 @@ public sealed class ActivityScheduler : IDisposable
 
             if (sender is not null && (!_subscriptions.TryGetValue(sender, out var live)
                 || !ReferenceEquals(live, subscription))) return;
-            if (wait.ElapsedMilliseconds >= 40)
-                Diag.Log($"sched: {providerId} 等 _current 锁 {wait.ElapsedMilliseconds}ms");
+            var wait = System.Diagnostics.Stopwatch.GetElapsedTime(started);
+            if (wait.TotalMilliseconds >= 40)
+                Diag.Log($"sched: {providerId} 等 _current 锁 {(long)wait.TotalMilliseconds}ms");
 
             // 过期的撤下回调：等锁期间该 Provider 又发了新活动（续期 / 取消），不能把新活动清掉
             if (dismissGeneration is { } gen
@@ -315,6 +316,12 @@ public sealed class ActivityScheduler : IDisposable
             return;
         }
 
+        // 只有限时活动需要回调。单独创建可避免每次常驻活动刷新都分配闭包。
+        ArmDismiss(providerId, delay);
+    }
+
+    private void ArmDismiss(string providerId, TimeSpan delay)
+    {
         // 每一代一个新计时器，回调捕获自己的代号。
         // （原来复用同一个 Timer 再 Change，回调无法区分自己属于哪一次续期）
         var generation = ++_dismissGenerationSeq;
@@ -339,7 +346,7 @@ public sealed class ActivityScheduler : IDisposable
         if (_pinnedProvider is { } pinned)
         {
             var shown = _pinnedPeek ?? _current.GetValueOrDefault(pinned);
-            if (shown is not null) return new ActivitySet(shown, null);
+            if (shown is not null) return Snapshot(shown, null);
         }
 
         var nowMs = _clockMs();
@@ -401,7 +408,16 @@ public sealed class ActivityScheduler : IDisposable
             resident = FallbackResident();
         }
 
-        return new ActivitySet(resident, transient);
+        return Snapshot(resident, transient);
+    }
+
+    // 只有两个快照的引用都没变才能复用。仅进度变化时也要把新活动交给 Peek。
+    private ActivitySet Snapshot(IslandActivity? resident, IslandActivity? transient)
+    {
+        var previous = _winner;
+        return ReferenceEquals(previous.Resident, resident) && ReferenceEquals(previous.Transient, transient)
+            ? previous
+            : new ActivitySet(resident, transient);
     }
 
     private static bool BeatsMain(

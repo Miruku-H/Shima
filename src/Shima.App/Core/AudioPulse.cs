@@ -43,7 +43,7 @@ public sealed class AudioPulse : IDisposable
     public const int BandCount = 6;
 
     /// <summary>FFT 长度。48kHz 下约 21ms 一帧，bin 宽约 47Hz，够分出 6 个对数频段。</summary>
-    private const int FftSize = 1024;
+    private const int FftSize = SpectrumTransform.Size;
 
     /// <summary>各频段的上边界（Hz），按对数分布 —— 线性分布会让 5 根条全挤在高频。</summary>
     private static readonly double[] BandEdges = [120, 300, 700, 1600, 4000, 10000];
@@ -86,7 +86,6 @@ public sealed class AudioPulse : IDisposable
     private readonly double[] _fftBuffer = new double[FftSize];
     private readonly double[] _fftRe = new double[FftSize];
     private readonly double[] _fftIm = new double[FftSize];
-    private readonly double[] _window = BuildHannWindow(FftSize);
     private readonly double[] _bandSmooth = new double[BandCount];
     private readonly double[] _bandPeak = new double[BandCount];
     private int _fftFill;
@@ -768,14 +767,7 @@ public sealed class AudioPulse : IDisposable
 
     private void ComputeSpectrum()
     {
-        // 加 Hann 窗：不加窗的话每帧边界的突变会在频谱里糊出一片旁瓣
-        for (var i = 0; i < FftSize; i++)
-        {
-            _fftRe[i] = _fftBuffer[i] * _window[i];
-            _fftIm[i] = 0;
-        }
-
-        Fft(_fftRe, _fftIm);
+        SpectrumTransform.Apply(_fftBuffer, _fftRe, _fftIm);
         _roseSpectrum.Update(_fftRe, _fftIm, _sampleRate);
 
         var snapshot = NextSpectrumSlot();
@@ -824,63 +816,6 @@ public sealed class AudioPulse : IDisposable
     {
         _spectrumRingIndex = (_spectrumRingIndex + 1) % _spectrumRing.Length;
         return _spectrumRing[_spectrumRingIndex];
-    }
-
-    private static double[] BuildHannWindow(int size)
-    {
-        var w = new double[size];
-        for (var i = 0; i < size; i++) w[i] = 0.5 * (1 - Math.Cos(2 * Math.PI * i / (size - 1)));
-        return w;
-    }
-
-    /// <summary>原地 radix-2 Cooley–Tukey FFT。</summary>
-    private static void Fft(double[] re, double[] im)
-    {
-        var n = re.Length;
-
-        // 位反转置换
-        for (int i = 1, j = 0; i < n; i++)
-        {
-            var bit = n >> 1;
-            for (; (j & bit) != 0; bit >>= 1) j ^= bit;
-            j ^= bit;
-
-            if (i < j)
-            {
-                (re[i], re[j]) = (re[j], re[i]);
-                (im[i], im[j]) = (im[j], im[i]);
-            }
-        }
-
-        for (var len = 2; len <= n; len <<= 1)
-        {
-            var angle = -2 * Math.PI / len;
-            var wRe = Math.Cos(angle);
-            var wIm = Math.Sin(angle);
-            var half = len >> 1;
-
-            for (var i = 0; i < n; i += len)
-            {
-                double curRe = 1, curIm = 0;
-
-                for (var j = 0; j < half; j++)
-                {
-                    var uRe = re[i + j];
-                    var uIm = im[i + j];
-                    var vRe = (re[i + j + half] * curRe) - (im[i + j + half] * curIm);
-                    var vIm = (re[i + j + half] * curIm) + (im[i + j + half] * curRe);
-
-                    re[i + j] = uRe + vRe;
-                    im[i + j] = uIm + vIm;
-                    re[i + j + half] = uRe - vRe;
-                    im[i + j + half] = uIm - vIm;
-
-                    var nextRe = (curRe * wRe) - (curIm * wIm);
-                    curIm = (curRe * wIm) + (curIm * wRe);
-                    curRe = nextRe;
-                }
-            }
-        }
     }
 
     /// <summary>

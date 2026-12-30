@@ -81,6 +81,13 @@ public sealed class RecentMediaStore
     private readonly Lock _gate = new();
     private readonly List<RecentMediaItem> _items = [];
 
+    // 只复用本进程上一次成功写出的密文，不缓存从文件读到的字段。
+    // 键引用已有字符串并逐字段精确匹配，不能使用会忽略版本、空格或大小写的 MRU 键。
+    // 由 _gate 保护，成功保存后只保留当前列表（最多 50 项）。
+    private readonly record struct TrackText(string Title, string Artist, string Album,
+        string AppId, string AppName, string? TrackId);
+    private Dictionary<TrackText, PersistedItem> _savedText = [];
+
     // 冷读失败时 _items 只含本次进程新增的记录，尚不能覆盖磁盘或清理旧封面。
     private bool _loaded;
     private bool _pendingSave;
@@ -307,6 +314,7 @@ public sealed class RecentMediaStore
             return false;
         }
 
+        _savedText.Clear();
         var loadedItems = new List<RecentMediaItem>(_maxItems);
         var dirty = false;
         try
@@ -314,6 +322,12 @@ public sealed class RecentMediaStore
             // File.Exists 遇权限错误也会返回 false，只有明确的文件缺失才算空历史。
             var json = File.ReadAllText(_dataPath, Encoding.UTF8);
             var persisted = JsonSerializer.Deserialize<PersistedPayload>(json, JsonOptions);
+            if (persisted is { Version: > CurrentSchemaVersion })
+            {
+                // 未知版本不能按空历史处理，也不能触发封面清理或自动写回。
+                _loaded = false;
+                return false;
+            }
             if (persisted?.Items is { Count: > 0 })
             {
                 var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -983,6 +997,7 @@ public sealed class RecentMediaStore
             }
 
             _items.Clear();
+            _savedText.Clear();
             _loaded = true;
             _pendingSave = false;
             raiseChanged = hadItems;
@@ -1702,6 +1717,7 @@ public sealed class RecentMediaStore
     private bool SaveLocked()
     {
         _pendingSave = !_loaded || !TrySaveItemsLocked(_items);
+        if (_pendingSave) _savedText.Clear(); // 失败期间不保留已从列表移除的项目
         return !_pendingSave;
     }
 
@@ -1733,18 +1749,23 @@ public sealed class RecentMediaStore
             // 若任一有效曲目的 DPAPI 加密瞬态失败，立即中止写盘并返回 false（保持 _pendingSave = true 待重试），
             // 绝不以空列表或残缺列表覆写磁盘上的既有历史与封面引用。
             var encryptedItems = new List<PersistedItem>(itemsToSave.Count);
+            var nextText = new Dictionary<TrackText, PersistedItem>(itemsToSave.Count);
             foreach (var item in itemsToSave)
             {
                 if (string.IsNullOrWhiteSpace(item.Title))
                     continue;
 
-                if (TryBuildEncryptedPersistedItem(item) is not { } encrypted)
+                var key = new TrackText(item.Title, item.Artist, item.Album, item.SourceAppId,
+                    item.SourceAppDisplayName, item.SourceTrackId);
+                _savedText.TryGetValue(key, out var cached);
+                if (TryBuildEncryptedPersistedItem(item, cached) is not { } encrypted)
                 {
                     Diag.Log("[recent-media] DPAPI 加密失败，中止写盘以保护磁盘历史不被覆写");
                     return false;
                 }
 
                 encryptedItems.Add(encrypted);
+                nextText[key] = encrypted;
             }
 
             var payload = new PersistedPayload
@@ -1760,6 +1781,7 @@ public sealed class RecentMediaStore
             {
                 WriteDurable(tmpPath, Utf8NoBom.GetBytes(json));
                 File.Move(tmpPath, _dataPath, overwrite: true);
+                _savedText = nextText;
             }
             catch
             {
@@ -1777,7 +1799,7 @@ public sealed class RecentMediaStore
         }
     }
 
-    private PersistedItem? TryBuildEncryptedPersistedItem(RecentMediaItem item)
+    private PersistedItem? TryBuildEncryptedPersistedItem(RecentMediaItem item, PersistedItem? cached)
     {
         if (string.IsNullOrWhiteSpace(item.Title))
             return null;
@@ -1786,15 +1808,15 @@ public sealed class RecentMediaStore
         {
             return new PersistedItem
             {
-                Title = _protectText(item.Title),
-                Artist = ProtectOptionalText(item.Artist),
-                Album = ProtectOptionalText(item.Album),
-                SourceAppId = ProtectOptionalText(item.SourceAppId),
-                SourceAppDisplayName = ProtectOptionalText(item.SourceAppDisplayName),
+                Title = cached is null ? ProtectRequiredText(item.Title) : cached.Title,
+                Artist = cached is null ? ProtectOptionalText(item.Artist) : cached.Artist,
+                Album = cached is null ? ProtectOptionalText(item.Album) : cached.Album,
+                SourceAppId = cached is null ? ProtectOptionalText(item.SourceAppId) : cached.SourceAppId,
+                SourceAppDisplayName = cached is null ? ProtectOptionalText(item.SourceAppDisplayName) : cached.SourceAppDisplayName,
                 PlayedAtUtc = item.PlayedAtUtc.ToUniversalTime(),
                 ArtworkFile = ExtractArtworkFileName(item.ArtworkPath),
                 AccentColorHex = item.AccentColorHex,
-                SourceTrackId = ProtectOptionalText(item.SourceTrackId),
+                SourceTrackId = cached is null ? ProtectOptionalText(item.SourceTrackId) : cached.SourceTrackId,
                 LastPositionSeconds = item.LastPositionSeconds,
                 DurationSeconds = item.DurationSeconds,
             };
@@ -1808,7 +1830,15 @@ public sealed class RecentMediaStore
     }
 
     private string? ProtectOptionalText(string? value)
-        => string.IsNullOrEmpty(value) ? null : _protectText(value);
+        => string.IsNullOrEmpty(value) ? null : ProtectRequiredText(value);
+
+    private string ProtectRequiredText(string value)
+    {
+        var cipher = _protectText(value);
+        if (!SecureText.IsProtected(cipher) || cipher.Length <= SecureText.Prefix.Length)
+            throw new CryptographicException("Missing protected text.");
+        return cipher;
+    }
 
     private bool ProbeDpapiHealth()
     {
@@ -1839,7 +1869,8 @@ public sealed class RecentMediaStore
 
         if (SecureText.IsProtected(rawValue))
         {
-            if (!_tryUnprotectText(rawValue, out var unprotected))
+            // 一次临时失败不能直接淘汰整条历史。只在失败时重试同一字段。
+            if (!_tryUnprotectText(rawValue, out var unprotected) && !_tryUnprotectText(rawValue, out unprotected))
             {
                 protectedDecryptFailed = true;
                 return false;
