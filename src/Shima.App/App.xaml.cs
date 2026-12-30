@@ -292,6 +292,24 @@ public partial class App : Application
         return true;
     }
 
+    /// <summary>
+    /// 纯判据：本次启动是否应在首次欢迎与三阶段启动落定、交互解锁后展示 3 项首次功能与隐私设置卡。
+    /// 严格仅对全新安装（<c>!firstRunSetupShown</c>）触发；老用户升级（旧 config.json 自动迁移为 true）、
+    /// 只读会话、渲染恢复启动、更新后首启及自动化/预览环境均不弹出。
+    /// </summary>
+    internal static bool ShouldShowFirstRunSetup(
+        bool isReadOnly,
+        bool isRecoveredLaunch,
+        bool firstRunSetupShown,
+        bool justUpdatedLaunch,
+        bool hasAutomationOrPreviewOverride)
+    {
+        if (isReadOnly || isRecoveredLaunch || firstRunSetupShown || justUpdatedLaunch || hasAutomationOrPreviewOverride)
+            return false;
+
+        return true;
+    }
+
     private static bool HasStartupAutomationOrPreviewOverride() =>
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(UpdateService.PreviewWelcomeVersionEnvVar))
         || IsTruthyEnvFlag(Environment.GetEnvironmentVariable(PreviewWhatsNewEnvVar))
@@ -464,6 +482,13 @@ public partial class App : Application
             currentAppVersion,
             justUpdatedLaunch);
         var showWhatsNewPromptAfterUnlock = shouldShowPostUpgradeWhatsNew || previewWhatsNew;
+        var showFirstRunSetupAfterUnlock = !showWhatsNewPromptAfterUnlock
+            && ShouldShowFirstRunSetup(
+                config.IsReadOnly,
+                isRecoveredLaunch,
+                config.FirstRunSetupShown,
+                justUpdatedLaunch,
+                HasStartupAutomationOrPreviewOverride());
         var whatsNewPromptVersion = !string.IsNullOrWhiteSpace(previewWelcomeVer)
             ? previewWelcomeVer
             : currentAppVersion;
@@ -580,7 +605,8 @@ public partial class App : Application
             prewarmBootGreeting,
             bannerSafetyTimeoutMs,
             showWhatsNewPromptAfterUnlock,
-            whatsNewPromptVersion);
+            whatsNewPromptVersion,
+            showFirstRunSetupAfterUnlock);
     }
 
     /// <summary>
@@ -598,7 +624,8 @@ public partial class App : Application
         bool prewarmBootGreeting,
         int bannerSafetyTimeoutMs,
         bool showWhatsNewPromptAfterUnlock,
-        string whatsNewPromptVersion)
+        string whatsNewPromptVersion,
+        bool showFirstRunSetupAfterUnlock)
     {
         var island = _island;
         var deferredServicesReady = false;
@@ -645,6 +672,10 @@ public partial class App : Application
                 if (deferredServicesReady && showWhatsNewPromptAfterUnlock)
                 {
                     island.ShowWhatsNewPromptPill(whatsNewPromptVersion);
+                }
+                else if (deferredServicesReady && showFirstRunSetupAfterUnlock && _config is { } firstRunConfig)
+                {
+                    island.NotifyStartupUnlockedForFirstRunSetup(() => FirstRunSetupWindow.ShowOnce(firstRunConfig, _bridge));
                 }
             }
         }

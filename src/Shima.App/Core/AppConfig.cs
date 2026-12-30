@@ -631,6 +631,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     private bool _isDeserializing;
     private SurfaceThemeMode? _deserializedSurfaceTheme;
     private bool? _deserializedAdaptiveLightSurface;
+    private bool _firstRunSetupShown;
+    private bool? _deserializedFirstRunSetupShown;
 
     /// <summary>岛体表面主题模式（Auto / Dark / Light）。默认 Auto。</summary>
     public SurfaceThemeMode SurfaceTheme
@@ -645,6 +647,20 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
     /// <summary>是否已看过首次启动欢迎引导。</summary>
     public bool HasSeenWelcome { get; set; } = false;
+
+    /// <summary>
+    /// 本机状态：是否已展示过首次启动 3 项功能与隐私设置卡。
+    /// 全新安装默认为 <c>false</c>；加载不含该字段的旧版 config.json 时自动迁移为 <c>true</c>，避免打扰已升级的老用户。
+    /// </summary>
+    public bool FirstRunSetupShown
+    {
+        get => _firstRunSetupShown;
+        set
+        {
+            if (_isDeserializing) _deserializedFirstRunSetupShown = value;
+            _firstRunSetupShown = value;
+        }
+    }
 
     /// <summary>Local only. Do not transfer the once-per-install greeting through a settings export.</summary>
     public bool HasSeenChristmas2026 { get; set; }
@@ -683,6 +699,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         ToolbarDefaultsVersion = 0;
         _deserializedSurfaceTheme = null;
         _deserializedAdaptiveLightSurface = null;
+        _deserializedFirstRunSetupShown = null;
         _deserializedLyricOffsetHeadphoneMs = null;
         _deserializedLyricOffsetCalibrationVersion = null;
     }
@@ -703,6 +720,10 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         {
             _surfaceTheme = adaptive ? SurfaceThemeMode.Auto : SurfaceThemeMode.Dark;
         }
+
+        // 旧版 config.json 不含 FirstRunSetupShown 字段：迁移为 true，避免对已升级的老用户重复弹出首次设置卡；
+        // 全新安装（无 config.json）不走反序列化，保持默认 false。
+        _firstRunSetupShown = _deserializedFirstRunSetupShown ?? true;
 
         // 一次性 v1 -> v2 迁移：旧版无校准版本号（或 < 2）且 JSON 显式存有耳机偏移时扣除旧默认 200ms，
         // 避免与自动检测的蓝牙设备延迟叠加双扣；更早期无耳机字段的配置保持 0。
@@ -934,6 +955,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     private static readonly FrozenSet<string> LocalSessionOnlyPropertyNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         nameof(HasSeenWelcome),
+        nameof(FirstRunSetupShown),
         nameof(HasSeenChristmas2026),
         nameof(LastUpdateCheckUtc),
         nameof(LastLaunchedVersion),
@@ -1350,7 +1372,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         _groupedToolbarPlugins = SanitizeGroupedPluginIdList(_groupedToolbarPlugins);
     }
 
-    /// <summary>按页面分组恢复默认设置（保留 HasSeenWelcome）。</summary>
+    /// <summary>按页面分组恢复默认设置（保留 HasSeenWelcome 与 FirstRunSetupShown）。</summary>
     public void ResetSection(SettingsSection section)
     {
         switch (section)
@@ -1415,7 +1437,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         }
     }
 
-    /// <summary>恢复全部设置页为默认值（保留 HasSeenWelcome）。</summary>
+    /// <summary>恢复全部设置页为默认值（保留 HasSeenWelcome 与 FirstRunSetupShown）。</summary>
     public void ResetAll()
     {
         ResetSection(SettingsSection.General);

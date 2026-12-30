@@ -754,8 +754,8 @@ public static class Loc
             "Uses location & network: sends approximate coordinates (~1 km) to fetch rain alerts and weather warnings.",
             "需定位与联网：发送模糊位置（约 1 公里）以获取降水预报和气象预警。");
         public static string WeatherCardHint => Pick(
-            "Uses location & network: sends approximate coordinates (~1 km) for rain forecasts and warnings.",
-            "发送模糊位置（约 1 公里）获取分钟级降水预报与气象预警。");
+            "Uses location & network (~1 km) for rain forecasts and warnings · Weather by Open-Meteo · Map © OpenStreetMap.",
+            "发送模糊位置（约 1 公里）获取分钟级降水预报与气象预警 · 天气数据 Open-Meteo · 地名 © OpenStreetMap。");
         public static string SectionManualLocation => Pick("Manual Location", "手动位置");
         public static string ManualLocationHint => Pick(
             "Leave blank for Windows location, or enter an approximate city area manually.",
@@ -1457,6 +1457,22 @@ public static class Loc
         public static string SideDownloadCompleted(string fileName) => Pick($"Downloaded · {fileName}", $"下载完成 · {fileName}");
         public static string SidePowerSaverOn => Pick("Energy Saver On", "已开启省电模式");
         public static string SidePowerSaverOff => Pick("Energy Saver Off", "已关闭省电模式");
+
+        #region FirstRunAndWeatherAttribution
+        // 天气与地理编码合规署名（Open-Meteo CC BY 4.0 + OpenStreetMap ODbL）
+        public static string WeatherAttributionPrefix => Pick("Weather by ", "天气数据 ");
+        public static string WeatherAttributionOpenMeteo => "Open-Meteo";
+        public static string WeatherAttributionMid => Pick(" · Map © ", " · 地名 © ");
+        public static string WeatherAttributionOpenStreetMap => "OpenStreetMap";
+        public static string WeatherAttributionFullText =>
+            $"{WeatherAttributionPrefix}{WeatherAttributionOpenMeteo}{WeatherAttributionMid}{WeatherAttributionOpenStreetMap}";
+        public static string WeatherAttributionOpenMeteoTooltip => Pick(
+            "Open Open-Meteo website (CC BY 4.0)",
+            "打开 Open-Meteo 官网（CC BY 4.0）");
+        public static string WeatherAttributionOpenStreetMapTooltip => Pick(
+            "Open OpenStreetMap copyright & license (ODbL)",
+            "打开 OpenStreetMap 版权与许可说明（ODbL）");
+        #endregion
     }
 
     /// <summary>插件设置与工具栏独立模块文案。</summary>
@@ -1485,4 +1501,43 @@ public static class Loc
         public static string ReplayTooltip => Pick("Replay", "重播");
         public static string CloseTooltip => Pick("Close", "关闭");
     }
+
+    #region FirstRunAndWeatherAttribution
+    /// <summary>首次启动 3 项功能与隐私设置卡文案。</summary>
+    public static class FirstRun
+    {
+        public static string WindowTitle => Pick("Welcome to Shima", "欢迎使用 Shima");
+        public static string Eyebrow => Pick("FIRST RUN · PRIVACY & FEATURES", "首次启动 · 隐私与功能");
+        public static string Heading => Pick("Set up Shima your way", "按你的方式开启 Shima");
+        public static string Subtitle => Pick(
+            "Core features stay local with zero telemetry. Choose these 3 options now — you can change them anytime in Settings.",
+            "核心功能默认本地运行、零遥测。先选好下面 3 项，之后随时可在设置中修改。");
+        public static string CloseTooltip => Pick("Keep defaults and close (Esc)", "保留默认并关闭 (Esc)");
+        public static string LanguageToggleTooltip => Pick("Switch to 中文", "Switch to English");
+        public static string LanguageToggleLabel => Pick("中文", "EN");
+
+        public static string LyricsTitle => Pick("Word-timed lyrics", "逐句歌词");
+        public static string LyricsBadge => Pick("Default off · Network", "默认关闭 · 需联网");
+        public static string LyricsDesc => Pick(
+            "Show word-timed live lyrics in the island pill. Off by default because it sends the current track title to online lyric sources (NetEase / AMLL TTML / LRCLIB); kept in memory only.",
+            "在岛体胶囊实时显示逐句与逐字歌词。因需向在线词库（网易云 / AMLL TTML / LRCLIB）发送当前曲目名获取歌词，默认关闭；仅驻留内存、不落盘。");
+
+        public static string WeatherTitle => Pick("Weather", "实时天气");
+        public static string WeatherBadge => Pick("Default off · Location + Network", "默认关闭 · 定位 + 联网");
+        public static string WeatherDescBeforeOpenMeteo => Pick(
+            "Show live conditions, rain forecasts, and alerts using approximate location (~1 km). Data by ",
+            "显示实时气温、降水预报与灾害预警，仅发送约 1 公里模糊位置。数据由 ");
+        public static string WeatherDescBetweenLinks => Pick(" · Map © ", " · 地名 © ");
+        public static string WeatherDescAfterOsm => Pick(".", " 提供。");
+
+        public static string ClipboardTitle => Pick("Clipboard history", "剪贴板历史");
+        public static string ClipboardBadge => Pick("Default on · Local only", "默认开启 · 仅限本机");
+        public static string ClipboardDesc => Pick(
+            "On by default so recent copied text and screenshots are ready in the island shelf. Stored locally only with Windows DPAPI encryption, skipping sensitive items — switch it off here anytime.",
+            "默认开启，方便在岛体中转站随时取用最近复制的文字与截图。全程仅存本机、经 Windows DPAPI 加密，并自动跳过敏感条目；如需关闭可直接在此切换。");
+
+        public static string FooterNote => Pick("Change anytime in Settings", "之后随时可在设置中调整");
+        public static string ConfirmButton => Pick("Get started", "开始使用");
+    }
+    #endregion
 }

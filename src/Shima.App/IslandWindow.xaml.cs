@@ -326,6 +326,10 @@ public partial class IslandWindow : Window
 
     private bool _weatherSettingsHovering;
     private bool _weatherSettingsPressed;
+    private bool _weatherOpenMeteoHovering;
+    private bool _weatherOpenMeteoPressed;
+    private bool _weatherOpenStreetMapHovering;
+    private bool _weatherOpenStreetMapPressed;
     private const long WeatherLoadingRefreshIntervalMs = 2_000L;
     private long _weatherLoadingNextRefreshMs;
 
@@ -1006,6 +1010,17 @@ public partial class IslandWindow : Window
 
         UpdatePowerSaverVisuals();
         UpdateWeatherSettingsButtonVisuals();
+        UpdateWeatherAttributionVisuals();
+        if (_activity is not null && Providers.WeatherProvider.IsAttributionActivity(_activity))
+        {
+            var prevExpandedW = _expandedWidth;
+            _expandedWidth = MeasureExpandedWidth(_activity, GetPixelsPerDip());
+            if (Math.Abs(_expandedWidth - prevExpandedW) > 0.5)
+            {
+                ExpandedContent.Width = _expandedWidth;
+                if (_expanded) ApplyState(animate: false);
+            }
+        }
         SyncClockRamVisuals(resizePill: true);
         UpdateBatteryAirPodsLink(_activity);
         if (_updateBannerActive)
@@ -2439,6 +2454,7 @@ public partial class IslandWindow : Window
         UpdateTransportAndAudioOutputVisibility();
         UpdatePowerSaverVisuals();
         UpdateWeatherSettingsButtonVisuals();
+        UpdateWeatherAttributionVisuals();
         SyncClockRamVisuals(resizePill: true);
 
         var hasProgress = activity.Progress is not null;
@@ -3244,6 +3260,8 @@ public partial class IslandWindow : Window
 
         if (Providers.WeatherProvider.IsSettingsPromptActivity(activity))
             textWidth = Math.Max(textWidth, 250);
+        else if (Providers.WeatherProvider.IsAttributionActivity(activity))
+            textWidth = Math.Max(textWidth, MeasureText(Loc.Island.WeatherAttributionFullText, 10.5, FontWeights.Medium, ppd) + 8);
 
         var total = ExpandedPad + ExpandedArtSize + ExpandedGap + textWidth + ExpandedPad;
         return Math.Clamp(Math.Ceiling(total), ExpandedMinWidth, ExpandedMaxWidth);
@@ -4040,6 +4058,7 @@ public partial class IslandWindow : Window
 
         WireProgressSeekInteractions();
         WireWeatherSettingsButtonInteractions();
+        WireWeatherAttributionInteractions();
         WireClockRamButtonInteractions();
         WireAudioOutputInteraction();
         EnsurePowerSaverWired();
@@ -4296,6 +4315,61 @@ public partial class IslandWindow : Window
             _weatherSettingsPressed = false;
             UpdateWeatherSettingsButtonVisuals();
             if (wasPressed) OnOpenWeatherSettings?.Invoke();
+        };
+    }
+
+    private void WireWeatherAttributionInteractions()
+    {
+        WeatherOpenMeteoLink.MouseEnter += (_, _) =>
+        {
+            _weatherOpenMeteoHovering = true;
+            UpdateWeatherAttributionVisuals();
+        };
+        WeatherOpenMeteoLink.MouseLeave += (_, _) =>
+        {
+            _weatherOpenMeteoHovering = false;
+            _weatherOpenMeteoPressed = false;
+            UpdateWeatherAttributionVisuals();
+        };
+        WeatherOpenMeteoLink.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            _weatherOpenMeteoPressed = true;
+            UpdateWeatherAttributionVisuals();
+        };
+        WeatherOpenMeteoLink.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            var wasPressed = _weatherOpenMeteoPressed;
+            _weatherOpenMeteoPressed = false;
+            UpdateWeatherAttributionVisuals();
+            if (wasPressed) _ = Providers.WeatherProvider.OpenAttributionUrl(Providers.WeatherProvider.OpenMeteoAttributionUrl);
+        };
+
+        WeatherOpenStreetMapLink.MouseEnter += (_, _) =>
+        {
+            _weatherOpenStreetMapHovering = true;
+            UpdateWeatherAttributionVisuals();
+        };
+        WeatherOpenStreetMapLink.MouseLeave += (_, _) =>
+        {
+            _weatherOpenStreetMapHovering = false;
+            _weatherOpenStreetMapPressed = false;
+            UpdateWeatherAttributionVisuals();
+        };
+        WeatherOpenStreetMapLink.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;
+            _weatherOpenStreetMapPressed = true;
+            UpdateWeatherAttributionVisuals();
+        };
+        WeatherOpenStreetMapLink.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            var wasPressed = _weatherOpenStreetMapPressed;
+            _weatherOpenStreetMapPressed = false;
+            UpdateWeatherAttributionVisuals();
+            if (wasPressed) _ = Providers.WeatherProvider.OpenAttributionUrl(Providers.WeatherProvider.OpenStreetMapAttributionUrl);
         };
     }
 
@@ -7953,6 +8027,7 @@ public partial class IslandWindow : Window
         UpdatePowerSaverVisuals();
         ApplyBatteryAirPodsLinkStyle();
         UpdateWeatherSettingsButtonVisuals();
+        UpdateWeatherAttributionVisuals();
         UpdateClockRamButtonVisuals();
 
         // 5. 右侧 Split 气泡内容
@@ -8060,6 +8135,48 @@ public partial class IslandWindow : Window
         if (!IsWeatherSettingsButtonVisible) return false;
         OnOpenWeatherSettings?.Invoke();
         return true;
+    }
+
+    private void UpdateWeatherAttributionVisuals()
+    {
+        var show = Providers.WeatherProvider.IsAttributionActivity(_activity);
+        WeatherAttributionPanel.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show) return;
+
+        WeatherAttributionPrefixText.Text = Loc.Island.WeatherAttributionPrefix;
+        WeatherOpenMeteoText.Text = Loc.Island.WeatherAttributionOpenMeteo;
+        WeatherAttributionMidText.Text = Loc.Island.WeatherAttributionMid;
+        WeatherOpenStreetMapText.Text = Loc.Island.WeatherAttributionOpenStreetMap;
+        WeatherOpenMeteoLink.ToolTip = Loc.Island.WeatherAttributionOpenMeteoTooltip;
+        WeatherOpenStreetMapLink.ToolTip = Loc.Island.WeatherAttributionOpenStreetMapTooltip;
+
+        var t = Math.Clamp(_lightSurface.Current, 0.0, 1.0);
+        var mutedFg = LerpFrozenBrush(Color.FromArgb(0x88, 0xFF, 0xFF, 0xFF), Color.FromArgb(0x8C, 0x1D, 0x1D, 0x1F), t);
+        var linkFg = LerpFrozenBrush(Color.FromArgb(0xC8, 0xFF, 0xFF, 0xFF), Color.FromArgb(0xC8, 0x1D, 0x1D, 0x1F), t);
+        var hoverFg = LerpFrozenBrush(Color.FromArgb(0xFF, 0x93, 0xC5, 0xFD), Color.FromArgb(0xFF, 0x00, 0x55, 0xB3), t);
+
+        WeatherAttributionPrefixText.Foreground = mutedFg;
+        WeatherAttributionMidText.Foreground = mutedFg;
+        WeatherOpenMeteoText.Foreground = (_weatherOpenMeteoHovering || _weatherOpenMeteoPressed) ? hoverFg : linkFg;
+        WeatherOpenStreetMapText.Foreground = (_weatherOpenStreetMapHovering || _weatherOpenStreetMapPressed) ? hoverFg : linkFg;
+    }
+
+    internal bool IsWeatherAttributionVisible => WeatherAttributionPanel.Visibility == Visibility.Visible;
+
+    internal string WeatherAttributionDisplayedText => IsWeatherAttributionVisible
+        ? $"{WeatherAttributionPrefixText.Text}{WeatherOpenMeteoText.Text}{WeatherAttributionMidText.Text}{WeatherOpenStreetMapText.Text}"
+        : string.Empty;
+
+    internal bool ClickWeatherOpenMeteoLinkForTest()
+    {
+        if (!IsWeatherAttributionVisible) return false;
+        return Providers.WeatherProvider.OpenAttributionUrl(Providers.WeatherProvider.OpenMeteoAttributionUrl);
+    }
+
+    internal bool ClickWeatherOpenStreetMapLinkForTest()
+    {
+        if (!IsWeatherAttributionVisible) return false;
+        return Providers.WeatherProvider.OpenAttributionUrl(Providers.WeatherProvider.OpenStreetMapAttributionUrl);
     }
 
     // ================= 统一右侧里程碑 / 轻提示横幅协调器（防碰撞 + 当前视图免打扰）=================

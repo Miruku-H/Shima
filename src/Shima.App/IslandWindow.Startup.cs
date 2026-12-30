@@ -233,6 +233,17 @@ public partial class IslandWindow
     }
 
     /// <summary>
+    /// Phase 2 收尾解锁交互后由启动主控显式调用：仅在全部启动保护彻底解除且非测试/暂停环境时
+    /// 接力调度首次设置卡，确保绝不干扰 Phase 0–1 丝滑展翅入场。
+    /// </summary>
+    internal void NotifyStartupUnlockedForFirstRunSetup(Action openFirstRunSetup, int settleDelayMs = 450)
+    {
+        if (_isClosed || _startupEntranceActive || _startupInteractionLocked)
+            return;
+        ScheduleFirstRunSetupAfterWelcome(openFirstRunSetup, settleDelayMs);
+    }
+
+    /// <summary>
     /// Phase 2 错峰挂载保护：若岛体此刻正处于形变动画中（例如媒体刚接入从时钟展宽至歌曲胶囊），
     /// 短暂让位至弹簧落定（上限 <paramref name="maxWaitMs"/>），避免重型同步初始化打断过渡动画。
     /// </summary>
@@ -655,6 +666,7 @@ public partial class IslandWindow
     private void DisposeStartupEntranceState()
     {
         StopStartupWarmupHook();
+        CancelPendingFirstRunSetup();
         _startupWarmupTimeoutTimer?.Stop();
         _startupEntranceSettleTimer?.Stop();
         _morphSettleTimer?.Stop();

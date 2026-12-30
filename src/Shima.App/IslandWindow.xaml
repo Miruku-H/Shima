@@ -2004,6 +2004,54 @@
                                                TextTrimming="CharacterEllipsis"/>
                                 </StackPanel>
 
+                                <!-- 天气与地理编码合规署名行（Open-Meteo CC BY 4.0 + OpenStreetMap ODbL） -->
+                                <StackPanel x:Name="WeatherAttributionPanel"
+                                            Orientation="Horizontal"
+                                            Margin="0,6,0,0"
+                                            VerticalAlignment="Center"
+                                            Visibility="Collapsed">
+                                    <TextBlock x:Name="WeatherAttributionPrefixText"
+                                               FontFamily="{StaticResource UiFont}"
+                                               FontSize="10.5"
+                                               Foreground="#88FFFFFF"
+                                               VerticalAlignment="Center"
+                                               IsHitTestVisible="False"/>
+                                    <Border x:Name="WeatherOpenMeteoLink"
+                                            Background="Transparent"
+                                            Cursor="Hand"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="WeatherOpenMeteoText"
+                                                   Text="Open-Meteo"
+                                                   FontFamily="{StaticResource UiFont}"
+                                                   FontSize="10.5"
+                                                   FontWeight="Medium"
+                                                   Foreground="#C8FFFFFF"
+                                                   TextDecorations="Underline"
+                                                   VerticalAlignment="Center"
+                                                   IsHitTestVisible="False"/>
+                                    </Border>
+                                    <TextBlock x:Name="WeatherAttributionMidText"
+                                               FontFamily="{StaticResource UiFont}"
+                                               FontSize="10.5"
+                                               Foreground="#88FFFFFF"
+                                               VerticalAlignment="Center"
+                                               IsHitTestVisible="False"/>
+                                    <Border x:Name="WeatherOpenStreetMapLink"
+                                            Background="Transparent"
+                                            Cursor="Hand"
+                                            VerticalAlignment="Center">
+                                        <TextBlock x:Name="WeatherOpenStreetMapText"
+                                                   Text="OpenStreetMap"
+                                                   FontFamily="{StaticResource UiFont}"
+                                                   FontSize="10.5"
+                                                   FontWeight="Medium"
+                                                   Foreground="#C8FFFFFF"
+                                                   TextDecorations="Underline"
+                                                   VerticalAlignment="Center"
+                                                   IsHitTestVisible="False"/>
+                                    </Border>
+                                </StackPanel>
+
                                 <!-- 播放键、系统音量与输出设备同排，电池和天气卡保留各自独立操作。 -->
                                 <Grid x:Name="MediaControlsRow">
                                     <Grid.ColumnDefinitions>

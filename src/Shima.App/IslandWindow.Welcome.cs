@@ -24,9 +24,13 @@ public partial class IslandWindow
     private double _bootGreetingWidth = 200.0;
     private DispatcherTimer? _bootGreetingTimer;
 
+    private DispatcherTimer? _firstRunSetupTimer;
+    private Action? _pendingFirstRunSetupAction;
+
     internal bool IsWelcomeActiveForTest => _welcomeActive;
     internal bool IsBootGreetingActiveForTest => _bootGreetingActive;
     internal string BootGreetingTextForTest => BootInk.Greeting;
+    internal bool IsFirstRunSetupScheduledForTest => _pendingFirstRunSetupAction is not null;
 
     /// <summary>
     /// 按本地小时段构建开机自启专属轻问候文案。
@@ -127,6 +131,7 @@ public partial class IslandWindow
 
         callback?.Invoke();
         NotifyStartupBannerSettled();
+        TryDispatchPendingFirstRunSetup();
     }
 
     private void ApplyMotionAwareState()
@@ -221,9 +226,81 @@ public partial class IslandWindow
     private void DisposeWelcomeAndBootGreetingTimers()
     {
         _bootGreetingTimer?.Stop();
+        CancelPendingFirstRunSetup();
         BootInk.Stop();
         _bootGreetingActive = false;
         StopFirstLaunchWelcome();
+    }
+
+    /// <summary>
+    /// 在首次启动欢迎动画与三阶段启动保护彻底落定、交互解锁后平滑调度首次设置卡（绝不阻塞 Phase 0–1，
+    /// 未显式调用时不触发，确保单元测试与无头探针零弹窗）。
+    /// </summary>
+    internal void ScheduleFirstRunSetupAfterWelcome(Action openFirstRunSetup, int settleDelayMs = 450)
+    {
+        ArgumentNullException.ThrowIfNull(openFirstRunSetup);
+        if (_isClosed) return;
+
+        CancelPendingFirstRunSetup();
+        _pendingFirstRunSetupAction = openFirstRunSetup;
+
+        // 若欢迎动画或启动入场仍在运行，静候其落定后再由回调接力触发
+        if (_startupEntranceActive || _startupInteractionLocked || _welcomeActive)
+            return;
+
+        ArmFirstRunSetupTimer(settleDelayMs);
+    }
+
+    private void TryDispatchPendingFirstRunSetup()
+    {
+        if (_pendingFirstRunSetupAction is null || _isClosed) return;
+        if (_startupEntranceActive || _startupInteractionLocked || _welcomeActive) return;
+        ArmFirstRunSetupTimer(settleDelayMs: 450);
+    }
+
+    private void ArmFirstRunSetupTimer(int settleDelayMs)
+    {
+        var delayMs = MotionPreferences.IsReducedMotion ? 0 : Math.Max(0, settleDelayMs);
+        if (delayMs == 0)
+        {
+            _ = Dispatcher.BeginInvoke(DispatcherPriority.Background, FirePendingFirstRunSetup);
+            return;
+        }
+
+        _firstRunSetupTimer ??= new DispatcherTimer(DispatcherPriority.Background, Dispatcher);
+        _firstRunSetupTimer.Stop();
+        _firstRunSetupTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
+        _firstRunSetupTimer.Tick -= OnFirstRunSetupTimerTick;
+        _firstRunSetupTimer.Tick += OnFirstRunSetupTimerTick;
+        _firstRunSetupTimer.Start();
+    }
+
+    private void OnFirstRunSetupTimerTick(object? sender, EventArgs e)
+    {
+        _firstRunSetupTimer?.Stop();
+        FirePendingFirstRunSetup();
+    }
+
+    private void FirePendingFirstRunSetup()
+    {
+        var action = _pendingFirstRunSetupAction;
+        _pendingFirstRunSetupAction = null;
+        if (action is null || _isClosed || _startupEntranceActive || _startupInteractionLocked || _welcomeActive)
+            return;
+        if (_powerState.DesktopPaused)
+            return;
+
+        action();
+    }
+
+    private void CancelPendingFirstRunSetup()
+    {
+        _pendingFirstRunSetupAction = null;
+        if (_firstRunSetupTimer is not null)
+        {
+            _firstRunSetupTimer.Stop();
+            _firstRunSetupTimer.Tick -= OnFirstRunSetupTimerTick;
+        }
     }
 
     internal void DismissBootGreetingForTest() => DismissBootGreeting(applyState: true);

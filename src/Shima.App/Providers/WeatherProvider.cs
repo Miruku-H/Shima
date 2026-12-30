@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.IO;
 using System.Globalization;
 using System.Net.Http;
@@ -27,6 +28,51 @@ public sealed class WeatherProvider : IIslandProvider, IDisposable
     public const string LoadingActivityId = "weather:loading";
     public const string SetupRequiredActivityId = "weather:setup";
     public const string UnavailableActivityId = "weather:unavailable";
+
+    /// <summary>Open-Meteo 气象数据署名外链（CC BY 4.0）。</summary>
+    public const string OpenMeteoAttributionUrl = "https://open-meteo.com/";
+
+    /// <summary>OpenStreetMap / Nominatim 地理编码版权与 ODbL 许可外链。</summary>
+    public const string OpenStreetMapAttributionUrl = "https://www.openstreetmap.org/copyright";
+
+    /// <summary>测试覆写委托：拦截外链点击以验证准确 URL，避免在自检中弹出真实浏览器。</summary>
+    internal static Action<string>? OpenUrlOverrideForTest { get; set; }
+
+    /// <summary>安全打开天气 / 地理编码署名外链（仅允许 https 协议）。</summary>
+    public static bool OpenAttributionUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return false;
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
+            || !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var safeUrl = uri.AbsoluteUri;
+        if (OpenUrlOverrideForTest is { } testOverride)
+        {
+            testOverride(safeUrl);
+            return true;
+        }
+
+        try
+        {
+            Process.Start(new ProcessStartInfo(safeUrl) { UseShellExecute = true });
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Diag.Log($"[weather] 打开署名链接失败: {ex.GetType().Name}: {ex.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>判断某条活动是否为展示天气/降水/预警数据的天气卡片（用于显示 Open-Meteo &amp; OpenStreetMap 署名行）。</summary>
+    public static bool IsAttributionActivity(IslandActivity? activity)
+        => activity is not null
+            && string.Equals(activity.ProviderId, ProviderId, StringComparison.Ordinal)
+            && !IsSettingsPromptActivity(activity)
+            && !string.Equals(activity.Id, LoadingActivityId, StringComparison.Ordinal);
 
     private enum WeatherIssue
     {
