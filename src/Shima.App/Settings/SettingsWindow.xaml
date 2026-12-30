@@ -2983,7 +2983,7 @@
                                                         Background="#FF69675F"
                                                         VerticalAlignment="Center"
                                                         Margin="0,0,8,0"/>
-                                                <TextBlock x:Name="LyricAutoLatencyText"
+                                                <TextBlock x:Name="LyricAutoLatencyText" TextWrapping="Wrap"
                                                            Grid.Column="1"
                                                            Style="{StaticResource Hint}"
                                                            Foreground="#FF5E5D59"
@@ -3004,7 +3004,7 @@
                                             </Grid.ColumnDefinitions>
                                             <Slider x:Name="LyricOffsetSlider"
                                                     Style="{StaticResource DarkSlider}"
-                                                    Minimum="-1000" Maximum="1000"
+                                                    Minimum="-2000" Maximum="2000"
                                                     SmallChange="50" LargeChange="100"
                                                     TickFrequency="50"/>
                                             <TextBox x:Name="LyricOffsetBox" Grid.Column="1"
@@ -3043,7 +3043,7 @@
                                             </Grid.ColumnDefinitions>
                                             <Slider x:Name="LyricOffsetHeadphoneSlider"
                                                     Style="{StaticResource DarkSlider}"
-                                                    Minimum="-1000" Maximum="1000"
+                                                    Minimum="-2000" Maximum="2000"
                                                     SmallChange="50" LargeChange="100"
                                                     TickFrequency="50"/>
                                             <TextBox x:Name="LyricOffsetHeadphoneBox" Grid.Column="1"
@@ -3058,6 +3058,57 @@
                                                        VerticalAlignment="Center"
                                                        Margin="6,0,0,0"/>
                                         </Grid>
+                                        <Border Height="1" Background="#FFE8E6DC" Margin="0,14,0,12"/>
+                                        <TextBlock x:Name="LyricOffsetPlayerLabelText" Style="{StaticResource RowLabel}"/>
+                                        <Grid Margin="0,8,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <ComboBox x:Name="LyricPlayerCombo" Style="{StaticResource WarmCreamComboBox}"
+                                                      SelectedValuePath="Key" HorizontalContentAlignment="Stretch">
+                                                <ComboBox.ItemTemplate>
+                                                    <DataTemplate>
+                                                        <TextBlock Text="{Binding Label}" ToolTip="{Binding Label}" TextTrimming="CharacterEllipsis" MaxWidth="330"/>
+                                                    </DataTemplate>
+                                                </ComboBox.ItemTemplate>
+                                            </ComboBox>
+                                            <Button x:Name="LyricOffsetPlayerResetButton" Grid.Column="1"
+                                                    Style="{StaticResource CompactPillButton}" Margin="8,0,0,0"
+                                                    Padding="9,2.5" FontSize="11" VerticalAlignment="Center"/>
+                                            <Button x:Name="LyricPlayerRemoveButton" Grid.Column="2"
+                                                    Style="{StaticResource CompactPillButton}" Margin="8,0,0,0"
+                                                    Padding="9,2.5" FontSize="11" VerticalAlignment="Center"/>
+                                        </Grid>
+                                        <Grid x:Name="LyricOffsetPlayerControlsGrid" Margin="0,8,0,0">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="70"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <Slider x:Name="LyricOffsetPlayerSlider"
+                                                    Style="{StaticResource DarkSlider}"
+                                                    Minimum="-2000" Maximum="2000"
+                                                    SmallChange="50" LargeChange="100"
+                                                    TickFrequency="50"/>
+                                            <TextBox x:Name="LyricOffsetPlayerBox" Grid.Column="1"
+                                                     Margin="10,0,0,0"
+                                                     FontFamily="{StaticResource UiFont}"
+                                                     TextAlignment="Center"
+                                                     VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="ms"
+                                                       FontFamily="{StaticResource UiFont}"
+                                                       FontSize="11.5"
+                                                       Foreground="#FF69675F"
+                                                       VerticalAlignment="Center"
+                                                       Margin="6,0,0,0"/>
+                                        </Grid>
+                                        <Button x:Name="LyricPlayerRestoreButton" Visibility="Collapsed"
+                                                HorizontalAlignment="Left" Style="{StaticResource CompactPillButton}"
+                                                Margin="0,8,0,0" Padding="9,3" FontSize="11"/>
+                                        <TextBlock x:Name="LyricOffsetPlayerHintText" Style="{StaticResource Hint}"
+                                                   TextWrapping="Wrap" Margin="0,6,0,0"/>
                                         <Border Height="1" Background="#FFE8E6DC" Margin="0,14,0,12"/>
                                         <Grid>
                                             <Grid.ColumnDefinitions>
@@ -3093,7 +3144,7 @@
                                             </Grid.ColumnDefinitions>
                                             <Slider x:Name="LyricOffsetTrackSlider"
                                                     Style="{StaticResource DarkSlider}"
-                                                    Minimum="-1000" Maximum="1000"
+                                                    Minimum="-2000" Maximum="2000"
                                                     SmallChange="50" LargeChange="100"
                                                     TickFrequency="50"/>
                                             <TextBox x:Name="LyricOffsetTrackBox" Grid.Column="1"

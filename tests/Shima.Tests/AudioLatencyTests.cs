@@ -792,9 +792,9 @@ public sealed class AudioLatencyTests(Xunit.Abstractions.ITestOutputHelper outpu
 
             // (b) AppConfig 增删改、范围夹紧、0 值自动删除、200 条上限、Normalize、ResetSection(Music) 与完整导入导出
             var cfg = new AppConfig();
-            cfg.SetTrackLyricOffsetMs(keyId1, 1650); // clamped to +1000
+            cfg.SetTrackLyricOffsetMs(keyId1, 2650); // clamped to +2000
             cfg.SetTrackLyricOffsetMs(keyTitleArtist, -180);
-            var clampAndStoreOk = cfg.GetTrackLyricOffsetMs(keyId1) == 1000
+            var clampAndStoreOk = cfg.GetTrackLyricOffsetMs(keyId1) == 2000
                 && cfg.GetTrackLyricOffsetMs(keyTitleArtist) == -180
                 && cfg.TrackLyricOffsetCount == 2;
 

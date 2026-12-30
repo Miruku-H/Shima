@@ -408,12 +408,13 @@ public sealed class UiSmokeTests(Xunit.Abstractions.ITestOutputHelper output)
                             !win.IsPageSwapTransitionActive, "selection not committed"));
                         cfg.Latitude = 12.25; cfg.Longitude = 56; cfg.WeatherRegion = "Example";
                         cfg.TargetMonitorDeviceName = "ExampleDisplay";
+                        cfg.SetPlayerLyricOffsetMs("example", 240);
                         cfg.SetTrackLyricOffsetMs("id:ncm:123456", 90);
                         var copy = Path.Combine(tmp.FullName, "share.json");
                         var exported = cfg.TryExportShareableToFile(copy, out var error);
                         using var json = System.Text.Json.JsonDocument.Parse(File.ReadAllText(copy));
                         string[] omitted = ["Latitude", "Longitude", "WeatherRegion", "TargetMonitorDeviceName",
-                            "AgyAccountKeySalt", "AgyAccountAliases", "HiddenAgyAccountKeys", "TrackLyricOffsetsMs"];
+                            "AgyAccountKeySalt", "AgyAccountAliases", "HiddenAgyAccountKeys", "TrackLyricOffsetsMs", "PlayerLyricOffsetsMs"];
                         results.Add(("Shared settings omit location, monitor, track history and account data",
                             exported && omitted.All(k => !json.RootElement.TryGetProperty(k, out _)) &&
                             json.RootElement.TryGetProperty("SurfaceTheme", out _), error ?? "unexpected field"));
@@ -1368,19 +1369,54 @@ public sealed class UiSmokeTests(Xunit.Abstractions.ITestOutputHelper output)
                     var cfg = CreateSampleConfig(mediaEnabled: true, shelfEnabled: true, dotMode: false);
                     cfg.PersistencePathOverride = cfgPath;
                     cfg.Save();
+                    var player = LyricPlayer.NetEase;
                     TrackLyricOffsetTarget? liveTrack = null;
                     var bridge = CreateSampleBridge(
                         cfg,
                         agyEnabled: false,
                         autoStart: false,
                         startMenu: false,
-                        getCurrentTrackTarget: () => liveTrack);
+                        getCurrentTrackTarget: () => liveTrack,
+                        getPlayer: () => player);
                     var win = new SettingsWindow(bridge);
                     try
                     {
                         Loc.SetLanguage(UiLanguage.Zh);
                         win.SelectTabForTest(2);
                         FlushDispatcher(DispatcherPriority.Loaded);
+
+                        var ranges = new[] { win.LyricOffsetSlider, win.LyricOffsetHeadphoneSlider,
+                            win.LyricOffsetPlayerSlider, win.LyricOffsetTrackSlider };
+                        var playerOk = ranges.All(slider => slider.Minimum == -2000 && slider.Maximum == 2000)
+                            && win.LyricPlayerCombo.SelectedValue as string == LyricPlayer.NetEase;
+                        void SwitchPlayer(string key)
+                        {
+                            player = key;
+                            bridge.NotifyChanged();
+                            FlushDispatcher(DispatcherPriority.Loaded);
+                        }
+                        SwitchPlayer(LyricPlayer.Apple);
+                        win.LyricOffsetPlayerBox.Text = "−3000";
+                        win.LyricOffsetPlayerBox.RaiseEvent(new RoutedEventArgs(UIElement.LostFocusEvent));
+                        playerOk &= cfg.GetPlayerLyricOffsetMs(player) == -2000 && win.LyricOffsetPlayerSlider.Value == -2000;
+                        SwitchPlayer(LyricPlayer.NetEase);
+                        playerOk &= win.LyricOffsetPlayerSlider.Value == 0;
+                        SwitchPlayer("example-browser");
+                        win.LyricOffsetPlayerSlider.Value = 375;
+                        playerOk &= cfg.GetPlayerLyricOffsetMs(player) == 375;
+                        win.LyricPlayerRemoveButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        SwitchPlayer(LyricPlayer.Apple);
+                        playerOk &= win.LyricOffsetPlayerBox.Text == "-2000";
+                        win.LyricOffsetPlayerResetButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        playerOk &= cfg.GetPlayerLyricOffsetMs(player) == 0;
+                        SwitchPlayer("example-browser");
+                        playerOk &= cfg.IsLyricPlayerRemoved(player) && cfg.GetPlayerLyricOffsetMs(player) == 0
+                            && win.LyricPlayerRestoreButton.Visibility == Visibility.Visible;
+                        win.LyricPlayerRestoreButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                        playerOk &= !cfg.IsLyricPlayerRemoved(player) && win.LyricPlayerCombo.SelectedValue as string == player
+                            && win.LyricOffsetPlayerBox.Text == "0";
+                        results.Add(("Per-player timing switches, clamps, resets, removes and restores",
+                            playerOk, $"active={player}, selected={win.LyricPlayerCombo.SelectedValue}"));
 
                         // 1) 无播放时禁用滑块区、隐藏归零与已保存行
                         var idleOk = !win.LyricOffsetTrackControlsGrid.IsEnabled
@@ -1569,7 +1605,8 @@ public sealed class UiSmokeTests(Xunit.Abstractions.ITestOutputHelper output)
         bool startMenu,
         Func<string, bool>? getProvider = null,
         Func<AudioOutputState?>? getAudioOutput = null,
-        Func<TrackLyricOffsetTarget?>? getCurrentTrackTarget = null)
+        Func<TrackLyricOffsetTarget?>? getCurrentTrackTarget = null,
+        Func<string>? getPlayer = null)
     {
         var providerStates = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase)
         {
@@ -1607,6 +1644,7 @@ public sealed class UiSmokeTests(Xunit.Abstractions.ITestOutputHelper output)
             SetLyricOffsetHeadphone = v => cfg.LyricOffsetHeadphoneMs = v,
             SetLyricAutoLatencyEnabled = v => { cfg.LyricAutoLatencyEnabled = v; bridgeRef?.NotifyChanged(); },
             GetCurrentAudioOutput = getAudioOutput,
+            GetCurrentLyricPlayerKey = getPlayer,
             GetCurrentTrackOffsetTarget = getCurrentTrackTarget,
             SetWeather = v => cfg.WeatherEnabled = v,
             SetLocation = (lat, lon, reg) => { cfg.Latitude = lat; cfg.Longitude = lon; cfg.WeatherRegion = reg; },

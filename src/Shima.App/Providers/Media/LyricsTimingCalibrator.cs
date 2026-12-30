@@ -784,7 +784,8 @@ internal sealed class MediaTimelineAnchorEngine
         bool metadataRefreshInFlight,
         out TimelineDivergenceDecision divergenceToReconcile,
         out bool pastEndWatchdogDue,
-        out bool quarantined)
+        out bool quarantined,
+        bool appleMusic = false)
     {
         divergenceToReconcile = TimelineDivergenceDecision.None;
         pastEndWatchdogDue = false;
@@ -954,7 +955,8 @@ internal sealed class MediaTimelineAnchorEngine
                 playbackRate: rate,
                 prevPlaybackRate: _lastPosPlaybackRate,
                 bypassJitterDamping: inTitleHold || postSeekBypass,
-                forceFreshSample: freshTimelineEvent);
+                forceFreshSample: freshTimelineEvent,
+                appleMusic: appleMusic && osSleepMs == 0);
 
             _lastPosPlaybackRate = rate;
             if (postSeekBypass && sampleChanged)
@@ -2192,7 +2194,8 @@ internal sealed partial class LyricsTimingCalibrator
         double playbackRate = 1.0,
         double prevPlaybackRate = 1.0,
         bool bypassJitterDamping = false,
-        bool forceFreshSample = false)
+        bool forceFreshSample = false,
+        bool appleMusic = false)
     {
         var rate = NormalizePlaybackRate(playbackRate);
         var prevRate = NormalizePlaybackRate(prevPlaybackRate);
@@ -2310,7 +2313,21 @@ internal sealed partial class LyricsTimingCalibrator
                     // 前向大跳已由 Math.Abs(driftMs) 捕获，此处仅拦截相对已展示位置大幅倒退的真实回跳。
                     var validDriftOk = lastValidPosition is not { } validPos
                         || (validPos - samplePos).TotalMilliseconds <= TimelineJitterSeekThresholdMs;
-                    if (Math.Abs(driftMs) <= TimelineJitterSeekThresholdMs && validDriftOk)
+                    // Apple Music Windows 常每约 1.03 秒报一次整秒。把整秒当成精确采样
+                    // 会反复丢掉小数，直至下一次跨两秒时突然跳快。只在连续的 1x 整秒流中
+                    // 保留单调时钟已走过的小数部分，跨秒后从新读数继续，不硬加固定延时。
+                    if (appleMusic && rate == 1 && prevRate == 1 && updatedChanged
+                        && raw.Ticks % TimeSpan.TicksPerSecond == 0
+                        && lastReportedPosition.Ticks % TimeSpan.TicksPerSecond == 0
+                        && (raw - lastReportedPosition).TotalSeconds is 1 or 2
+                        && (timelineUpdatedUtc - lastTimelineUpdatedUtc).TotalMilliseconds is >= 800 and <= 1250
+                        && (nowUtc - timelineUpdatedUtc).TotalMilliseconds is >= 0 and <= 1250
+                        && driftMs is >= -1050 and <= 1050)
+                    {
+                        anchorWallMs += (long)Math.Round(Math.Clamp(-driftMs, 0, 999));
+                        blockedNegativeMs = 0;
+                    }
+                    else if (Math.Abs(driftMs) <= TimelineJitterSeekThresholdMs && validDriftOk)
                     {
                         var stepMs = driftMs * TimelineJitterBlendFactor;
                         if (stepMs > 0 && blockedNegativeMs > 0)

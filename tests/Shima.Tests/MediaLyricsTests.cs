@@ -306,7 +306,7 @@ public sealed class MediaLyricsTests(Xunit.Abstractions.ITestOutputHelper output
             && AppConfig.DefaultLyricOffsetHeadphoneMs == 0
             && AppConfig.CurrentLyricOffsetCalibrationVersion == 2
             && defaultCfg.LyricOffsetCalibrationVersion == 2
-            && clampCfg.LyricOffsetHeadphoneMs == -1000
+            && clampCfg.LyricOffsetHeadphoneMs == -2000
             && resetCfg.LyricOffsetMs == 0
             && resetCfg.LyricOffsetHeadphoneMs == 0
             && resetCfg.LyricOffsetCalibrationVersion == 2

@@ -1114,6 +1114,15 @@ public partial class App : Application
             },
             GetCurrentAudioOutput = () => _audioDevice?.CurrentOutput,
             GetPipelineCalibrationDeltaMs = () => _media?.CurrentPipelineCalibrationDeltaMs ?? 0,
+            GetCurrentLyricPlayerKey = () => _media?.GetCurrentLyricPlayerKey() ?? "",
+            SetPlayerLyricOffset = (key, ms) =>
+            {
+                if (_config?.SetPlayerLyricOffsetMs(key, ms) == true)
+                {
+                    _media?.RefreshTrackLyricOffset();
+                    ScheduleLyricOffsetCommit();
+                }
+            },
             GetCurrentTrackOffsetTarget = () => _media?.GetCurrentTrackOffsetTarget(),
             SetTrackLyricOffset = (trackKey, ms) =>
             {
@@ -1790,6 +1799,7 @@ public partial class App : Application
             TranslationMode = config.LyricTranslation,
             LyricOffsetMs = ResolveActiveLyricOffset(config),
             OutputLatencyMs = ResolveActiveOutputLatency(config),
+            PlayerLyricOffsetResolver = key => _config?.GetPlayerLyricOffsetMs(key) ?? 0,
             TrackLyricOffsetResolver = key => _config?.GetTrackLyricOffsetMs(key) ?? 0,
         };
         media.SetIgnoreBrowserMedia(config.IgnoreBrowserMedia);

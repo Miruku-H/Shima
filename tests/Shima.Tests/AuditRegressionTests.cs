@@ -151,7 +151,7 @@ public sealed class AuditRegressionTests(Xunit.Abstractions.ITestOutputHelper ou
             cfg.SaveToFile(cfgPath);
             var reloaded = AppConfig.LoadFromFile(cfgPath);
             Check("AppConfig 原子落盘并规范化越界偏移、不成对坐标与空白字符串",
-                reloaded.LyricOffsetMs == 1000
+                reloaded.LyricOffsetMs == 2000
                 && reloaded.Latitude is null && reloaded.Longitude is null
                 && reloaded.WeatherRegion is null
                 && reloaded.ExpandHotkey == "Ctrl+Alt+I",

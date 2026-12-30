@@ -538,6 +538,15 @@ public static class Loc
         public static string LyricOffsetHeadphoneResetTooltip => Pick(
             "Reset headphone timing offset to 0 ms",
             "将耳机歌词偏移重置为 0 ms");
+        public static string LyricOffsetPlayerLabel => Pick("Lyric offset · Player", "播放器独立微调");
+        public static string LyricOffsetPlayerHint => Pick(
+            "Each app keeps its own offset. New players appear during playback. Negative values show lyrics earlier, positive values later (±2000 ms).",
+            "每个应用单独记忆，播放时自动识别。负数提前，正数延后（±2000 ms）。");
+        public static string LyricPlayerRemove => Pick("Remove", "移除");
+        public static string LyricPlayerRemoveHint => Pick(
+            "Clear this offset and hide the player. You can add it back while it plays.",
+            "清除该应用的偏移并从列表移除。下次播放时可手动重新添加。");
+        public static string LyricPlayerRestore(string name) => Pick($"Add {name} back", $"重新添加 {name}");
         public static string LyricOffsetTrackLabel => Pick("Lyric offset · This track (extra)", "当前曲目微调（叠加生效）");
         public static string LyricOffsetTrackNoTrack => Pick(
             "No track playing · Play a song to fine-tune and remember its offset",
@@ -656,7 +665,8 @@ public static class Loc
             int headphoneManualOffsetMs = 0,
             int pipelineCalibrationDeltaMs = 0,
             int? speakerManualOffsetMs = null,
-            int trackOffsetMs = 0)
+            int trackOffsetMs = 0,
+            int playerOffsetMs = 0)
         {
             static string FormatSigned(int v) => v > 0 ? $"+{v}" : v.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
@@ -666,18 +676,27 @@ public static class Loc
                 var activeManualMs = isHeadphoneOutput
                     ? headphoneManualOffsetMs
                     : (speakerManualOffsetMs ?? 0);
-                if (autoLatencyEnabled && autoMs > 0 && activeManualMs != 0)
+                if (playerOffsetMs == 0 && trackOffsetMs == 0 && autoLatencyEnabled && autoMs > 0 && activeManualMs != 0)
                 {
                     var total = autoMs + activeManualMs;
                     text += Pick(
                         $" · + manual {FormatSigned(activeManualMs)} ms = total {total} ms",
                         $" · 叠加手动 {FormatSigned(activeManualMs)} ms = 合计 {total} ms");
                 }
+                if ((playerOffsetMs != 0 || trackOffsetMs != 0) && activeManualMs != 0)
+                    text += Pick($" · Manual {FormatSigned(activeManualMs)} ms", $" · 手动 {FormatSigned(activeManualMs)} ms");
+                if (playerOffsetMs != 0)
+                    text += Pick($" · Player {FormatSigned(playerOffsetMs)} ms", $" · 播放器 {FormatSigned(playerOffsetMs)} ms");
                 if (trackOffsetMs != 0)
                 {
                     text += Pick(
                         $" · Track {FormatSigned(trackOffsetMs)} ms",
                         $" · 单曲 {FormatSigned(trackOffsetMs)} ms");
+                }
+                if (playerOffsetMs != 0 || trackOffsetMs != 0)
+                {
+                    var total = (autoLatencyEnabled ? autoMs : 0) + activeManualMs + playerOffsetMs + trackOffsetMs;
+                    text += Pick($" = total {total} ms", $" = 合计 {total} ms");
                 }
                 if (pipelineCalibrationDeltaMs != 0)
                 {

@@ -132,6 +132,7 @@ public sealed class SettingsSearchTests(Xunit.Abstractions.ITestOutputHelper out
             {
                 Loc.SetLanguage(UiLanguage.Zh, notify: false);
                 var browserBlock = SettingsSearchEngine.Search("挡浏览器", ChristmasDay2026);
+                var playerTiming = SettingsSearchEngine.Search("播放器独立微调", ChristmasDay2026);
                 var lyricSlow = SettingsSearchEngine.Search("歌词慢了", ChristmasDay2026);
                 var cleanRam = SettingsSearchEngine.Search("清内存", ChristmasDay2026);
                 var neteaseMissing = SettingsSearchEngine.Search("网易云不显示", ChristmasDay2026);
@@ -142,6 +143,8 @@ public sealed class SettingsSearchTests(Xunit.Abstractions.ITestOutputHelper out
                 Check("痛点查询「挡浏览器」命中 DotClickOnlyBox",
                     browserBlock.Count > 0 && browserBlock[0].Entry.TargetName == "DotClickOnlyBox",
                     FormatHits(browserBlock));
+                Check("播放器独立微调定位到应用选择器",
+                    HasTarget(playerTiming, "LyricPlayerCombo", 1), FormatHits(playerTiming));
                 Check("痛点查询「歌词慢了」命中歌词偏移滑块",
                     HasTarget(lyricSlow, "LyricOffsetSlider", 3),
                     FormatHits(lyricSlow));

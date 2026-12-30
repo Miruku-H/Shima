@@ -114,6 +114,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     private string _cachedArtist = "";
     private string _cachedSearchArtist = "";
     private string _cachedAlbum = "";
+    private string _cachedPlayerKey = "";
     private string _cachedSourceAppId = "";
     private TimeSpan? _cachedDuration;
     // 时间线可能先于媒体元数据切换，版本比对保留上一份已提交快照的时长。
@@ -287,9 +288,18 @@ public sealed partial class MediaSessionProvider : IIslandProvider
     /// <summary>单曲歌词偏移解析器（从 AppConfig 只读快照无锁读取；传入曲目键返回附加毫秒偏移）。</summary>
     public Func<string, int>? TrackLyricOffsetResolver { get; set; }
 
+    public Func<string, int>? PlayerLyricOffsetResolver { get; set; }
+    private string _lastNotifiedPlayerKey = "";
+
+    public string GetCurrentLyricPlayerKey()
+    {
+        lock (_stateLock)
+            return _disposed || !_cachedSessionActive ? "" : _cachedPlayerKey;
+    }
+
     private TrackLyricOffsetTarget? _lastNotifiedTrackTarget;
 
-    /// <summary>当前活跃曲目（歌名/歌手/曲目 ID 键）变化或清空时触发（供设置页刷新单曲偏移目标）。</summary>
+    /// <summary>当前播放器或曲目变化、清空时触发，供设置页刷新两个偏移目标。</summary>
     public event Action? CurrentTrackChanged;
 
     /// <summary>返回当前活跃曲目的单曲偏移目标信息；无活跃曲目或无真实歌名时返回 null。</summary>
@@ -309,7 +319,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         }
     }
 
-    /// <summary>单曲歌词偏移变更后立刻重发当前状态，使岛体歌词与单曲彩蛋进度实时跟随。</summary>
+    /// <summary>播放器或单曲偏移变更后立刻重发当前状态，使歌词和对应动效同步。</summary>
     public void RefreshTrackLyricOffset() => SchedulePublishFromCache();
 
     private void NotifyCurrentTrackChangedIfNeeded(TrackLyricOffsetTarget? nextTarget)
@@ -317,8 +327,10 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         bool changed;
         lock (_stateLock)
         {
-            if (_disposed || _lastNotifiedTrackTarget == nextTarget)
+            var playerKey = _cachedSessionActive ? _cachedPlayerKey : "";
+            if (_disposed || (_lastNotifiedTrackTarget == nextTarget && _lastNotifiedPlayerKey == playerKey))
                 return;
+            _lastNotifiedPlayerKey = playerKey;
             _lastNotifiedTrackTarget = nextTarget;
             changed = true;
         }
@@ -1913,6 +1925,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             _cachedSearchArtist = artist;
             _cachedAlbum = "";
             _cachedSourceAppId = sourceAppId;
+            _cachedPlayerKey = LyricPlayer.Key(_cachedSourceAppId);
             _cachedGenre = "";
             _cachedHasRealTitle = hasRealTitle;
             _cachedSessionPlaying = isPlaying;
@@ -2253,6 +2266,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             _cachedSearchArtist = "";
             _cachedAlbum = "";
             _cachedSourceAppId = "";
+            _cachedPlayerKey = LyricPlayer.Key(_cachedSourceAppId);
             _cachedDuration = null;
             _committedDuration = null;
             _cachedGenre = "";
@@ -3183,6 +3197,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 _cachedSearchArtist = snap.RawArtist;
                 _cachedAlbum = snap.Album;
                 _cachedSourceAppId = snap.SourceAppId;
+                _cachedPlayerKey = LyricPlayer.Key(_cachedSourceAppId);
                 if (effectiveDuration is not null || trackChanged)
                 {
                     _cachedDuration = effectiveDuration;
@@ -3683,6 +3698,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 _cachedSearchArtist = cleanRawArtist;
                 _cachedAlbum = cleanAlbum;
                 _cachedSourceAppId = cleanAppId;
+                _cachedPlayerKey = LyricPlayer.Key(_cachedSourceAppId);
                 _cachedGenre = cleanGenre;
                 _cachedHasRealTitle = hasRealTitle && !string.IsNullOrWhiteSpace(title);
 
@@ -3919,7 +3935,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
         var netEasePollDelayMs = -1;
 
         TimeSpan? position, duration, cachedDuration;
-        string title, artist, searchArtist, album, genre, sourceAppId;
+        string title, artist, searchArtist, album, genre, sourceAppId, playerKey;
         bool hasRealTitle;
         ImageSource? artwork;
         Color? accent;
@@ -4004,6 +4020,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             artist = _cachedArtist;
             searchArtist = _cachedSearchArtist;
             album = _cachedAlbum;
+            playerKey = _cachedPlayerKey;
             sourceAppId = _cachedSourceAppId;
             genre = _cachedGenre;
             artwork = _artworkCache.Artwork;
@@ -4082,7 +4099,8 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     snapRaw, snapDur, snapUpdatedUtc, isPlaying, playbackRate, UtcNow(), posNowTick, osSleepMs,
                     _cachedHasRealTitle, _cachedDuration, _committedDuration,
                     _reconcileScheduler.MetadataRefreshFailedPending, _reconcileScheduler.MetadataRefreshInFlight,
-                    out var divergenceDecision, out pastEndWatchdogDue, out var quarantined);
+                    out var divergenceDecision, out pastEndWatchdogDue, out var quarantined,
+                    appleMusic: playerKey == LyricPlayer.Apple);
                 divergenceToReconcile = (TimelineDivergenceKind)divergenceDecision;
 
                 if (!quarantined)
@@ -4227,9 +4245,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 : new TrackLyricOffsetTarget(currentTrackKey, title, artist));
 
         var trackExtraOffsetMs = (!string.IsNullOrEmpty(currentTrackKey) && TrackLyricOffsetResolver is { } trackResolver)
-            ? Math.Clamp(trackResolver(currentTrackKey), AppConfig.MinTrackLyricOffsetMs, AppConfig.MaxTrackLyricOffsetMs)
+            ? AppConfig.ClampLyricOffset(trackResolver(currentTrackKey))
             : 0;
-        var effectiveLyricOffsetMs = Math.Clamp(lyricOffsetMs + trackExtraOffsetMs, -2000, 2000);
+        var playerOffsetMs = AppConfig.ClampLyricOffset(PlayerLyricOffsetResolver?.Invoke(playerKey) ?? 0);
+        // 各层分别限幅，保留叠加值，避免一层吃掉另一层的微调空间。
+        var effectiveLyricOffsetMs = AppConfig.ClampLyricOffset(lyricOffsetMs) + playerOffsetMs + trackExtraOffsetMs;
 
         string? lyric = null;
         string? lyricSub = null;

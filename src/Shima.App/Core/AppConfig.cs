@@ -371,15 +371,60 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
     /// </summary>
     public bool LyricAutoLatencyEnabled { get; set; } = true;
 
-    public const int MinTrackLyricOffsetMs = -1000;
-    public const int MaxTrackLyricOffsetMs = 1000;
+    public const int MinLyricOffsetMs = -2000;
+    public const int MaxLyricOffsetMs = 2000;
+    public static int ClampLyricOffset(int ms) => Math.Clamp(ms, MinLyricOffsetMs, MaxLyricOffsetMs);
+
+    private volatile FrozenDictionary<string, int?> _playerOffsets = FrozenDictionary<string, int?>.Empty;
+
+    /// <summary>仅保存用户改过的播放器。null 表示已移除，不再自动加入。媒体线程只读不可变快照。</summary>
+    public Dictionary<string, int?> PlayerLyricOffsetsMs
+    {
+        get => new(_playerOffsets, StringComparer.Ordinal);
+        set
+        {
+            var clean = new Dictionary<string, int?>(StringComparer.Ordinal);
+            if (value is not null)
+            {
+                foreach (var (id, ms) in value)
+                {
+                    var key = LyricPlayer.Key(id);
+                    if (key.Length == 0) continue;
+                    clean[key] = ms.HasValue ? ClampLyricOffset(ms.Value) : null;
+                }
+            }
+            _playerOffsets = clean.ToFrozenDictionary(StringComparer.Ordinal);
+        }
+    }
+
+    public int GetPlayerLyricOffsetMs(string key) => _playerOffsets.GetValueOrDefault(key) ?? 0;
+
+    public bool IsLyricPlayerRemoved(string key) =>
+        _playerOffsets.TryGetValue(key, out var value) && value is null;
+
+    /// <summary>移除会清掉原偏移。显式设置为 0 即重新添加，保留在列表里。</summary>
+    public bool SetPlayerLyricOffsetMs(string playerKey, int? offsetMs)
+    {
+        var key = LyricPlayer.Key(playerKey);
+        if (key.Length == 0) return false;
+        int? ms = offsetMs.HasValue ? ClampLyricOffset(offsetMs.Value) : null;
+        lock (_gate)
+        {
+            if (_playerOffsets.TryGetValue(key, out var saved) && saved == ms) return false;
+            var next = PlayerLyricOffsetsMs;
+            next[key] = ms;
+            _playerOffsets = next.ToFrozenDictionary(StringComparer.Ordinal);
+            return true;
+        }
+    }
+
     public const int MaxTrackLyricOffsets = 200;
 
     private Dictionary<string, int> _trackLyricOffsetsMs = new(StringComparer.Ordinal);
     private FrozenDictionary<string, int> _trackLyricOffsetSnapshot = FrozenDictionary<string, int>.Empty;
 
     /// <summary>
-    /// 单曲歌词微调偏移表（毫秒，范围 -1000..1000，叠加在当前扬声器/耳机全局偏移之上）。
+    /// 单曲歌词微调偏移表（毫秒，范围 -2000..2000，叠加在当前扬声器/耳机全局偏移之上）。
     /// 键优先使用播放器曲目 ID（如 id:ncm:1890892652），无 ID 时回落规范化歌名+歌手（t:title|artist）。
     /// 值为 0 的条目自动移除，最多保留 200 条。
     /// </summary>
@@ -441,7 +486,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         var cleanKey = SanitizeTrackOffsetKey(trackKey);
         if (string.IsNullOrEmpty(cleanKey)) return false;
 
-        var clamped = Math.Clamp(offsetMs, MinTrackLyricOffsetMs, MaxTrackLyricOffsetMs);
+        var clamped = Math.Clamp(offsetMs, MinLyricOffsetMs, MaxLyricOffsetMs);
         lock (_gate)
         {
             if (clamped == 0)
@@ -539,7 +584,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             if (clean.Count >= MaxTrackLyricOffsets) break;
             var key = SanitizeTrackOffsetKey(rawKey);
             if (string.IsNullOrEmpty(key)) continue;
-            var clamped = Math.Clamp(rawValue, MinTrackLyricOffsetMs, MaxTrackLyricOffsetMs);
+            var clamped = Math.Clamp(rawValue, MinLyricOffsetMs, MaxLyricOffsetMs);
             if (clamped == 0) continue;
             clean[key] = clamped;
         }
@@ -731,7 +776,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 || _deserializedLyricOffsetCalibrationVersion.Value < CurrentLyricOffsetCalibrationVersion)
             && _deserializedLyricOffsetHeadphoneMs is { } oldHp)
         {
-            _lyricOffsetHeadphoneMs = Math.Clamp(oldHp - LegacyDefaultLyricOffsetHeadphoneMs, -1000, 1000);
+            _lyricOffsetHeadphoneMs = (int)Math.Clamp((long)oldHp - LegacyDefaultLyricOffsetHeadphoneMs, MinLyricOffsetMs, MaxLyricOffsetMs);
         }
 
         _lyricOffsetCalibrationVersion = CurrentLyricOffsetCalibrationVersion;
@@ -1294,8 +1339,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         HiddenAgyAccountKeys = SanitizeAccountKeyList(HiddenAgyAccountKeys);
         if (!IsValidSalt(AgyAccountKeySalt))
             AgyAccountKeySalt = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
-        LyricOffsetMs = Math.Clamp(LyricOffsetMs, -1000, 1000);
-        LyricOffsetHeadphoneMs = Math.Clamp(LyricOffsetHeadphoneMs, -1000, 1000);
+        LyricOffsetMs = ClampLyricOffset(LyricOffsetMs);
+        LyricOffsetHeadphoneMs = ClampLyricOffset(LyricOffsetHeadphoneMs);
         TrackLyricOffsetsMs = SanitizeTrackLyricOffsets(TrackLyricOffsetsMs);
         if (LyricOffsetCalibrationVersion < CurrentLyricOffsetCalibrationVersion)
             LyricOffsetCalibrationVersion = CurrentLyricOffsetCalibrationVersion;
@@ -1420,6 +1465,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 LyricAutoLatencyEnabled = true;
                 lock (_gate)
                 {
+                    _playerOffsets = FrozenDictionary<string, int?>.Empty;
                     _trackLyricOffsetsMs.Clear();
                     RefreshTrackLyricOffsetSnapshot();
                 }
@@ -1873,7 +1919,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 foreach (var key in new[] { nameof(Latitude), nameof(Longitude), nameof(WeatherRegion),
                     nameof(TargetMonitorDeviceName), nameof(MonitorTarget), nameof(AgyAccountAliases),
                     nameof(HiddenAgyAccountKeys), nameof(AgyAccountKeySalt), nameof(Providers),
-                    nameof(TrackLyricOffsetsMs), nameof(ClockChimeCustomTimes) })
+                    nameof(TrackLyricOffsetsMs), nameof(PlayerLyricOffsetsMs), nameof(ClockChimeCustomTimes) })
                     settings.Remove(key);
                 foreach (var key in new[] { nameof(ToolbarOrder), nameof(ToolbarHiddenItems) })
                 {
@@ -2063,6 +2109,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             LyricTranslation = LyricTranslation,
             LyricOffsetMs = LyricOffsetMs,
             LyricOffsetHeadphoneMs = LyricOffsetHeadphoneMs,
+            _playerOffsets = _playerOffsets,
             TrackLyricOffsetsMs = new Dictionary<string, int>(_trackLyricOffsetsMs, StringComparer.Ordinal),
             LyricOffsetCalibrationVersion = CurrentLyricOffsetCalibrationVersion,
             LyricAutoLatencyEnabled = LyricAutoLatencyEnabled,
@@ -2146,6 +2193,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         if (ShouldCopy(nameof(LyricTranslation))) LyricTranslation = source.LyricTranslation;
         if (ShouldCopy(nameof(LyricOffsetMs))) LyricOffsetMs = source.LyricOffsetMs;
         if (ShouldCopy(nameof(LyricOffsetHeadphoneMs))) LyricOffsetHeadphoneMs = source.LyricOffsetHeadphoneMs;
+        if (ShouldCopy(nameof(PlayerLyricOffsetsMs))) _playerOffsets = source._playerOffsets;
         if (ShouldCopy(nameof(TrackLyricOffsetsMs)))
         {
             _trackLyricOffsetsMs = SanitizeTrackLyricOffsets(source._trackLyricOffsetsMs);

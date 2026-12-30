@@ -288,6 +288,19 @@ public sealed class SettingsBridge
     /// <summary>读取当前活跃播放器经 WASAPI 首帧出声实测自校准的管道延迟修正量（毫秒）。</summary>
     public Func<int>? GetPipelineCalibrationDeltaMs { get; init; }
 
+    public Func<string>? GetCurrentLyricPlayerKey { get; init; }
+    public Action<string, int?>? SetPlayerLyricOffset { get; init; }
+
+    public void ApplyPlayerLyricOffset(string key, int? ms)
+    {
+        if (SetPlayerLyricOffset is { } custom) { custom(key, ms); return; }
+        if (Config.SetPlayerLyricOffsetMs(key, ms))
+        {
+            _ = TrySaveConfig(nameof(ApplyPlayerLyricOffset));
+            NotifyChanged();
+        }
+    }
+
     /// <summary>读取当前正在播放曲目的单曲歌词偏移目标标识（无播放或无歌名时返回 null）。</summary>
     public Func<TrackLyricOffsetTarget?>? GetCurrentTrackOffsetTarget { get; init; }
 

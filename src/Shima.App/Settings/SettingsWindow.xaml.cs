@@ -561,6 +561,7 @@ public partial class SettingsWindow : Window
     {
         if (LyricOffsetBox.IsKeyboardFocusWithin) CommitLyricOffset();
         else if (LyricOffsetHeadphoneBox.IsKeyboardFocusWithin) CommitLyricOffset(headphone: true);
+        else if (LyricOffsetPlayerBox.IsKeyboardFocusWithin) CommitPlayerOffset();
         else if (LyricOffsetTrackBox.IsKeyboardFocusWithin) CommitTrackLyricOffset();
         else if (LatBox.IsKeyboardFocusWithin || LonBox.IsKeyboardFocusWithin || RegionBox.IsKeyboardFocusWithin) CommitLocation();
         else if (ClipCustomRetentionBox.IsKeyboardFocusWithin) CommitCustomRetention(isClipboard: true);
@@ -1086,8 +1087,8 @@ public partial class SettingsWindow : Window
         LyricAutoLatencyBox.IsChecked = c.LyricAutoLatencyEnabled;
         WeatherBox.IsChecked = c.WeatherEnabled;
 
-        var clampedOffset = Math.Clamp(c.LyricOffsetMs, -1000, 1000);
-        var clampedHeadphoneOffset = Math.Clamp(c.LyricOffsetHeadphoneMs, -1000, 1000);
+        var clampedOffset = AppConfig.ClampLyricOffset(c.LyricOffsetMs);
+        var clampedHeadphoneOffset = AppConfig.ClampLyricOffset(c.LyricOffsetHeadphoneMs);
         _syncingOffset = true;
         LyricOffsetSlider.Value = clampedOffset;
         LyricOffsetBox.Text = clampedOffset.ToString();
@@ -1181,14 +1182,14 @@ public partial class SettingsWindow : Window
             LyricAutoLatencyBox.IsChecked = c.LyricAutoLatencyEnabled;
             WeatherBox.IsChecked = c.WeatherEnabled;
 
-            var clampedOffset = Math.Clamp(c.LyricOffsetMs, -1000, 1000);
+            var clampedOffset = AppConfig.ClampLyricOffset(c.LyricOffsetMs);
             if (forceFields || !LyricOffsetBox.IsKeyboardFocusWithin)
             {
                 LyricOffsetSlider.Value = clampedOffset;
                 LyricOffsetBox.Text = clampedOffset.ToString();
             }
 
-            var clampedHeadphoneOffset = Math.Clamp(c.LyricOffsetHeadphoneMs, -1000, 1000);
+            var clampedHeadphoneOffset = AppConfig.ClampLyricOffset(c.LyricOffsetHeadphoneMs);
             if (forceFields || !LyricOffsetHeadphoneBox.IsKeyboardFocusWithin)
             {
                 LyricOffsetHeadphoneSlider.Value = clampedHeadphoneOffset;
@@ -1450,6 +1451,7 @@ public partial class SettingsWindow : Window
         LyricOffsetHeadphoneLabelText.Text = Loc.Settings.LyricOffsetHeadphoneLabel;
         LyricOffsetHeadphoneResetButton.Content = Loc.Settings.LyricOffsetHeadphoneResetButton;
         LyricOffsetHeadphoneResetButton.ToolTip = Loc.Settings.LyricOffsetHeadphoneResetTooltip;
+        LocalizePlayerTiming();
         LyricOffsetTrackLabelText.Text = Loc.Settings.LyricOffsetTrackLabel;
         LyricOffsetTrackResetButton.Content = Loc.Settings.LyricOffsetHeadphoneResetButton;
         LyricOffsetTrackResetButton.ToolTip = Loc.Settings.LyricOffsetTrackResetTooltip;
@@ -3069,6 +3071,7 @@ public partial class SettingsWindow : Window
             e.Handled = true;
         };
 
+        WirePlayerTiming();
         LyricOffsetTrackSlider.ValueChanged += (_, _) =>
         {
             if (_loading || _syncingOffset) return;
@@ -3560,7 +3563,8 @@ public partial class SettingsWindow : Window
             ? _bridge.Config.GetTrackLyricOffsetMs(curTarget.TrackKey)
             : 0;
         var status = Loc.Settings.LyricAutoLatencyStatus(
-            output, autoEnabled, manualHpMs, calDeltaMs, manualSpeakerMs, trackOffsetMs);
+            output, autoEnabled, manualHpMs, calDeltaMs, manualSpeakerMs, trackOffsetMs,
+            _bridge.Config.GetPlayerLyricOffsetMs(_bridge.GetCurrentLyricPlayerKey?.Invoke() ?? ""));
         LyricAutoLatencyText.Text = status;
         AutomationProperties.SetName(LyricAutoLatencyText, status);
 
@@ -3613,6 +3617,7 @@ public partial class SettingsWindow : Window
 
     private void SyncTrackLyricOffset(bool forceFields)
     {
+        SyncPlayerTiming(forceFields);
         var target = _bridge.CurrentTrackOffsetTarget;
         var targetChanged = _currentTrackOffsetTarget != target;
         _currentTrackOffsetTarget = target;
@@ -3628,8 +3633,8 @@ public partial class SettingsWindow : Window
 
             var clamped = Math.Clamp(
                 _bridge.Config.GetTrackLyricOffsetMs(t.TrackKey),
-                AppConfig.MinTrackLyricOffsetMs,
-                AppConfig.MaxTrackLyricOffsetMs);
+                AppConfig.MinLyricOffsetMs,
+                AppConfig.MaxLyricOffsetMs);
             if (forceFields || targetChanged || !LyricOffsetTrackBox.IsKeyboardFocusWithin)
             {
                 var prevSync = _syncingOffset;
@@ -3698,7 +3703,7 @@ public partial class SettingsWindow : Window
         var saved = _bridge.Config.GetTrackLyricOffsetMs(target.TrackKey);
         if (TryParseLyricOffsetMs(LyricOffsetTrackBox.Text, out var ms))
         {
-            ms = Math.Clamp(ms, AppConfig.MinTrackLyricOffsetMs, AppConfig.MaxTrackLyricOffsetMs);
+            ms = Math.Clamp(ms, AppConfig.MinLyricOffsetMs, AppConfig.MaxLyricOffsetMs);
             _syncingOffset = true;
             LyricOffsetTrackSlider.Value = ms;
             LyricOffsetTrackBox.Text = ms.ToString(CultureInfo.InvariantCulture);
@@ -3712,7 +3717,7 @@ public partial class SettingsWindow : Window
         }
         else
         {
-            var current = Math.Clamp(saved, AppConfig.MinTrackLyricOffsetMs, AppConfig.MaxTrackLyricOffsetMs);
+            var current = Math.Clamp(saved, AppConfig.MinLyricOffsetMs, AppConfig.MaxLyricOffsetMs);
             _syncingOffset = true;
             LyricOffsetTrackSlider.Value = current;
             LyricOffsetTrackBox.Text = current.ToString(CultureInfo.InvariantCulture);
@@ -3765,7 +3770,7 @@ public partial class SettingsWindow : Window
 
         if (TryParseLyricOffsetMs(box.Text, out var ms))
         {
-            ms = Math.Clamp(ms, -1000, 1000);
+            ms = AppConfig.ClampLyricOffset(ms);
             _syncingOffset = true;
             slider.Value = ms;
             box.Text = ms.ToString(CultureInfo.InvariantCulture);
@@ -3781,7 +3786,7 @@ public partial class SettingsWindow : Window
         }
         else
         {
-            var current = Math.Clamp(saved, -1000, 1000);
+            var current = AppConfig.ClampLyricOffset(saved);
             _syncingOffset = true;
             slider.Value = current;
             box.Text = current.ToString(CultureInfo.InvariantCulture);
