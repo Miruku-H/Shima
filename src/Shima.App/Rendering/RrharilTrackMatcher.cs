@@ -239,35 +239,4 @@ internal static partial class RrharilTrackMatcher
             titleCenter, titleScale, revealEdge, atLeft,
             phraseAge, phiAge, normalFadeIn, isOverride);
     }
-
-    internal static (double X, double Y) SampleMove(RrharilChoreography.MoveEvent[] list, double tick)
-    {
-        var l = 0;
-        var r = list.Length;
-        while (l < r)
-        {
-            var m = (l + r) >> 1;
-            if (list[m].StartTick <= tick) l = m + 1;
-            else r = m;
-        }
-        if (l <= 0) return (0.0, 0.0);
-        var ev = list[l - 1];
-        var p = Ramp(tick, ev.StartTick, ev.EndTick);
-        return (Mix(ev.X0, ev.X1, p), Mix(ev.Y0, ev.Y1, p));
-    }
-
-    internal static double SampleScalar(RrharilChoreography.ScalarEvent[] list, double tick)
-    {
-        var l = 0;
-        var r = list.Length;
-        while (l < r)
-        {
-            var m = (l + r) >> 1;
-            if (list[m].StartTick <= tick) l = m + 1;
-            else r = m;
-        }
-        if (l <= 0) return 0.0;
-        var ev = list[l - 1];
-        return Mix(ev.V0, ev.V1, Ramp(tick, ev.StartTick, ev.EndTick));
-    }
 }

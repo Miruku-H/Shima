@@ -1614,6 +1614,19 @@ public static class LyricEffectsTests
                             && win.AlanWalkerIntro.ArcProgressForTest >= 0.999
                             && win.AlanWalkerIntro.Opacity > 0.99
                             && win.CompactTextSlot.Opacity == 0;
+                        // 核验原创极光晶菱开场与 28×28 展开徽章在深/浅双主题下均渲染出清晰非空像素
+                        var awVectorDarkOk = VerifyVisualHasInk(win.AlanWalkerIntro, 212, 58);
+                        win.SetLightSurfaceForTest(light: true, immediate: true);
+                        StepFrames(win, ref nowMs, 2);
+                        var awVectorLightOk = VerifyVisualHasInk(win.AlanWalkerIntro, 212, 58);
+                        win.SetLightSurfaceForTest(light: false, immediate: true);
+                        StepFrames(win, ref nowMs, 2);
+                        var awBadgeTest = new ExpandedArtistEmblemView { Width = 28, Height = 28 };
+                        awBadgeTest.SetState(IslandWindow.ArtistIntroKind.AlanWalker, 0.0, 1.0);
+                        var awBadgeDarkOk = VerifyVisualHasInk(awBadgeTest, 28, 28);
+                        awBadgeTest.SetState(IslandWindow.ArtistIntroKind.AlanWalker, 1.0, 1.0);
+                        var awBadgeLightOk = VerifyVisualHasInk(awBadgeTest, 28, 28);
+
                         if (!string.IsNullOrWhiteSpace(shotDir))
                         {
                             SaveShot(win, Path.Combine(shotDir, "09-aw2-sketch-dark.png"));
@@ -1713,7 +1726,18 @@ public static class LyricEffectsTests
                         StepFrames(win, ref nowMs, 55);
                         var expandInterruptClean = !win.IsAlanWalkerIntroActiveForTest
                             && win.AlanWalkerIntro.Visibility == Visibility.Collapsed
-                            && win.ExpandedContent.Opacity > 0.9;
+                            && win.ExpandedContent.Opacity > 0.9
+                            && win.ExpandedArtistEmblem.Visibility == Visibility.Visible
+                            && win.ExpandedArtistEmblem.CurrentKindForTest == IslandWindow.ArtistIntroKind.AlanWalker;
+                        if (!string.IsNullOrWhiteSpace(shotDir))
+                        {
+                            SaveExpandedShot(win, Path.Combine(shotDir, "10b-aw-expanded-dark.png"), Color.FromRgb(0xF1, 0xEE, 0xE6));
+                            win.SetLightSurfaceForTest(light: true, immediate: true);
+                            StepFrames(win, ref nowMs, 2);
+                            SaveExpandedShot(win, Path.Combine(shotDir, "10c-aw-expanded-light.png"), Color.FromRgb(0x18, 0x16, 0x22));
+                            win.SetLightSurfaceForTest(light: false, immediate: true);
+                            StepFrames(win, ref nowMs, 2);
+                        }
                         win.ToggleExpanded();
                         StepFrames(win, ref nowMs, 45);
 
@@ -1734,12 +1758,13 @@ public static class LyricEffectsTests
                             MotionPreferences.ReducedMotionOverrideForTest = prevReducedAw;
                         }
 
+                        var awVisualOk = awVectorDarkOk && awVectorLightOk && awBadgeDarkOk && awBadgeLightOk;
                         results.Add((
-                            "STA 4h. Alan Walker AW-2 极简手绘开场 + H1 歌名滑出 + KE05 星尘退场：逐笔绘制、同步展开、零重影星银星尘谢幕、同曲不重播与展开让位",
-                            startedAw && midDrawingA && dwellFull && awMidH1 && awSettledH1 && awExitDissolve && awExitCondense && awHandoffDone
+                            "STA 4h. Alan Walker 原创极光晶菱开场 + H1 歌名滑出 + KE05 星尘退场：逐笔绘制、深浅双主题与展开徽章真像素渲染、零重影谢幕、同曲不重播与展开让位",
+                            startedAw && midDrawingA && dwellFull && awVisualOk && awMidH1 && awSettledH1 && awExitDissolve && awExitCondense && awHandoffDone
                             && noRetriggerOnResume && noRetriggerOnSubtitleRefine
                             && secondTrackStarted && expandInterruptClean && awReducedSkipped,
-                            $"start={startedAw}, drawA={midDrawingA}, dwell={dwellFull}, h1Mid={awMidH1}, h1Settle={awSettledH1}, exit=({awExitDissolve},{awExitCondense}), done={awHandoffDone}, noResume={noRetriggerOnResume}, noSub={noRetriggerOnSubtitleRefine}, second={secondTrackStarted}, expand={expandInterruptClean}, reduced={awReducedSkipped}"));
+                            $"start={startedAw}, drawA={midDrawingA}, dwell={dwellFull}, vis=({awVectorDarkOk},{awVectorLightOk},{awBadgeDarkOk},{awBadgeLightOk}), h1Mid={awMidH1}, h1Settle={awSettledH1}, exit=({awExitDissolve},{awExitCondense}), done={awHandoffDone}, noResume={noRetriggerOnResume}, noSub={noRetriggerOnSubtitleRefine}, second={secondTrackStarted}, expand={expandInterruptClean}, reduced={awReducedSkipped}"));
                     }
 
                     // 4i. 花譜（KAF）K01 绯樱星轨开场：中/英/日多语种触发、五瓣错峰绽开、双主题渲染、平滑交接歌名、同曲不重播、跨艺人无缝切换、展开即让位与减少动画跳过
@@ -4038,6 +4063,24 @@ public static class LyricEffectsTests
         enc.Frames.Add(BitmapFrame.Create(rtb));
         using var fs = File.Create(path);
         enc.Save(fs);
+    }
+
+    private static bool VerifyVisualHasInk(FrameworkElement visual, int w, int h)
+    {
+        visual.Measure(new Size(w, h));
+        visual.Arrange(new Rect(0, 0, w, h));
+        visual.UpdateLayout();
+        var rtb = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+        rtb.Render(visual);
+        var stride = w * 4;
+        var pixels = new byte[stride * h];
+        rtb.CopyPixels(pixels, stride, 0);
+        var ink = 0;
+        for (var i = 3; i < pixels.Length; i += 4)
+        {
+            if (pixels[i] >= 80) ink++;
+        }
+        return ink >= 40;
     }
 
     private sealed class FakeMediaProvider(string id = "media") : IIslandProvider

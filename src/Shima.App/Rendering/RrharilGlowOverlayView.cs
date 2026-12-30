@@ -7,6 +7,7 @@ namespace Shima.Rendering;
 /// <summary>
 /// 岛外放射光晕层（位于 BodyShape 下方、不被主胶囊裁切）：
 /// 仅在 Rrhar'il 发光台词 10 秒期间渲染向四周发散的暖金/玫粉光束、冲击波环与星尘，其余时段 Collapsed 0% CPU。
+/// 全部 64 条光束几何体与画笔均预先冻结，稳态逐帧渲染零堆分配。
 /// </summary>
 internal sealed class RrharilGlowOverlayView : FrameworkElement
 {
@@ -28,8 +29,16 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
     private static readonly RadialGradientBrush AirglowStreak = MakeRadial(Color.FromArgb(0xB8, 0xFF, 0xF3, 0xBD));
     private static readonly RadialGradientBrush AttackBloom = MakeRadial(Color.FromArgb(0xE8, 0xFF, 0xC5, 0x65));
     private static readonly RadialGradientBrush AttackStreak = MakeRadial(Color.FromArgb(0xF6, 0xFF, 0xF2, 0xC8));
+    private static readonly StreamGeometry[] RayGeometries = BuildRayGeometries();
     private static readonly Brush[] RayBrushes = BuildRayBrushes();
     private static readonly Pen[] SparkPens = BuildSparkPens();
+
+    private readonly TranslateTransform _rootTranslate = new();
+    private readonly ScaleTransform _rootScale = new();
+    private readonly ScaleTransform _raysScale = new();
+    private readonly RotateTransform _raysRotate = new();
+    private readonly SolidColorBrush _ringBrush = new(Color.FromRgb(0xFF, 0xF3, 0xBF));
+    private readonly Pen _ringPen;
 
     private double _phraseAge = -1.0;
     private double _beatScale = 1.0;
@@ -39,6 +48,7 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
     {
         IsHitTestVisible = false;
         SnapsToDevicePixels = false;
+        _ringPen = new Pen(_ringBrush, 1.0);
     }
 
     internal void UpdateState(double phraseAge, double beatScale, double centerYOffset)
@@ -81,8 +91,13 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
         var cx = ActualWidth * 0.5;
         var cy = (ActualHeight * 0.5) + _centerYOffset;
 
-        dc.PushTransform(new TranslateTransform(cx, cy));
-        dc.PushTransform(new ScaleTransform(_beatScale, _beatScale));
+        _rootTranslate.X = cx;
+        _rootTranslate.Y = cy;
+        _rootScale.ScaleX = _beatScale;
+        _rootScale.ScaleY = _beatScale;
+
+        dc.PushTransform(_rootTranslate);
+        dc.PushTransform(_rootScale);
 
         // 1. Ambient airglow
         dc.PushOpacity(intensity);
@@ -92,29 +107,18 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
         dc.DrawEllipse(AirglowStreak, null, new Point(0, 0), 278, 3.6);
         dc.Pop();
 
-        // 2. Radiating light rays
+        // 2. Radiating light rays (pre-frozen geometries & brushes — zero per-frame allocations)
         var zoom = 0.70 + (0.30 * RrharilTrackMatcher.EaseOut4(RrharilTrackMatcher.Ramp(u, 0.0, 0.48))) + (0.024 * Math.Sin(u * 2.8));
         var rayAlpha = Math.Clamp(air * (0.42 + (0.58 * attack) + (0.08 * pulse)), 0.0, 1.0);
+        _raysScale.ScaleX = zoom;
+        _raysScale.ScaleY = zoom;
+        _raysRotate.Angle = Math.Sin(u * 1.42) * 3.2;
+
         dc.PushOpacity(rayAlpha);
-        dc.PushTransform(new ScaleTransform(zoom, zoom));
-        dc.PushTransform(new RotateTransform(Math.Sin(u * 1.42) * 3.2));
-        for (var i = 0; i < Rays.Length; i++)
-        {
-            var r = Rays[i];
-            var x = Math.Cos(r.Angle) * r.Length;
-            var y = Math.Sin(r.Angle) * r.Length * 0.36;
-            var dx = Math.Sin(r.Angle) * r.HalfW;
-            var dy = -Math.Cos(r.Angle) * r.HalfW * 0.65;
-            var geo = new StreamGeometry();
-            using (var ctx = geo.Open())
-            {
-                ctx.BeginFigure(new Point(0, 0), isFilled: true, isClosed: true);
-                ctx.LineTo(new Point(x + dx, y + dy), isStroked: false, isSmoothJoin: false);
-                ctx.LineTo(new Point(x - dx, y - dy), isStroked: false, isSmoothJoin: false);
-            }
-            geo.Freeze();
-            dc.DrawGeometry(RayBrushes[i], null, geo);
-        }
+        dc.PushTransform(_raysScale);
+        dc.PushTransform(_raysRotate);
+        for (var i = 0; i < RayGeometries.Length; i++)
+            dc.DrawGeometry(RayBrushes[i], null, RayGeometries[i]);
         dc.Pop();
         dc.Pop();
         dc.Pop();
@@ -132,11 +136,9 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
         {
             var k = RrharilTrackMatcher.Out(u, 0.0, 1.05);
             var ringAlpha = Math.Clamp((1.0 - k) * 0.84, 0.0, 1.0);
-            var ringBrush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(255 * ringAlpha), 0xFF, 0xF3, 0xBF));
-            ringBrush.Freeze();
-            var ringPen = new Pen(ringBrush, 0.45 + (1.3 * (1.0 - k)));
-            ringPen.Freeze();
-            dc.DrawEllipse(null, ringPen, new Point(0, 0), 132 + (k * 168), 16 + (k * 70));
+            _ringBrush.Color = Color.FromArgb((byte)Math.Round(255 * ringAlpha), 0xFF, 0xF3, 0xBF);
+            _ringPen.Thickness = 0.45 + (1.3 * (1.0 - k));
+            dc.DrawEllipse(null, _ringPen, new Point(0, 0), 132 + (k * 168), 16 + (k * 70));
         }
 
         // 4. Outward floating sparks
@@ -177,6 +179,29 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
             var angle = Math.PI * 2.0 * Unique(i);
             var length = 110.0 + (Unique(i + 7) * 185.0);
             arr[i] = (angle, length, 2.2 + (k * k * 9.5), i % RayPalette.Length, i % 5 == 0);
+        }
+        return arr;
+    }
+
+    private static StreamGeometry[] BuildRayGeometries()
+    {
+        var arr = new StreamGeometry[Rays.Length];
+        for (var i = 0; i < Rays.Length; i++)
+        {
+            var r = Rays[i];
+            var x = Math.Cos(r.Angle) * r.Length;
+            var y = Math.Sin(r.Angle) * r.Length * 0.36;
+            var dx = Math.Sin(r.Angle) * r.HalfW;
+            var dy = -Math.Cos(r.Angle) * r.HalfW * 0.65;
+            var geo = new StreamGeometry();
+            using (var ctx = geo.Open())
+            {
+                ctx.BeginFigure(new Point(0, 0), isFilled: true, isClosed: true);
+                ctx.LineTo(new Point(x + dx, y + dy), isStroked: false, isSmoothJoin: false);
+                ctx.LineTo(new Point(x - dx, y - dy), isStroked: false, isSmoothJoin: false);
+            }
+            geo.Freeze();
+            arr[i] = geo;
         }
         return arr;
     }
