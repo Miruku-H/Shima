@@ -128,6 +128,9 @@ public partial class WhatsNewWindow : Window
 
     private bool _desktopSuspended;
     private bool _isClosed;
+    private WhatsNewFinale? _finale;
+    internal bool IsFinishing => _finale is not null;
+    internal WhatsNewFinale? FinaleForTest => _finale;
     private bool _renderHooked;
     private bool _snappedForTest;
     private bool? _forcedLightIsland;
@@ -208,6 +211,11 @@ public partial class WhatsNewWindow : Window
     {
         if (_desktopSuspended == suspended) return;
         _desktopSuspended = suspended;
+        if (suspended && IsFinishing)
+        {
+            CloseWindowCore();
+            return;
+        }
         SyncRenderingHook();
     }
 
@@ -660,12 +668,55 @@ public partial class WhatsNewWindow : Window
 
     private void OnPrimaryButtonClick()
     {
+        if (_isClosed || IsFinishing) return;
         if (_currentPage >= WhatsNewCatalog.PageCount - 1)
+        {
+            FinishTour();
+            return;
+        }
+        NavigateToPage(_currentPage + 1);
+    }
+
+    private void FinishTour()
+    {
+        if (_desktopSuspended || !IsVisible || WindowState == WindowState.Minimized
+            || MotionPreferences.IsReducedMotion || SystemParameters.HighContrast)
         {
             CloseWindowCore();
             return;
         }
-        NavigateToPage(_currentPage + 1);
+
+        // Finish from the actual pixels on screen, even halfway through a relay.
+        UnhookRendering();
+        _relay = null;
+        _animMode = AnimMode.Idle;
+        ContentHost.IsHitTestVisible = false;
+        try
+        {
+            _finale = new WhatsNewFinale(RootGrid, _appVersion, ResolveIsLightIsland());
+            _finale.Closed += OnFinaleClosed;
+            _finale.ContentRendered += OnFinaleReady;
+            _finale.Show();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException
+            or System.Runtime.InteropServices.ExternalException or NotSupportedException)
+        {
+            // A failed capture or a disappearing monitor must never trap the user on Done.
+            CloseWindowCore();
+        }
+    }
+
+    private void OnFinaleReady(object? sender, EventArgs e)
+    {
+        if (_finale is null || _isClosed) return;
+        _finale.ContentRendered -= OnFinaleReady;
+        Hide();
+    }
+
+    private void OnFinaleClosed(object? sender, EventArgs e)
+    {
+        _finale = null;
+        CloseWindowCore();
     }
 
     private void CloseWindowCore()
@@ -1089,6 +1140,7 @@ public partial class WhatsNewWindow : Window
     private void SyncRenderingHook()
     {
         var shouldHook = !_isClosed
+            && !IsFinishing
             && !_desktopSuspended
             && !_snappedForTest
             && IsVisible
@@ -1227,6 +1279,13 @@ public partial class WhatsNewWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _isClosed = true;
+        if (_finale is { } finale)
+        {
+            _finale = null;
+            finale.Closed -= OnFinaleClosed;
+            finale.ContentRendered -= OnFinaleReady;
+            finale.Close();
+        }
         CleanupSubscriptionsAndRendering();
         for (var i = 0; i < _rows.Length; i++)
         {

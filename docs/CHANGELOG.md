@@ -6,6 +6,8 @@
 
 ### 中文
 
+- **模型档位流光**。紧凑胶囊只在推理档位文字上显示流光，保留原有背景。小球和展开面板保留柔光与微粒，悬停和改变尺寸时动效连续。
+- **更新介绍的欢迎动画**。在「查看更新」末页点击「结束」，页面会收拢成屏幕中央的金色 Shima 字样和当前版本号。点击或按 Esc 可跳过，开启减弱动态或高对比度时会直接关闭。
 - **纯音乐中文铭文精简为「纯音乐」**：将中文界面下纯音乐「圣殿光棱」胶囊中央的衬线铭文由「纯音乐 · 请欣赏」精简为「纯音乐」，英文界面保持 `I N S T R U M E N T A L` 不变。
 - **升级后「查看更新」胶囊提示与原生 2×4 视觉对比窗**：仅在旧版本升级后的首次启动（严格排除全新下载与异常恢复启动），于版本欢迎手写动画完播且启动交互解锁后弹出停留 60 秒的「查看更新 / What's New」岛体胶囊（悬停自动暂停倒计时、支持独立关闭按钮与深/浅双岛自适应，静态停留严格 0% 空闲 CPU）；点击胶囊或前往设置页「关于与数据 → 查看更新了什么」（已接入双语与拼音模糊搜索）即可打开原生 WPF 2×4 原样/新版视觉亮点对比窗。
 - **花譜间奏彩窗「樱羽天球」**。花譜歌曲进入间奏时，十二扇琉璃窗依次透光，双星绕着五瓣樱花运行。两侧只保留细线、进度珠点和星芒。其他歌曲仍从原有六款中随机选择。
@@ -32,6 +34,8 @@
 
 ### English
 
+- **Model tier shimmer**. On the compact island, the shimmer follows the reasoning effort label and leaves the background unchanged. The orb and expanded panel keep their soft glow and particles as you hover or resize.
+- **A welcome at the end of What's New**. Select Done on the last page to watch the page gather into gold lettering with the current Shima version at the center of your display. Click or press Esc to skip. With reduced motion or high contrast enabled, the window closes immediately.
 - **Shortened Chinese instrumental pill inscription to 「纯音乐」**: Simplified the Chinese serif inscription inside the instrumental prism capsule from `纯音乐 · 请欣赏` to `纯音乐` while keeping the English `I N S T R U M E N T A L` inscription unchanged.
 - **Post-upgrade "What's New" capsule pill & native 2×4 visual comparison window**: Exclusively after upgrading from a previous version (never on fresh downloads or recovery launches), Shima now shows a 60-second "What's New" island capsule pill once the version welcome finishes and startup interaction unlocks—with hover-to-pause countdown, a dedicated dismiss button, dark/light surface adaptation, and 0% idle CPU while parked. Clicking the pill or the permanent "What's New" button in Settings → About & data (indexed in bilingual/Pinyin fuzzy search) opens a native WPF 2×4 Before/After visual comparison window.
 - **KAF interlude window**. A five-petal cherry blossom and two orbiting stars sit inside twelve stained-glass panes. Thin lines, progress beads and a single star on each side frame the dial. Other tracks keep the original six random designs.

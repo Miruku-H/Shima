@@ -304,7 +304,7 @@ public static class WhatsNewTests
                     }
                 }
 
-                // 4c. 原生 WPF WhatsNewWindow：3 页等尺寸零偏移、100% 不可点击、末页「结束 / Done」无箭头且点击关闭、1180ms 跨页交接
+                // 4c. 原生 WPF WhatsNewWindow：3 页等尺寸零偏移、100% 不可点击、末页「结束 / Done」与收尾动画、1180ms 跨页交接
                 {
                     var cfg = new AppConfig { SurfaceTheme = SurfaceThemeMode.Dark };
                     var bridge = CreateTestBridge(cfg, () => { });
@@ -444,16 +444,51 @@ public static class WhatsNewTests
                             relayOk,
                             $"row0='{row0Title}', row3='{row3Title}'");
 
-                        // 末页点击「结束」按钮平稳关闭并彻底摘除渲染钩子
+                        // 将窗口移离屏幕中心，验证欢迎字样仍以当前显示器为准。
                         win.SnapPageForTest(2, lightIsland: false);
+                        win.Left += 47;
+                        win.Top += 23;
                         FlushUi(DispatcherPriority.Render);
+                        var screen = System.Windows.Forms.Screen.FromHandle(
+                            new System.Windows.Interop.WindowInteropHelper(win).Handle).Bounds;
+                        win.ClickPrimaryButtonForTest();
+                        var finale = win.FinaleForTest;
                         win.ClickPrimaryButtonForTest();
                         FlushUi(DispatcherPriority.Background);
-                        var closeOnDoneOk = win.IsClosedForTest && !win.IsRenderingHookedForTest;
-                        Check(
-                            "WhatsNewWindow 末页点击「结束」平稳关闭并彻底释放渲染钩子（0% 空闲 CPU）",
-                            closeOnDoneOk,
-                            $"closed={win.IsClosedForTest}, hooked={win.IsRenderingHookedForTest}");
+
+                        if (SystemParameters.HighContrast)
+                        {
+                            Check("高对比度下末页直接关闭", finale is null && win.IsClosedForTest);
+                        }
+                        else
+                        {
+                            Check("末页重复点击仅播放一次收尾，原页停止渲染",
+                                finale is { IsVisible: true, IsRenderingHookedForTest: true }
+                                && ReferenceEquals(finale, win.FinaleForTest)
+                                && !win.IsClosedForTest && !win.IsRenderingHookedForTest);
+                            if (finale is { IsVisible: true })
+                            {
+                                var scene = finale.Scene;
+                                var center = scene.PointToScreen(scene.Center);
+                                Check("欢迎词取实际应用版本并居于当前屏幕物理中心",
+                                    scene.Caption == $"Welcome to Shima v{UpdateService.GetCurrentAppVersion()}"
+                                    && Math.Abs(center.X - (screen.Left + screen.Width * 0.5)) <= 2
+                                    && Math.Abs(center.Y - (screen.Top + screen.Height * 0.5)) <= 2,
+                                    $"caption={scene.Caption}, center={center}, screen={screen}");
+
+                                var gathering = SampleFinale(scene, 640);
+                                var title = SampleFinale(scene, 1800);
+                                var highlights = title.Count(p => ((p >> 16) & 255) > 180 && ((p >> 8) & 255) > 130);
+                                Check("页面汇聚与欢迎词定格帧不同，中央有明亮笔画",
+                                    highlights > 120 && !gathering.SequenceEqual(title), $"highlights={highlights}");
+
+                                var closed = WaitForClose(win);
+                                Check("收尾自然结束后双窗关闭、释放引用并摘除渲染钩子",
+                                    closed && !win.IsRenderingHookedForTest && win.FinaleForTest is null
+                                    && !finale.IsVisible && !finale.IsRenderingHookedForTest,
+                                    $"closed={closed}, hooked={win.IsRenderingHookedForTest}/{finale.IsRenderingHookedForTest}");
+                            }
+                        }
                     }
                     finally
                     {
@@ -471,11 +506,13 @@ public static class WhatsNewTests
                         winRm.Show();
                         FlushUi(DispatcherPriority.Loaded);
                         var rmNoHook = !winRm.IsRenderingHookedForTest && winRm.CurrentPageForTest == 0;
-                        winRm.Close();
+                        winRm.ClickPrimaryButtonForTest();
+                        winRm.ClickPrimaryButtonForTest();
+                        winRm.ClickPrimaryButtonForTest();
                         FlushUi(DispatcherPriority.Background);
-                        var rmClosedClean = winRm.IsClosedForTest && !winRm.IsRenderingHookedForTest;
+                        var rmClosedClean = winRm.IsClosedForTest && !winRm.IsRenderingHookedForTest && winRm.FinaleForTest is null;
                         Check(
-                            "WhatsNewWindow 减少动态效果（Reduced Motion）：零帧循环挂载（0% 空闲 CPU）且关闭彻底清理",
+                            "WhatsNewWindow 减少动态效果下零帧循环挂载，末页直接关闭",
                             rmNoHook && rmClosedClean,
                             $"rmNoHook={rmNoHook}, rmClosedClean={rmClosedClean}");
                     }
@@ -484,6 +521,64 @@ public static class WhatsNewTests
                         if (!winRm.IsClosedForTest)
                             winRm.Close();
                         MotionPreferences.ReducedMotionOverrideForTest = false;
+                    }
+
+                    if (!SystemParameters.HighContrast)
+                    {
+                        foreach (var escape in new[] { true, false })
+                        {
+                            var skip = new WhatsNewWindow();
+                            try
+                            {
+                                skip.Show();
+                                FlushUi(DispatcherPriority.Loaded);
+                                skip.SnapPageForTest(2, lightIsland: true);
+                                skip.ClickPrimaryButtonForTest();
+                                FlushUi(DispatcherPriority.Background);
+                                var overlay = skip.FinaleForTest;
+                                if (overlay is { IsVisible: true })
+                                {
+                                    if (escape)
+                                        overlay.RaiseEvent(new System.Windows.Input.KeyEventArgs(
+                                            System.Windows.Input.Keyboard.PrimaryDevice, PresentationSource.FromVisual(overlay)!,
+                                            Environment.TickCount, System.Windows.Input.Key.Escape) { RoutedEvent = UIElement.PreviewKeyDownEvent });
+                                    else
+                                        overlay.RaiseEvent(new System.Windows.Input.MouseButtonEventArgs(
+                                            System.Windows.Input.Mouse.PrimaryDevice, Environment.TickCount, System.Windows.Input.MouseButton.Left)
+                                            { RoutedEvent = UIElement.PreviewMouseDownEvent });
+                                }
+                                Check($"浅色收尾支持{(escape ? "按 Esc" : "点击")}跳过并彻底释放",
+                                    skip.IsClosedForTest && skip.FinaleForTest is null
+                                    && overlay is { IsVisible: false, IsRenderingHookedForTest: false });
+                            }
+                            finally
+                            {
+                                if (!skip.IsClosedForTest) skip.Close();
+                            }
+                        }
+
+                        var interrupted = new WhatsNewWindow();
+                        try
+                        {
+                            interrupted.Show();
+                            FlushUi(DispatcherPriority.Loaded);
+                            interrupted.SnapRelayForTest(1180, fromPage: 1, toPage: 2, lightIsland: true);
+                            interrupted.ClickPrimaryButtonForTest();
+                            FlushUi(DispatcherPriority.Background);
+                            var active = interrupted.FinaleForTest;
+                            var started = active is { IsVisible: true };
+                            interrupted.SetDesktopSuspended(true);
+                            FlushUi(DispatcherPriority.Background);
+                            Check("翻页中可触发收尾，桌面挂起时立即关闭并释放渲染钩子",
+                                started && interrupted.IsClosedForTest && !interrupted.IsRenderingHookedForTest
+                                && interrupted.FinaleForTest is null
+                                && active is { IsVisible: false, IsRenderingHookedForTest: false });
+                        }
+                        finally
+                        {
+                            if (!interrupted.IsClosedForTest)
+                                interrupted.Close();
+                        }
                     }
 
                     // WhatsNewWindowHost 单实例开关往返（在当前 STA 线程验证，避免跨线程访问其他测试遗留的 Application.Current）
@@ -712,6 +807,45 @@ public static class WhatsNewTests
         rtb.Render(win.RootGrid);
         rtb.Freeze();
         return rtb;
+    }
+
+    private static int[] SampleFinale(WhatsNewFinaleScene scene, double elapsedMs)
+    {
+        scene.Seek(elapsedMs);
+        scene.UpdateLayout();
+        var bmp = new RenderTargetBitmap((int)Math.Ceiling(scene.ActualWidth),
+            (int)Math.Ceiling(scene.ActualHeight), 96, 96, PixelFormats.Pbgra32);
+        bmp.Render(scene);
+        var center = scene.Center;
+        var width = Math.Min(300, bmp.PixelWidth);
+        var height = Math.Min(120, bmp.PixelHeight);
+        var region = new Int32Rect(Math.Clamp((int)center.X - width / 2, 0, bmp.PixelWidth - width),
+            Math.Clamp((int)center.Y - height / 2, 0, bmp.PixelHeight - height), width, height);
+        var pixels = new int[region.Width * region.Height];
+        bmp.CopyPixels(region, pixels, region.Width * 4, 0);
+        return pixels;
+    }
+
+    private static bool WaitForClose(WhatsNewWindow window)
+    {
+        if (window.IsClosedForTest) return true;
+        var frame = new DispatcherFrame();
+        var timeout = new DispatcherTimer { Interval = TimeSpan.FromSeconds(7) };
+        void Stop(object? sender, EventArgs e) => frame.Continue = false;
+        window.Closed += Stop;
+        timeout.Tick += Stop;
+        try
+        {
+            timeout.Start();
+            Dispatcher.PushFrame(frame);
+            return window.IsClosedForTest;
+        }
+        finally
+        {
+            timeout.Stop();
+            timeout.Tick -= Stop;
+            window.Closed -= Stop;
+        }
     }
 
     private static double SampleLuma(BitmapSource bmp, int x, int y)

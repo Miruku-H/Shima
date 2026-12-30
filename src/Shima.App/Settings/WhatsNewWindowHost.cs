@@ -49,6 +49,9 @@ public static class WhatsNewWindowHost
 
     private static void ShowCore(SettingsBridge? bridge, Window? owner)
     {
+        if (_current is { IsFinishing: true } finishing)
+            finishing.Close();
+
         if (_current is not null)
         {
             if (_current.WindowState == WindowState.Minimized)
