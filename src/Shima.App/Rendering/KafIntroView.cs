@@ -7,12 +7,15 @@ using System.Windows.Media.Effects;
 
 namespace Shima.Rendering;
 
+internal enum KafIntroVariant { Sakura, Butterfly }
+
 /// <summary>
-/// 花譜 K01 · 绯樱星轨。双层花冠由中央绽放后左移，两颗星沿交叠轨道巡行。
+/// 花譜 · 绯樱星轨 / 蝶渡星海。
 /// 保留艺人匹配、文字交接和 H1 展开节拍。
 /// </summary>
 internal sealed class KafIntroView : Grid
 {
+    internal KafIntroVariant Variant { get; set; }
     internal const double TargetPillWidth = 212.0;
     internal const double TargetPillHeight = 58.0;
 
@@ -285,6 +288,13 @@ internal sealed class KafIntroView : Grid
         _disableBlur = disableBlur;
         _frame = EvaluateFrame(clampedT);
 
+        if (Variant == KafIntroVariant.Butterfly)
+        {
+            // Both the lettering and the flight use the live clock through H1 and KE05.
+            _flowerLayer.InvalidateVisual();
+            return;
+        }
+
         var needsGlyphRebuild = wasUninitialized || _nameGlyphs is null || lightChanged || ppdChanged;
         if (needsGlyphRebuild)
         {
@@ -382,6 +392,7 @@ internal sealed class KafIntroView : Grid
 
     internal (double LeftLocal, double RightLocal) GetLockupLocalHorizontalBounds(double pixelsPerDip)
     {
+        if (Variant == KafIntroVariant.Butterfly) return KafButterfly.Bounds;
         var validPpd = double.IsFinite(pixelsPerDip) && pixelsPerDip > 0.0 ? pixelsPerDip : 1.0;
         if (Math.Abs(validPpd - _pixelsPerDip) >= 0.01)
             _pixelsPerDip = validPpd;
@@ -395,6 +406,11 @@ internal sealed class KafIntroView : Grid
     private void RenderFlower(DrawingContext dc, double width, double height)
     {
         if (_frame.LogoAlpha <= 0.004) return;
+        if (Variant == KafIntroVariant.Butterfly)
+        {
+            KafButterfly.Draw(dc, width, height, _liveMotionSeconds ?? _elapsedSeconds, _lightAmount);
+            return;
+        }
         ComputeLayout(width, height, out var cx, out var cy, out _, out _);
         var p = CubicBezier(InvLerp(.26, 1.35, _elapsedSeconds), .32, .72, 0, 1);
         var motionT = _liveMotionSeconds ?? _elapsedSeconds;

@@ -77,6 +77,8 @@ public partial class IslandWindow
     private ArtistIntroTitleSlideView.H1FrameState _artistIntroLastH1Frame;
     private double _artistIntroAge;
     private string? _lastArtistIntroTrackKey;
+    internal Func<KafIntroVariant> PickKafIntro { get; set; } = static () =>
+        Random.Shared.Next(2) == 0 ? KafIntroVariant.Sakura : KafIntroVariant.Butterfly;
     private double _instrumentalAge;
     private readonly RoseSelection _roseSelection = new(Random.Shared);
     private Geometry? _regularRoseTrack;
@@ -597,7 +599,7 @@ public partial class IslandWindow
 
         if (ExpandedArtistEmblem.Visibility != Visibility.Visible)
             ExpandedArtistEmblem.Visibility = Visibility.Visible;
-        ExpandedArtistEmblem.SetState(emblemKind, t, GetPixelsPerDip());
+        ExpandedArtistEmblem.SetState(emblemKind, t, GetPixelsPerDip(), KafIntro.Variant);
     }
 
     /// <summary>
@@ -1000,6 +1002,9 @@ public partial class IslandWindow
         var isColdStart = _lastArtistIntroTrackKey is null
             && (prevActivity is null || !string.Equals(prevActivity.ProviderId, MediaViewId, StringComparison.Ordinal));
         _lastArtistIntroTrackKey = trackKey;
+        // Choose once per new playing track, even when the expanded card suppresses the intro.
+        if (kind == ArtistIntroKind.Kaf)
+            KafIntro.Variant = PickKafIntro();
         if (isColdStart && IsColdStartMidSong(activity))
             return;
 

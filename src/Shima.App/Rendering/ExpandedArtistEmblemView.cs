@@ -22,6 +22,7 @@ internal sealed class ExpandedArtistEmblemView : FrameworkElement
     private static readonly Color AwLightInk = Color.FromRgb(0x14, 0x14, 0x13);
 
     private IslandWindow.ArtistIntroKind _kind;
+    internal KafIntroVariant KafVariant { get; private set; }
     private double _lightAmount;
     private double _pixelsPerDip = 1.0;
 
@@ -33,11 +34,12 @@ internal sealed class ExpandedArtistEmblemView : FrameworkElement
         SnapsToDevicePixels = false;
     }
 
-    internal void SetState(IslandWindow.ArtistIntroKind kind, double lightAmount, double pixelsPerDip)
+    internal void SetState(IslandWindow.ArtistIntroKind kind, double lightAmount, double pixelsPerDip,
+        KafIntroVariant variant = KafIntroVariant.Sakura)
     {
         var t = double.IsFinite(lightAmount) ? Math.Clamp(lightAmount, 0.0, 1.0) : 0.0;
         var ppd = double.IsFinite(pixelsPerDip) && pixelsPerDip > 0 ? pixelsPerDip : 1.0;
-        if (kind == _kind
+        if (kind == _kind && KafVariant == variant
             && Math.Abs(t - _lightAmount) <= 0.005
             && Math.Abs(ppd - _pixelsPerDip) <= 0.01)
         {
@@ -45,6 +47,7 @@ internal sealed class ExpandedArtistEmblemView : FrameworkElement
         }
 
         _kind = kind;
+        KafVariant = variant;
         _lightAmount = t;
         _pixelsPerDip = ppd;
         InvalidateVisual();
@@ -62,7 +65,10 @@ internal sealed class ExpandedArtistEmblemView : FrameworkElement
         switch (_kind)
         {
             case IslandWindow.ArtistIntroKind.Kaf:
-                ArtistMarks.DrawKaf(dc, cx, cy, 2.18, _lightAmount, KafIntroView.EvaluateFrame(2.18), badge: true);
+                if (KafVariant == KafIntroVariant.Butterfly)
+                    KafButterfly.DrawBadge(dc, cx, cy, _lightAmount);
+                else
+                    ArtistMarks.DrawKaf(dc, cx, cy, 2.18, _lightAmount, KafIntroView.EvaluateFrame(2.18), badge: true);
                 break;
             case IslandWindow.ArtistIntroKind.Miku:
                 ArtistMarks.DrawMiku(dc, cx, cy, _lightAmount, MikuIntroView.EvaluateFrame(2), badge: true);
