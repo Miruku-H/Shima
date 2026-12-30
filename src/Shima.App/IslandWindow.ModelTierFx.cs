@@ -65,7 +65,7 @@ public partial class IslandWindow
         !_renderingSuspended
         && !MotionPreferences.IsReducedMotion
         && _agyTasksPopoverOpen
-        && _agyHasModelTierFxRow;
+        && (_agyHasModelTierFxRow || HasExitingModelTierFxRow());
 
     internal bool IsModelTierFxAnimating =>
         IsCompactModelTierFxAnimating
@@ -445,6 +445,18 @@ public partial class IslandWindow
         for (var i = 0; i < _agyTaskRows.Count; i++)
         {
             var row = _agyTaskRows[i];
+            if (row.Tier == ModelTierKind.None) continue;
+
+            row.FxLayer.Step(dtSeconds);
+            row.DotFlare.InvalidateVisual();
+            row.PhaseGlint.InvalidateVisual();
+            if (row.BaseFlowTransform is not null) row.BaseFlowTransform.X = shift;
+            if (row.EffortFlowTransform is not null) row.EffortFlowTransform.X = shift;
+        }
+
+        for (var i = 0; i < _agyExitingTaskRows.Count; i++)
+        {
+            var row = _agyExitingTaskRows[i];
             if (row.Tier == ModelTierKind.None) continue;
 
             row.FxLayer.Step(dtSeconds);

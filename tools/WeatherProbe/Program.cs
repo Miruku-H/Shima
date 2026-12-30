@@ -447,6 +447,19 @@ if (args.Contains("--model-tier-fx") || args.Contains("--model-tier-fx-shots"))
     return WeatherProbe.ModelTierFxTests.Run(shotDir) ? 0 : 2;
 }
 
+if (args.Contains("--task-popover-motion") || args.Contains("--task-popover-motion-shots"))
+{
+    string? shotDir = null;
+    var dirIdx = Array.IndexOf(args, "--task-popover-motion-shots");
+    if (dirIdx >= 0)
+    {
+        shotDir = dirIdx + 1 < args.Length && !args[dirIdx + 1].StartsWith("--", StringComparison.Ordinal)
+            ? args[dirIdx + 1]
+            : Path.Combine(Environment.CurrentDirectory, "task-popover-motion-shots");
+    }
+    return WeatherProbe.AgyTaskPopoverMotionTests.Run(shotDir) ? 0 : 2;
+}
+
 if (args.Contains("--agy-orb-aura-shots"))
 {
     var dirIdx = Array.IndexOf(args, "--agy-orb-aura-shots");
@@ -639,6 +652,7 @@ if (args.Contains("--selftest") || args.Length == 0)
         ("PlayerBadgeUiTests", () => WeatherProbe.PlayerBadgeUiTests.Run()),
         ("AgyOrbMusicAuraTests", () => WeatherProbe.AgyOrbMusicAuraTests.Run()),
         ("ModelTierFxTests", () => WeatherProbe.ModelTierFxTests.Run()),
+        ("AgyTaskPopoverMotionTests", () => WeatherProbe.AgyTaskPopoverMotionTests.Run()),
         ("StartupEntranceTests", () => WeatherProbe.StartupEntranceTests.Run()),
         ("RightSplitAlertsTests", () => WeatherProbe.RightSplitAlertsTests.Run()),
         ("ClockChimeTests", () => WeatherProbe.ClockChimeTests.Run()),

@@ -1898,7 +1898,7 @@ public partial class IslandWindow : Window
                 SetActivity(act);
             }
             SyncAgySplitSpinnerState();
-            if (!_renderHooked && (IsPulsing || IsAgyAnimating || IsAgyTaskSheenAnimating || IsLyricScrolling || LyricFxMoving || (_activity is { } act2 && ShowSpectrumFor(act2)))) HookRender();
+            if (!_renderHooked && (IsPulsing || IsAgyAnimating || IsAgyTaskSheenAnimating || IsAgyTaskPopoverListAnimating || IsLyricScrolling || LyricFxMoving || (_activity is { } act2 && ShowSpectrumFor(act2)))) HookRender();
         });
         audio.SignalResumed += _audioSignalResumedHandler;
     }
@@ -3407,7 +3407,7 @@ public partial class IslandWindow : Window
         RefreshProgress();
 
         // 音乐刚开始播放、滚屏歌词或 AGY 开始运行时渲染循环可能已停掉，这里把它唤起来
-        if (!_renderHooked && (IsPulsing || IsAgyAnimating || IsAgyTaskSheenAnimating || IsLyricScrolling || LyricFxMoving)) HookRender();
+        if (!_renderHooked && (IsPulsing || IsAgyAnimating || IsAgyTaskSheenAnimating || IsAgyTaskPopoverListAnimating || IsLyricScrolling || LyricFxMoving)) HookRender();
     }
 
     private void RefreshProgress(bool syncSplitSpinner = true)
@@ -5547,7 +5547,7 @@ public partial class IslandWindow : Window
             _progressDirty = true;
             _airpodsPodDirty = true;
             _privacyDotsDirty = true;
-            if (IsPulsing || IsScrolling || IsLyricScrolling || IsAgyAnimating || IsAgyTaskSheenAnimating || LyricFxMoving) HookRender();
+            if (IsPulsing || IsScrolling || IsLyricScrolling || IsAgyAnimating || IsAgyTaskSheenAnimating || IsAgyTaskPopoverListAnimating || LyricFxMoving) HookRender();
             else UnhookRender();
         }
 
@@ -5998,6 +5998,7 @@ public partial class IslandWindow : Window
         || IsWifiLiquidAnimating
         || IsAgyAnimating
         || IsAgyTaskSheenAnimating
+        || IsAgyTaskPopoverListAnimating
         || IsModelTierFxAnimating
         || IsMarqueeScrolling
         || IsChartAnimating;
@@ -6376,7 +6377,7 @@ public partial class IslandWindow : Window
         // 全岛所有活动动效（形变、歌词特效、滚屏、AGY 旋转环与任务扫光、跑马灯、频谱律动）均保持 ≥120fps 原生满帧，
         // 且取消弹簧收尾半帧率降频，全程丝滑到底；所有动画归稳后立即摘除回调保持空闲 0% CPU。
         var target = ResolveTargetFps(
-            morphing,
+            morphing || IsAgyTaskPopoverListAnimating,
             HighFpsLyricFxMoving,
             IsScrolling,
             IsLyricScrolling,
@@ -6438,6 +6439,7 @@ public partial class IslandWindow : Window
         StepMarquees(dt);
         if (IsChartAnimating) Chart.Step(dt);
         if (IsAgyTaskSheenAnimating) StepAgyTaskSheen(dt);
+        if (IsAgyTaskPopoverListAnimating) StepAgyTaskPopoverListMotion(dt);
         if (IsPopoverModelTierFxAnimating) StepPopoverModelTierFx(dt);
 
         if (morphing)

@@ -2287,7 +2287,11 @@
                                 Padding="0"
                                 HorizontalAlignment="Right"
                                 VerticalAlignment="Center"
-                                Margin="8,0,0,0">
+                                Margin="8,0,0,0"
+                                RenderTransformOrigin="0.5,0.5">
+                            <Border.RenderTransform>
+                                <ScaleTransform x:Name="AgyTasksPopoverPinBadgeScale" ScaleX="1" ScaleY="1"/>
+                            </Border.RenderTransform>
                             <TextBlock x:Name="AgyTasksPopoverPinState"
                                        FontFamily="{StaticResource UiFont}"
                                        FontSize="9.5"
@@ -2296,14 +2300,20 @@
                                        VerticalAlignment="Center"/>
                         </Border>
                     </Grid>
-                    <StackPanel x:Name="AgyTasksPopoverRows"/>
+                    <r:AgyTaskRowsPanel x:Name="AgyTasksPopoverRows"
+                                        Margin="-5,0,-5,0"
+                                        ClipToBounds="True"/>
                     <TextBlock x:Name="AgyTasksPopoverMoreText"
                                FontFamily="{StaticResource UiFont}"
                                FontSize="10"
                                Foreground="#66FFFFFF"
                                HorizontalAlignment="Right"
                                Margin="0,3,0,0"
-                               Visibility="Collapsed"/>
+                               Visibility="Collapsed">
+                        <TextBlock.RenderTransform>
+                            <TranslateTransform x:Name="AgyTasksPopoverMoreShift"/>
+                        </TextBlock.RenderTransform>
+                    </TextBlock>
                 </StackPanel>
             </Border>
         </Grid>

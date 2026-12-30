@@ -43,6 +43,15 @@ public sealed class AgySplitSpinner : FrameworkElement
 
     private static readonly Point HeadCapCenter = new(Center, Center - RingRadius);
     private const double HeadCapRadius = StrokeThickness * 0.5;
+    private const double CountRollTravelPx = 7.0;
+    private static readonly Lazy<EllipseGeometry> CountInnerClip = new(
+        () =>
+        {
+            var clip = new EllipseGeometry(new Point(Center, Center), RingRadius - 1.4, RingRadius - 1.4);
+            clip.Freeze();
+            return clip;
+        },
+        LazyThreadSafetyMode.ExecutionAndPublication);
     private static readonly Lazy<Typeface> CountTypeface = new(
         () => new Typeface(
             new FontFamily("Segoe UI, Microsoft YaHei UI"),
@@ -165,15 +174,22 @@ public sealed class AgySplitSpinner : FrameworkElement
     }
 
     private readonly RotateTransform _rotate = new(0, Center, Center);
+    private readonly Core.SpringValue _countRollProgress = new(1.0, 420.0, 34.0) { RestScale = 0.01 };
+    private readonly TranslateTransform _prevCountShift = new();
+    private readonly TranslateTransform _currCountShift = new();
     private double _angleDeg;
     private bool _isSpinning;
     private bool _lightSurface;
     private Core.AgyContextTone _alertTone = Core.AgyContextTone.Unknown;
     private Core.ModelTierKind _modelTier = Core.ModelTierKind.None;
     private int _runningCount;
+    private int _countRollDirection = 1;
     private string _countText = string.Empty;
+    private string _prevCountText = string.Empty;
     private Geometry? _cachedCountGeometry;
     private string _cachedCountTextKey = string.Empty;
+    private Geometry? _cachedPrevCountGeometry;
+    private string _cachedPrevCountTextKey = string.Empty;
     private double _cachedPixelsPerDip;
 
     public AgySplitSpinner()
@@ -210,6 +226,11 @@ public sealed class AgySplitSpinner : FrameworkElement
     /// <summary>圆心当前显示的数字文本（运行数 ≤ 1 为空串，2..99 显示原数字，≥ 100 显示 99+）。</summary>
     public string CountDisplayText => _countText;
 
+    /// <summary>圆心数字增减滚动过渡是否正在运行。</summary>
+    internal bool IsCountTransitionAnimating => !_countRollProgress.IsAtRest;
+
+    internal double CountTransitionProgressForTest => _countRollProgress.Current;
+
     public static string FormatCountText(int runningCount) => runningCount switch
     {
         <= 1 => string.Empty,
@@ -222,15 +243,49 @@ public sealed class AgySplitSpinner : FrameworkElement
         var normalized = Math.Max(0, runningCount);
         if (_runningCount == normalized) return;
 
+        var oldCount = _runningCount;
         _runningCount = normalized;
         var nextText = FormatCountText(normalized);
         if (!string.Equals(_countText, nextText, StringComparison.Ordinal))
         {
+            var canAnimate = _isSpinning
+                && !Core.MotionPreferences.IsReducedMotion
+                && (!string.IsNullOrEmpty(_countText) || !string.IsNullOrEmpty(nextText));
+
+            if (canAnimate)
+            {
+                _prevCountText = _countText;
+                _cachedPrevCountGeometry = _cachedCountGeometry;
+                _cachedPrevCountTextKey = _cachedCountTextKey;
+                _countRollDirection = normalized >= oldCount ? 1 : -1;
+                _countRollProgress.SnapTo(0.0);
+                _countRollProgress.SetTarget(1.0);
+            }
+            else
+            {
+                _prevCountText = string.Empty;
+                _cachedPrevCountGeometry = null;
+                _cachedPrevCountTextKey = string.Empty;
+                _countRollProgress.SnapTo(1.0);
+            }
+
             _countText = nextText;
             _cachedCountGeometry = null;
             _cachedCountTextKey = string.Empty;
             InvalidateVisual();
         }
+    }
+
+    /// <summary>立即收束圆心数字滚动过渡（用于减弱动态模式切换或重置）。</summary>
+    public void SnapCountTransition()
+    {
+        var wasAnimating = !_countRollProgress.IsAtRest || !string.IsNullOrEmpty(_prevCountText);
+        _prevCountText = string.Empty;
+        _cachedPrevCountGeometry = null;
+        _cachedPrevCountTextKey = string.Empty;
+        _countRollProgress.SnapTo(1.0);
+        if (wasAnimating)
+            InvalidateVisual();
     }
 
     /// <summary>切换浅色/深色岛体表面配色（预缓存冻结深墨色 #1D1D1F 画刷与画笔，零帧分配）。</summary>
@@ -276,6 +331,18 @@ public sealed class AgySplitSpinner : FrameworkElement
         _angleDeg = (_angleDeg + (DegreesPerSecond * clampedDt)) % 360.0;
         // _rotate 为未冻结且在 OnRender 中被 PushTransform 的同一实例：直接改角度即由合成层更新，无需整控件重绘
         _rotate.Angle = _angleDeg;
+
+        if (!_countRollProgress.IsAtRest)
+        {
+            _countRollProgress.Update(Math.Min(clampedDt, 0.05));
+            if (_countRollProgress.IsAtRest)
+            {
+                _prevCountText = string.Empty;
+                _cachedPrevCountGeometry = null;
+                _cachedPrevCountTextKey = string.Empty;
+            }
+            InvalidateVisual();
+        }
     }
 
     public void Reset()
@@ -286,8 +353,12 @@ public sealed class AgySplitSpinner : FrameworkElement
         _modelTier = Core.ModelTierKind.None;
         _runningCount = 0;
         _countText = string.Empty;
+        _prevCountText = string.Empty;
         _cachedCountGeometry = null;
         _cachedCountTextKey = string.Empty;
+        _cachedPrevCountGeometry = null;
+        _cachedPrevCountTextKey = string.Empty;
+        _countRollProgress.SnapTo(1.0);
         _rotate.Angle = 0.0;
         InvalidateVisual();
     }
@@ -316,9 +387,48 @@ public sealed class AgySplitSpinner : FrameworkElement
         }
         dc.Pop();
 
+        if (!_countRollProgress.IsAtRest)
+        {
+            var p = Math.Clamp(_countRollProgress.Current, 0.0, 1.0);
+            dc.PushClip(CountInnerClip.Value);
+
+            if (!string.IsNullOrEmpty(_prevCountText))
+            {
+                var prevGeo = EnsureCountGeometryFor(_prevCountText, ref _cachedPrevCountGeometry, ref _cachedPrevCountTextKey);
+                var prevOp = Math.Clamp(1.0 - (p * 1.45), 0.0, 1.0);
+                if (prevGeo is not null && prevOp > 0.01)
+                {
+                    _prevCountShift.Y = -_countRollDirection * CountRollTravelPx * p;
+                    dc.PushTransform(_prevCountShift);
+                    dc.PushOpacity(prevOp);
+                    dc.DrawGeometry(countBrush, null, prevGeo);
+                    dc.Pop();
+                    dc.Pop();
+                }
+            }
+
+            if (!string.IsNullOrEmpty(_countText))
+            {
+                var currGeo = EnsureCountGeometryFor(_countText, ref _cachedCountGeometry, ref _cachedCountTextKey);
+                var currOp = Math.Clamp(p * 1.35, 0.0, 1.0);
+                if (currGeo is not null && currOp > 0.01)
+                {
+                    _currCountShift.Y = _countRollDirection * CountRollTravelPx * (1.0 - p);
+                    dc.PushTransform(_currCountShift);
+                    dc.PushOpacity(currOp);
+                    dc.DrawGeometry(countBrush, null, currGeo);
+                    dc.Pop();
+                    dc.Pop();
+                }
+            }
+
+            dc.Pop();
+            return;
+        }
+
         if (!string.IsNullOrEmpty(_countText))
         {
-            var geo = EnsureCountGeometry();
+            var geo = EnsureCountGeometryFor(_countText, ref _cachedCountGeometry, ref _cachedCountTextKey);
             if (geo is not null)
             {
                 dc.DrawGeometry(countBrush, null, geo);
@@ -421,26 +531,26 @@ public sealed class AgySplitSpinner : FrameworkElement
         }
     }
 
-    private Geometry? EnsureCountGeometry()
+    private Geometry? EnsureCountGeometryFor(string text, ref Geometry? cache, ref string cacheKey)
     {
         var ppd = VisualTreeHelper.GetDpi(this).PixelsPerDip;
         if (ppd <= 0.0 || !double.IsFinite(ppd)) ppd = 1.0;
 
-        if (_cachedCountGeometry is not null
-            && string.Equals(_cachedCountTextKey, _countText, StringComparison.Ordinal)
+        if (cache is not null
+            && string.Equals(cacheKey, text, StringComparison.Ordinal)
             && Math.Abs(_cachedPixelsPerDip - ppd) < 0.001)
         {
-            return _cachedCountGeometry;
+            return cache;
         }
 
-        var fontSize = _countText.Length <= 1
+        var fontSize = text.Length <= 1
             ? 10.2
-            : _countText.Length == 2
+            : text.Length == 2
                 ? 8.6
                 : 7.2;
 
         var ft = new FormattedText(
-            _countText,
+            text,
             CultureInfo.InvariantCulture,
             FlowDirection.LeftToRight,
             CountTypeface.Value,
@@ -461,8 +571,8 @@ public sealed class AgySplitSpinner : FrameworkElement
         var centeredGeo = ft.BuildGeometry(origin);
         centeredGeo.Freeze();
 
-        _cachedCountGeometry = centeredGeo;
-        _cachedCountTextKey = _countText;
+        cache = centeredGeo;
+        cacheKey = text;
         _cachedPixelsPerDip = ppd;
         return centeredGeo;
     }

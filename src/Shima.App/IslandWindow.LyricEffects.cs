@@ -2485,6 +2485,9 @@ public partial class IslandWindow
                 _lyricDirty = true;
                 ApplyLyricVisuals();
             }
+
+            SnapAgyTaskPopoverListMotion();
+            AgySplitSpinner.SnapCountTransition();
         }
 
         RefreshPopoverModelTierMotionState();

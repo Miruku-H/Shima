@@ -178,12 +178,17 @@ public partial class IslandWindow
     private sealed class AgyTaskRowVisual
     {
         public required string TaskKey { get; init; }
-        public required int RowIndex { get; init; }
-        public required string PoolKey { get; init; }
+        public int RowIndex { get; set; }
+        public required string PoolKey { get; set; }
         public required Grid Root { get; init; }
+        public required Border SwapBackdrop { get; init; }
+        public required ScaleTransform RowScale { get; init; }
+        public required TranslateTransform RowShift { get; init; }
         public required ModelTierFxLayer FxLayer { get; init; }
         public required Border ProgressHost { get; init; }
         public required Border ProgressFill { get; init; }
+        public required Border ProgressTintBorder { get; init; }
+        public required Border SheenOverlay { get; init; }
         public required ModelTierDotFlare DotFlare { get; init; }
         public required Border PoolDot { get; init; }
         public required ScaleTransform ProgressScale { get; init; }
@@ -192,12 +197,19 @@ public partial class IslandWindow
         public required TextBlock ModelSepText { get; init; }
         public required TextBlock ModelEffortText { get; init; }
         public required Border PhasePill { get; init; }
+        public required ScaleTransform PhasePillScale { get; init; }
         public required ModelTierPhaseGlint PhaseGlint { get; init; }
         public required TextBlock PhaseText { get; init; }
         public required Border ContextHitBox { get; init; }
         public required Border TubeFill { get; init; }
         public required TextBlock ContextPctText { get; init; }
         public required TextBlock ElapsedText { get; init; }
+        public SpringValue YSpring { get; } = new(AgyTaskRowsPanel.FirstRowTopMargin, 340.0, 32.5) { RestScale = 0.20 };
+        public SpringValue PresenceSpring { get; } = new(1.0, 350.0, 32.0) { RestScale = 0.01 };
+        public SpringValue PhasePulseSpring { get; } = new(1.0, 460.0, 32.0) { RestScale = 0.01 };
+        public double SlotHeight { get; set; }
+        public double EntrySlidePx { get; set; }
+        public bool IsExiting { get; set; }
         public string DisplayModelText { get; set; } = string.Empty;
         public ModelTierKind Tier { get; set; }
         public LinearGradientBrush? BaseFlowBrush { get; set; }
@@ -208,6 +220,9 @@ public partial class IslandWindow
         public double ProgressFraction { get; set; }
         public double TargetProgressFraction { get; set; }
         public bool HasProgress { get; set; }
+        public double ContextTubeFraction { get; set; }
+        public double TargetContextTubeFraction { get; set; }
+        public bool HasContextTube { get; set; }
         public required AgyRunningTaskInfo CurrentTask { get; set; }
     }
 
@@ -229,6 +244,8 @@ public partial class IslandWindow
     private static readonly Brush AgyContextNormalTubeLightBrush = CreateFrozenBrush(0x99, 0x1D, 0x1D, 0x1F);
     private static readonly Brush AgyContextHoverDarkBrush = CreateFrozenBrush(0x1C, 0xFF, 0xFF, 0xFF);
     private static readonly Brush AgyContextHoverLightBrush = CreateFrozenBrush(0x12, 0x00, 0x00, 0x00);
+    private static readonly Brush AgyTaskRowSwapBackdropDarkBrush = CreateFrozenBrush(0xF6, 0x06, 0x06, 0x08);
+    private static readonly Brush AgyTaskRowSwapBackdropLightBrush = CreateFrozenBrush(0xF6, 0xF5, 0xF5, 0xF7);
 
     private static readonly Brush DarkProgressBevelBrush = CreateFrozenVerticalBevelBrush(
         Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF),
@@ -749,8 +766,16 @@ public partial class IslandWindow
         // 即使弹簧已经开始收拢，也必须同步隐藏并释放独立置顶窗，防止旧动画或悬停恢复它。
         CloseAgyTasksPopover(animate: false);
         DisposeAgyContextPreviewWindow();
+        PurgeExitingAgyTaskRows();
         _agyTaskRows.Clear();
         AgyTasksPopoverRows.Children.Clear();
+        _agyTaskListHeight.SnapTo(0.0);
+        _agyTaskListHeightInitialized = false;
+        _agyTaskPopoverWidthInitialized = false;
+        _agyTasksPopoverNeedsWidthReconcile = false;
+        AgyTasksPopoverRows.AnimatedHeight = double.NaN;
+        if (!double.IsNaN(AgyTasksPopoverBorder.Width))
+            AgyTasksPopoverBorder.Width = double.NaN;
 
         // 队列也承载时钟、电池及额度提醒，只撤掉失效的上下文提醒。
         for (var count = _milestoneBannerQueue.Count; count > 0; count--)
@@ -816,7 +841,7 @@ public partial class IslandWindow
         _agyTasksPopoverPinnedByClick = pinnedByClick;
         _agyTasksPopoverPosCacheValid = false;
 
-        SyncAgyTasksPopover(forceRebuild: false);
+        SyncAgyTasksPopover(forceRebuild: false, animateChanges: animate && wasOpen && wasVisible);
         if (!_agyTasksPopoverOpen) return;
         ApplyAgyTasksPopoverTheme(syncRows: false);
 
@@ -845,7 +870,7 @@ public partial class IslandWindow
         {
             _agyTasksPopoverProgress.SnapTo(1.0);
             ApplyAgyTasksPopoverAnimationVisuals();
-            if (IsAgyTaskSheenAnimating || IsPopoverModelTierFxAnimating)
+            if (IsAgyTaskSheenAnimating || IsPopoverModelTierFxAnimating || IsAgyTaskPopoverListAnimating)
                 HookRender();
         }
 
@@ -888,6 +913,7 @@ public partial class IslandWindow
         }
 
         _agyTasksPopoverProgress.SnapTo(0.0);
+        SnapAgyTaskPopoverListMotion();
         AgyTasksPopover.Opacity = 0.0;
         AgyTasksPopover.Visibility = Visibility.Collapsed;
         SetUniformScaleIfChanged(AgyTasksPopoverScale, _agyTasksPopoverAnchorX, 0.0, AgyTasksPopoverStartScale);
@@ -916,6 +942,7 @@ public partial class IslandWindow
 
         if (AgyTasksPopover.Visibility == Visibility.Visible)
         {
+            SnapAgyTaskPopoverListMotion();
             AgyTasksPopover.Opacity = 0.0;
             AgyTasksPopover.Visibility = Visibility.Collapsed;
             AgyTasksPopover.IsHitTestVisible = false;
@@ -964,10 +991,21 @@ public partial class IslandWindow
         UpdateAgyTasksPopoverPosition(_lastAgySpinnerBubbleCenter);
     }
 
-    private void RebuildAgyTasksPopover() => SyncAgyTasksPopover(forceRebuild: true);
+    private void RebuildAgyTasksPopover() => SyncAgyTasksPopover(forceRebuild: true, animateChanges: false);
 
-    private void SyncAgyTasksPopover(bool forceRebuild)
+    private void SyncAgyTasksPopover(bool forceRebuild, bool animateChanges = true)
     {
+        var shouldAnimateList = !forceRebuild
+            && animateChanges
+            && _agyTasksPopoverOpen
+            && AgyTasksPopover.Visibility == Visibility.Visible
+            && !MotionPreferences.IsReducedMotion
+            && IsVisible;
+
+        var prevBorderW = !double.IsNaN(AgyTasksPopoverBorder.Width)
+            ? AgyTasksPopoverBorder.Width
+            : (AgyTasksPopoverBorder.ActualWidth > 1.0 ? AgyTasksPopoverBorder.ActualWidth : _agyTasksPopoverCachedW);
+
         var nextHeader = Loc.Island.AgyRunningTasksHeader;
         var nextPinState = _agyTasksPopoverPinnedByClick
             ? Loc.Island.AgyTasksPinned
@@ -980,8 +1018,20 @@ public partial class IslandWindow
         }
         if (!string.Equals(AgyTasksPopoverPinState.Text, nextPinState, StringComparison.Ordinal))
         {
+            var hadPinText = !string.IsNullOrEmpty(AgyTasksPopoverPinState.Text);
             AgyTasksPopoverPinState.Text = nextPinState;
             contentChanged = true;
+            if (shouldAnimateList && hadPinText)
+            {
+                _agyTasksPopoverPinBadgePulse.SnapTo(0.0);
+                _agyTasksPopoverPinBadgePulse.SetTarget(1.0);
+                ApplyAgyTaskPinBadgeMotionVisuals();
+            }
+            else
+            {
+                _agyTasksPopoverPinBadgePulse.SnapTo(1.0);
+                ApplyAgyTaskPinBadgeMotionVisuals();
+            }
         }
 
         var tasks = GetLiveAgyRunningTasks();
@@ -994,29 +1044,54 @@ public partial class IslandWindow
         var light = _lightSurface.Current > 0.5;
         var count = Math.Min(6, tasks.Count);
 
-        if (tasks.Count > 6)
+        var wantMore = tasks.Count > 6;
+        if (wantMore)
         {
             var nextMore = Loc.Island.AgyTasksMore(6);
-            if (!string.Equals(AgyTasksPopoverMoreText.Text, nextMore, StringComparison.Ordinal)
-                || AgyTasksPopoverMoreText.Visibility != Visibility.Visible)
+            var textChanged = !string.Equals(AgyTasksPopoverMoreText.Text, nextMore, StringComparison.Ordinal);
+            var wasHidden = AgyTasksPopoverMoreText.Visibility != Visibility.Visible
+                || _agyTasksPopoverMoreProgress.Target <= 0.5;
+            if (textChanged)
             {
                 AgyTasksPopoverMoreText.Text = nextMore;
-                AgyTasksPopoverMoreText.Visibility = Visibility.Visible;
                 contentChanged = true;
             }
+            if (wasHidden)
+            {
+                contentChanged = true;
+                if (shouldAnimateList)
+                {
+                    if (AgyTasksPopoverMoreText.Visibility != Visibility.Visible)
+                        _agyTasksPopoverMoreProgress.SnapTo(0.0);
+                    _agyTasksPopoverMoreProgress.SetTarget(1.0);
+                }
+                else
+                {
+                    _agyTasksPopoverMoreProgress.SnapTo(1.0);
+                }
+                ApplyAgyTaskMoreTextMotionVisuals();
+            }
         }
-        else if (AgyTasksPopoverMoreText.Visibility != Visibility.Collapsed)
+        else if (AgyTasksPopoverMoreText.Visibility != Visibility.Collapsed
+            || _agyTasksPopoverMoreProgress.Target > 0.5)
         {
-            AgyTasksPopoverMoreText.Visibility = Visibility.Collapsed;
             contentChanged = true;
+            if (shouldAnimateList)
+                _agyTasksPopoverMoreProgress.SetTarget(0.0);
+            else
+                _agyTasksPopoverMoreProgress.SnapTo(0.0);
+            ApplyAgyTaskMoreTextMotionVisuals();
         }
 
-        if (!forceRebuild
+        var canReconcileExisting = !forceRebuild
+            && _agyTaskRows.Count > 0
+            && _agyTaskRowsBuiltLight == light
+            && _agyTaskRowsBuiltZh == Loc.IsZh;
+
+        if (canReconcileExisting
             && count > 0
             && _agyTaskRows.Count == count
-            && _agyTaskRowsBuiltLight == light
-            && _agyTaskRowsBuiltZh == Loc.IsZh
-            && AgyTaskRowKeysMatch(tasks, count))
+            && AgyTaskRowKeysMatchInOrder(tasks, count))
         {
             var anyProgress = false;
             var anyModelFx = false;
@@ -1024,23 +1099,49 @@ public partial class IslandWindow
             {
                 var row = _agyTaskRows[i];
                 var task = tasks[i];
-                if (UpdateAgyTaskRowInPlace(row, task, light, snapProgress: false))
+                if (UpdateAgyTaskRowInPlace(row, task, light, snapProgress: !shouldAnimateList, animatePhase: shouldAnimateList))
                     contentChanged = true;
                 if (row.HasProgress) anyProgress = true;
                 if (row.Tier != ModelTierKind.None) anyModelFx = true;
             }
+            if (!shouldAnimateList && (_agyExitingTaskRows.Count > 0 || !_agyTaskListHeight.IsAtRest || !_agyTaskPopoverWidth.IsAtRest))
+                SnapAgyTaskPopoverListMotion();
+
             if (contentChanged)
+            {
+                if (shouldAnimateList && _agyTaskPopoverWidthInitialized)
+                {
+                    _agyTasksPopoverWidthFrom = prevBorderW;
+                    _agyTasksPopoverNeedsWidthReconcile = true;
+                }
                 _agyTasksPopoverContentVersion++;
+            }
             _agyHasTaskProgressFill = anyProgress;
             _agyHasModelTierFxRow = anyModelFx;
             SyncModelTierFxState();
-            if (IsAgyTaskSheenAnimating || IsPopoverModelTierFxAnimating) HookRender();
+            if (IsAgyTaskSheenAnimating || IsPopoverModelTierFxAnimating || IsAgyTaskPopoverListAnimating) HookRender();
+            RefreshOpenContextPreviewIfNeeded(light);
+            return;
+        }
+
+        if (canReconcileExisting)
+        {
+            ReconcileAgyTaskRows(tasks, count, light, shouldAnimateList);
+            if (shouldAnimateList && _agyTaskPopoverWidthInitialized)
+            {
+                _agyTasksPopoverWidthFrom = prevBorderW;
+                _agyTasksPopoverNeedsWidthReconcile = true;
+            }
+            _agyTasksPopoverContentVersion++;
+            SyncModelTierFxState();
+            if (IsAgyTaskSheenAnimating || IsPopoverModelTierFxAnimating || IsAgyTaskPopoverListAnimating) HookRender();
             RefreshOpenContextPreviewIfNeeded(light);
             return;
         }
 
         AgyTaskRowRebuildCount++;
         _agyTasksPopoverContentVersion++;
+        PurgeExitingAgyTaskRows();
         AgyTasksPopoverRows.Children.Clear();
         _agyTaskRows.Clear();
         _agyTaskRowsBuiltLight = light;
@@ -1049,22 +1150,36 @@ public partial class IslandWindow
         _agyHasModelTierFxRow = false;
 
         var uiFont = ResolveUiFont();
-
         var hasAnyProgress = false;
         var hasAnyModelFx = false;
+        var cursorY = AgyTaskRowsPanel.FirstRowTopMargin;
         for (var i = 0; i < count; i++)
         {
             var rowVisual = BuildAgyTaskRowVisual(tasks[i], i, light, uiFont);
+            Panel.SetZIndex(rowVisual.Root, 1);
+            rowVisual.YSpring.SnapTo(cursorY);
+            rowVisual.PresenceSpring.SnapTo(1.0);
+            ApplyAgyTaskRowMotionVisuals(rowVisual);
+            cursorY += MeasureOrGetRowHeight(rowVisual) + AgyTaskRowsPanel.RowGap;
+
             _agyTaskRows.Add(rowVisual);
             AgyTasksPopoverRows.Children.Add(rowVisual.Root);
             if (rowVisual.HasProgress) hasAnyProgress = true;
             if (rowVisual.Tier != ModelTierKind.None) hasAnyModelFx = true;
         }
 
+        var fullListH = _agyTaskRows.Count == 0 ? 0.0 : cursorY - AgyTaskRowsPanel.RowGap;
+        _agyTaskListHeight.SnapTo(fullListH);
+        _agyTaskListHeightInitialized = _agyTaskRows.Count > 0;
+        AgyTasksPopoverRows.AnimatedHeight = double.NaN;
+        if (!double.IsNaN(AgyTasksPopoverBorder.Width))
+            AgyTasksPopoverBorder.Width = double.NaN;
+        _agyTasksPopoverNeedsWidthReconcile = false;
+
         _agyHasTaskProgressFill = hasAnyProgress;
         _agyHasModelTierFxRow = hasAnyModelFx;
         SyncModelTierFxState();
-        if (IsAgyTaskSheenAnimating || IsPopoverModelTierFxAnimating) HookRender();
+        if (IsAgyTaskSheenAnimating || IsPopoverModelTierFxAnimating || IsAgyTaskPopoverListAnimating) HookRender();
         RefreshOpenContextPreviewIfNeeded(light);
     }
 
@@ -1073,15 +1188,11 @@ public partial class IslandWindow
             ? "codex"
             : AgyQuotaFormat.ClassifyModelPool(task.ModelName);
 
-    private bool AgyTaskRowKeysMatch(IReadOnlyList<AgyRunningTaskInfo> tasks, int count)
+    private bool AgyTaskRowKeysMatchInOrder(IReadOnlyList<AgyRunningTaskInfo> tasks, int count)
     {
         for (var i = 0; i < count; i++)
         {
-            var row = _agyTaskRows[i];
-            var task = tasks[i];
-            if (!string.Equals(row.TaskKey, task.TaskKey, StringComparison.Ordinal))
-                return false;
-            if (!string.Equals(row.PoolKey, ResolveTaskPoolKey(task), StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(_agyTaskRows[i].TaskKey, tasks[i].TaskKey, StringComparison.Ordinal))
                 return false;
         }
         return true;
@@ -1102,13 +1213,32 @@ public partial class IslandWindow
         var elapsedFg = light ? LightAgyMutedBrush : AgyMutedBrush;
         var trackBg = light ? LightAgyTrackBrush : AgyTrackBrush;
 
+        var rowScale = new ScaleTransform(1.0, 1.0);
+        var rowShift = new TranslateTransform(0.0, 0.0);
+        var rowTransform = new TransformGroup();
+        rowTransform.Children.Add(rowScale);
+        rowTransform.Children.Add(rowShift);
+
         var root = new Grid
         {
             MinHeight = 25,
-            Margin = new Thickness(-5, index == 0 ? 1 : 4, -5, 0),
             Background = Brushes.Transparent,
             Tag = task.TaskKey,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = rowTransform,
         };
+
+        // Layer -1: 仅在行顺滑换位穿行过其他行上方（ZIndex >= 2）时按位移渐显的同色不透明衬底，
+        // 避免透明流光行重叠穿行时两行白色文字叠影串字；停稳即归零（0 额外色差）。
+        var swapBackdrop = new Border
+        {
+            CornerRadius = new CornerRadius(6),
+            Margin = new Thickness(0, 0.5, 0, 0.5),
+            Background = light ? AgyTaskRowSwapBackdropLightBrush : AgyTaskRowSwapBackdropDarkBrush,
+            Opacity = 0.0,
+            IsHitTestVisible = false,
+        };
+        root.Children.Add(swapBackdrop);
 
         // Layer 0a: Frameless high-tier flowing-light wash + synced sweep + randomized particles (r=6 clip, zero edge glow)
         var fxLayer = new ModelTierFxLayer
@@ -1137,12 +1267,14 @@ public partial class IslandWindow
             IsHitTestVisible = false,
         };
 
-        var fillGrid = new Grid { ClipToBounds = true };
-        fillGrid.Children.Add(new Border
+        var progressTintBorder = new Border
         {
             Background = CreateProgressTintBrush(poolColor, light),
             IsHitTestVisible = false,
-        });
+        };
+
+        var fillGrid = new Grid { ClipToBounds = true };
+        fillGrid.Children.Add(progressTintBorder);
         fillGrid.Children.Add(bevelOverlay);
         fillGrid.Children.Add(sheenOverlay);
 
@@ -1275,6 +1407,7 @@ public partial class IslandWindow
         var phaseGrid = new Grid { ClipToBounds = true };
         phaseGrid.Children.Add(phaseGlint);
         phaseGrid.Children.Add(phaseTb);
+        var phasePillScale = new ScaleTransform(1.0, 1.0);
         var phasePill = new Border
         {
             Background = phaseBg,
@@ -1283,6 +1416,8 @@ public partial class IslandWindow
             Margin = new Thickness(6, 0, 5, 0),
             VerticalAlignment = VerticalAlignment.Center,
             ClipToBounds = true,
+            RenderTransformOrigin = new Point(0.5, 0.5),
+            RenderTransform = phasePillScale,
             Child = phaseGrid,
         };
         Grid.SetColumn(phasePill, 2);
@@ -1362,9 +1497,14 @@ public partial class IslandWindow
             RowIndex = index,
             PoolKey = poolKey,
             Root = root,
+            SwapBackdrop = swapBackdrop,
+            RowScale = rowScale,
+            RowShift = rowShift,
             FxLayer = fxLayer,
             ProgressHost = progressHost,
             ProgressFill = progressFill,
+            ProgressTintBorder = progressTintBorder,
+            SheenOverlay = sheenOverlay,
             DotFlare = dotFlare,
             PoolDot = dot,
             ProgressScale = progressScale,
@@ -1373,6 +1513,7 @@ public partial class IslandWindow
             ModelSepText = modelSepTb,
             ModelEffortText = modelEffortTb,
             PhasePill = phasePill,
+            PhasePillScale = phasePillScale,
             PhaseGlint = phaseGlint,
             PhaseText = phaseTb,
             ContextHitBox = ctxHitBox,
@@ -1383,7 +1524,7 @@ public partial class IslandWindow
             CurrentTask = task,
         };
 
-        UpdateAgyTaskRowInPlace(rowVisual, task, light, snapProgress: true);
+        UpdateAgyTaskRowInPlace(rowVisual, task, light, snapProgress: true, animatePhase: false);
 
         root.SizeChanged += (_, _) => ApplyAgyTaskRowProgressWidth(rowVisual);
         ctxHitBox.MouseEnter += (_, _) =>
@@ -1422,10 +1563,21 @@ public partial class IslandWindow
         AgyTaskRowVisual row,
         AgyRunningTaskInfo task,
         bool light,
-        bool snapProgress)
+        bool snapProgress,
+        bool animatePhase = false)
     {
         var layoutChanged = false;
         row.CurrentTask = task;
+
+        var nextPoolKey = ResolveTaskPoolKey(task);
+        if (!string.Equals(row.PoolKey, nextPoolKey, StringComparison.OrdinalIgnoreCase))
+        {
+            row.PoolKey = nextPoolKey;
+            row.PoolDot.Background = GetAgyQuotaPoolDotBrush(nextPoolKey);
+            var poolColor = ResolveAgyPoolRgbColor(nextPoolKey, light);
+            row.ProgressTintBorder.Background = CreateProgressTintBrush(poolColor, light);
+            row.SheenOverlay.Background = CreateProgressSheenBrush(poolColor, light);
+        }
 
         var nextModel = FormatShortTaskModelName(task);
         if (ApplyAgyTaskRowModelTierInPlace(row, task, nextModel, light))
@@ -1436,6 +1588,17 @@ public partial class IslandWindow
         {
             row.PhaseText.Text = nextPhase;
             layoutChanged = true;
+            if (animatePhase && !MotionPreferences.IsReducedMotion)
+            {
+                row.PhasePulseSpring.SnapTo(0.0);
+                row.PhasePulseSpring.SetTarget(1.0);
+                ApplyAgyTaskRowMotionVisuals(row);
+            }
+            else
+            {
+                row.PhasePulseSpring.SnapTo(1.0);
+                ApplyAgyTaskRowMotionVisuals(row);
+            }
         }
 
         var nextElapsed = AgyQuotaFormat.FormatShortDuration(task.Elapsed);
@@ -1468,7 +1631,14 @@ public partial class IslandWindow
         if (task.Context is { IsValid: true } ctx)
         {
             var clamped = Math.Clamp(ctx.ClampedFraction, 0.0, 1.0);
-            row.TubeFill.Height = Math.Max(clamped > 0.0 ? 1.5 : 0.0, AgyTaskTubeHeight * clamped);
+            var wasVisibleCtx = row.ContextHitBox.Visibility == Visibility.Visible && row.HasContextTube;
+            row.HasContextTube = true;
+            row.TargetContextTubeFraction = clamped;
+            if (snapProgress || MotionPreferences.IsReducedMotion || !wasVisibleCtx)
+            {
+                row.ContextTubeFraction = clamped;
+                row.TubeFill.Height = Math.Max(clamped > 0.0 ? 1.5 : 0.0, AgyTaskTubeHeight * clamped);
+            }
             row.TubeFill.Background = ctx.Tone == AgyContextTone.Normal
                 && row.Tier != ModelTierKind.None
                 && ModelTierPalette.Get(row.Tier, light) is { } tierPal
@@ -1487,10 +1657,17 @@ public partial class IslandWindow
                 layoutChanged = true;
             }
         }
-        else if (row.ContextHitBox.Visibility != Visibility.Collapsed)
+        else
         {
-            row.ContextHitBox.Visibility = Visibility.Collapsed;
-            layoutChanged = true;
+            row.HasContextTube = false;
+            row.ContextTubeFraction = 0.0;
+            row.TargetContextTubeFraction = 0.0;
+            row.TubeFill.Height = 0.0;
+            if (row.ContextHitBox.Visibility != Visibility.Collapsed)
+            {
+                row.ContextHitBox.Visibility = Visibility.Collapsed;
+                layoutChanged = true;
+            }
         }
 
         return layoutChanged;
@@ -1971,9 +2148,53 @@ public partial class IslandWindow
         if (_agyTasksPopoverMeasuredVersion != version)
         {
             AgyTasksPopoverMeasureCountForTest++;
+            var savedBorderW = AgyTasksPopoverBorder.Width;
+            var savedRowsAnimH = AgyTasksPopoverRows.AnimatedHeight;
+            var savedMoreVis = AgyTasksPopoverMoreText.Visibility;
+            var savedMoreMaxH = AgyTasksPopoverMoreText.MaxHeight;
+            var savedMoreMargin = AgyTasksPopoverMoreText.Margin;
+
+            if (!double.IsNaN(savedBorderW)) AgyTasksPopoverBorder.Width = double.NaN;
+            if (!double.IsNaN(savedRowsAnimH)) AgyTasksPopoverRows.AnimatedHeight = double.NaN;
+            var wantMoreFinal = _agyTasksPopoverMoreProgress.Target > 0.5;
+            AgyTasksPopoverMoreText.Visibility = wantMoreFinal ? Visibility.Visible : Visibility.Collapsed;
+            AgyTasksPopoverMoreText.MaxHeight = double.PositiveInfinity;
+            AgyTasksPopoverMoreText.Margin = new Thickness(0, 3, 0, 0);
+
             AgyTasksPopover.Measure(new Size(296, 360));
-            popW = Math.Max(248.0, AgyTasksPopover.DesiredSize.Width);
+            popW = Math.Clamp(AgyTasksPopover.DesiredSize.Width, 248.0, 296.0);
             popH = Math.Max(48.0, AgyTasksPopover.DesiredSize.Height);
+            if (wantMoreFinal && AgyTasksPopoverMoreText.DesiredSize.Height > 1.0)
+                _agyTasksPopoverMoreNaturalH = AgyTasksPopoverMoreText.DesiredSize.Height;
+
+            AgyTasksPopoverRows.AnimatedHeight = savedRowsAnimH;
+            if (AgyTasksPopoverMoreText.Visibility != savedMoreVis)
+                AgyTasksPopoverMoreText.Visibility = savedMoreVis;
+            AgyTasksPopoverMoreText.MaxHeight = savedMoreMaxH;
+            AgyTasksPopoverMoreText.Margin = savedMoreMargin;
+
+            if (_agyTasksPopoverNeedsWidthReconcile
+                && !MotionPreferences.IsReducedMotion
+                && IsVisible
+                && _agyTaskPopoverWidthInitialized
+                && Math.Abs(popW - _agyTasksPopoverWidthFrom) > AgyTaskWidthReconcileThresholdPx)
+            {
+                if (_agyTaskPopoverWidth.IsAtRest)
+                    _agyTaskPopoverWidth.SnapTo(Math.Clamp(_agyTasksPopoverWidthFrom, 248.0, 296.0));
+                _agyTaskPopoverWidth.SetTarget(popW);
+                AgyTasksPopoverBorder.Width = Math.Clamp(_agyTaskPopoverWidth.Current, 248.0, 296.0);
+                if (!_agyTaskPopoverWidth.IsAtRest && !_renderHooked)
+                    HookRender();
+            }
+            else
+            {
+                _agyTaskPopoverWidth.SnapTo(popW);
+                _agyTaskPopoverWidthInitialized = true;
+                if (!double.IsNaN(AgyTasksPopoverBorder.Width))
+                    AgyTasksPopoverBorder.Width = double.NaN;
+            }
+            _agyTasksPopoverNeedsWidthReconcile = false;
+
             _agyTasksPopoverCachedW = popW;
             _agyTasksPopoverCachedH = popH;
             _agyTasksPopoverMeasuredVersion = version;
@@ -1986,16 +2207,21 @@ public partial class IslandWindow
 
         AgyTasksPopoverPositionComputeCountForTest++;
 
+        var effectiveW = !_agyTaskPopoverWidth.IsAtRest
+            ? Math.Clamp(_agyTaskPopoverWidth.Current, 248.0, 296.0)
+            : popW;
+
         var bodyLeft = (winW - BodyCanvasWidth) / 2.0;
         var centerInWindowX = bubbleCenterInBody.X > 1.0
             ? bodyLeft + bubbleCenterInBody.X
             : (winW / 2.0) + (currentWidth / 2.0) + SplitGap + (SplitDotSize / 2.0);
-        var targetX = Math.Clamp(centerInWindowX - (popW / 2.0), 8.0, Math.Max(8.0, winW - popW - 8.0));
+        _agyTasksPopoverLastCenterInWinX = centerInWindowX;
+        var targetX = Math.Clamp(centerInWindowX - (effectiveW / 2.0), 8.0, Math.Max(8.0, winW - effectiveW - 8.0));
         var targetY = IslandLayout.Margin.Top + Math.Max(PillHeight, currentHeight) + 8.0;
 
         _agyTasksPopoverTargetX = targetX;
         _agyTasksPopoverTargetY = targetY;
-        _agyTasksPopoverAnchorX = Math.Clamp(centerInWindowX - targetX, popW * 0.15, popW * 0.85);
+        _agyTasksPopoverAnchorX = Math.Clamp(centerInWindowX - targetX, effectiveW * 0.15, effectiveW * 0.85);
         _agyTasksPopoverCachedCenter = bubbleCenterInBody;
         _agyTasksPopoverCachedHeight = currentHeight;
         _agyTasksPopoverCachedWidth = currentWidth;
@@ -2005,7 +2231,8 @@ public partial class IslandWindow
 
         ApplyAgyTasksPopoverAnimationVisuals();
 
-        RequestMinWindowHeight(AgyTasksPopoverHeightSource, Math.Ceiling(targetY + popH + 12.0));
+        var shrinkHeadroom = Math.Max(0.0, _agyTaskListHeight.Current - _agyTaskListHeight.Target);
+        RequestMinWindowHeight(AgyTasksPopoverHeightSource, Math.Ceiling(targetY + popH + shrinkHeadroom + 12.0));
     }
 
     internal static (AgyContextTone Tone, string Text, string? TaskKey) EvaluateRunningContextAlert(IReadOnlyList<AgyRunningTaskInfo> tasks)
@@ -2958,6 +3185,11 @@ public partial class IslandWindow
         }
 
         if (newlyAdded.Count == 0)
+            return false;
+
+        // 浮层正展开供用户实时查看任务时，不弹 2.2s 模型名横幅打断/强关浮层，
+        // 保留旋转球让新任务在浮层内丝滑插入、圆心计数平滑滚升。
+        if (_agyTasksPopoverOpen)
             return false;
 
         var primary = newlyAdded[0];

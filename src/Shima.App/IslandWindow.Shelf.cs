@@ -477,7 +477,7 @@ public partial class IslandWindow
         if (_toolbarOpen) need = Math.Max(need, ToolbarWindowHeight);
         if (_agyTasksPopoverOpen || AgyTasksPopover.Visibility == Visibility.Visible)
         {
-            var popH = Math.Max(48.0, AgyTasksPopover.DesiredSize.Height);
+            var popH = GetRequiredAgyTasksPopoverHeight();
             need = Math.Max(need, Math.Ceiling(_agyTasksPopoverTargetY + popH + 12.0));
         }
         foreach (var min in _minWindowHeights.Values)
