@@ -28,6 +28,8 @@
 
 **歌词与注音**　在「设置 → 音乐与歌词」开启逐句歌词。听日语歌时，打开「日语注音」插件就能看到假名。
 
+指向进度条就能预览对应的歌词，拖动后松手才跳转。每个播放器都能单独校时。遇到同名歌曲，可在「词库与播放选项 · 微调」中换个歌词版本，只影响本次播放。
+
 <table>
   <tr>
     <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/zh/#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/lyrics-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/lyrics-light-motion.png" /><img src="site/native/lyrics-dark-motion.png" width="345" alt="双语歌词与实时频谱" title="跟随进度高亮的双语歌词" /></picture></a></td>
@@ -47,6 +49,8 @@
 ## 工作
 
 **文件与剪贴板**　把文件拖到岛上，换个窗口再拖出来，默认保留 5 小时。复制过的文字也能从历史记录里粘贴。
+
+**AI 任务提醒**　启用对应集成后，Codex 等你确认或任务结束时、Antigravity 运行结束时，岛的右侧会提示。点击可回到应用。
 
 <table>
   <tr>
@@ -76,6 +80,8 @@
 ## 日常
 
 **时间与天气**　展开时钟查看秒数和时区。在「设置 → 功能 → 天气」开启预报，查看未来三小时的降水趋势。
+
+**贴边与提醒**　在「设置 → 通用」开启「闲置自动贴边」，将鼠标移到顶边细条上即可唤回。在「设置 → 功能」可以安排报时时刻，管理蓝牙设备连接和低电量提醒。
 
 <table>
   <tr>
@@ -123,6 +129,7 @@ gh attestation verify Shima-Setup.exe --repo Miruku-H/Shima
 - **Antigravity。** 检测到 `~/.gemini/antigravity` 后，模块会只读访问本地会话数据库和同步数据，优先使用 `shima-quota-sync`，兼容 `agy-powertools`。模块不联网、不读凭据、不展示邮箱，可随时关闭。
 - **插件。** Codex 伴生程序需要单独确认，以当前用户权限运行，可访问文件和网络。额度来自本机客户端，用量和上下文来自本地会话日志。待办与便签正文由 DPAPI 加密，分享设置时不含正文和插件授权。
 - **更新与反馈。** 启动时匿名检查经 Ed25519 签名的更新清单，可在设置中关闭。只有主动提交反馈时才会发送反馈内容。
+- **更新亮点与诊断。** 在「设置 → 关于与数据」回看本版更新，或主动导出一份经过脱敏的本地诊断报告。
 
 </details>
 

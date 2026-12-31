@@ -28,6 +28,8 @@
 
 **Lyrics and furigana**　Turn on live lyrics in **Settings → Music & Lyrics**. Enable **Japanese Ruby** in Plugins to see kana alongside the lyrics.
 
+Hover over the progress bar for a lyric preview. Drag to browse and release to seek. Set timing per player, or use **Find another version** in **Lyric sources and playback · Fine-tune** to switch lyrics for this playback only.
+
 <table>
   <tr>
     <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/lyrics-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/lyrics-light-motion.png" /><img src="site/native/lyrics-dark-motion.png" width="345" alt="Bilingual lyrics and spectrum" title="Bilingual lyrics with timed highlighting" /></picture></a></td>
@@ -47,6 +49,8 @@
 ## Work
 
 **Files and clipboard**　Drop a file on the island, then drag it into another window within five hours by default. Paste earlier snippets from clipboard history.
+
+**AI task alerts**　With the integrations enabled, Shima can let you know when Codex needs input or when a Codex or Antigravity task ends. Click the alert to return to the app.
 
 <table>
   <tr>
@@ -76,6 +80,8 @@
 ## Everyday tools
 
 **Time and weather**　Expand the clock to see seconds and the time zone. Enable **Settings → Features → Weather** for a three-hour rain forecast.
+
+**Auto-hide and alerts**　Enable **Auto-hide at the top edge** under **Settings → General**. Hover over the handle to bring the island back. Set chimes and manage Bluetooth connection and low battery alerts in **Settings → Features**.
 
 <table>
   <tr>
@@ -123,6 +129,7 @@ gh attestation verify Shima-Setup.exe --repo Miruku-H/Shima
 - **Antigravity.** When Shima detects `~/.gemini/antigravity`, it reads local session databases and synced data in read-only mode. It prefers `shima-quota-sync` and also supports `agy-powertools`. This module makes no network requests, reads no credentials and displays no email addresses. You can turn it off.
 - **Plugins.** The Codex companion requires separate consent. It runs with your user permissions and can access files and the network. Quota comes from the local client. Usage and context statistics come from local session logs. DPAPI encrypts note and task text. Shared settings exclude that text and plugin permissions.
 - **Updates and feedback.** On startup, Shima anonymously checks an Ed25519-signed update manifest. You can disable this check. Feedback is sent only when you submit it.
+- **What’s New and diagnostics.** Open **Settings → About & data** to review changes or save a redacted diagnostic report locally.
 
 </details>
 
