@@ -101,6 +101,14 @@ public sealed class WhatsNewTests(Xunit.Abstractions.ITestOutputHelper output)
             var countOk = WhatsNewCatalog.Items.Count == 12
                 && WhatsNewCatalog.RowsPerPage == 4
                 && WhatsNewCatalog.PageCount == 3;
+            var catalog = WhatsNewCatalog.Items;
+            Check("Every panel has a unique id, a distinct visual and bilingual titles",
+                catalog.Select(i => i.Id).Distinct(StringComparer.Ordinal).Count() == catalog.Count
+                && catalog.Select(i => i.Kind).Distinct().Count() == catalog.Count
+                && catalog.Count == Enum.GetValues<WhatsNewVisualKind>().Length
+                && catalog.All(i => !string.IsNullOrWhiteSpace(i.TitleZh) && !string.IsNullOrWhiteSpace(i.TitleEn)
+                    && i.StageWidth > 0 && i.StageHeight > 0));
+
             var selfClean = WhatsNewCatalog.VerifySpoilerClean();
 
             var independentHits = new List<string>();
@@ -129,7 +137,7 @@ public sealed class WhatsNewTests(Xunit.Abstractions.ITestOutputHelper output)
                 foreach (var lang in new[] { UiLanguage.Zh, UiLanguage.En })
                 {
                     Loc.SetLanguage(lang, notify: false);
-                    Scan(Loc.WhatsNew.WindowTitle("2.0.1"));
+                    Scan(Loc.WhatsNew.WindowTitle(UpdateService.GetCurrentAppVersion()));
                     Scan(Loc.WhatsNew.ColumnBefore);
                     Scan(Loc.WhatsNew.ColumnAfter);
                     Scan(Loc.WhatsNew.PrevButton);
@@ -207,7 +215,7 @@ public sealed class WhatsNewTests(Xunit.Abstractions.ITestOutputHelper output)
                         island.Show();
                         FlushUi(DispatcherPriority.Loaded);
 
-                        island.ShowWhatsNewPromptPill("2.0.1");
+                        island.ShowWhatsNewPromptPill(UpdateService.GetCurrentAppVersion());
                         FlushUi(DispatcherPriority.Background);
                         var activatedOk = island.IsWhatsNewPromptActiveForTest
                             && island.IsWhatsNewPromptTimerRunningForTest
@@ -229,7 +237,7 @@ public sealed class WhatsNewTests(Xunit.Abstractions.ITestOutputHelper output)
                             && !island.IsRenderHooked;
 
                         // 再次显示并点 × 关闭：不触发 OnOpenWhatsNew，立即停表，落定后 0% 空闲 CPU
-                        island.ShowWhatsNewPromptPill("2.0.1");
+                        island.ShowWhatsNewPromptPill(UpdateService.GetCurrentAppVersion());
                         FlushUi(DispatcherPriority.Background);
                         var reopenedOk = island.IsWhatsNewPromptActiveForTest && island.IsWhatsNewPromptTimerRunningForTest;
                         island.DismissWhatsNewPromptForTest();
@@ -240,21 +248,21 @@ public sealed class WhatsNewTests(Xunit.Abstractions.ITestOutputHelper output)
                             && !island.IsRenderHooked;
 
                         // 深/浅双岛快照与双语切换校验
-                        island.SnapWhatsNewPromptForTest("2.0.1", lightSurface: false);
+                        island.SnapWhatsNewPromptForTest(UpdateService.GetCurrentAppVersion(), lightSurface: false);
                         FlushUi(DispatcherPriority.Render);
                         var darkSnapOk = island.IsWhatsNewPromptActiveForTest
                             && island.CurrentWidth >= 230.0
                             && island.WhatsNewPromptLabelText.Text == "查看更新"
-                            && island.WhatsNewPromptVersionText.Text == "v2.0.1";
+                            && island.WhatsNewPromptVersionText.Text == "v" + UpdateService.GetCurrentAppVersion();
 
                         Loc.SetLanguage(UiLanguage.En, notify: true);
                         FlushUi(DispatcherPriority.Render);
-                        island.SnapWhatsNewPromptForTest("2.0.1", lightSurface: true);
+                        island.SnapWhatsNewPromptForTest(string.Empty, lightSurface: true);
                         FlushUi(DispatcherPriority.Render);
                         var lightSnapOk = island.IsWhatsNewPromptActiveForTest
                             && island.CurrentWidth >= 230.0
                             && island.WhatsNewPromptLabelText.Text == "What's New"
-                            && island.WhatsNewPromptVersionText.Text == "v2.0.1";
+                            && island.WhatsNewPromptVersionText.Text == "v" + UpdateService.GetCurrentAppVersion();
 
                         Loc.SetLanguage(UiLanguage.Zh, notify: true);
 
@@ -707,7 +715,7 @@ public sealed class WhatsNewTests(Xunit.Abstractions.ITestOutputHelper output)
                         win.Close();
                 }
 
-                // 6. 真实 IslandWindow 60 秒「v2.0.1 查看更新 › ×」胶囊（深色岛于暖桌壁纸背景上，2× 高清）
+                // 6. 真实 IslandWindow 60 秒「v当前版本 查看更新 › ×」胶囊（深色岛于暖桌壁纸背景上，2× 高清）
                 Loc.SetLanguage(UiLanguage.Zh, notify: true);
                 var island = new IslandWindow();
                 try
@@ -717,7 +725,7 @@ public sealed class WhatsNewTests(Xunit.Abstractions.ITestOutputHelper output)
                     island.Show();
                     FlushUi(DispatcherPriority.Loaded);
 
-                    island.SnapWhatsNewPromptForTest("2.0.1", lightSurface: false);
+                    island.SnapWhatsNewPromptForTest(UpdateService.GetCurrentAppVersion(), lightSurface: false);
                     FlushUi(DispatcherPriority.Render);
 
                     var rootGrid = (FrameworkElement)island.Content;

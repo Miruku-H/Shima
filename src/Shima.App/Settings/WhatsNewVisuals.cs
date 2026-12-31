@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Windows;
 using System.Windows.Media;
+using Shima.Core;
 using Shima.Rendering;
 
 namespace Shima.Settings;
@@ -26,15 +27,12 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
     private static readonly double SinHalfWifi = Math.Sin(HalfWifiArcRad);
     private static readonly double CosHalfWifi = Math.Cos(HalfWifiArcRad);
     private static readonly double[] StaticSpectrumHeights = [6.0, 12.0, 15.0, 9.0, 13.0, 7.0];
-    private static readonly double[] StartupSpikeBars = [7, 21, 10, 22, 8, 19, 12, 22, 9, 18, 8, 16, 11, 20, 9];
-    private static readonly double[] StartupSmoothBars = [7, 8, 7, 8, 8, 7, 8, 8, 7, 8, 8, 7, 8, 7, 8];
 
     private static readonly Typeface UiRegular = MakeTypeface("Microsoft YaHei UI, Segoe UI", FontWeights.Normal);
     private static readonly Typeface UiMedium = MakeTypeface("Microsoft YaHei UI, Segoe UI", FontWeights.Medium);
     private static readonly Typeface UiSemiBold = MakeTypeface("Microsoft YaHei UI, Segoe UI", FontWeights.SemiBold);
     private static readonly Typeface UiBold = MakeTypeface("Microsoft YaHei UI, Segoe UI", FontWeights.Bold);
     private static readonly Typeface MonoSemiBold = MakeTypeface("Cascadia Mono, Consolas, Segoe UI", FontWeights.SemiBold);
-    private static readonly Typeface MonoBold = MakeTypeface("Cascadia Mono, Consolas, Segoe UI", FontWeights.Bold);
 
     private static readonly IslandPalette DarkPalette = BuildPalette(isLight: false);
     private static readonly IslandPalette LightPalette = BuildPalette(isLight: true);
@@ -218,11 +216,9 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
     private static readonly Brush WifiLiquidTintLight = FreezeBrush(new SolidColorBrush(Color.FromArgb(0x14, 0x1E, 0x8E, 0x3E)));
 
     private static readonly Geometry Pill292x46 = Squircle.Build(new Rect(0, 0, 292, 46), 23);
-    private static readonly Geometry Pill292x54 = Squircle.Build(new Rect(0, 0, 292, 54), 27);
     private static readonly Geometry Pill248x48 = Squircle.Build(new Rect(0, 0, 248, 48), 24);
     private static readonly Geometry Pill178x46 = Squircle.Build(new Rect(0, 0, 178, 46), 23);
     private static readonly Geometry Pill126x34 = Squircle.Build(new Rect(0, 0, 126, 34), 17);
-    private static readonly Geometry Pill144x34 = Squircle.Build(new Rect(0, 0, 144, 34), 17);
     private static readonly Geometry Pill118x34 = Squircle.Build(new Rect(0, 0, 118, 34), 17);
     private static readonly Geometry Pill88x32 = Squircle.Build(new Rect(0, 0, 88, 32), 16);
     private static readonly Geometry Pill82x32 = Squircle.Build(new Rect(0, 0, 82, 32), 16);
@@ -230,12 +226,7 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
     private static readonly Geometry Orb46 = Squircle.Build(new Rect(0, 0, 46, 46), 23);
     private static readonly Geometry Orb32 = Squircle.Build(new Rect(0, 0, 32, 32), 16);
     private static readonly Geometry Card292x92R17 = Squircle.Build(new Rect(0, 0, 292, 92), 17);
-    private static readonly Geometry Card292x92R15 = Squircle.Build(new Rect(0, 0, 292, 92), 15);
-    private static readonly Geometry Card292x88R15 = Squircle.Build(new Rect(0, 0, 292, 88), 15);
-    private static readonly Geometry Card292x88R14 = Squircle.Build(new Rect(0, 0, 292, 88), 14);
-    private static readonly Geometry Card292x84R15 = Squircle.Build(new Rect(0, 0, 292, 84), 15);
     private static readonly Geometry Art30 = Squircle.Build(new Rect(0, 0, 30, 30), 8.5);
-    private static readonly Geometry Art34 = Squircle.Build(new Rect(0, 0, 34, 34), 9.5);
     private static readonly Geometry Art44 = Squircle.Build(new Rect(0, 0, 44, 44), 9.0);
     private static readonly Geometry Badge20 = Squircle.Build(new Rect(0, 0, 20, 20), 5.0);
 
@@ -305,42 +296,18 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
         bool IsLight,
         Brush Bg,
         Pen StrokePen,
-        Pen DashedStrokePen,
         Brush ShadowOuter,
         Brush ShadowInner,
         Brush Title,
         Brush Sub,
-        Brush Muted,
-        Brush Tile,
-        Brush Track,
         Pen BadgeRimPen,
         Brush Divider,
         Brush AccentBlue,
         Brush AccentGreen,
-        Brush AccentEmerald,
-        Brush AccentAmber,
-        Brush AccentRed,
         Brush ProgTrack,
         Brush ProgFill,
         Brush TransBg,
-        Brush CdxPlanBg,
-        Brush CdxPlanFg,
-        Brush CdxStandbyBg,
-        Brush CdxStandbyFg,
-        Brush CdxWarnBg,
-        Brush CdxErrBg,
-        Brush CdxOkBg,
-        Brush CdxAcctTrack,
-        Pen CdxAcctBorderPen,
-        Brush CdxAcctSel,
-        Pen CdxAcctSelBorderPen,
-        Pen CdxAcctErrBorderPen,
-        Brush CdxAcctUnsel,
-        Brush GhostBg,
-        Pen GhostBorderPen,
         Pen StrokeInkPen,
-        Brush RefCanvasBg,
-        Pen RefCanvasBorderPen,
         Brush SpectrumBrush,
         Brush SubIconBrush,
         Pen SubIconPen,
@@ -462,43 +429,43 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
             case WhatsNewVisualKind.LiquidTide:
                 RenderLiquidTide(dc, p, ppd, t);
                 break;
-            case WhatsNewVisualKind.SystemPills:
-                RenderSystemPills(dc, p, ppd, t);
-                break;
-            case WhatsNewVisualKind.AgyOrbAura:
-                RenderAgyOrbAura(dc, p, ppd, t);
-                break;
             case WhatsNewVisualKind.PlayerBadge:
                 RenderPlayerBadge(dc, p, ppd);
+                break;
+            case WhatsNewVisualKind.LyricPreview:
+                RenderPlayerBadge(dc, p, ppd, preview: true);
+                break;
+            case WhatsNewVisualKind.PlayerTiming:
+                RenderPlayerTiming(dc, ppd);
                 break;
             case WhatsNewVisualKind.BootGreeting:
                 RenderBootGreeting(dc, p, ppd, t);
                 break;
-            case WhatsNewVisualKind.AppleLyrics:
-                RenderAppleLyrics(dc, p, ppd, t);
+            case WhatsNewVisualKind.EdgeHide:
+                RenderEdgeHide(dc, p, ppd);
                 break;
-            case WhatsNewVisualKind.CodexStandby:
-                RenderCodexStandby(dc, p, ppd);
+            case WhatsNewVisualKind.SystemPills:
+                RenderSystemPills(dc, p, ppd, t);
                 break;
-            case WhatsNewVisualKind.Codex7dUsage:
-                RenderCodex7dUsage(dc, p, ppd);
+            case WhatsNewVisualKind.Bluetooth:
+                RenderNotice(dc, p, ppd, agent: false);
                 break;
-            case WhatsNewVisualKind.Startup3Phase:
-                RenderStartup3Phase(dc, p, ppd);
+            case WhatsNewVisualKind.AgyOrbAura:
+                RenderAgyOrbAura(dc, p, ppd, t);
                 break;
-            case WhatsNewVisualKind.CodexLoggedOut:
-                RenderCodexLoggedOut(dc, p, ppd);
+            case WhatsNewVisualKind.ModelTier:
+                RenderModelTier(dc, p, ppd, t);
                 break;
-            case WhatsNewVisualKind.UiHangShrink:
-                RenderUiHangShrink(dc, p, ppd);
+            case WhatsNewVisualKind.AgentAlert:
+                RenderNotice(dc, p, ppd, agent: true);
                 break;
-            case WhatsNewVisualKind.CodexMultiSeat:
-                RenderCodexMultiSeat(dc, p, ppd);
+            case WhatsNewVisualKind.Diagnostics:
+                RenderDiagnostics(dc, ppd);
                 break;
         }
     }
 
-    // ==================== P1 R1: 长前奏水纹潮 (292 × 46) ====================
+    // ==================== 长前奏水纹潮 (292 × 46) ====================
     private void RenderLiquidTide(DrawingContext dc, IslandPalette p, double ppd, double t)
     {
         DrawIslandBody(dc, Pill292x46, p);
@@ -599,12 +566,12 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
         dc.DrawLine(rimPen, new Point(16.0, h - 1.2), new Point(w - 16.0, h - 1.2));
     }
 
-    // ==================== P1 R2: 报时 · U盘 · Wi-Fi (292 × 86) ====================
+    // ==================== 报时 · U盘 · Wi-Fi (292 × 86) ====================
     private void RenderSystemPills(DrawingContext dc, IslandPalette p, double ppd, double t)
     {
         // 第一排：126×34 主岛时钟 + 10px 间距 + 82×32 报时胶囊，总宽 218，水平居中于 292 (left = 37)
         const double t1Left = (292.0 - 218.0) * 0.5;
-        DrawClockPill(dc, t1Left, 5.0, 126.0, 34.0, Pill126x34, "18:55", "22°", 13.5, 11.5, p, ppd);
+        DrawClockPill(dc, t1Left, 5.0, 126.0, 34.0, Pill126x34, "20:00", "22°", 13.5, 11.5, p, ppd);
 
         const double chimeX = t1Left + 136.0;
         const double chimeY = 6.0;
@@ -685,7 +652,7 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
         dc.Pop();
     }
 
-    // ==================== P1 R3: 运行球音乐律动 (236 × 46) ====================
+    // ==================== 运行球音乐律动 (236 × 46) ====================
     private void RenderAgyOrbAura(DrawingContext dc, IslandPalette p, double ppd, double t)
     {
         DrawClockPill(dc, 0.0, 0.0, 178.0, 46.0, Pill178x46, "18:55", "22°", 16.5, 13.0, p, ppd);
@@ -766,19 +733,20 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
         }
     }
 
-    // ==================== P1 R4: 音乐卡平台图标 (292 × 92) ====================
-    private void RenderPlayerBadge(DrawingContext dc, IslandPalette p, double ppd)
+    // ==================== 音乐卡平台图标 (292 × 92) ====================
+    private void RenderPlayerBadge(DrawingContext dc, IslandPalette p, double ppd, bool preview = false)
     {
         DrawIslandBody(dc, Card292x92R17, p);
 
         // 44×44 封面
         DrawAlbumArt(dc, 14.0, 10.0, 44.0, Art44, isSea: true, p);
 
-        var title = _isZh ? "夜潮前奏 · Nighttide" : "Nighttide Prelude";
-        var titleMaxW = _isAfter ? 182.0 : 208.0;
+        var title = preview ? (_isZh ? "海边的信" : "Seaside letter")
+            : (_isZh ? "夜潮前奏 · Nighttide" : "Nighttide Prelude");
+        var titleMaxW = _isAfter && !preview ? 182.0 : 208.0;
         DrawTextLeft(dc, title, UiSemiBold, 12.0, p.Title, 69.0, 10.5, titleMaxW, ppd);
 
-        if (_isAfter)
+        if (_isAfter && !preview)
         {
             // 20×20 Apple Music 平台徽标（G3 Squircle）
             dc.PushTransform(new TranslateTransform(258.0, 10.0));
@@ -790,18 +758,29 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
             dc.Pop();
         }
 
-        DrawTextLeft(dc, "Lumen Ensemble", UiRegular, 9.5, p.Sub, 69.0, 28.0, 180.0, ppd);
+        if (!preview)
+        {
+            DrawTextLeft(dc, "Lumen Ensemble", UiRegular, 9.5, p.Sub, 69.0, 28.0, 180.0, ppd);
+        }
+        else
+        {
+            var tip = _isAfter ? (_isZh ? "00:16   海风吹过旧站台" : "00:16   Wind along the pier") : "00:16";
+            var width = _isAfter ? (_isZh ? 132 : 156) : 48;
+            var rect = new Rect(Math.Max(69, 137 - width / 2.0), 26, width, 17);
+            dc.DrawRoundedRectangle(p.Title, null, rect, 6, 6);
+            DrawTextCentered(dc, tip, UiMedium, 10.5, p.Bg, rect, ppd);
+        }
 
         // 进度条行
-        DrawTextLeft(dc, "1:24", UiRegular, 8.5, p.Sub, 69.0, 43.0, 28.0, ppd);
+        DrawTextLeft(dc, preview ? "0:10" : "1:24", UiRegular, 8.5, p.Sub, 69.0, 43.0, 28.0, ppd);
         const double barX = 95.0;
         const double barY = 47.5;
         const double barW = 156.0;
         dc.DrawRoundedRectangle(p.ProgTrack, null, new Rect(barX, barY, barW, 3.0), 1.5, 1.5);
-        var fillW = barW * 0.42;
+        var fillW = barW * (preview ? 1.0 / 6 : 84.0 / 228);
         dc.DrawRoundedRectangle(p.ProgFill, null, new Rect(barX, barY, fillW, 3.0), 1.5, 1.5);
         dc.DrawEllipse(p.ProgFill, null, new Point(barX + fillW, barY + 1.5), 3.5, 3.5);
-        DrawTextRight(dc, "3:48", UiRegular, 8.5, p.Sub, 278.0, 43.0, ppd);
+        DrawTextRight(dc, preview ? "1:00" : "3:48", UiRegular, 8.5, p.Sub, 278.0, 43.0, ppd);
 
         // 底部播放控制三钮
         const double btnCenterY = 72.5;
@@ -834,7 +813,7 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
         dc.Pop();
     }
 
-    // ==================== P2 R1: 纯净手写问候 (248 × 48) ====================
+    // ==================== 纯净手写问候 (248 × 48) ====================
     private void RenderBootGreeting(DrawingContext dc, IslandPalette p, double ppd, double t)
     {
         DrawIslandBody(dc, Pill248x48, p);
@@ -890,245 +869,112 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
         }
     }
 
-    // ==================== P2 R2: Apple Music 歌词 (292 × 54) ====================
-    private void RenderAppleLyrics(DrawingContext dc, IslandPalette p, double ppd, double t)
+    private static readonly Geometry NoticePill = Squircle.Build(new Rect(0, 0, 166, 34), 17);
+    private static readonly Geometry DockHandle = Squircle.Build(new Rect(0, 0, 56, 4), 2);
+    private static readonly Typeface IconFace = MakeTypeface("Segoe Fluent Icons, Segoe MDL2 Assets", FontWeights.Normal);
+    private static readonly Brush Paper = FreezeBrush(new SolidColorBrush(Color.FromRgb(250, 249, 245)));
+    private static readonly Brush Ink = FreezeBrush(new SolidColorBrush(Color.FromRgb(28, 28, 26)));
+    private static readonly Brush WarmGray = FreezeBrush(new SolidColorBrush(Color.FromRgb(94, 93, 89)));
+    private static readonly Brush Rule = FreezeBrush(new SolidColorBrush(Color.FromRgb(228, 225, 213)));
+    private static readonly Pen PaperBorder = FreezePen(new Pen(Rule, 1));
+    private LinearGradientBrush? _effortBrush;
+    private TranslateTransform? _effortShift;
+    private bool _effortLight;
+
+    private void RenderPlayerTiming(DrawingContext dc, double ppd)
     {
-        DrawIslandBody(dc, Pill292x54, p);
-        DrawAlbumArt(dc, 10.0, 10.0, 34.0, Art34, isSea: false, p);
+        DrawSettingsSurface(dc);
+        var speakers = _isZh ? "扬声器" : "Speakers";
+        var track = _isZh ? "当前曲目" : "This track";
+        var player = _isZh ? "播放器" : "Player";
+        DrawRow(0, speakers, "0 ms");
+        if (_isAfter) DrawRow(1, player, "+180 ms", "Apple Music");
+        DrawRow(_isAfter ? 2 : 1, track, "0 ms");
 
-        if (!_isAfter)
+        void DrawRow(int index, string label, string value, string? app = null)
         {
-            DrawTextLeft(dc, "Aimer — Sun Dance…", UiMedium, 12.5, p.Title, 55.0, 11.5, 184.0, ppd);
-            DrawTextLeft(dc, _isZh ? "无歌词" : "No lyrics", UiRegular, 11.0, p.Sub, 55.0, 29.0, 160.0, ppd);
-        }
-        else
-        {
-            DrawTextLeft(dc, "星屑の海を泳ぐように", UiMedium, 13.0, p.Title, 55.0, 10.5, 184.0, ppd);
-            DrawTextLeft(
-                dc,
-                _isZh ? "宛如遨游于星尘之海" : "Across a sea of stardust",
-                UiRegular,
-                10.6,
-                p.Sub,
-                55.0,
-                29.0,
-                184.0,
-                ppd);
-        }
-
-        DrawSpectrum(dc, 249.0, 19.0, seed: _isAfter ? 4.0 : 3.0, t, p);
-    }
-
-    // ==================== P2 R3: Codex 切号隔离 (292 × 92) ====================
-    private void RenderCodexStandby(DrawingContext dc, IslandPalette p, double ppd)
-    {
-        DrawIslandBody(dc, Card292x92R15, p);
-
-        if (!_isAfter)
-        {
-            DrawCodexHeader(dc, 11.0, 8.0, 270.0, "Codex", _isZh ? "串写" : "Mixed", p.CdxWarnBg, p.AccentAmber, showRefresh: true, refreshGlyph: "↻", p, ppd);
-            DrawCodexPoolTile(dc, 11.0, 30.0, 132.0, 31.0, "5h", "42%", 0.42, p.AccentAmber, p, ppd);
-            DrawCodexPoolTile(dc, 149.0, 30.0, 132.0, 31.0, "7d", "58%", 0.58, p.AccentAmber, p, ppd);
-
-            dc.PushOpacity(0.78);
-            DrawCodexAccountTrack(
-                dc,
-                15.0,
-                65.0,
-                266.0,
-                21.0,
-                [("Main", false, false, false), ("Backup", true, false, false)],
-                p,
-                ppd);
-            dc.Pop();
-
-            // 底部异常红色条纹
-            dc.PushClip(Card292x92R15);
-            for (var gx = 0.0; gx < 292.0; gx += 15.0)
-                dc.DrawRectangle(GlitchRedBrush, null, new Rect(gx, 88.5, 8.0, 3.5));
-            dc.Pop();
-            dc.DrawGeometry(null, p.StrokePen, Card292x92R15);
-        }
-        else
-        {
-            DrawCodexHeader(dc, 11.0, 8.0, 270.0, "Codex", _isZh ? "备用号" : "Standby", p.CdxStandbyBg, p.CdxStandbyFg, showRefresh: true, refreshGlyph: "↻", p, ppd);
-            DrawCodexPoolTile(dc, 11.0, 30.0, 132.0, 31.0, "5h", "96%", 0.96, p.AccentGreen, p, ppd);
-            DrawCodexPoolTile(dc, 149.0, 30.0, 132.0, 31.0, "7d", "91%", 0.91, p.AccentGreen, p, ppd);
-
-            DrawCodexAccountTrack(
-                dc,
-                11.0,
-                65.0,
-                270.0,
-                21.0,
-                [("Main", false, true, false), ("Backup", true, false, false)],
-                p,
-                ppd);
+            var cy = (_isAfter ? 17 : 26) + index * (_isAfter ? 26 : 34);
+            DrawTextLeft(dc, label, UiMedium, 11.5, Ink, 14, cy - 8, 84, ppd);
+            if (app is null)
+            {
+                dc.DrawRoundedRectangle(Rule, null, new Rect(99, cy - 1.5, 108, 3), 1.5, 1.5);
+                dc.DrawEllipse(Ink, null, new Point(153, cy), 4.5, 4.5);
+            }
+            else
+            {
+                dc.DrawRoundedRectangle(WhiteBrush, PaperBorder, new Rect(99, cy - 10, 108, 20), 6, 6);
+                DrawTextLeft(dc, app, UiMedium, 10.5, Ink, 108, cy - 7.5, 82, ppd);
+                DrawTextCentered(dc, "\uE70D", IconFace, 9, WarmGray, new Rect(184, cy - 9, 19, 18), ppd);
+            }
+            DrawTextCentered(dc, value, MonoSemiBold, 11, app is null ? WarmGray : Ink, new Rect(214, cy - 10, 66, 20), ppd);
         }
     }
 
-    // ==================== P2 R4: Codex 7 天用量 (292 × 88) ====================
-    private void RenderCodex7dUsage(DrawingContext dc, IslandPalette p, double ppd)
-    {
-        DrawIslandBody(dc, Card292x88R15, p);
+    private static void DrawSettingsSurface(DrawingContext dc)
+        => dc.DrawRoundedRectangle(Paper, PaperBorder, new Rect(0.5, 0.5, 291, 85), 14, 14);
 
-        var title = _isZh ? "模型消耗 (7天)" : "Model Usage (7d)";
-        if (!_isAfter)
-        {
-            DrawCodexHeader(dc, 11.0, 8.0, 270.0, title, "8MB", p.CdxErrBg, p.AccentRed, showRefresh: false, refreshGlyph: "", p, ppd);
-            DrawCodexModelRow(dc, 11.0, 32.0, 270.0, 22.0, p.AccentRed, "gpt-5.4", null, "412.8M", p.AccentRed, 1.0, p, ppd);
-            DrawCodexModelRow(dc, 11.0, 58.0, 270.0, 22.0, p.Muted, "o3-mini", null, "--", p.Sub, 0.55, p, ppd);
-        }
+    private void RenderEdgeHide(DrawingContext dc, IslandPalette p, double ppd)
+    {
+        // Provide the same physical screen edge in both columns, including in light mode.
+        dc.DrawRoundedRectangle(Rule, null, new Rect(0, 5, 292, 1.5), 0.75, 0.75);
+        if (_isAfter)
+            DrawTranslatedIsland(dc, 118, 6.5, DockHandle, p);
         else
-        {
-            DrawCodexHeader(dc, 11.0, 8.0, 270.0, title, "1MB", p.CdxOkBg, p.AccentGreen, showRefresh: false, refreshGlyph: "", p, ppd);
-            DrawCodexModelRow(dc, 11.0, 32.0, 270.0, 22.0, p.AccentEmerald, "gpt-5.4", _isZh ? "运行中" : "Active", "12.4M", p.Title, 1.0, p, ppd);
-            DrawCodexModelRow(dc, 11.0, 58.0, 270.0, 22.0, p.AccentBlue, "o3-mini", null, "3.8M", p.Sub, 1.0, p, ppd);
-        }
+            DrawClockPill(dc, 57, 12.5, 178, 46, Pill178x46, "18:55", "22°", 16.5, 13, p, ppd);
     }
 
-    // ==================== P3 R1: 丝滑启动避峰 (292 × 88) ====================
-    private void RenderStartup3Phase(DrawingContext dc, IslandPalette p, double ppd)
+    private void RenderNotice(DrawingContext dc, IslandPalette p, double ppd, bool agent)
     {
-        dc.DrawGeometry(p.RefCanvasBg, p.RefCanvasBorderPen, Card292x88R15);
-
-        if (!_isAfter)
-        {
-            dc.PushOpacity(0.86);
-            const double pillX = (292.0 - 144.0) * 0.5;
-            dc.PushTransform(new TranslateTransform(pillX, 8.0));
-            dc.DrawGeometry(p.Bg, p.DashedStrokePen, Pill144x34);
-            DrawTextLeft(dc, "18:55", UiSemiBold, 13.5, p.Title, 18.0, 8.0, 54.0, ppd);
-            dc.DrawRectangle(p.Divider, null, new Rect(64.0, 11.0, 1.0, 12.0));
-            DrawBadgePill(dc, 74.0, 9.5, "48ms", p.CdxErrBg, p.AccentRed, ppd);
-            dc.Pop();
-            dc.Pop();
-        }
-        else
-        {
-            const double pillX = (292.0 - 126.0) * 0.5;
-            DrawClockPill(dc, pillX, 8.0, 126.0, 34.0, Pill126x34, "18:55", "22°", 13.5, 11.5, p, ppd);
-        }
-
-        // 帧耗时柱状条
-        var barBox = new Rect(14.0, 50.0, 264.0, 30.0);
-        dc.DrawRoundedRectangle(p.RefCanvasBg, p.RefCanvasBorderPen, barBox, 8.0, 8.0);
-
-        var bars = _isAfter ? StartupSmoothBars : StartupSpikeBars;
-        var bx = 24.0;
-        const double baseBottom = 76.0;
-        for (var i = 0; i < bars.Length; i++)
-        {
-            var bh = bars[i];
-            var fill = _isAfter
-                ? SmoothGreenBrush
-                : (bh > 15.0 ? SpikeRedBrush : SpikeAmberBrush);
-            dc.DrawRoundedRectangle(fill, null, new Rect(bx, baseBottom - bh, 5.5, bh), 1.5, 1.5);
-            bx += 9.5;
-        }
-
-        DrawTextRight(
-            dc,
-            _isAfter ? "8.3ms" : "48ms",
-            UiBold,
-            10.0,
-            _isAfter ? LabelGreenBrush : LabelRedBrush,
-            268.0,
-            58.5,
-            ppd);
+        DrawClockPill(dc, _isAfter ? 0 : 87, 12, 118, 34, Pill118x34, "18:55", "22°", 13.5, 11.5, p, ppd);
+        if (!_isAfter) return;
+        DrawTranslatedIsland(dc, 126, 12, NoticePill, p);
+        var accent = agent ? p.AccentGreen : p.AccentBlue;
+        var label = agent
+            ? (_isZh ? "Codex · 任务完成" : "Codex · Task complete")
+            : (_isZh ? "已连接 · 键盘" : "Connected · Keyboard");
+        var text = CreateText(label, UiSemiBold, 11.3, accent, ppd);
+        var x = 209 - (text.Width + 19) / 2;
+        DrawTextCentered(dc, agent ? "\uE73E" : "\uE702", IconFace, 13, accent, new Rect(x, 12, 14, 34), ppd);
+        dc.DrawText(text, new Point(x + 19, 29 - text.Height / 2));
     }
 
-    // ==================== P3 R2: Codex 未登录稳态 (292 × 88) ====================
-    private void RenderCodexLoggedOut(DrawingContext dc, IslandPalette p, double ppd)
+    private void RenderModelTier(DrawingContext dc, IslandPalette p, double ppd, double t)
     {
-        if (!_isAfter)
+        DrawIslandBody(dc, Pill292x46, p);
+        var brush = p.Title;
+        if (_isAfter)
         {
-            dc.DrawGeometry(p.GhostBg, p.GhostBorderPen, Card292x88R15);
-            DrawCodexHeader(dc, 11.0, 8.0, 270.0, "Codex", "20ms", p.CdxErrBg, p.AccentRed, showRefresh: true, refreshGlyph: "×", p, ppd, dimTitle: true);
-
-            dc.PushOpacity(0.42);
-            dc.DrawRoundedRectangle(p.Tile, null, new Rect(11.0, 34.0, 270.0, 44.0), 9.0, 9.0);
-            dc.DrawRoundedRectangle(p.Track, null, new Rect(21.0, 46.0, 118.0, 7.0), 3.5, 3.5);
-            dc.PushOpacity(0.65);
-            dc.DrawRoundedRectangle(p.Track, null, new Rect(21.0, 58.0, 84.0, 6.0), 3.0, 3.0);
-            dc.Pop();
-            DrawBadgePill(dc, 250.0, 48.0, "×", p.CdxErrBg, p.AccentRed, ppd);
-            dc.Pop();
+            if (_effortBrush is null || _effortLight != p.IsLight)
+            {
+                _effortLight = p.IsLight;
+                var palette = ModelTierPalette.Get(ModelTierKind.GptUltra, p.IsLight)!;
+                (_effortBrush, _effortShift) = ModelTierPalette.CreateFlowingTextBrush(palette.TextEffortStops, angleTiltY: 0);
+            }
+            _effortShift!.X = _reducedMotion ? -0.38 : -(t % ModelTierFxClock.PeriodSeconds) / ModelTierFxClock.PeriodSeconds;
+            brush = _effortBrush;
         }
-        else
-        {
-            DrawIslandBody(dc, Card292x88R15, p);
-            DrawCodexHeader(dc, 11.0, 8.0, 270.0, "Codex", null, null, null, showRefresh: true, refreshGlyph: "↻", p, ppd);
-
-            dc.DrawRoundedRectangle(p.Tile, null, new Rect(11.0, 34.0, 270.0, 44.0), 9.0, 9.0);
-            DrawTextLeft(dc, _isZh ? "尚未登录 Codex" : "Sign in to Codex", UiSemiBold, 10.5, p.Title, 21.0, 41.5, 174.0, ppd);
-            DrawTextLeft(dc, _isZh ? "登录后自动更新额度" : "Updates after sign-in", UiRegular, 8.8, p.Sub, 21.0, 57.5, 174.0, ppd);
-
-            var btnText = _isZh ? "立即刷新" : "Refresh";
-            var btnFt = CreateText(btnText, UiSemiBold, 9.5, p.Title, ppd);
-            var btnW = Math.Max(52.0, btnFt.Width + 18.0);
-            var btnRect = new Rect(271.0 - btnW, 45.0, btnW, 22.0);
-            dc.DrawRoundedRectangle(p.CdxAcctSel, p.CdxAcctSelBorderPen, btnRect, 11.0, 11.0);
-            dc.DrawText(btnFt, new Point(btnRect.X + ((btnRect.Width - btnFt.Width) * 0.5), btnRect.Y + ((btnRect.Height - btnFt.Height) * 0.5)));
-        }
+        dc.DrawEllipse(p.AccentGreen, null, new Point(21, 23), 3.5, 3.5);
+        DrawTextLeft(dc, "Codex", UiSemiBold, 13, p.Title, 34, 14, 66, ppd);
+        DrawTextRight(dc, "GPT-6.3 Astra ·", UiMedium, 12.5, p.Sub, 229, 14, ppd);
+        DrawTextCentered(dc, "Ultra", UiBold, 13.5, brush, new Rect(230, 0, 48, 46), ppd);
     }
 
-    // ==================== P3 R3: UI 防卡与缩窗 (292 × 88) ====================
-    private void RenderUiHangShrink(DrawingContext dc, IslandPalette p, double ppd)
+    private void RenderDiagnostics(DrawingContext dc, double ppd)
     {
-        dc.DrawGeometry(p.RefCanvasBg, p.RefCanvasBorderPen, Card292x88R14);
-
-        const double clusterX = (292.0 - 158.0) * 0.5;
-        const double clusterY = 14.0;
-
-        if (!_isAfter)
+        DrawSettingsSurface(dc);
+        if (_isAfter)
         {
-            dc.DrawRoundedRectangle(BloatedFillBrush, BloatedStrokePen, new Rect(4.0, 4.0, 284.0, 80.0), 11.0, 11.0);
-            DrawClockPill(dc, clusterX, clusterY, 118.0, 34.0, Pill118x34, "18:55", "22°", 13.5, 11.5, p, ppd);
-            DrawTranslatedIsland(dc, clusterX + 126.0, clusterY + 1.0, Orb32, p);
-            DrawTextCentered(dc, "2", UiBold, 10.0, p.AccentRed, new Rect(clusterX + 126.0, clusterY + 1.0, 32.0, 32.0), ppd);
-            DrawTextRight(dc, "420×176", MonoSemiBold, 9.0, LabelRedBrush, 279.0, 69.0, ppd);
+            DrawRow(22, _isZh ? "诊断日志" : "Diagnostics", _isZh ? "导出诊断信息" : "Export diagnostics", true);
+            dc.DrawRectangle(Rule, null, new Rect(14, 42.5, 264, 1));
         }
-        else
-        {
-            dc.DrawRoundedRectangle(TightFillBrush, TightStrokePen, new Rect(clusterX - 7.0, clusterY - 5.0, 172.0, 44.0), 22.0, 22.0);
-            DrawClockPill(dc, clusterX, clusterY, 118.0, 34.0, Pill118x34, "18:55", "22°", 13.5, 11.5, p, ppd);
-            DrawTranslatedIsland(dc, clusterX + 126.0, clusterY + 1.0, Orb32, p);
-            DrawTextCentered(dc, "2", UiBold, 10.0, p.AccentGreen, new Rect(clusterX + 126.0, clusterY + 1.0, 32.0, 32.0), ppd);
-            DrawTextRight(dc, "188×40", MonoSemiBold, 9.0, LabelGreenBrush, 279.0, 69.0, ppd);
-        }
-    }
+        DrawRow(_isAfter ? 64 : 43, _isZh ? "本地数据与配置" : "Local Data & Config", _isZh ? "保存备份" : "Save backup", false);
 
-    // ==================== P3 R4: 同 Team 多席位 (292 × 84) ====================
-    private void RenderCodexMultiSeat(DrawingContext dc, IslandPalette p, double ppd)
-    {
-        DrawIslandBody(dc, Card292x84R15, p);
-
-        if (!_isAfter)
+        void DrawRow(double cy, string title, string label, bool primary)
         {
-            DrawCodexHeader(dc, 12.0, 11.0, 268.0, "Codex", _isZh ? "覆盖" : "Collision", p.CdxErrBg, p.AccentRed, showRefresh: false, refreshGlyph: "", p, ppd);
-            DrawCodexAccountTrack(
-                dc,
-                12.0,
-                46.0,
-                268.0,
-                25.0,
-                [("Personal", false, false, false), ("Team · (A ⇄ B)", true, false, true)],
-                p,
-                ppd);
-        }
-        else
-        {
-            DrawCodexHeader(dc, 12.0, 11.0, 268.0, "Codex", "Team ×2", p.CdxOkBg, p.AccentGreen, showRefresh: false, refreshGlyph: "", p, ppd);
-            DrawCodexAccountTrack(
-                dc,
-                12.0,
-                46.0,
-                268.0,
-                25.0,
-                [("Personal", false, false, false), ("Team · A", true, true, false), ("Team · B", false, false, false)],
-                p,
-                ppd);
+            DrawTextLeft(dc, title, UiSemiBold, 11.5, Ink, 14, cy - 8, 139, ppd);
+            var box = new Rect(154, cy - 12, 124, 24);
+            dc.DrawRoundedRectangle(primary ? Ink : WhiteBrush, primary ? null : PaperBorder, box, 12, 12);
+            DrawTextCentered(dc, label, UiMedium, 10.6, primary ? Paper : Ink, box, ppd);
         }
     }
 
@@ -1255,173 +1101,6 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
             dc.DrawGeometry(null, pen, BuildWifiArcGeometry(cx, baseY + 3.2, r));
         }
         dc.DrawEllipse(dotBrush, null, new Point(cx, baseY + 3.2), 1.2, 1.2);
-    }
-
-    private static void DrawCodexHeader(
-        DrawingContext dc,
-        double x,
-        double y,
-        double w,
-        string title,
-        string? badgeText,
-        Brush? badgeBg,
-        Brush? badgeFg,
-        bool showRefresh,
-        string refreshGlyph,
-        IslandPalette p,
-        double ppd,
-        bool dimTitle = false)
-    {
-        dc.DrawRoundedRectangle(p.Tile, p.BadgeRimPen, new Rect(x, y, 18.0, 18.0), 5.0, 5.0);
-        DrawTextCentered(dc, "{}", MonoBold, 8.5, p.Title, new Rect(x, y - 0.5, 18.0, 18.0), ppd);
-
-        var titleFt = CreateText(title, UiSemiBold, 11.5, p.Title, ppd);
-        var tx = x + 24.0;
-        if (dimTitle) dc.PushOpacity(0.75);
-        dc.DrawText(titleFt, new Point(tx, y + ((18.0 - titleFt.Height) * 0.5)));
-        if (dimTitle) dc.Pop();
-
-        if (!string.IsNullOrEmpty(badgeText) && badgeBg is not null && badgeFg is not null)
-        {
-            DrawBadgePill(dc, tx + titleFt.Width + 6.0, y + 1.5, badgeText, badgeBg, badgeFg, ppd);
-        }
-
-        if (showRefresh)
-        {
-            var rx = x + w - 17.0;
-            dc.DrawEllipse(p.Tile, null, new Point(rx + 8.5, y + 9.0), 8.5, 8.5);
-            if (dimTitle) dc.PushOpacity(0.45);
-            DrawTextCentered(dc, refreshGlyph, UiMedium, 9.5, p.Sub, new Rect(rx, y + 0.5, 17.0, 17.0), ppd);
-            if (dimTitle) dc.Pop();
-        }
-    }
-
-    private static void DrawBadgePill(
-        DrawingContext dc,
-        double x,
-        double y,
-        string text,
-        Brush bg,
-        Brush fg,
-        double ppd)
-    {
-        var ft = CreateText(text, UiSemiBold, 8.5, fg, ppd);
-        var bw = Math.Max(18.0, ft.Width + 11.0);
-        var rect = new Rect(x, y, bw, 15.0);
-        dc.DrawRoundedRectangle(bg, null, rect, 4.5, 4.5);
-        dc.DrawText(ft, new Point(x + ((bw - ft.Width) * 0.5), y + ((15.0 - ft.Height) * 0.5)));
-    }
-
-    private static void DrawCodexPoolTile(
-        DrawingContext dc,
-        double x,
-        double y,
-        double w,
-        double h,
-        string label,
-        string pctText,
-        double pct,
-        Brush accent,
-        IslandPalette p,
-        double ppd)
-    {
-        dc.DrawRoundedRectangle(p.Tile, null, new Rect(x, y, w, h), 8.0, 8.0);
-        dc.DrawEllipse(accent, null, new Point(x + 10.5, y + 11.5), 2.5, 2.5);
-        DrawTextLeft(dc, label, UiMedium, 9.0, p.Sub, x + 16.5, y + 5.5, 36.0, ppd);
-        DrawTextRight(dc, pctText, UiSemiBold, 12.0, p.Title, x + w - 8.0, y + 3.5, ppd);
-
-        var trackRect = new Rect(x + 8.0, y + h - 7.5, w - 16.0, 3.0);
-        dc.DrawRoundedRectangle(p.Track, null, trackRect, 1.5, 1.5);
-        dc.DrawRoundedRectangle(accent, null, new Rect(trackRect.X, trackRect.Y, trackRect.Width * Math.Clamp(pct, 0.0, 1.0), 3.0), 1.5, 1.5);
-    }
-
-    private static void DrawCodexAccountTrack(
-        DrawingContext dc,
-        double x,
-        double y,
-        double w,
-        double h,
-        ReadOnlySpan<(string Label, bool Selected, bool LiveDot, bool ErrorTone)> chips,
-        IslandPalette p,
-        double ppd)
-    {
-        dc.DrawRoundedRectangle(p.CdxAcctTrack, p.CdxAcctBorderPen, new Rect(x, y, w, h), 8.0, 8.0);
-        if (chips.Length == 0) return;
-
-        const double pad = 2.0;
-        const double gap = 2.0;
-        var availW = w - (pad * 2.0) - (gap * (chips.Length - 1));
-        var chipH = h - (pad * 2.0);
-        var cx = x + pad;
-
-        for (var i = 0; i < chips.Length; i++)
-        {
-            var chip = chips[i];
-            var cw = chips.Length == 2 && chips[1].ErrorTone
-                ? (i == 0 ? availW * 0.38 : availW * 0.62)
-                : availW / chips.Length;
-            var rect = new Rect(cx, y + pad, cw, chipH);
-
-            if (chip.Selected)
-            {
-                dc.DrawRoundedRectangle(
-                    p.CdxAcctSel,
-                    chip.ErrorTone ? p.CdxAcctErrBorderPen : p.CdxAcctSelBorderPen,
-                    rect,
-                    6.0,
-                    6.0);
-            }
-
-            var fg = chip.ErrorTone
-                ? p.AccentRed
-                : (chip.Selected ? p.Title : p.CdxAcctUnsel);
-            var ft = CreateText(chip.Label, chip.Selected ? UiSemiBold : UiMedium, 9.5, fg, ppd);
-
-            var contentW = ft.Width + (chip.LiveDot ? 8.5 : 0.0);
-            var startX = rect.X + ((rect.Width - contentW) * 0.5);
-            if (chip.LiveDot)
-            {
-                dc.DrawEllipse(p.AccentGreen, null, new Point(startX + 2.2, rect.Y + (rect.Height * 0.5)), 2.25, 2.25);
-                startX += 8.5;
-            }
-            dc.DrawText(ft, new Point(startX, rect.Y + ((rect.Height - ft.Height) * 0.5)));
-
-            cx += cw + gap;
-        }
-    }
-
-    private static void DrawCodexModelRow(
-        DrawingContext dc,
-        double x,
-        double y,
-        double w,
-        double h,
-        Brush dotBrush,
-        string modelName,
-        string? inlineBadge,
-        string statText,
-        Brush statBrush,
-        double opacity,
-        IslandPalette p,
-        double ppd)
-    {
-        if (opacity < 0.999) dc.PushOpacity(opacity);
-
-        dc.DrawRoundedRectangle(p.Tile, null, new Rect(x, y, w, h), 6.0, 6.0);
-        dc.DrawEllipse(dotBrush, null, new Point(x + 10.5, y + (h * 0.5)), 2.5, 2.5);
-
-        var nameFt = CreateText(modelName, UiMedium, 10.5, p.Title, ppd);
-        var nameX = x + 18.0;
-        dc.DrawText(nameFt, new Point(nameX, y + ((h - nameFt.Height) * 0.5)));
-
-        if (!string.IsNullOrEmpty(inlineBadge))
-        {
-            DrawBadgePill(dc, nameX + nameFt.Width + 6.0, y + 3.5, inlineBadge, p.CdxPlanBg, p.CdxPlanFg, ppd);
-        }
-
-        DrawTextRight(dc, statText, UiSemiBold, 10.5, statBrush, x + w - 8.0, y + 4.0, ppd);
-
-        if (opacity < 0.999) dc.Pop();
     }
 
     private static FormattedText CreateText(string text, Typeface typeface, double fontSize, Brush brush, double ppd, double maxWidth = double.PositiveInfinity)
@@ -1785,50 +1464,23 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
                 IsLight: false,
                 Bg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0xFA, 0x00, 0x00, 0x00))),
                 StrokePen: FreezePen(new Pen(stroke, 1.0)),
-                DashedStrokePen: FreezePen(new Pen(stroke, 1.0) { DashStyle = new DashStyle([3.5, 2.5], 0.0) }),
                 ShadowOuter: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x1E, 0x00, 0x00, 0x00))),
                 ShadowInner: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x16, 0x00, 0x00, 0x00))),
                 Title: FreezeBrush(new SolidColorBrush(Color.FromArgb(0xF7, 0xFF, 0xFF, 0xFF))),
                 Sub: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x8F, 0xFF, 0xFF, 0xFF))),
-                Muted: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x7A, 0xFF, 0xFF, 0xFF))),
-                Tile: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF))),
-                Track: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF))),
                 BadgeRimPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF))), 0.75)),
                 Divider: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF))),
                 AccentBlue: blue,
                 AccentGreen: FreezeBrush(new SolidColorBrush(Color.FromRgb(0x34, 0xC7, 0x59))),
-                AccentEmerald: FreezeBrush(new SolidColorBrush(Color.FromRgb(0x10, 0xB9, 0x81))),
-                AccentAmber: FreezeBrush(new SolidColorBrush(Color.FromRgb(0xFF, 0xD6, 0x0A))),
-                AccentRed: FreezeBrush(new SolidColorBrush(Color.FromRgb(0xFF, 0x45, 0x3A))),
                 ProgTrack: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x4D, 0xFF, 0xFF, 0xFF))),
                 ProgFill: FreezeBrush(new SolidColorBrush(Color.FromArgb(0xF2, 0xFF, 0xFF, 0xFF))),
                 TransBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x14, 0xFF, 0xFF, 0xFF))),
-                CdxPlanBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x18, 0xFF, 0xFF, 0xFF))),
-                CdxPlanFg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0xBD, 0xFF, 0xFF, 0xFF))),
-                CdxStandbyBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x29, 0x60, 0xA5, 0xFA))),
-                CdxStandbyFg: FreezeBrush(new SolidColorBrush(Color.FromRgb(0x93, 0xC5, 0xFD))),
-                CdxWarnBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x29, 0xFF, 0xD6, 0x0A))),
-                CdxErrBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x29, 0xFF, 0x45, 0x3A))),
-                CdxOkBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x29, 0x34, 0xC7, 0x59))),
-                CdxAcctTrack: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x12, 0xFF, 0xFF, 0xFF))),
-                CdxAcctBorderPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x1C, 0xFF, 0xFF, 0xFF))), 1.0)),
-                CdxAcctSel: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x2B, 0xFF, 0xFF, 0xFF))),
-                CdxAcctSelBorderPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x29, 0xFF, 0xFF, 0xFF))), 1.0)),
-                CdxAcctErrBorderPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x73, 0xFF, 0x45, 0x3A))), 1.0)),
-                CdxAcctUnsel: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x8F, 0xFF, 0xFF, 0xFF))),
-                GhostBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x8F, 0x10, 0x10, 0x12))),
-                GhostBorderPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x9E, 0xFF, 0x45, 0x3A))), 1.5)
-                {
-                    DashStyle = new DashStyle([4.0, 3.0], 0.0),
-                }),
                 StrokeInkPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0xF0, 0xFF, 0xFF, 0xFF))), 2.0)
                 {
                     StartLineCap = PenLineCap.Round,
                     EndLineCap = PenLineCap.Round,
                     LineJoin = PenLineJoin.Round,
                 }),
-                RefCanvasBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x09, 0x14, 0x14, 0x13))),
-                RefCanvasBorderPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x17, 0x14, 0x14, 0x13))), 1.0)),
                 SpectrumBrush: FreezeBrush(new LinearGradientBrush(
                     Color.FromArgb(0xB0, 0xDC, 0xE0, 0xE8),
                     Color.FromRgb(0xDC, 0xE0, 0xE8),
@@ -1846,50 +1498,23 @@ internal sealed class WhatsNewVisualElement : FrameworkElement
             IsLight: true,
             Bg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0xF7, 0xF5, 0xF5, 0xF7))),
             StrokePen: FreezePen(new Pen(lStroke, 1.0)),
-            DashedStrokePen: FreezePen(new Pen(lStroke, 1.0) { DashStyle = new DashStyle([3.5, 2.5], 0.0) }),
             ShadowOuter: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x14, 0x20, 0x1C, 0x14))),
             ShadowInner: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x0F, 0x20, 0x1C, 0x14))),
             Title: FreezeBrush(new SolidColorBrush(Color.FromArgb(0xF7, 0x1D, 0x1D, 0x1F))),
             Sub: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x94, 0x1D, 0x1D, 0x1F))),
-            Muted: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x7A, 0x1D, 0x1D, 0x1F))),
-            Tile: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x0C, 0x00, 0x00, 0x00))),
-            Track: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x1C, 0x00, 0x00, 0x00))),
             BadgeRimPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x24, 0x00, 0x00, 0x00))), 0.75)),
             Divider: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x17, 0x00, 0x00, 0x00))),
             AccentBlue: lBlue,
             AccentGreen: FreezeBrush(new SolidColorBrush(Color.FromRgb(0x24, 0x8A, 0x3D))),
-            AccentEmerald: FreezeBrush(new SolidColorBrush(Color.FromRgb(0x05, 0x96, 0x69))),
-            AccentAmber: FreezeBrush(new SolidColorBrush(Color.FromRgb(0xB2, 0x50, 0x00))),
-            AccentRed: FreezeBrush(new SolidColorBrush(Color.FromRgb(0xD7, 0x00, 0x15))),
             ProgTrack: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x29, 0x00, 0x00, 0x00))),
             ProgFill: FreezeBrush(new SolidColorBrush(Color.FromArgb(0xEB, 0x1D, 0x1D, 0x1F))),
             TransBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x0F, 0x00, 0x00, 0x00))),
-            CdxPlanBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x11, 0x00, 0x00, 0x00))),
-            CdxPlanFg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0xB3, 0x1D, 0x1D, 0x1F))),
-            CdxStandbyBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x1C, 0x00, 0x66, 0xCC))),
-            CdxStandbyFg: FreezeBrush(new SolidColorBrush(Color.FromRgb(0x00, 0x55, 0xAA))),
-            CdxWarnBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x22, 0xB2, 0x50, 0x00))),
-            CdxErrBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x22, 0xD7, 0x00, 0x15))),
-            CdxOkBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x22, 0x24, 0x8A, 0x3D))),
-            CdxAcctTrack: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x0B, 0x00, 0x00, 0x00))),
-            CdxAcctBorderPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x18, 0x00, 0x00, 0x00))), 1.0)),
-            CdxAcctSel: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x1E, 0x00, 0x00, 0x00))),
-            CdxAcctSelBorderPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x24, 0x00, 0x00, 0x00))), 1.0)),
-            CdxAcctErrBorderPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x66, 0xD7, 0x00, 0x15))), 1.0)),
-            CdxAcctUnsel: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x94, 0x1D, 0x1D, 0x1F))),
-            GhostBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x8F, 0xF5, 0xF5, 0xF7))),
-            GhostBorderPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x80, 0xD7, 0x00, 0x15))), 1.5)
-            {
-                DashStyle = new DashStyle([4.0, 3.0], 0.0),
-            }),
             StrokeInkPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0xEB, 0x1D, 0x1D, 0x1F))), 2.0)
             {
                 StartLineCap = PenLineCap.Round,
                 EndLineCap = PenLineCap.Round,
                 LineJoin = PenLineJoin.Round,
             }),
-            RefCanvasBg: FreezeBrush(new SolidColorBrush(Color.FromArgb(0x0B, 0x14, 0x14, 0x13))),
-            RefCanvasBorderPen: FreezePen(new Pen(FreezeBrush(new SolidColorBrush(Color.FromArgb(0x1C, 0x14, 0x14, 0x13))), 1.0)),
             SpectrumBrush: FreezeBrush(new LinearGradientBrush(
                 Color.FromArgb(0x8F, 0x1D, 0x1D, 0x1F),
                 Color.FromArgb(0xE6, 0x1D, 0x1D, 0x1F),

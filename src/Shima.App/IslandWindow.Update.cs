@@ -36,7 +36,7 @@ namespace Shima
 
         private bool _whatsNewPromptActive;
         private double _whatsNewPromptWidth = 244.0;
-        private string _whatsNewPromptVersionTag = "v1.0.0";
+        private string _whatsNewPromptVersionTag = string.Empty;
         private DispatcherTimer? _whatsNewPromptTimer;
         private TimeSpan _whatsNewPromptRemaining = TimeSpan.Zero;
         private long _whatsNewPromptTimerStartedMs;
@@ -513,7 +513,7 @@ namespace Shima
             if (_snapshotActive) EndContentTransition();
 
             SetLightSurfaceForTest(lightSurface, immediate: true);
-            ShowWhatsNewPromptPill(string.IsNullOrWhiteSpace(version) ? "v2.0.1" : version);
+            ShowWhatsNewPromptPill(string.IsNullOrWhiteSpace(version) ? UpdateService.GetCurrentAppVersion() : version);
             _whatsNewPromptTimer?.Stop();
             ApplyState(animate: false);
             ApplyVisuals();
