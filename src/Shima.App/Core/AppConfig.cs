@@ -1200,11 +1200,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             _saveTimer?.Change(Timeout.Infinite, Timeout.Infinite);
         }
 
-        lock (_writeGate)
-        {
-            if (Interlocked.Exchange(ref _saveDirty, 0) != 0)
-                SaveToFile(ResolvePersistencePath());
-        }
+        SavePendingChanges(normalize: true);
     }
 
     /// <summary>进程退出时调用：永久停用防抖定时器并排空在途回调与写入，若有未落盘改动立即同步写入。</summary>
@@ -1225,17 +1221,16 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
                 done.WaitOne(2000);
         }
 
-        lock (_writeGate)
-        {
-            if (Interlocked.Exchange(ref _saveDirty, 0) != 0)
-                SaveToFile(ResolvePersistencePath());
-        }
+        SavePendingChanges(normalize: true);
     }
 
     /// <summary>兼容旧调用方：等同于 <see cref="FlushForShutdown"/>。</summary>
     public void Flush() => FlushForShutdown();
 
-    private void OnSaveTimer()
+    private void OnSaveTimer() => SavePendingChanges(normalize: false);
+
+    // Explicit flushes and timer callbacks must both keep failed writes pending for the next flush.
+    private void SavePendingChanges(bool normalize)
     {
         string? error;
         lock (_writeGate)
@@ -1245,7 +1240,8 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             var path = ResolvePersistencePath();
             // 后台线程不做 Normalize：它会改写字段，可能和 UI 线程正在进行的多字段赋值交错
             // （比如经纬度刚写了一半就被判成"不成对"清空）。加载时总会再规范化一次
-            var saved = TrySaveToFile(path, normalize: false, out error);
+            if (normalize && !IsReadOnly) EnsureNotWritingBlockedDefaultPath(path);
+            var saved = TrySaveToFile(path, normalize, out error);
             if (!saved && !IsReadOnly
                 && !IsBlockedDefaultPath(path))
             {

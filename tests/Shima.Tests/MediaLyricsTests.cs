@@ -446,6 +446,32 @@ public sealed class MediaLyricsTests(Xunit.Abstractions.ITestOutputHelper output
             Loc.SetLanguage(prevLang, notify: false);
         }
 
+        // A directory in place of the destination deterministically blocks the atomic move.
+        // The next flush must save the same pending change without a second RequestSave.
+        {
+            var isolated = Directory.CreateTempSubdirectory("Shima-OffsetRetry-");
+            var file = Path.Combine(isolated.FullName, "config.json");
+            var cfg = new AppConfig { PersistencePathOverride = file, LyricOffsetMs = 175 };
+            try
+            {
+                Directory.CreateDirectory(file);
+                cfg.RequestSave();
+                cfg.FlushPending();
+                var reported = !string.IsNullOrEmpty(cfg.LastSaveError);
+                Directory.Delete(file);
+                cfg.FlushForShutdown();
+                Check("A failed flush reports the error and retries pending lyric timing on shutdown",
+                    reported && cfg.LastSaveError is null && File.Exists(file)
+                    && AppConfig.LoadFromFile(file).LyricOffsetMs == 175,
+                    $"reported={reported}, written={File.Exists(file)}");
+            }
+            finally
+            {
+                cfg.FlushForShutdown();
+                isolated.Delete(recursive: true);
+            }
+        }
+
         // LP-08 & LP-11c: FlushPending 保留防抖能力，FlushForShutdown 才停用；Offset 解析跨区域兼容 Unicode 负号
         {
             var tempCfgPath = Path.Combine(Path.GetTempPath(), $"shima-lp08-{Guid.NewGuid():N}.json");
