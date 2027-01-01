@@ -5,6 +5,8 @@ using System.Windows.Media.Imaging;
 using Shima;
 using Shima.Contracts;
 using Shima.Core;
+using Shima.Providers;
+using PlaybackStatus = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
 
 namespace Shima.Tests;
 
@@ -126,5 +128,43 @@ public sealed class EdgeHideTests(Xunit.Abstractions.ITestOutputHelper output)
             Check(!win.EdgeTimerActive && !win.IsEdgeDocked, "manual hide");
         }
         finally { win.Close(); }
+
+        // A pinned clock does not receive a new winning activity when the background
+        // player changes. The browser exception still needs to follow that source.
+        var folder = Directory.CreateTempSubdirectory("shima-edge-media-");
+        var pinned = new IslandWindow();
+        using var scheduler = new ActivityScheduler();
+        try
+        {
+            var provider = new MediaSessionProvider(new RecentMediaStore(folder.FullName));
+            scheduler.Register(provider);
+            scheduler.Pin("clock", clock);
+            pinned.BindScheduler(scheduler);
+            pinned.SetActivityForTest(clock, false);
+            pinned.BindMedia(provider);
+            pinned.SetMediaPulseEnabled(false);
+            pinned.SetEdgeHide(true, 3, hideBrowser: true);
+            void Play(string source)
+            {
+                provider.SetSyntheticTrackForTest(source, "Sample", isPlayingNow: true);
+                provider.PublishSyntheticStateForTest(PlaybackStatus.Playing);
+                pinned.Dispatcher.Invoke(() => { }, System.Windows.Threading.DispatcherPriority.Background);
+                Check(scheduler.CurrentOf("media") is { IsPlaying: true, AccentColor: null } media
+                    && media.SourceAppId == source && scheduler.Peek()?.ProviderId == "clock", "pinned media setup");
+            }
+            Play("chrome.exe");
+            pinned.DockAfterIdle();
+            Check(pinned.IsEdgeDocked, "background browser can dock");
+            Play("demo-player.exe");
+            Check(!pinned.IsEdgeDocked && !pinned.EdgeTimerActive, "background native player wakes pinned clock");
+            Play("chrome.exe");
+            Check(pinned.EdgeTimerActive, "returning to the browser rearms pinned clock idle timer");
+        }
+        finally
+        {
+            pinned.Close();
+            scheduler.StopAll();
+            folder.Delete(recursive: true);
+        }
     }
 }

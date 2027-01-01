@@ -302,6 +302,32 @@ public sealed class AgentAlertTests(Xunit.Abstractions.ITestOutputHelper output)
             Check(!ProbeAt(baseNowMs + 91_500), "E2E canceled observed");
             Check(!ProbeAt(baseNowMs + 105_000), "E2E canceled never fires");
 
+            // A still-active WAL must not override authoritative child or killed flags.
+            // Simulate a child whose own trajectory metadata has not been written yet.
+            var lateChild = Path.Combine(convDir, "late-child.db");
+            var killed = Path.Combine(convDir, "killed.db");
+            using (var childConn = OpenSqlite(lateChild))
+            using (var killedConn = OpenSqlite(killed))
+            {
+                const string init = "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; CREATE TABLE steps (idx integer PRIMARY KEY, step_type integer, status integer, step_payload blob);";
+                childConn.Exec(init);
+                killedConn.Exec(init);
+                childConn.InsertStep(1, 132, 2, null);
+                killedConn.InsertStep(1, 132, 2, null);
+                var now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                ExecSql(sumDb, $"""
+                    INSERT INTO conversation_summaries VALUES('late-child','CASCADE_RUN_STATUS_RUNNING',1,0,1,'main-conv',1,'{Iso(now)}');
+                    INSERT INTO conversation_summaries VALUES('killed','CASCADE_RUN_STATUS_IDLE',0,1,0,'',1,'{Iso(now)}');
+                    """);
+                var probe = new AgyUsageReader(() => true).ProbeRunningConversations(convDir, now);
+                Check(probe.RunningConversations.Count >= 2, "E2E both stale WAL statuses observed");
+                var signals = probe.AgentObservation.Signals;
+                Check(!signals.ContainsKey(AgyUsageReader.HashOpaqueConversationKey(lateChild)),
+                    "E2E missing child metadata cannot bypass the parent summary");
+                Check(signals.TryGetValue(AgyUsageReader.HashOpaqueConversationKey(killed), out var stopped)
+                    && stopped.State == AgyAgentConversationState.Aborted, "E2E killed summary beats stale tool status");
+            }
+
             // 7. Fallback mode without conversation_summaries.db still filters child DBs and tool gaps.
             // Keep SQLite handles open in WAL mode so .db-wal stays non-empty during ProbeRunningConversations.
             var fbRoot = Path.Combine(root.FullName, "fallback");

@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Shima.Core;
@@ -43,15 +45,18 @@ public partial class IslandWindow
         ClearQueuedBluetoothBanners();
     }
 
-    private void ClearQueuedBluetoothBanners()
+    private void ClearQueuedBluetoothBanners(string? owner = null, bool replacing = false)
     {
+        bool Matches(SideBannerItem item) => item.Kind == SideBannerKind.Bluetooth
+            && (owner is null || item.OwnerProviderId == owner);
+
         for (int i = _milestoneBannerQueue.Count; i > 0; i--)
         {
             var item = _milestoneBannerQueue.Dequeue();
-            if (item.Kind != SideBannerKind.Bluetooth) _milestoneBannerQueue.Enqueue(item);
+            if (!Matches(item)) _milestoneBannerQueue.Enqueue(item);
         }
 
-        if (!_isClosed && _activeMilestoneBanner?.Kind == SideBannerKind.Bluetooth)
+        if (!replacing && !_isClosed && _activeMilestoneBanner is { } active && Matches(active))
         {
             StopMilestoneBannerTimer();
             AdvanceMilestoneBannerQueue();
@@ -77,11 +82,18 @@ public partial class IslandWindow
         {
             string name = notice.Row.Name;
             bool low = notice.Kind == BluetoothNoticeKind.Low;
+            // The monitor keys by container or endpoint ID. Keep raw IDs out of banners
+            // and distinguish identical display names, including the "Bluetooth" fallback.
+            var key = Encoding.UTF8.GetBytes(notice.Row.Key.ToUpperInvariant());
+            var owner = "bluetooth:" + Convert.ToHexString(SHA256.HashData(key), 0, 8);
             // The dedicated AirPods provider already owns its connect / disconnect presentation.
             if (!low && _airPodsService is not null
                 && (name.Contains("AirPods", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(name, ResolveCurrentAirPodsStatus()?.DeviceName, StringComparison.OrdinalIgnoreCase)))
+            {
+                ClearQueuedBluetoothBanners(owner);
                 continue;
+            }
 
             string status = notice.Kind switch
             {
@@ -90,15 +102,19 @@ public partial class IslandWindow
                 _ => Loc.Pick($"Low · {notice.Row.Battery}%", $"低电量 · {notice.Row.Battery}%")
             };
 
+            // A rapid disconnect/reconnect must not leave a stale disconnect queued.
+            // Replace this device only, preserving other devices and unrelated alerts.
+            ClearQueuedBluetoothBanners(owner, replacing: true);
             TryEnqueueMilestoneBanner(new SideBannerItem(
                 SideBannerKind.Bluetooth,
-                "bluetooth",
+                owner,
                 $"{status} · {name}",
                 "\uE702",
                 false,
                 low ? Color.FromRgb(255, 165, 70) : Color.FromRgb(100, 177, 255),
                 low ? Color.FromRgb(173, 73, 0) : Color.FromRgb(0, 96, 190),
-                DwellMs: 3100));
+                DwellMs: 3100,
+                ReplaceActiveSameKind: _activeMilestoneBanner?.OwnerProviderId == owner));
         }
     }
 

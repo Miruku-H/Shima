@@ -106,6 +106,25 @@ public sealed class BluetoothAlertsTests(Xunit.Abstractions.ITestOutputHelper ou
                 Check(win.IsMilestoneBannerActive && win.MilestoneBannerText == "Disconnected · Gamepad",
                     "Disconnected Bluetooth side banner renders cleanly");
 
+                var pad = new BluetoothRow("pad", "Gamepad", 75);
+                win.PublishBluetoothRowsForTest([mouse, pad]);
+                win.PublishBluetoothRowsForTest([mouse]);
+                win.PublishBluetoothRowsForTest([mouse, pad with { Key = "PAD" }]);
+                Check(win.MilestoneBannerText == "Connected · Gamepad" && win.MilestoneBannerQueueCount == 0,
+                    "Rapid reconnect replaces stale state for this device without replaying disconnection");
+
+                var otherPad = pad with { Key = "pad2" };
+                win.PublishBluetoothRowsForTest([mouse, pad, otherPad]);
+                Check(win.MilestoneBannerText == "Connected · Gamepad" && win.MilestoneBannerQueueCount == 1,
+                    "Same name does not merge two distinct Bluetooth devices");
+                win.PublishBluetoothRowsForTest([mouse, pad]);
+                win.PublishBluetoothRowsForTest([mouse, pad, otherPad with { Battery = 12 }]);
+                Check(win.MilestoneBannerText == "Connected · Gamepad" && win.MilestoneBannerQueueCount == 1,
+                    "Queued changes collapse per device and do not replace another device's active alert");
+                win.ExpireMilestoneBannerForTest();
+                Check(win.MilestoneBannerText == "Low · 12% · Gamepad" && win.MilestoneBannerQueueCount == 0,
+                    "Only the latest queued device state remains");
+
                 win.SetBluetoothEnabled(false);
                 StepUntilSettled(win);
                 Check(!win.IsMilestoneBannerActive && !win.IsRenderHooked,

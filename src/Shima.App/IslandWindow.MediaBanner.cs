@@ -54,6 +54,7 @@ public partial class IslandWindow
     private static readonly float[] IdleMediaSplitSpectrum = [0f, 0f, 0f, 0f, 0f, 0f];
     private bool _mediaPulseEnabled = true;
     private bool _backgroundMediaPlaying;
+    private string? _backgroundMediaSourceAppId;
     private Color? _backgroundMediaAccent;
     private bool _mediaPulseDisplayed;
     private bool _mediaPulseHitWired;
@@ -170,6 +171,7 @@ public partial class IslandWindow
         _mediaTrackArtworkHandler = null;
         _mediaProvider = null;
         _backgroundMediaPlaying = false;
+        _backgroundMediaSourceAppId = null;
         OnEdgeInteractionChanged();
         _backgroundMediaAccent = null;
         if (_isMusicSeeking) CancelMusicSeek();
@@ -247,9 +249,13 @@ public partial class IslandWindow
         var playing = activity?.IsPlaying == true;
         var accent = activity?.AccentColor;
         var changed = _backgroundMediaPlaying != playing || _backgroundMediaAccent != accent;
+        var sourceChanged = !string.Equals(_backgroundMediaSourceAppId, activity?.SourceAppId, StringComparison.OrdinalIgnoreCase);
         _backgroundMediaPlaying = playing;
+        _backgroundMediaSourceAppId = activity?.SourceAppId;
         _backgroundMediaAccent = accent;
-        if (changed) OnEdgeInteractionChanged();
+        // A pinned clock keeps winning when playback moves from a browser to a music
+        // player. Both may be playing with the same (or no) artwork accent.
+        if (changed || (_edgeHideBrowser && sourceChanged)) OnEdgeInteractionChanged();
 
         if (changed)
             SyncMediaSplitPulseState();

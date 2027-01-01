@@ -104,28 +104,31 @@ public sealed partial class AgyUsageReader
     {
         var signals = new Dictionary<string, AgyAgentConversationSignal>(Math.Max(rows.Length, perDbActivePaths.Count), StringComparer.Ordinal);
         var lastHostExit = Volatile.Read(ref _lastHostExitMs);
-        var seenTopLevelKeys = new HashSet<string>(StringComparer.Ordinal);
+        var seenSummaryKeys = new HashSet<string>(StringComparer.Ordinal);
 
         for (var i = 0; i < rows.Length; i++)
         {
             var row = rows[i];
+            // The summary can identify a child before its own metadata exists.
+            // Do not re-admit it via the new-conversation WAL fallback below.
+            seenSummaryKeys.Add(row.OpaqueKey);
             if (row.IsChild) continue;
-            seenTopLevelKeys.Add(row.OpaqueKey);
 
             if (row.LastModifiedMs > 0 && row.LastModifiedMs <= lastHostExit)
                 continue;
+
+            // A killed run can leave its last tool step marked as running.
+            if (row.Killed)
+            {
+                lock (_cacheGate) _trackedSummaryKeys.Remove(row.OpaqueKey);
+                signals[row.OpaqueKey] = new AgyAgentConversationSignal(AgyAgentConversationState.Aborted, row.StepCount);
+                continue;
+            }
 
             if (perDbActivePaths.ContainsKey(row.OpaqueKey))
             {
                 lock (_cacheGate) _trackedSummaryKeys.Add(row.OpaqueKey);
                 signals[row.OpaqueKey] = new AgyAgentConversationSignal(AgyAgentConversationState.Active, row.StepCount);
-                continue;
-            }
-
-            if (row.Killed)
-            {
-                lock (_cacheGate) _trackedSummaryKeys.Remove(row.OpaqueKey);
-                signals[row.OpaqueKey] = new AgyAgentConversationSignal(AgyAgentConversationState.Aborted, row.StepCount);
                 continue;
             }
 
@@ -186,7 +189,7 @@ public sealed partial class AgyUsageReader
         // Brand-new top-level conversation whose WAL is active before conversation_summaries.db inserts its row.
         foreach (var (opaqueKey, dbPath) in perDbActivePaths)
         {
-            if (seenTopLevelKeys.Contains(opaqueKey) || signals.ContainsKey(opaqueKey))
+            if (seenSummaryKeys.Contains(opaqueKey) || signals.ContainsKey(opaqueKey))
                 continue;
 
             var tail = ResolveAgentTailState(dbPath, allowAbortedErrorMessage: false);

@@ -8497,9 +8497,10 @@ public partial class IslandWindow : Window
             return true;
         }
 
-        // A second conversation can independently be waiting for confirmation.
+        // Separate conversations or same-name devices can have identical text.
         bool Duplicate(SideBannerItem other) => other.Kind == stamped.Kind
-            && (other.Kind != SideBannerKind.AgentTask || other.OwnerProviderId == stamped.OwnerProviderId)
+            && (other.Kind is not (SideBannerKind.AgentTask or SideBannerKind.Bluetooth)
+                || other.OwnerProviderId == stamped.OwnerProviderId)
             && string.Equals(other.Text, stamped.Text, StringComparison.Ordinal);
         if (_activeMilestoneBanner is not null && Duplicate(_activeMilestoneBanner))
             return false;

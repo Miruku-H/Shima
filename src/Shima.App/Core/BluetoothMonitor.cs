@@ -189,6 +189,7 @@ internal sealed class BluetoothMonitor : IDisposable
             values.TryGetValue(Battery, out var battery);
             var container = id is Guid c ? c : Guid.TryParse(id?.ToString(), out var parsed) ? parsed : Guid.Empty;
             var key = container == Guid.Empty ? endpoint.Id : container.ToString("N");
+            if (string.IsNullOrWhiteSpace(key)) continue;
             var name = endpoint.Name?.Trim().Replace('\n', ' ').Replace('\r', ' ');
             if (string.IsNullOrEmpty(name)) name = "Bluetooth";
             if (name.Length > 120) name = name[..120];
