@@ -472,7 +472,9 @@ internal static class AgyContextProgressTests
                 ]);
             var genModelOnly = BuildGenerationModelOnlyProtobuf("Gemini 4 Neon (XHigh)", inputTokens: 1_200, outputTokens: 200);
 
-            var provNow = walNow;
+            // This fixture writes a real WAL. Earlier database tests may outlive the reader’s
+            // future-timestamp tolerance on a slow runner. Anchor the fake clock here.
+            var provNow = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             using (var walDb2 = OpenFullSchemaWalDb(dbPath2,
             [
                 (10, genWithCtx10),
@@ -486,13 +488,14 @@ internal static class AgyContextProgressTests
             ]))
             using (var provider = new AgyQuotaProvider(convDir2, convDir2, clockMs: () => provNow, isHostProcessAlive: () => true))
             {
+                provNow = Math.Max(provNow, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 var fullSnap = provider.RefreshNowForTest();
                 var fullCtxOk = fullSnap.RunningTasks.Count == 1
                     && fullSnap.RunningTasks[0].Context is { IsValid: true, UsedTokens: 250_000, MaxContextTokens: 1_000_000 };
 
                 // Mutate WAL so fast probe must re-read DB (not reuse stale cache), while newest 3 gen_metadata still omit context
                 walDb2.AppendFullStep(3, 132, 2, BuildToolMetadataProtobuf(provNow / 1000, "run_command"), null, null);
-                provNow += 1_000;
+                provNow = Math.Max(provNow + 1_000, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 var fastRes = provider.FastProbeNowForTest();
                 var fastCtxOk = fastRes.RunningTasks.Count == 1
                     && fastRes.RunningTasks[0].Context is { IsValid: true, UsedTokens: 250_000, MaxContextTokens: 1_000_000 }
@@ -512,7 +515,7 @@ internal static class AgyContextProgressTests
                         ("Tools", true, 60_000),
                     ]);
                 walDb2.AppendGenRow(14, genWithCtx14);
-                provNow += 1_000;
+                provNow = Math.Max(provNow + 1_000, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 var fastUpdated = provider.FastProbeNowForTest();
                 var fastUpdatedOk = fastUpdated.RunningTasks.Count == 1
                     && fastUpdated.RunningTasks[0].Context is { IsValid: true, UsedTokens: 320_000, MaxContextTokens: 1_000_000 };
@@ -535,7 +538,7 @@ internal static class AgyContextProgressTests
                         ("Tools", true, 200_000),
                     ]);
                 walDb2.AppendGenRow(15, genShifted15);
-                provNow += 1_000;
+                provNow = Math.Max(provNow + 1_000, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 _ = provider.FastProbeNowForTest();
                 var shiftedCtx = provider.CurrentSnapshot?.RunningTasks.FirstOrDefault()?.Context;
                 var catShiftCommittedOk = snapEvents.Count >= 1
@@ -554,7 +557,7 @@ internal static class AgyContextProgressTests
                     maxContextTokens: 1_000_000,
                     categories: [("Chat Messages", false, 1_120_000)]);
                 walDb2.AppendGenRow(16, genFailedEst16);
-                provNow += 1_000;
+                provNow = Math.Max(provNow + 1_000, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 var fastAfterFail = provider.FastProbeNowForTest();
                 var fullAfterFail = provider.RefreshNowForTest();
                 var coldAfterFail = AgyUsageReader.ReadSingleDatabaseWithState(dbPath2);
@@ -572,7 +575,7 @@ internal static class AgyContextProgressTests
                     maxContextTokens: 512_000,
                     categories: [("Chat Messages", false, 500_000), ("Tools", true, 41_706)]);
                 walDb2.AppendGenRow(17, genLanded17);
-                provNow += 1_000;
+                provNow = Math.Max(provNow + 1_000, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 var fastLanded = provider.FastProbeNowForTest();
                 var fullLanded = provider.RefreshNowForTest();
                 var landedReconcileOk = fastLanded.RunningTasks.Single().Context is { UsedTokens: 461_242, MaxContextTokens: 512_000, IsOverflow: false, IsProviderReported: true }
@@ -583,7 +586,7 @@ internal static class AgyContextProgressTests
                 check(
                     "Reader→Provider 联调：前溯上下文、分类变化提交、失败零上报行不倒退估算、落地行三路统一按服务商用量对齐",
                     fullCtxOk && fastCtxOk && fastUpdatedOk && catShiftCommittedOk && failedNoSpikeOk && landedReconcileOk,
-                    $"fullCtx={fullCtxOk}, fastCtx={fastCtxOk}, fastUpd={fastUpdatedOk}, catShift={catShiftCommittedOk}(events={snapEvents.Count}, first={shiftedCtx?.Categories.FirstOrDefault()}), failNoSpike={failedNoSpikeOk}, landed={landedReconcileOk}");
+                    $"fullCtx={fullCtxOk}(tasks={fullSnap.RunningTasks.Count}, used={fullSnap.RunningTasks.FirstOrDefault()?.Context?.UsedTokens}), fastCtx={fastCtxOk}, fastUpd={fastUpdatedOk}, catShift={catShiftCommittedOk}(events={snapEvents.Count}, first={shiftedCtx?.Categories.FirstOrDefault()}), failNoSpike={failedNoSpikeOk}, landed={landedReconcileOk}");
             }
         }
         finally

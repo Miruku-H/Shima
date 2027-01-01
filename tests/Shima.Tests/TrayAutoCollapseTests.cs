@@ -29,6 +29,7 @@ public sealed class TrayAutoCollapseTests(Xunit.Abstractions.ITestOutputHelper o
 
         RunOnSta(() =>
         {
+            ShimaTestHarness.EnsureWpfApplication();
             // ---- 1. 托盘触发展开后启动 4.0s 自动收起计时，超时自动平滑收起（胶囊态 + 灵动点态）----
             {
                 var win = new IslandWindow();
