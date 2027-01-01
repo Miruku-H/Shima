@@ -216,8 +216,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
             _lyricsUseAmllTtml = nextAmll;
             _lyricsUseLrclib = nextLrclib;
-            _lyricLines = null;
-            _lyricConfigGeneration++;
+            sourceReset = InvalidateAutomaticLyricsLocked();
 
             if (_lyrics is not null)
             {
@@ -225,8 +224,6 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 _lyrics.EnableLrclib = nextLrclib;
                 lyricsToClear = _lyrics;
             }
-
-            sourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
         }
 
         lyricsToClear?.ClearLyricCache();
@@ -272,8 +269,12 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 // 从 OriginalOnly 切回需译文模式时清掉行缓存，以便 LRCLIB 轨道补拉网易云交叉校核译文
                 lock (_stateLock)
                 {
-                    _lyricLines = null;
-                    _lyricConfigGeneration++;
+                    // 手动版本已包含该版本的译文，切换显示方式不应触发重新匹配。
+                    if (!_hasManualLyrics)
+                    {
+                        _lyricLines = null;
+                        _lyricConfigGeneration++;
+                    }
                 }
             }
             SchedulePublishFromCache();
@@ -532,7 +533,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             {
                 toDispose = _lyrics;
                 _lyrics = null;
-                _lyricLines = null;
+                ClearTrackLyricsLocked();
                 sourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
             }
         }
@@ -1134,7 +1135,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
 
             lyricsToDispose = _lyrics;
             _lyrics = null;
-            _lyricLines = null;
+            ClearTrackLyricsLocked();
             _ = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
 
             manager = _manager;
@@ -1562,7 +1563,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             if (_disposed) return;
             old = _lyrics;
             _lyrics = lyrics;
-            _lyricLines = null;
+            ClearTrackLyricsLocked();
             _lyricConfigGeneration++;
             TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
         }
@@ -2291,7 +2292,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             _artworkCache.ClearAll();
             _currentTrackRecorded = false;
             _suppressCurrentTrackRecordUntilChange = false;
-            _lyricLines = null;
+            ClearTrackLyricsLocked();
             _reconcileScheduler.ClearFailureStateLocked();
         }
 
@@ -2658,9 +2659,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                             if (invalidateLyrics)
                             {
                                 _committedDuration = dur;
-                                _lyricLines = null;
-                                _lyricConfigGeneration++;
-                                sourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
+                                sourceReset = InvalidateAutomaticLyricsLocked();
                             }
                             else if (_committedDuration is null)
                             {
@@ -3228,7 +3227,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 {
                     _seekGeneration++;
                     _reconcileScheduler.BumpGenerationLocked();
-                    _lyricLines = null;
+                    ClearTrackLyricsLocked();
                     lyricSourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
                     _currentTrackRecorded = false;
                     _suppressCurrentTrackRecordUntilChange = false;
@@ -3260,9 +3259,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 else if (ncmEnriched || lyricDurationInvalidate)
                 {
                     // 同歌补全 NCM-ID 或非 NCM-ID 曲目总时长更正时，仅刷新歌词缓存与代次，不重置歌名驻留/封面/耳检代次
-                    _lyricLines = null;
-                    _lyricConfigGeneration++;
-                    lyricSourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
+                    lyricSourceReset = InvalidateAutomaticLyricsLocked();
                 }
 
                 if (art.ArtReady)
@@ -3730,7 +3727,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                     _seekGeneration++;
                     _reconcileScheduler.BumpGenerationLocked();
                     _reconcileScheduler.ClearFailureStateLocked();
-                    _lyricLines = null;
+                    ClearTrackLyricsLocked();
                     sourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
                     _currentTrackRecorded = false;
 
@@ -3754,9 +3751,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                 }
                 else if (ncmEnriched || lyricDurationInvalidate)
                 {
-                    _lyricLines = null;
-                    _lyricConfigGeneration++;
-                    sourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
+                    sourceReset = InvalidateAutomaticLyricsLocked();
                 }
             }
         }
@@ -3786,6 +3781,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             if (_disposed) return;
             _lyrics ??= new LyricsService();
             _lyricLines = lines;
+            _hasManualLyrics = false;
             _lyricConfigGeneration++;
             _roseStabilizer.Reset();
             if (bypassTitleHold)
@@ -3871,25 +3867,30 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             or GlobalSystemMediaTransportControlsSessionPlaybackStatus.Closed
             or GlobalSystemMediaTransportControlsSessionPlaybackStatus.Stopped)
         {
-            bool stoppedSourceReset = false;
+            bool stoppedSourceReset;
             lock (_stateLock)
             {
-                if (!_disposed && SessionMatchesLocked())
+                if (_disposed || !SessionMatchesLocked()) return;
+                // 停止后原播放器可能原地重播同名曲目，旧的选择和候选均应失效。
+                if (status is PlaybackStatus.Closed or PlaybackStatus.Stopped)
                 {
-                    _hasActiveOrPausedMedia = false;
-                    _cachedSessionActive = false;
-                    _cachedSessionPlaying = false;
-                    _reconcileScheduler.BumpGenerationLocked();
-                    _reconcileScheduler.ClearFailureStateLocked();
-                    ClearDivergenceAndQuarantineLocked();
-                    _netEaseEvidence.Reset();
-                    _netEaseAudioConfirmed = false;
-                    _lastPublishedMediaState = PublishedMediaState.None;
-                    stoppedSourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
+                    ClearTrackLyricsLocked();
+                    _lyricConfigGeneration++;
                 }
+                _hasActiveOrPausedMedia = false;
+                _cachedSessionActive = false;
+                _cachedSessionPlaying = false;
+                _reconcileScheduler.BumpGenerationLocked();
+                _reconcileScheduler.ClearFailureStateLocked();
+                ClearDivergenceAndQuarantineLocked();
+                _netEaseEvidence.Reset();
+                _netEaseAudioConfirmed = false;
+                _lastPublishedMediaState = PublishedMediaState.None;
+                stoppedSourceReset = TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
             }
             CancelMetadataRetry();
             CancelReconcileFollowup();
+            NotifyCurrentTrackChangedIfNeeded(null);
             if (stoppedSourceReset) NotifyLyricSourceChanged(LyricSourceKind.None);
             _timingCalibrator.InvalidatePending(_stateLock, resetPauseBaseline: true);
             UpdatePipelineCalibrationDelta(0, republish: false);
@@ -4148,13 +4149,11 @@ public sealed partial class MediaSessionProvider : IIslandProvider
                         var hadPriorDurOrLines = _committedDuration is not null || _lyricLines is not null;
                         _cachedDuration = d;
                         _committedDuration = d;
-                        if (hadPriorDurOrLines)
+                        if (hadPriorDurOrLines && !_hasManualLyrics)
                         {
-                            _lyricLines = null;
+                            fallbackSourceReset |= InvalidateAutomaticLyricsLocked();
                             lines = null;
-                            _lyricConfigGeneration++;
                             lyricConfigGeneration = _lyricConfigGeneration;
-                            fallbackSourceReset |= TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
                             staleDurationLyricsToCancel = _lyrics;
                         }
                     }

@@ -6,6 +6,23 @@ internal sealed record LyricVersion(string Label, Func<CancellationToken, Task<b
 
 public sealed partial class MediaSessionProvider
 {
+    private bool _hasManualLyrics;
+
+    private void ClearTrackLyricsLocked()
+    {
+        _lyricLines = null;
+        _hasManualLyrics = false;
+    }
+
+    // Late metadata and automatic source preferences only affect automatic matches.
+    private bool InvalidateAutomaticLyricsLocked()
+    {
+        if (_hasManualLyrics) return false;
+        _lyricLines = null;
+        _lyricConfigGeneration++;
+        return TrySetCurrentLyricSourceLocked(LyricSourceKind.None);
+    }
+
     // A manual selection only changes the current playback. Do not poison the auto-match cache.
     internal async Task<LyricVersion[]> FindLyricVersionsAsync(string key, CancellationToken ct)
     {
@@ -52,6 +69,7 @@ public sealed partial class MediaSessionProvider
                 if (token.IsCancellationRequested || !StillCurrent()) return false;
                 _lyricConfigGeneration++;
                 _lyricLines = lines;
+                _hasManualLyrics = true;
                 changed = TrySetCurrentLyricSourceLocked(match.Source);
             }
             if (changed) NotifyLyricSourceChanged(match.Source);
