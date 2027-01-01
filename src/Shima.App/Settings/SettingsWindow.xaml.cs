@@ -1513,6 +1513,7 @@ public partial class SettingsWindow : Window
         AboutStarButtonText.Text = Loc.Settings.AboutStarButton;
         AboutAuthorCopyrightText.Text = Loc.Settings.AboutAuthorCopyright;
         AboutContributorsCreditText.Text = Loc.Settings.AboutContributorsCredit;
+        AboutVisualCreditsText.Text = Loc.Settings.AboutVisualCredits;
         AboutPrivacyPromiseText.Text = Loc.Settings.AboutPrivacyPromise;
         DataPrivacyHintText.Text = Loc.Settings.DataPrivacyHint;
         LocalDataSizeLabelText.Text = Loc.Settings.LocalDataSizeLabel;

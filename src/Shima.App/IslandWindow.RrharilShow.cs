@@ -92,7 +92,7 @@ public partial class IslandWindow
                 _rrharilTrackMatched = false;
                 _rrharilClockInitialized = false;
                 _rrharilTestTimeSeconds = null;
-                FinishRrharilShow();
+                FinishRrharilShow(releaseFrames: true);
             }
             return;
         }
@@ -113,6 +113,8 @@ public partial class IslandWindow
                 _rrharilEnterProgress = _rrharilTestTimeSeconds.HasValue ? 1.0 : 0.0;
                 _rrharilNeedsEntrySpring = !_rrharilTestTimeSeconds.HasValue;
             }
+            if (frame.Phase is RrharilPhase.Title or RrharilPhase.At)
+                RrharilAssets.PreloadVideoFramesAsync();
 
             FinishArtistIntro(reapplyState: false);
             FinishEcho();
@@ -124,7 +126,7 @@ public partial class IslandWindow
         }
         else if (wasOverride)
         {
-            FinishRrharilShow();
+            FinishRrharilShow(releaseFrames: frame.Phase is RrharilPhase.Normal or RrharilPhase.Phi);
         }
     }
 
@@ -175,14 +177,14 @@ public partial class IslandWindow
         {
             _rrharilTrackMatched = false;
             _rrharilClockInitialized = false;
-            FinishRrharilShow();
+            FinishRrharilShow(releaseFrames: true);
             return;
         }
 
         if (!CanDisplayRrharilShowNow())
         {
             if (RrharilShow.Visibility == Visibility.Visible || RrharilGlowOverlay.Visibility == Visibility.Visible)
-                FinishRrharilShow();
+                FinishRrharilShow(releaseFrames: false);
             return;
         }
 
@@ -216,7 +218,7 @@ public partial class IslandWindow
         {
             if (prevOverride)
             {
-                FinishRrharilShow();
+                FinishRrharilShow(releaseFrames: true);
                 ApplyState(animate: true);
             }
             return;
@@ -228,8 +230,13 @@ public partial class IslandWindow
             _rrharilNeedsEntrySpring = !_rrharilTestTimeSeconds.HasValue;
         }
 
+        if (frame.Phase is RrharilPhase.Title or RrharilPhase.At)
+            RrharilAssets.PreloadVideoFramesAsync();
+
         if (!prevOverride || prevPhase != frame.Phase)
         {
+            if (prevPhase == RrharilPhase.Phrase && frame.Phase != RrharilPhase.Phrase)
+                RrharilAssets.ReleaseVideoFrames();
             ApplyState(animate: true);
         }
 
@@ -333,7 +340,7 @@ public partial class IslandWindow
         SetOpacityIfChanged(Spectrum, normalOpacity);
     }
 
-    private void FinishRrharilShow()
+    private void FinishRrharilShow(bool releaseFrames)
     {
         _rrharilLastFrame = default;
         _rrharilEnterProgress = 0.0;
@@ -359,5 +366,8 @@ public partial class IslandWindow
             SetOpacityIfChanged(CompactTextSlot, 1.0);
             SetOpacityIfChanged(Spectrum, 1.0);
         }
+
+        if (releaseFrames)
+            RrharilAssets.ReleaseVideoFrames();
     }
 }
