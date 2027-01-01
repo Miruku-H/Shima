@@ -1,20 +1,20 @@
 {
-  "version": "2.0.1",
-  "tag": "v2.0.1",
-  "publishedAt": "2026-12-25T14:25:45Z",
-  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v2.0.1",
-  "notesZh": "Shima 2.0.1 修复双屏混合 DPI 托盘菜单宽度裁切与重定向用户目录插件开关失效，新增设置页零依赖模糊搜索（Ctrl+K / Ctrl+F）与灵动点「仅点击灵动点展开」子选项；圣诞帽开关改为仅 12 月 24–25 日显示，并补齐日语注音预览中「溶（と）」的缺失假名。",
-  "notesEn": "Shima 2.0.1 fixes mixed-DPI tray menu width clipping and plugin toggles on redirected user profile directories, adds zero-dependency fuzzy search in Settings (Ctrl+K / Ctrl+F) and a Dot Mode click-only expand sub-option, limits the Christmas hat toggle to Dec 24–25 only, and restores the missing furigana reading on 溶 in the Japanese settings preview.",
-  "exeSha256": "7c5e84119a52ae85e79ddc8fa0136191747a7a7c4f4767499a6a3a03ff9b006c",
-  "exeSize": 205609947,
-  "brSha256": "224124607618b87329da53a8a900b3e658bf0740fa081db368fb225591cacceb",
-  "brSize": 75370633,
-  "setupSha256": "e35a5801d3ced34a238a5220bdb33d8323a71fd252840e7d3aeb72156fecadff",
-  "setupSize": 59709152,
+  "version": "2.1.0",
+  "tag": "v2.1.0",
+  "publishedAt": "2027-01-01T04:41:55Z",
+  "releaseUrl": "https://github.com/Miruku-H/Shima/releases/tag/v2.1.0",
+  "notesZh": "Shima 2.1.0 可以在进度条上预览歌词，还会记住每个播放器的歌词偏移。闲置时可收成顶边细条，AI 任务结束、蓝牙设备断开时会在右侧提醒。还新增了自定义报时和手写问候，改善了 Apple Music 歌词匹配与切歌同步。",
+  "notesEn": "Shima 2.1.0 previews lyrics as you scrub and remembers timing for each player. Tuck the island into the top edge when idle, get AI task and Bluetooth alerts, and schedule your own chimes. This update also adds handwritten greetings and improves Apple Music matching and track changes.",
+  "exeSha256": "ac0b1e5daeb83913c27dfc36fbd090c9e3f781a49ad121bbfc9d0aff6c2e5224",
+  "exeSize": 206400475,
+  "brSha256": "e8725b1f3a739be63c253d614dd953fe514d55cc059d464a26a2be780563b5ad",
+  "brSize": 75634577,
+  "setupSha256": "b17fc05b885d3a2a7e740f8ce085ad3a1b2c76854ce34a5cd75caef43ee1918a",
+  "setupSize": 59912409,
   "urls": [
-    "https://shima.miruku.tech/download/v2.0.1/Shima.exe.br",
-    "https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima.exe.br",
-    "https://shima.miruku.tech/download/v2.0.1/Shima.exe",
-    "https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima.exe"
+    "https://shima.miruku.tech/download/v2.1.0/Shima.exe.br",
+    "https://github.com/Miruku-H/Shima/releases/download/v2.1.0/Shima.exe.br",
+    "https://shima.miruku.tech/download/v2.1.0/Shima.exe",
+    "https://github.com/Miruku-H/Shima/releases/download/v2.1.0/Shima.exe"
   ]
 }

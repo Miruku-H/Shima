@@ -8,9 +8,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima-Setup.exe"><strong>Installer</strong></a> · <a href="https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima.exe">Portable</a> · <a href="https://shima.miruku.tech/">Demo</a> · <a href="README.md">中文</a>
+  <a href="https://github.com/Miruku-H/Shima/releases/download/v2.1.0/Shima-Setup.exe"><strong>Installer</strong></a> · <a href="https://github.com/Miruku-H/Shima/releases/download/v2.1.0/Shima.exe">Portable</a> · <a href="https://shima.miruku.tech/">Demo</a> · <a href="README.md">中文</a>
   <br/>
-  <sub><a href="https://github.com/Miruku-H/Shima/releases/tag/v2.0.1">v2.0.1</a> · Windows 10 / 11 x64 · <a href="LICENSE">MIT</a></sub>
+  <sub><a href="https://github.com/Miruku-H/Shima/releases/tag/v2.1.0">v2.1.0</a> · Windows 10 / 11 x64 · <a href="LICENSE">MIT</a></sub>
 </p>
 
 <p align="center"><sub>Recorded in the Windows app with sample data. Select a clip to try the interactive demo, smooth visualizer and six stained-glass designs.</sub></p>

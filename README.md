@@ -8,9 +8,9 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima-Setup.exe"><strong>安装版</strong></a> · <a href="https://github.com/Miruku-H/Shima/releases/download/v2.0.1/Shima.exe">便携版</a> · <a href="https://shima.miruku.tech/zh/">在线体验</a> · <a href="README.en.md">English</a>
+  <a href="https://github.com/Miruku-H/Shima/releases/download/v2.1.0/Shima-Setup.exe"><strong>安装版</strong></a> · <a href="https://github.com/Miruku-H/Shima/releases/download/v2.1.0/Shima.exe">便携版</a> · <a href="https://shima.miruku.tech/zh/">在线体验</a> · <a href="README.en.md">English</a>
   <br/>
-  <sub><a href="https://github.com/Miruku-H/Shima/releases/tag/v2.0.1">v2.0.1</a> · Windows 10 / 11 x64 · <a href="LICENSE">MIT</a></sub>
+  <sub><a href="https://github.com/Miruku-H/Shima/releases/tag/v2.1.0">v2.1.0</a> · Windows 10 / 11 x64 · <a href="LICENSE">MIT</a></sub>
 </p>
 
 <p align="center"><sub>下方动图使用 Windows 客户端实录和示例数据。点击图片可在官网交互，体验高帧率律动和六款彩窗。</sub></p>
