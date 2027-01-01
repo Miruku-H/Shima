@@ -27,7 +27,8 @@ public sealed class BootGreetingView : FrameworkElement
         if (Greeting == greeting) return;
         Greeting = greeting;
         AutomationProperties.SetName(this, greeting);
-        var latin = greeting.StartsWith("Good ", StringComparison.Ordinal);
+        var latin = greeting.StartsWith("Good ", StringComparison.Ordinal)
+            || greeting.StartsWith("Hello ", StringComparison.Ordinal);
         var strokes = new Lettering(latin);
         foreach (var ch in greeting) strokes.Append(ch);
         Width = Math.Max(176, Math.Ceiling(strokes.Advance + 40));
@@ -88,6 +89,7 @@ public sealed class BootGreetingView : FrameworkElement
     {
         internal readonly List<(PathFigure Figure, double PauseAfter)> Paths = new();
         internal double Advance { get; private set; }
+        private bool _yearStarted;
 
         private Point P(double x, double y) => new(Advance + x + (latin ? (19 - y) * .17 : 0), y);
 
@@ -104,6 +106,30 @@ public sealed class BootGreetingView : FrameworkElement
 
         internal void Append(char ch)
         {
+            if (ch is '2' or '0' or '7')
+            {
+                // Leave a little air after the Chinese greeting. English already has a space.
+                if (!latin && !_yearStarted) Advance += 4;
+                _yearStarted = true;
+                var y = latin ? 0 : 2;
+                switch (ch)
+                {
+                    case '2':
+                        Stroke(1,6+y, 2,0+y,12,-1+y,13,4+y, 14,9+y,5,14+y,0,19+y,
+                            4,18+y,10,20+y,14,18+y);
+                        break;
+                    case '0':
+                        Stroke(9,1+y, 4,0+y,0,6+y,1,14+y, 2,22+y,11,21+y,13,12+y,
+                            15,5+y,13,1+y,9,1+y);
+                        break;
+                    case '7':
+                        Stroke(0,3+y, 3,1+y,10,3+y,14,1+y, 10,7+y,5,14+y,4,20+y);
+                        break;
+                }
+                Lift(8);
+                Advance += 17;
+                return;
+            }
             if (!latin)
             {
                 Han(ch);
@@ -114,6 +140,16 @@ public sealed class BootGreetingView : FrameworkElement
             switch (ch)
             {
                 case ' ': Lift(24); Advance += 9; break;
+                case 'H':
+                    Stroke(-1,5, 2,0,7,-1,6,4, 5,9,3,17,1,19);
+                    Lift(4);
+                    Stroke(0,12, 6,11,11,9,17,10);
+                    Lift(4);
+                    Stroke(17,1, 16,5,12,14,13,18, 14,21,18,17,20,14);
+                    Advance += 20; break;
+                case 'l':
+                    Stroke(0,14, 4,10,8,1,5,1, 2,1,0,11,1,16, 2,21,6,19,10,14);
+                    Advance += 10; break;
                 case 'G':
                     Stroke(15,7, 20,-2,6,-1,2,10, -2,22,11,22,15,11, 15,15,14,24,10,25,
                         5,26,8,20,13,18, 16,17,18,16,20,14);
@@ -167,6 +203,15 @@ public sealed class BootGreetingView : FrameworkElement
         {
             switch (ch)
             {
+                case '你':
+                    Stroke(8,1, 7,4,4,9,0,12);
+                    Stroke(5,8, 5,13,5,19,5,24);
+                    Stroke(14,1, 13,4,11,8,8,10);
+                    Stroke(12,6, 16,6,20,5,24,5, 23,7,22,9,21,10);
+                    Stroke(16,9, 16,13,17,20,16,23, 15,24,13,23,12,22);
+                    Stroke(11,13, 10,16,9,18,7,20);
+                    Stroke(20,13, 22,15,24,18,24,20);
+                    break;
                 case '早':
                     Stroke(5,2, 5,4,5,9,5,12);
                     Stroke(5,2, 9,2,15,1,19,1, 19,5,18,9,18,12);

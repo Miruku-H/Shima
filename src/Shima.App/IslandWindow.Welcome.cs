@@ -21,6 +21,9 @@ public partial class IslandWindow
     private Action? _welcomeOnDone;
 
     private bool _bootGreetingActive;
+    private string? _newYearFollowUpVersion;
+
+    internal void QueueNewYearGreeting(string version) => _newYearFollowUpVersion = version;
     private double _bootGreetingWidth = 200.0;
     private DispatcherTimer? _bootGreetingTimer;
 
@@ -201,6 +204,14 @@ public partial class IslandWindow
 
         BootInk.Stop();
         _bootGreetingActive = false;
+        var version = _newYearFollowUpVersion;
+        _newYearFollowUpVersion = null;
+        if (applyState && !_isClosed && version is not null)
+        {
+            // Keep startup protected until the regular version welcome completes.
+            PlayVersionWelcomeAnimation(version);
+            return;
+        }
         if (applyState && !_isClosed)
             ApplyMotionAwareState();
     }
@@ -216,7 +227,8 @@ public partial class IslandWindow
 
     private void PrepareBootGreeting(DateTime localNow)
     {
-        BootInk.Prepare(BuildBootGreeting(localNow));
+        BootInk.Prepare(_newYearFollowUpVersion is null ? BuildBootGreeting(localNow)
+            : Loc.IsZh ? "你好2027" : "Hello 2027");
         _bootGreetingWidth = BootInk.Width;
         ApplyBootGreetingTheme();
     }
@@ -229,6 +241,7 @@ public partial class IslandWindow
         CancelPendingFirstRunSetup();
         BootInk.Stop();
         _bootGreetingActive = false;
+        _newYearFollowUpVersion = null;
         StopFirstLaunchWelcome();
     }
 

@@ -310,6 +310,9 @@ public partial class App : Application
         return true;
     }
 
+    internal static bool ShouldShowNewYearGreeting(bool upgrade, string version, bool alreadySeen, bool preview)
+        => upgrade && version == "2.1.0" && !alreadySeen && !preview;
+
     private static bool HasStartupAutomationOrPreviewOverride() =>
         !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(UpdateService.PreviewWelcomeVersionEnvVar))
         || IsTruthyEnvFlag(Environment.GetEnvironmentVariable(PreviewWhatsNewEnvVar))
@@ -510,6 +513,21 @@ public partial class App : Application
                 config.LastLaunchedVersion = currentAppVersion;
                 config.Save();
             }
+        }
+        else if (ShouldShowNewYearGreeting(shouldShowPostUpgradeWhatsNew, currentAppVersion,
+                     config.HasSeenNewYear2027, HasStartupAutomationOrPreviewOverride()))
+        {
+            // Tie the greeting to this upgrade, even when the first launch is after January 1.
+            config.HasSeenNewYear2027 = true;
+            config.HasSeenWelcome = true;
+            config.LastLaunchedVersion = currentAppVersion;
+            config.Save();
+            waitForBannerCompletion = true;
+            prewarmBootGreeting = true;
+            prewarmUpdateCalligraphy = true;
+            bannerSafetyTimeoutMs = StartupTimingBudget.ShortBannerSafetyTimeoutMs * 2;
+            island.QueueNewYearGreeting(currentAppVersion);
+            revealEntrance = () => island.PlayBootGreeting(DateTime.Now);
         }
         else if (string.IsNullOrWhiteSpace(previewWelcomeVer)
                  && IslandWindow.ShouldGreetOnChristmas(DateTime.Now, config, isRecoveredLaunch))
