@@ -161,33 +161,30 @@ internal sealed class CodexMonitor : IDisposable
     {
         if (_disposed) return;
         if (_accountStore.HideAccount(key, persistAsync: true))
-        {
-            ScheduleStandbyResetTimer();
-            CodexTelemetryChanged?.Invoke();
-            _updated();
-        }
+            AccountVisibilityChanged();
     }
 
     internal void UnhideCodexAccount(string key)
     {
         if (_disposed) return;
         if (_accountStore.UnhideAccount(key, persistAsync: true))
-        {
-            ScheduleStandbyResetTimer();
-            CodexTelemetryChanged?.Invoke();
-            _updated();
-        }
+            AccountVisibilityChanged();
     }
 
     internal void RestoreAllHiddenCodexAccounts()
     {
         if (_disposed) return;
         if (_accountStore.RestoreAllHidden(persistAsync: true))
-        {
-            ScheduleStandbyResetTimer();
-            CodexTelemetryChanged?.Invoke();
-            _updated();
-        }
+            AccountVisibilityChanged();
+    }
+
+    private void AccountVisibilityChanged()
+    {
+        ScheduleStandbyResetTimer();
+        // The split capsule consumes PluginView directly, independently of the account tabs.
+        if (Enabled) Publish();
+        else _updated();
+        CodexTelemetryChanged?.Invoke();
     }
 
     private void OnUsageTelemetryChanged(CodexTelemetrySnapshot snapshot)
@@ -232,7 +229,7 @@ internal sealed class CodexMonitor : IDisposable
             }
             ScheduleStandbyResetTimer();
             CodexTelemetryChanged?.Invoke();
-            if (!_suspended)
+            if (!_suspended && !obs.IsInitialBackfill)
             {
                 foreach (var ev in milestones)
                     CodexMilestoneTriggered?.Invoke(ev);
@@ -746,7 +743,8 @@ internal sealed class CodexMonitor : IDisposable
                     CodexMilestoneTriggered?.Invoke(ev);
             }
         }
-        if (!_suspended && update.Notice != null && _tracker.Freshness == PluginFreshness.Fresh)
+        if (!_suspended && update.Notice != null && _tracker.Freshness == PluginFreshness.Fresh
+            && !_accountStore.IsActiveAccountHidden)
         {
             var text = update.NoticeDetail?.Kind == "recovered"
                 ? FormatRecoveryNotice(update.NoticeDetail.WindowMinutes, update.NoticeDetail.RemainingPercent)
@@ -895,8 +893,12 @@ internal sealed class CodexMonitor : IDisposable
         _expiry.Stop();
         var state = _tracker.Freshness;
         if (state == PluginFreshness.Expired) _last = null;
-        _store.Upsert(new PluginView(CodexPackage.Id, Name, Attribution, _last, state, null, LastSuccess,
-            _status == null ? null : Status));
+        // Keep the sample privately for restore. Never project a hidden account's split,
+        // plan or quota into the plugin view, even when no standby account is visible.
+        var hidden = _last is not null && _accountStore.IsActiveAccountHidden;
+        var status = hidden ? Pick("Current account hidden", "已隐藏当前账号") : _status == null ? null : Status;
+        _store.Upsert(new PluginView(CodexPackage.Id, Name, Attribution, hidden ? null : _last,
+            state, null, hidden ? null : LastSuccess, status));
         if (_right && _store.RightId != CodexPackage.Id) _store.SetRight(CodexPackage.Id);
         if (!_suspended && _tracker.TimeToNextTransition is { } delay)
         {

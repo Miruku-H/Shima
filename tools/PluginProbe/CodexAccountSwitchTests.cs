@@ -703,6 +703,19 @@ internal static class CodexAccountSwitchTests
         var acctAKey = snapBefore.ActiveAccountKey!;
         var genAfterLaunch1 = monitor.LaunchGenerationForTest;
 
+        monitor.HideCodexAccount(acctAKey);
+        var hidden = store.Find(CodexPackage.Id)!;
+        var hiddenCard = CodexQuotaModelBuilder.BuildCard(hidden, DateTimeOffset.UtcNow, monitor.GetCodexParitySnapshot());
+        Check(hidden.Snapshot is null && hidden.EffectiveObservedAt is null
+            && hiddenCard.Windows.IsEmpty && string.IsNullOrEmpty(hiddenCard.PlanType),
+            "Hiding the only account removes its quota, plan, and split from the plugin view");
+        monitor.LanguageChanged();
+        Check(store.Find(CodexPackage.Id) is { Snapshot: null },
+            "Republishing the hidden account keeps the plugin enabled without exposing quota");
+        monitor.UnhideCodexAccount(acctAKey);
+        Check(store.Find(CodexPackage.Id)?.Snapshot?.Seq == 2 && monitor.LaunchGenerationForTest == genAfterLaunch1,
+            "Unhiding the live account restores the snapshot without reconnecting");
+
         // Track whether CodexPackage.Id is ever destructively removed during auth.json reconnect
         store.Changed += id =>
         {
@@ -734,6 +747,16 @@ internal static class CodexAccountSwitchTests
             && snapAfterSwitch.VisibleAccounts.Single(a => a.AccountKey == acctAKey).Windows[1].RemainingPercent == 39.0
             && telemetryChanges >= 2,
             "Account switch preserves Account A as Standby (39%), promotes Account B as Active (36%), and avoids destructive store clear");
+
+        monitor.HideCodexAccount(acctBKey);
+        var standbyView = store.Find(CodexPackage.Id)!;
+        var promoted = CodexQuotaModelBuilder.BuildCard(standbyView, DateTimeOffset.UtcNow, monitor.GetCodexParitySnapshot());
+        Check(standbyView.Snapshot is null && promoted.IsStandbyView && promoted.ViewedAccountKey == acctAKey
+            && promoted.Windows[1].RemainingPercent == 39.0,
+            "Hiding a live account clears its split and promotes only the visible standby quota");
+        monitor.RestoreAllHiddenCodexAccounts();
+        Check(store.Find(CodexPackage.Id)?.Snapshot?.Quota?.Windows[1].RemainingPercent == 36.0,
+            "Restoring all accounts publishes the current quota again");
 
         // Suspend(true) disarms auth watcher and debounce timer (0% idle CPU)
         var genBeforeSuspend = monitor.LaunchGenerationForTest;
