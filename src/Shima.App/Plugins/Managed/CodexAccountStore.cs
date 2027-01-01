@@ -111,6 +111,15 @@ internal sealed class CodexAccountStore
         LoadExistingReadOnly();
     }
 
+    internal bool IsActiveAccountHidden
+    {
+        get
+        {
+            lock (_gate)
+                return _activeAccountKey is { } key && _accounts.TryGetValue(key, out var account) && account.IsHidden;
+        }
+    }
+
     internal int HiddenCount
     {
         get
@@ -1338,6 +1347,11 @@ internal sealed class CodexAccountStore
                 {
                     PersistSaltToDiskLocked(saltToPersist);
                 }
+
+                // Never commit keys that cannot be matched on the next launch. A later
+                // observation will retry the same in-memory salt and account snapshot.
+                if (Volatile.Read(ref _saltPersisted) == 0)
+                    return;
 
                 AtomicFile.WriteJson(_accountsPath, persisted, JsonOptions);
                 Interlocked.Increment(ref _diskWriteCount);

@@ -771,6 +771,19 @@ internal static partial class ManagedProbe
         Check(!File.Exists(store.AccountsFilePath) && !File.Exists(store.SaltFilePath) && File.Exists(foreign),
             "DeletePersistedFiles removes only store-owned files and preserves foreign files");
 
+        var blockedDir = Path.Combine(dataDir, "salt-write-retry");
+        var blockedStore = new CodexAccountStore(blockedDir);
+        Directory.CreateDirectory(blockedStore.SaltFilePath);
+        var firstKey = blockedStore.RecordLiveSnapshot(rawKeyA, "plus", [new("primary", 300, 90, resetA)], t0, out _);
+        Check(!File.Exists(blockedStore.AccountsFilePath),
+            "A failed first salt write cannot commit account keys that would be lost on restart");
+        Directory.Delete(blockedStore.SaltFilePath);
+        blockedStore.RecordLiveSnapshot(rawKeyA, "plus", [new("primary", 300, 89, resetA)], t0.AddMinutes(1), out _);
+        var recoveredStore = new CodexAccountStore(blockedDir);
+        var recoveredKey = recoveredStore.RecordLiveSnapshot(rawKeyA, "plus", [new("primary", 300, 88, resetA)], t0.AddMinutes(2), out _);
+        Check(recoveredKey == firstKey && recoveredStore.TotalCount == 1,
+            "Recovery retries the original salt and retains a single account after restart");
+
         // Legacy workspace-only migration: collided Team slot upgrades cleanly to two distinct seats with zero zombie entry
         var migDir = Path.Combine(dataDir, "legacy-team-migration");
         var migStore = new CodexAccountStore(migDir);
@@ -1043,6 +1056,41 @@ internal static partial class ManagedProbe
         var sessionFile = Path.Combine(dayDir, "rollout-2026-12-24-001.jsonl");
         var t0 = clock.Now;
         var resetAt = t0.AddHours(3).ToUnixTimeSeconds();
+
+        // Startup consumes every historical reset marker but sends only the latest
+        // clean observation to the UI. A malformed timestamp cannot block later records.
+        var archiveDir = Path.Combine(sessionsDir, "startup-backfill");
+        Directory.CreateDirectory(archiveDir);
+        var archiveFile = Path.Combine(archiveDir, "session.jsonl");
+        using (var archive = new CodexUsageReader(archiveDir, clock, () => false))
+        {
+            var observations = new List<CodexPassiveRateLimitObservation>();
+            archive.PassiveRateLimitsObserved += observations.Add;
+            string QuotaLine(long timestamp, int used, long reset, string? plan = null) => JsonSerializer.Serialize(new
+            {
+                timestamp,
+                type = "token_count",
+                payload = new { rate_limits = new { plan_type = plan, primary = new { used_percent = used, window_minutes = 300, resets_at = reset } } }
+            });
+            var baseMs = t0.ToUnixTimeMilliseconds();
+            File.WriteAllLines(archiveFile,
+            [
+                """{"type":"session_meta","payload":{"creator_account_id":"test-workspace"}}""",
+                QuotaLine(baseMs - 4000, 10, resetAt, "plus"),
+                QuotaLine(baseMs * 1000, 45, resetAt),
+                QuotaLine(baseMs - 2000, 33, resetAt),
+                QuotaLine(baseMs - 1000, 80, resetAt + 1200),
+            ]);
+            File.SetLastWriteTimeUtc(archiveFile, t0.UtcDateTime);
+            _ = archive.RefreshNowForTest();
+            _ = archive.RefreshNowForTest();
+            Check(observations.Count == 1 && observations[0].IsInitialBackfill
+                && observations[0].PlanType == "plus"
+                && observations[0].Windows[0].RemainingPercent == 67
+                && archive.GetFileByteOffsetForTest(archiveFile) == new FileInfo(archiveFile).Length,
+                "Startup backfill publishes only the latest clean quota, skips invalid timestamps, and rejects reset takeover");
+        }
+        File.Delete(archiveFile);
 
         // Pass 1: session_meta + turn_context + response_item (PII trap!) + task_started + token_count (50% + rate_limits) + token_usage_record
         var lines1 = string.Join("\n",

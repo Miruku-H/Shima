@@ -77,7 +77,7 @@ internal sealed partial class CodexUsageReader : IDisposable
     {
         public required string FullPath { get; init; }
         public required string OpaqueSessionKey { get; set; }
-        public required string TaskKey { get; set; }
+        public required string TaskKey { get; init; }
         public long ByteOffset { get; set; }
         public bool SkippingOversizedLine { get; set; }
         public long LastFileLength { get; set; }
@@ -567,7 +567,9 @@ internal sealed partial class CodexUsageReader : IDisposable
                     {
                         FullPath = fullPath,
                         OpaqueSessionKey = opaque,
-                        TaskKey = $"#{opaque[..6]}",
+                        // Forked agents may inherit the parent session_meta. Each tracked file
+                        // owns its own turn, elapsed clock and context, even after a metadata replay.
+                        TaskKey = $"#{HashOpaqueKey(fullPath)}",
                     };
                     _files[fullPath] = state;
                 }
@@ -957,7 +959,13 @@ internal sealed partial class CodexUsageReader : IDisposable
             var topType = typeProp.GetString();
             if (string.IsNullOrEmpty(topType)) return true;
 
-            var eventMs = TryReadTimestampMs(root, "timestamp") ?? fallbackEventMs;
+            var timestamp = TryReadTimestampMs(root, "timestamp");
+            // A corrupt numeric timestamp (e.g. microseconds sent as milliseconds) must
+            // not abort the scan and cause the records before this line to be counted again.
+            if (timestamp is null && root.TryGetProperty("timestamp", out var rawTimestamp)
+                && rawTimestamp.ValueKind == JsonValueKind.Number)
+                return true;
+            var eventMs = timestamp ?? fallbackEventMs;
             var payload = root.TryGetProperty("payload", out var payloadProp) && payloadProp.ValueKind == JsonValueKind.Object
                 ? payloadProp
                 : root;
@@ -998,7 +1006,6 @@ internal sealed partial class CodexUsageReader : IDisposable
         {
             var opaque = HashOpaqueKey(rawSessionId);
             state.OpaqueSessionKey = opaque;
-            state.TaskKey = $"#{opaque[..6]}";
         }
 
         var rawCreatorAccountId = TryReadRawNonBlank(payload, "creator_account_id", 128)
@@ -1309,8 +1316,22 @@ internal sealed partial class CodexUsageReader : IDisposable
             ObservedAt: DateTimeOffset.FromUnixTimeMilliseconds(eventMs),
             LegacyAccountKey: state.LegacyWorkspaceKeyHash,
             IsInitialBackfill: isInitialBackfill);
+        // Keep validating every reset anchor, but do not dispatch a UI update and
+        // account-cache write for every historical token count in a long session.
+        if (isInitialBackfill && passiveObservations.Count > 0
+            && ReferenceEquals(passiveObservations[^1], state.LastCleanPassiveObservation)
+            && passiveObservations[^1].RawAccountKey == obs.RawAccountKey)
+        {
+            // Some later token counts omit the plan. Preserve the same last-known
+            // value that sequential account-store updates would have kept.
+            if (obs.PlanType is null) obs = obs with { PlanType = passiveObservations[^1].PlanType };
+            passiveObservations[^1] = obs;
+        }
+        else
+        {
+            passiveObservations.Add(obs);
+        }
         state.LastCleanPassiveObservation = obs;
-        passiveObservations.Add(obs);
     }
 
     private static bool IsCrossAccountResetTakeover(long? prevResetSec, long? currResetSec, long eventSec)
@@ -2345,11 +2366,12 @@ internal sealed partial class CodexUsageReader : IDisposable
 
         if (prop.ValueKind == JsonValueKind.Number)
         {
-            if (prop.TryGetInt64(out var v) && v > 0)
+            const long maxUnixMs = 253_402_300_799_999L;
+            if (prop.TryGetInt64(out var v) && v is > 0 and <= maxUnixMs)
             {
                 return v < 100_000_000_000L ? v * 1000L : v;
             }
-            if (prop.TryGetDouble(out var d) && double.IsFinite(d) && d > 0)
+            if (prop.TryGetDouble(out var d) && d is > 0 and <= maxUnixMs)
             {
                 var iv = (long)Math.Round(d, MidpointRounding.AwayFromZero);
                 return iv < 100_000_000_000L ? iv * 1000L : iv;
