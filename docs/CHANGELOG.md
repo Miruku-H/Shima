@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-## v2.1.0 — 待发布
+## v2.1.0 — 2027-01-01
 
 <!-- notesZh: Shima 2.1.0 可以在进度条上预览歌词，还会记住每个播放器的歌词偏移。闲置时可收成顶边细条，AI 任务结束、蓝牙设备断开时会在右侧提醒。还新增了自定义报时和手写问候，改善了 Apple Music 歌词匹配与切歌同步。 -->
 <!-- notesEn: Shima 2.1.0 previews lyrics as you scrub and remembers timing for each player. Tuck the island into the top edge when idle, get AI task and Bluetooth alerts, and schedule your own chimes. This update also adds handwritten greetings and improves Apple Music matching and track changes. -->
