@@ -169,7 +169,7 @@ $iscc = .\tools\get-inno.ps1 -Directory $env:TEMP\shima-inno
 | Plugins & Codex | — | 5 built-in plugins (Codex Quota, Japanese Ruby, RAM Cleaner, Sedentary Reminder, Quick Notes), card previews, dedicated tiles, quota alerts & opt-in curated catalog |
 | AirPods | Basic support | Native BLE 3-part battery, 16 original icons, OS Bluetooth anti-crosstalk gate, in-ear auto-pause & 60s auto-resume, silent startup |
 | Appearance & Displays | Static theme | Real-time light/dark adaptation, optical centering, expanded UTC clock, multi-monitor placement, 90% / 100% / 115% scale, warm-cream bilingual Settings & Tray |
-| Productivity, Privacy & Updates | Core cards | DPAPI-encrypted clipboard history, file shelf, accountless private feedback, opt-in online features, Ed25519-signed dual-route updates &amp; Windows ARM64 support |
+| Productivity, Privacy & Updates | Core cards | DPAPI-encrypted clipboard history, file shelf, accountless private feedback, opt-in lyrics and weather, Ed25519-signed dual-route updates &amp; Windows ARM64 support |
 
 </details>
 

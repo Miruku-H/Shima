@@ -31,7 +31,7 @@ node tools/verify-release.mjs vX.Y.Z ./out/verified-draft
 ~~~
 
    任一条件不符时保持草稿，修正后重新核验。
-4. 确认云端校验全绿且草稿未再变化，公开该版本（`gh release edit vX.Y.Z --draft=false`）。紧接着执行 `tools/deploy-site.ps1` 部署配对清单，等待远端读取校验（含 `update.json`、`.sig` 与 `/download/vX.Y.Z/{Shima.exe,Shima-Setup.exe,Shima.exe.br}` `HEAD` 及 16 字节 Range 头校验）成功。旧站点在配对文件上线前仍指向旧版。
+4. 确认云端校验全绿且草稿未再变化，公开该版本（`gh release edit vX.Y.Z --draft=false`）。紧接着执行 `tools/deploy-site.ps1` 部署配对清单，等待远端读取校验（含 `update.json`、`.sig` 与 `/download/vX.Y.Z/{Shima.exe,Shima-Setup.exe,Shima.exe.br}` `HEAD` 及 16 字节 Range 头校验）成功。旧站点在配对文件上线前仍指向旧版。切换时同步核对双语 README 的版本与下载直链、站点结构化数据和无脚本下载链接，按正式附件大小更新静态标注。修改中文站点后运行 `node tools/sync-site-en.mjs` 重新生成英文入口。正式公开前保留上一版的公开下载。
 5. 正式构建需要调整时用新版本号。不要改写已发布版本的文件。
 
 本地部署使用 `tools/pack.ps1 -Deploy -DeployPath` 指定目标路径（本地现编，不消耗外网流量）。若托盘应用没有可关闭的主窗口，先从托盘正常退出，避免覆盖仍在使用的程序。
