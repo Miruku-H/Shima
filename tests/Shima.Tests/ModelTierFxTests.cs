@@ -24,6 +24,95 @@ public sealed class ModelTierFxTests(Xunit.Abstractions.ITestOutputHelper output
     [Xunit.Fact]
     public void AllChecksPass() => ShimaTestHarness.RunSuite(nameof(ModelTierFxTests), () => Run(), output);
 
+    [Xunit.Fact]
+    public void BackgroundSongCannotResizeCodexPeek()
+    {
+        using var guard = new ShimaTestHarness.ConfigGuardScope(nameof(BackgroundSongCannotResizeCodexPeek));
+        ShimaTestHarness.RunSta(() =>
+        {
+            ShimaTestHarness.EnsureWpfApplication();
+            var folder = Directory.CreateTempSubdirectory("shima-rr-peek-");
+            try
+            {
+                using var host = new PluginHost(Dispatcher.CurrentDispatcher, folder.FullName);
+                var win = new IslandWindow();
+                try
+                {
+                    Loc.SetLanguage(UiLanguage.En, notify: false);
+                    var now = DateTimeOffset.UtcNow;
+                    win.PluginClockOverrideForTest = () => now;
+                    win.AttachPlugins(host);
+                    win.SetDotMode(false);
+                    win.SetActivityForTest(new IslandActivity
+                    {
+                        Id = "clock:now", ProviderId = "clock", Title = "12:30",
+                    }, agyRunningOverride: false);
+                    host.Store.Upsert(BuildLiveCodexView(now, 33, 79));
+                    var codex = BuildCodexParityWithModel(now, "gpt-6.3-astra", "ultra");
+                    win.CodexParitySnapshotOverrideForTest = codex;
+                    win.ToggleDedicatedPluginFromToolbar(CodexPackage.Id, preferPeek: true);
+                    win.ApplyCodexTelemetryForTest(codex.Telemetry, isRunning: true);
+                    win.ExpireAgyBannerForTest();
+                    SnapIsland(win);
+                    var width = win.CurrentWidth;
+                    var height = win.CurrentHeight;
+                    Xunit.Assert.True(win.PluginPeekActive && width > 310 && height == 40);
+
+                    void AssertPeek()
+                    {
+                        // The show can be invisible yet still override the springs on each render tick.
+                        win.StepRenderFrameForTest(0.016);
+                        Xunit.Assert.Equal(height, win.TargetHeightForTest, 2);
+                        Xunit.Assert.Equal(width, win.TargetWidthForTest, 2);
+                        SnapIsland(win);
+                        Xunit.Assert.True(win.PluginPeekActive);
+                        Xunit.Assert.False(win.IsRrharilShowActiveForTest);
+                        Xunit.Assert.Equal(Visibility.Collapsed, win.RrharilShow.Visibility);
+                        Xunit.Assert.Equal(Visibility.Collapsed, win.RrharilGlowOverlay.Visibility);
+                        Xunit.Assert.Equal(height, win.CurrentHeight, 2);
+                        Xunit.Assert.Equal(width, win.CurrentWidth, 2);
+                    }
+
+                    void Emit(double seconds, bool playing) => win.SetActivityForTest(new IslandActivity
+                    {
+                        Id = "media:current", ProviderId = "media",
+                        Title = "Rrhar'il", Subtitle = "Team Grimoire",
+                        TrackDuration = TimeSpan.FromSeconds(132.63),
+                        TrackPosition = TimeSpan.FromSeconds(seconds),
+                        Progress = seconds / 132.63, IsPlaying = playing,
+                        HasTransportControls = true, IsInstrumental = true, WantsMainSlot = true,
+                    }, agyRunningOverride: false);
+
+                    Emit(0.25, true);
+                    AssertPeek();
+                    Emit(1.7, false);
+                    AssertPeek();
+                    Emit(16.9, true);
+                    AssertPeek();
+                    win.ExitPluginPeek();
+                    SnapIsland(win);
+                    Xunit.Assert.True(win.IsRrharilShowActiveForTest);
+                    Xunit.Assert.Equal(RrharilPhase.Phrase, win.RrharilFrameForTest.Phase);
+
+                    win.ToggleDedicatedPluginFromToolbar(CodexPackage.Id, preferPeek: true);
+                    AssertPeek();
+                    Emit(130.5, false);
+                    AssertPeek();
+                    win.ExitPluginPeek();
+                    SnapIsland(win);
+                    Xunit.Assert.True(win.IsRrharilShowActiveForTest);
+                    Xunit.Assert.Equal(RrharilPhase.Phi, win.RrharilFrameForTest.Phase);
+                    Emit(70, true);
+                    SnapIsland(win);
+                    Xunit.Assert.False(win.IsRrharilShowActiveForTest);
+                    Xunit.Assert.Equal(40, win.CurrentHeight, 2);
+                }
+                finally { win.Close(); }
+            }
+            finally { folder.Delete(recursive: true); }
+        });
+    }
+
     public static bool Run(string? shotDir = null)
     {
         Console.WriteLine("=== 高阶模型内腔流光与随机微粒子 FX（ModelTierFx · 120fps / 零外发光 / 4.4s 同步）自检 ===");

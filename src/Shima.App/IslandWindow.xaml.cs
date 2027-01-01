@@ -5016,7 +5016,7 @@ public partial class IslandWindow : Window
         }
 
         var wasRoseVisible = _roseMix.Target > 0.5 || _roseMix.Current > 0.45;
-        var rrharilOverride = !showPluginPeek && !PluginCardOpen && IsRrharilShowOverrideActive;
+        var rrharilOverride = IsRrharilShowOverrideActive;
         var inInterlude = !MotionPreferences.IsReducedMotion && !specialBanner && !showPluginPeek && !PluginCardOpen && !IsArtistIntroActive && !rrharilOverride && state == IslandVisualState.Pill && _activity?.Cue?.End is not null;
         var roseOpening = inInterlude && _activity!.IsPlaying && _activity.OpeningAfterInterlude;
         var rose = inInterlude && !roseOpening;

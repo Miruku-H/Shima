@@ -38,6 +38,11 @@ public partial class IslandWindow
             && !_welcomeActive
             && !_updateBannerActive
             && !_bootGreetingActive
+            && !_whatsNewPromptActive
+            // The frame loop also drives the size springs. A foreground plugin owns them
+            // even while the scheduler keeps supplying media samples in the background.
+            && !_pluginPeekActive
+            && !PluginCardOpen
             && _shelfMode is null
             && !_airpodsActive
             && !IsAgyQuotaCardVisible

@@ -31,6 +31,7 @@
 #### AI 与设置
 
 - **AI 任务提醒。** 启用对应集成后，Codex 可提醒确认、完成、中断或异常，Antigravity 可提醒运行结束。点提示可以回到应用。可在「设置 → 功能」关闭 AI 任务提醒。
+- **切换组件时保持布局稳定。** 后台播放音乐时，歌曲动效不会再改变 Codex 等插件或「查看更新」胶囊的尺寸。切回音乐后，动效跟随当前播放进度。
 - **并行任务分行显示。** 修复 Codex 子代理共用会话信息时，任务球显示多个任务、展开却只剩一行的问题。每行单独显示进度和耗时。隐藏账号后，其额度和套餐也会从岛上隐藏。
 - **用量和状态更清楚。** 修正 Codex 多账号、同一团队多席位混用额度、七天用量重复累计和退出登录时的卡顿。任务列表变化更平滑，高推理档位会有流光提示。
 - **新装与升级分开引导。** 全新安装会提示选择逐句歌词、天气和剪贴板历史。升级后，「查看更新」在顶部停留一分钟，悬停暂停计时。随时可从「设置 → 关于与数据 → 查看更新了什么」回看。
@@ -64,6 +65,7 @@
 
 #### AI and settings
 
+- **Keep the active widget in place.** Background music effects no longer resize Codex, other plugin previews or the What’s New prompt. Return to music and the effect follows the current playback position.
 - **Parallel tasks stay separate.** Codex agents that inherit the same session details now keep individual rows, progress and timers in the task list. Hiding an account also hides its quota and plan on the island.
 - **Task alerts.** With the relevant integrations enabled, Codex can flag requests for input, completions, interruptions and errors. Antigravity can signal the end of a run. Click an alert to return to the app. You can disable task alerts in Settings → Features.
 - **Clearer usage and status.** Fixes separate Codex accounts and team seats, correct seven-day usage totals and prevent stalls on sign-out. Task lists move smoothly as work changes, and higher reasoning efforts get a subtle shimmer.
