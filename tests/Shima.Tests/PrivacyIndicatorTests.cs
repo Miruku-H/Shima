@@ -334,13 +334,14 @@ public sealed class PrivacyIndicatorTests(Xunit.Abstractions.ITestOutputHelper o
 
         // ---- 9. StatusChanged 去重 + CoreAudio/注册表麦克风联动生命周期 ----
         var fakeReg = new FakeRegSnapshot(Cam: false, Mic: false, Loc: false);
+        var pollSnapshot = fakeReg;
         bool fakeAudioMic = false;
         var observed = new List<PrivacyStatus>();
 
         using (var svc = new PrivacyIndicatorService(
             capabilityReader: kind =>
             {
-                var snap = Volatile.Read(ref fakeReg);
+                var snap = pollSnapshot;
                 return kind switch
                 {
                     PrivacyIndicatorService.CapabilityKind.Webcam => snap.Cam ? [new PrivacyUsageEntry(nowFt - sec, 0)] : [],
@@ -350,7 +351,13 @@ public sealed class PrivacyIndicatorTests(Xunit.Abstractions.ITestOutputHelper o
                 };
             },
             audioMicReader: () => Volatile.Read(ref fakeAudioMic),
-            nowFileTimeUtcProvider: () => nowFt,
+            // EvaluateOnce samples the clock once under its evaluation lock. Latch all
+            // three simulated capabilities together, even when an audio wake races a refresh.
+            nowFileTimeUtcProvider: () =>
+            {
+                pollSnapshot = Volatile.Read(ref fakeReg);
+                return nowFt;
+            },
             tickCount64Provider: () => uptimeMs,
             locationRecentHold: locHold,
             fallbackPollIntervalMs: 5000,
