@@ -134,9 +134,9 @@ public sealed class EdgeHideTests(Xunit.Abstractions.ITestOutputHelper output)
         var folder = Directory.CreateTempSubdirectory("shima-edge-media-");
         var pinned = new IslandWindow();
         using var scheduler = new ActivityScheduler();
+        var provider = new MediaSessionProvider(new RecentMediaStore(folder.FullName));
         try
         {
-            var provider = new MediaSessionProvider(new RecentMediaStore(folder.FullName));
             scheduler.Register(provider);
             scheduler.Pin("clock", clock);
             pinned.BindScheduler(scheduler);
@@ -164,6 +164,8 @@ public sealed class EdgeHideTests(Xunit.Abstractions.ITestOutputHelper output)
         {
             pinned.Close();
             scheduler.StopAll();
+            // Stop closes the queue to new writes but accepted history updates may still own a temp file.
+            provider.FlushRecentWritesForTestAsync().WaitAsync(TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
             folder.Delete(recursive: true);
         }
     }
