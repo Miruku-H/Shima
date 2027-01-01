@@ -597,12 +597,12 @@ public static partial class Diag
                 totalRead += n;
             }
 
-            // 截断时跳过可能落在多字节 UTF-8 字符中间的续字节 (10xxxxxx)
+            // 截断处可能已丢失凭据名或请求头前缀，整段残行都不能导出。
             var offset = 0;
             if (truncated)
             {
-                while (offset < totalRead && (buffer[offset] & 0b1100_0000) == 0b1000_0000)
-                    offset++;
+                var newline = buffer.AsSpan(0, totalRead).IndexOf((byte)'\n');
+                offset = newline < 0 ? totalRead : newline + 1;
                 sb.AppendLine($"...(truncated to last {MaxCrashLogTailBytes} bytes)...");
             }
 
@@ -678,7 +678,7 @@ public static partial class Diag
     [GeneratedRegex(@"[A-Za-z]:[\\/]Users[\\/][^\\/:\s""'<>|]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex WindowsUserPathRegex();
 
-    [GeneratedRegex(@"\b((?:Authorization|Proxy-Authorization|X-Api-Key|Api-Key|Cookie|Set-Cookie)\s*[:=]\s*)[^\r\n;]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b((?:Authorization|Proxy-Authorization|X-Api-Key|Api-Key|Cookie|Set-Cookie)\s*[:=]\s*)[^\r\n]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex AuthHeaderRegex();
 
     [GeneratedRegex(@"\b(Bearer|Basic)\s+[A-Za-z0-9._\-~+/]+=*", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
@@ -687,10 +687,10 @@ public static partial class Diag
     [GeneratedRegex(@"\beyJ[A-Za-z0-9_\-]{10,}\.eyJ[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\b", RegexOptions.CultureInvariant)]
     private static partial Regex JwtTokenRegex();
 
-    [GeneratedRegex(@"\b(?:ghp|gho|ghu|ghs|ghr|sk|pk)_[A-Za-z0-9_\-]{16,}\b", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b(?:(?:ghp|gho|ghu|ghs|ghr|sk|pk|github_pat)_|sk-)[A-Za-z0-9_\-]{16,}\b", RegexOptions.CultureInvariant)]
     private static partial Regex PrefixedSecretTokenRegex();
 
-    [GeneratedRegex(@"\b((?:access_token|refresh_token|id_token|api_key|apikey|client_secret|password|passwd|pwd|secret|token)\s*[:=]\s*)[""']?[^\s""'&,;}\]]+[""']?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"\b((?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|pwd|secret|token|authorization|cookie)[""']?\s*[:=]\s*)(?:""(?:\\[^\r\n]|[^""\\\r\n])*""?|'(?:\\[^\r\n]|[^'\\\r\n])*'?|[^\s""'&,;}\]]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex SecretKeyValueRegex();
 
     [GeneratedRegex(@"\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b", RegexOptions.CultureInvariant)]

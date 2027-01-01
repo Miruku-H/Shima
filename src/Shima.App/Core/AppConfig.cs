@@ -717,6 +717,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
     /// <summary>Local only. Do not transfer the once-per-install greeting through a settings export.</summary>
     public bool HasSeenChristmas2026 { get; set; }
+    public bool HasSeenNewYear2027 { get; set; }
 
     /// <summary>启动时自动匿名检查更新（仅读取版本清单，零遥测）。默认开启，可在设置中关闭。</summary>
     public bool AutoCheckUpdates { get; set; } = true;
@@ -1010,6 +1011,7 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
         nameof(HasSeenWelcome),
         nameof(FirstRunSetupShown),
         nameof(HasSeenChristmas2026),
+        nameof(HasSeenNewYear2027),
         nameof(LastUpdateCheckUtc),
         nameof(LastLaunchedVersion),
         nameof(PowerSaverRestoreThreshold),
@@ -1094,16 +1096,19 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
 
         try
         {
-            var cfg = JsonSerializer.Deserialize<AppConfig>(json, Options) ?? new AppConfig();
+            var cfg = JsonSerializer.Deserialize<AppConfig>(json, Options)
+                ?? throw new JsonException("Expected a configuration object.");
             cfg.Normalize();
             return cfg;
         }
         catch (JsonException ex)
         {
-            // 只有 JSON 本身坏了才算损坏：备份后回落默认值，允许写回
-            Diag.Log($"[config] config.json 解析失败，已备份为 .corrupt 并回落默认: {ex.Message}");
-            _ = AtomicFile.BackupCorrupt(path);
-            return CreateDefault(readOnly: false);
+            // 启动时会保存欢迎状态，只有保留了损坏的原件，才可写回默认配置。
+            var backedUp = AtomicFile.BackupCorrupt(path) is not null;
+            Diag.Log(backedUp
+                ? $"[config] config.json 解析失败，已备份为 .corrupt 并回落默认: {ex.Message}"
+                : $"[config] config.json 解析失败且无法备份，本次会话只读: {ex.Message}");
+            return CreateDefault(readOnly: !backedUp);
         }
         catch (Exception ex)
         {
@@ -1926,7 +1931,11 @@ public sealed class AppConfig : IJsonOnDeserializing, IJsonOnDeserialized
             {
                 var settings = System.Text.Json.Nodes.JsonNode.Parse(json)!.AsObject();
                 foreach (var key in LocalSessionOnlyPropertyNames) settings.Remove(key);
-                foreach (var key in new[] { nameof(Latitude), nameof(Longitude), nameof(WeatherRegion),
+                // 分享副本应沿用接收方的联网和剪贴板选择，避免导入时按别人的保留期清理本地历史。
+                foreach (var key in new[] { nameof(WeatherEnabled), nameof(LyricsEnabled), nameof(ShelfEnabled),
+                    nameof(ClipboardRetention), nameof(FilesRetention),
+                    nameof(ClipboardCustomRetentionMinutes), nameof(FilesCustomRetentionMinutes),
+                    nameof(Latitude), nameof(Longitude), nameof(WeatherRegion),
                     nameof(TargetMonitorDeviceName), nameof(MonitorTarget), nameof(AgyAccountAliases),
                     nameof(HiddenAgyAccountKeys), nameof(AgyAccountKeySalt), nameof(Providers),
                     nameof(TrackLyricOffsetsMs), nameof(PlayerLyricOffsetsMs), nameof(ClockChimeCustomTimes) })

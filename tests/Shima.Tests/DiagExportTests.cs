@@ -158,6 +158,17 @@ public sealed class DiagExportTests(Xunit.Abstractions.ITestOutputHelper output)
                     sanitizeOk,
                     $"sanitized={sanitized}");
 
+                var compound = Diag.SanitizeForDiagnostics(
+                    "Cookie: first=dummy; session=cookieCanary; theme=dark\n" +
+                    """{"access_token":"jsonCanary","password":"two wordsCanary","ok":true}""" + "\n" +
+                    "client_secret:\n  splitFieldCanary\n" +
+                    "key=sk-proj-1234567890abcdefkeyCanary\n" +
+                    "user=ann@example.test status=ready");
+                Check("复合 Cookie、带引号的字段与多词口令脱敏，保留下一行和非敏感字段",
+                    !compound.Contains("Canary", StringComparison.Ordinal)
+                    && compound.Contains("status=ready", StringComparison.Ordinal)
+                    && compound.Contains("\"ok\":true", StringComparison.Ordinal));
+
                 // Full report with sensitive AppConfig fields + oversized >20 KB crash.log
                 Diag.ClearRingForTest();
                 Diag.RecordSwallowed(
@@ -184,7 +195,7 @@ public sealed class DiagExportTests(Xunit.Abstractions.ITestOutputHelper output)
                 cfg.SetTrackLyricOffsetMs("t:secret song|secret artist", 120);
 
                 var tempCrashLog = Path.Combine(tempDir, "crash.log");
-                var crashPrefix = new string('X', 20 * 1024);
+                var crashPrefix = "Authorization: Bearer " + new string('X', 20 * 1024) + "splitLineCanary";
                 var crashTailPayload =
                     "\n=== Crash Entry ===\n" +
                     @"Exe=C:\Users\CrashUser\SecretDir\Shima.exe" + "\n" +
@@ -196,6 +207,7 @@ public sealed class DiagExportTests(Xunit.Abstractions.ITestOutputHelper output)
 
                 string[] forbiddenSubstrings =
                 [
+                    "splitLineCanary",
                     "Take secret meds",
                     "13:35",
                     "39.9042",
