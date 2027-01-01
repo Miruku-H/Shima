@@ -219,6 +219,9 @@ internal static class ShelfAuditTests
         {
             island.BindShelf(store);
             island.ShelfCopyOverrideForTest = _ => copiedCount++;
+            // Never let synthetic presses start a system drag on the real desktop.
+            var dragCount = 0;
+            island.ShelfDragOutOverrideForTest = (_, _) => { dragCount++; return false; };
             island.Show();
             island.SetDotMode(false);
             island.OpenShelf(ShelfMode.Clipboard);
@@ -277,6 +280,7 @@ internal static class ShelfAuditTests
             { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
             Check(!island.HasPendingShelfDragStateForTest && copiedCount == 0,
                 "SW-04: releasing LMB outside shelf row clears drag state with zero ghost paste");
+            Check(dragCount == 0, "SW-04: synchronous capture moves never start a system drag");
         }
         finally
         {

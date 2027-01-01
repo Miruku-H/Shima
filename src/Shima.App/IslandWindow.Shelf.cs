@@ -1130,11 +1130,13 @@ public partial class IslandWindow
         }
 
         RestartShelfIdle();
+        // CaptureMouse synchronously sends a synthetic MouseMove. Do not let it
+        // dispatch a drag (or clear a new press) before capture has returned.
+        if (captureTarget is not null && captureTarget.CaptureMouse())
+            _dragCaptureElement = captureTarget;
         _dragOrigin = position;
         _dragEntry = entry;
         _dragDispatchedForPress = false;
-        if (captureTarget is not null && captureTarget.CaptureMouse())
-            _dragCaptureElement = captureTarget;
     }
 
     private bool CompleteShelfRowRelease(ShelfEntry entry)
