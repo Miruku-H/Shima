@@ -31,7 +31,9 @@ Check the hero clock → player and the compact clock → weather → compact cl
 
 ## Release tour
 
-[showcase.js](../site/v210/showcase.js) selects a real client frame for each control. Use the links in both READMEs to check every scene on a cold load. Check all eight slider stops, six mixed tasks (three Antigravity and three Codex), four separate Codex rows, the compact pair, both player icons, the edge handle, alert states, chime options, greetings, welcome pages and new-install choices. Check the settings detail selector and zoom with the keyboard. Switch language and theme while a scene is open. Make sure the active controls and screenshots agree. Use only synthetic data.
+[showcase.js](../site/v210/showcase.js) selects a real client frame for each control. Use the links in both READMEs to check every scene on a cold load. Check all eight slider stops, six mixed tasks (three Antigravity and three Codex), four separate Codex rows, the compact pair, the cross-view music-reactive task orb (`music-orb`), the hidden account privacy card (`codex-hidden`), both player icons (`apple-seek` / `netease-seek`), the NetEase lyric candidate picker (`lyric-versions`), long-intro water ripples (`intro-ripple`), the edge handle, all five AI alert states (Codex input, done, interrupted, error, plus Antigravity run ended), chime options and redesigned USB / Wi-Fi alerts (`system-alerts`, `usb-in`, `usb-out`, `wifi-on`, `wifi-off`), greetings, welcome pages and new-install choices. Check the settings detail selector (including `lyric-versions`, `detail-codex-hidden` and `detail-diagnostics`) and zoom with the keyboard. Switch language and theme while a scene is open. Make sure the active controls and screenshots agree. Use only synthetic data.
+
+Refreshed `site/native/` captures include the 2.1.0 USB right-split capsule (`usb-dark.png` / `usb-light.png`), weather cards and rain forecast with bottom Open-Meteo · OpenStreetMap attribution (`weather-dark.png`, `weather-light.png`, `rain.png`, `rain-motion.png`), and the English-UI Antigravity context/task progress recording for `README.en.md`.
 
 ## Updating an island
 

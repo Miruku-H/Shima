@@ -24,17 +24,17 @@ These clips show the Windows app with sample data. Select a preview to try it on
       <p align="center"><a href="https://shima.miruku.tech/#whatsnew-lyrics"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="site/v210/motion/seek-en-light-still.png" /><source media="(prefers-reduced-motion: reduce)" srcset="site/v210/motion/seek-en-dark-still.png" /><source media="(prefers-color-scheme: dark)" srcset="site/v210/motion/seek-en-light.png" /><img src="site/v210/motion/seek-en-dark.png" width="390" alt="Music card previewing lyrics along the timeline" /></picture></a></p>
     </td>
     <td width="50%" valign="top">
-      <p><strong>Follow tasks across models</strong><br/>Three Antigravity tasks and three Codex tasks share one orb. Hover to see each task’s status, context usage and elapsed time.</p>
+      <p><strong>Follow tasks across models</strong><br/>Three Antigravity and three Codex tasks share one orb, separating accounts and team seats with a subtle shimmer for high reasoning tiers (Max, Ultra, Persist, XHigh).</p>
       <p align="center"><a href="https://shima.miruku.tech/#whatsnew-tasks"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="site/v210/motion/tasks-en-light-still.png" /><source media="(prefers-reduced-motion: reduce)" srcset="site/v210/motion/tasks-en-dark-still.png" /><source media="(prefers-color-scheme: dark)" srcset="site/v210/motion/tasks-en-light.png" /><img src="site/v210/motion/tasks-en-dark.png" width="398" alt="Six parallel tasks across Gemini, Opus and GPT" /></picture></a></p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <p><strong>Make room for browser tabs</strong><br/>Enable auto-hide in Settings → General. Hover over the handle to bring the island back or click to expand.</p>
+      <p><strong>Make room for browser tabs</strong><br/>Enable auto-hide in Settings → General (3, 5, 10 or 30s). Hover to reveal or click to expand; includes a browser-playback exception and cannot combine with fixed Dot mode.</p>
       <p align="center"><a href="https://shima.miruku.tech/#whatsnew-edge"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="site/v210/motion/edge-en-light-still.png" /><source media="(prefers-reduced-motion: reduce)" srcset="site/v210/motion/edge-en-dark-still.png" /><source media="(prefers-color-scheme: dark)" srcset="site/v210/motion/edge-en-light.png" /><img src="site/v210/motion/edge-en-dark.png" width="300" alt="The idle island tucks into the top edge" /></picture></a></p>
     </td>
     <td width="50%" valign="top">
-      <p><strong>Jump back when needed</strong><br/>Click the alert to return when Codex needs input or a Codex or Antigravity task ends.</p>
+      <p><strong>Jump back when needed</strong><br/>Click the alert to return when Codex needs input, finishes, is interrupted or hits an error, or when an Antigravity run ends.</p>
       <p align="center"><a href="https://shima.miruku.tech/#whatsnew-alerts"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="site/v210/motion/agent-en-light-still.png" /><source media="(prefers-reduced-motion: reduce)" srcset="site/v210/motion/agent-en-dark-still.png" /><source media="(prefers-color-scheme: dark)" srcset="site/v210/motion/agent-en-light.png" /><img src="site/v210/motion/agent-en-dark.png" width="355" alt="Codex approval and completion alerts" /></picture></a></p>
     </td>
   </tr>
@@ -65,9 +65,16 @@ These clips show the Windows app with sample data. Select a preview to try it on
   </tr>
 </table>
 
-**Lyrics and furigana**　Turn on live lyrics in **Settings → Music & Lyrics**. Enable **Japanese Ruby** in Plugins to see kana alongside the lyrics.
+**Player icon, timing & lyric matching**　Expanded music cards show the player icon in the top-right corner, and improved Apple Music artist/album splitting, cross-language matching and whole-second smoothing keep track switches in sync under load. Under **Settings → Music & Lyrics**, [set a timing offset for each player](https://shima.miruku.tech/#whatsnew-timing) — device, player and track offsets stack up to ±2000 ms each. For a wrong match, choose **Find another version** to pick a NetEase Music candidate for this playback only.
 
-**Lyrics out of sync?** Under Music & Lyrics, [set a timing offset for each player](https://shima.miruku.tech/#whatsnew-timing). Device, player and track offsets add together, each with a range of ±2000 ms. For a wrong match, choose **Find another version** in Lyric sources & playback. Your choice lasts for this playback only.
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/#whatsnew-timing"><picture><source media="(prefers-color-scheme: dark)" srcset="site/v210/apple-seek-en-light.png" /><img src="site/v210/apple-seek-en-dark.png" width="380" alt="Expanded Apple Music card showing the top-right player icon" title="Expanded Apple Music card showing the top-right player icon" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/#whatsnew-timing"><picture><source media="(prefers-color-scheme: dark)" srcset="site/v210/netease-seek-en-light.png" /><img src="site/v210/netease-seek-en-dark.png" width="380" alt="Expanded NetEase Music card showing the top-right player icon" title="Expanded NetEase Music card showing the top-right player icon" /></picture></a></td>
+  </tr>
+</table>
+
+**Lyrics and furigana**　Turn on live lyrics in **Settings → Music & Lyrics**. Enable **Japanese Ruby** in Plugins to see kana alongside the lyrics.
 
 <table>
   <tr>
@@ -76,12 +83,13 @@ These clips show the Windows app with sample data. Select a preview to try it on
   </tr>
 </table>
 
-**Intros, interludes and background playback**　On tracks with synced lyrics, ripples appear during long intros. One of six stained-glass designs lights up during interludes. Switch back to the clock and the orb keeps the beat.
+**Intro ripples, interludes & background playback**　On tracks with synced lyrics, water ripples flow during long intros. One of six stained-glass designs lights up during interludes. Switch back to the clock and the orb keeps the beat.
 
 <table>
   <tr>
-    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/#rose-showcase"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/rose-5.png" /><img src="site/native/rose-5-motion.png" width="260" alt="Watch the interlude light up and try six rose windows" title="Watch the interlude light up and try six rose windows" /></picture></a></td>
-    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/?preview=orb#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/orb-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/orb-light-motion.png" /><img src="site/native/orb-dark-motion.png" width="296" alt="Background music orb beside the clock" title="Background music orb beside the clock" /></picture></a></td>
+    <td width="34%" align="center" valign="middle"><a href="https://shima.miruku.tech/#whatsnew-timing"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="site/v210/motion/intro-ripple-light-still.png" /><source media="(prefers-reduced-motion: reduce)" srcset="site/v210/motion/intro-ripple-dark-still.png" /><source media="(prefers-color-scheme: dark)" srcset="site/v210/motion/intro-ripple-light.png" /><img src="site/v210/motion/intro-ripple-dark.png" width="260" alt="Water ripples pulsing during a long song intro" title="Water ripples pulsing during a long song intro" /></picture></a></td>
+    <td width="33%" align="center" valign="middle"><a href="https://shima.miruku.tech/#rose-showcase"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/rose-5.png" /><img src="site/native/rose-5-motion.png" width="235" alt="Watch the interlude light up and try six rose windows" title="Watch the interlude light up and try six rose windows" /></picture></a></td>
+    <td width="33%" align="center" valign="middle"><a href="https://shima.miruku.tech/?preview=orb#music"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/orb-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/orb-light-motion.png" /><img src="site/native/orb-dark-motion.png" width="250" alt="Background music orb beside the clock" title="Background music orb beside the clock" /></picture></a></td>
   </tr>
 </table>
 
@@ -96,7 +104,7 @@ These clips show the Windows app with sample data. Select a preview to try it on
   </tr>
 </table>
 
-**Codex and the toolbar**　Enable Codex Quota in Settings → Plugins to see usage and reasoning effort. Right-click the island to change views. Manage task alerts under Settings → Features.
+**Codex, hidden accounts & the toolbar**　Enable Codex Quota in **Settings → Plugins** to keep separate accounts and team seats clear across 5-hour / 7-day limits and reasoning tiers. Hiding an account hides its quota and plan on the island too. Right-click the island to switch views, and manage task alerts (input, completion, interruption, errors and AGY runs) under **Settings → Features**.
 
 <table>
   <tr>
@@ -105,12 +113,16 @@ These clips show the Windows app with sample data. Select a preview to try it on
   </tr>
 </table>
 
-**Antigravity usage and tasks**　Check remaining quota and reset times for Gemini and other models. When Codex runs alongside Antigravity, the orb shows the combined count. Each task has its own row, including agents that share a session.
+**Antigravity usage, parallel tasks & music-reactive orb**　Check remaining quota and reset times for Gemini and other models. Alongside Codex, the orb merges the count, lists each agent and subagent on its own row with high-reasoning shimmers, and pulses with background music across views.
 
 <table>
   <tr>
     <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/#antigravity"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/quota-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/quota-light-motion.png" /><img src="site/native/quota-dark-motion.png" width="400" alt="Antigravity quotas and reset times" title="Antigravity quotas and reset times" /></picture></a></td>
-    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/?preview=context#antigravity"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/report-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/report-light-motion.png" /><img src="site/native/report-dark-motion.png" width="400" alt="Context breakdown and task progress" title="Context breakdown and task progress" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/?preview=context#antigravity"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/report-en-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/report-light-motion.png" /><img src="site/native/report-en-dark-motion.png" width="400" alt="Context breakdown and task progress" title="Context breakdown and task progress" /></picture></a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/#whatsnew-tasks"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="site/v210/motion/music-orb-en-light-still.png" /><source media="(prefers-reduced-motion: reduce)" srcset="site/v210/motion/music-orb-en-dark-still.png" /><source media="(prefers-color-scheme: dark)" srcset="site/v210/motion/music-orb-en-light.png" /><img src="site/v210/motion/music-orb-en-dark.png" width="320" alt="Task orb pulsing with background music across views" title="Task orb pulsing with background music across views" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/#whatsnew-tasks"><picture><source media="(prefers-color-scheme: dark)" srcset="site/v210/codex-hidden-en-light.png" /><img src="site/v210/codex-hidden-en-dark.png" width="380" alt="Hidden Codex account hiding quota and plan on the island" title="Hidden Codex account hiding quota and plan on the island" /></picture></a></td>
   </tr>
 </table>
 
@@ -118,12 +130,19 @@ These clips show the Windows app with sample data. Select a preview to try it on
 
 **Time and weather**　Expand the clock to see seconds and the time zone. Enable **Settings → Features → Weather** for a three-hour rain forecast.
 
-**[Chimes and reminders](https://shima.miruku.tech/#whatsnew-chime)**　Under Settings → Features, schedule chimes on the hour, every half hour or every 15 minutes. You can also use only custom times. Add up to 24, each with its own note.
-
 <table>
   <tr>
     <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/?preview=clock#demo"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/clock-dark.png" /><source media="(prefers-color-scheme: dark)" srcset="site/native/clock-light-motion.png" /><img src="site/native/clock-dark-motion.png" width="400" alt="Local time with seconds and UTC offset" title="Local time with seconds and UTC offset" /></picture></a></td>
-    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/?preview=weather#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/rain.png" /><img src="site/native/rain-motion.png" width="400" alt="Three-hour rain forecast" title="Three-hour rain forecast" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/?preview=weather#system"><picture><source media="(prefers-reduced-motion: reduce)" srcset="site/native/rain.png" /><img src="site/native/rain-motion.png" width="400" alt="Three-hour rain forecast with Open-Meteo and OpenStreetMap attribution" title="Three-hour rain forecast" /></picture></a></td>
+  </tr>
+</table>
+
+**[Chimes & redesigned system alerts](https://shima.miruku.tech/#whatsnew-chime)**　Under **Settings → Features**, schedule chimes hourly, half-hourly, every 15 minutes or on custom times only, with **active hours** and up to 24 notes. USB (`E: in` / `E: out`) and Wi-Fi (`Wi-Fi` / `No Wi-Fi`) alerts also feature a redesigned capsule style.
+
+<table>
+  <tr>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/#whatsnew-chime"><picture><source media="(prefers-color-scheme: dark)" srcset="site/v210/chime-en-light.png" /><img src="site/v210/chime-en-dark.png" width="280" alt="Custom chime capsule with note" title="Custom chime capsule with note" /></picture></a></td>
+    <td width="50%" align="center" valign="middle"><a href="https://shima.miruku.tech/#whatsnew-chime"><picture><source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="site/v210/motion/system-alerts-light-still.png" /><source media="(prefers-reduced-motion: reduce)" srcset="site/v210/motion/system-alerts-dark-still.png" /><source media="(prefers-color-scheme: dark)" srcset="site/v210/motion/system-alerts-light.png" /><img src="site/v210/motion/system-alerts-dark.png" width="310" alt="Redesigned USB and Wi-Fi alert capsules" title="Redesigned USB and Wi-Fi alert capsules" /></picture></a></td>
   </tr>
 </table>
 
@@ -152,16 +171,38 @@ These clips show the Windows app with sample data. Select a preview to try it on
 On first launch, choose whether to enable live lyrics, weather and clipboard history. Click the island to expand it. Right-click the tray icon to open Settings, then use `Ctrl+K` or `Ctrl+F` to search. Set your own shortcuts in Features → Hotkeys.
 
 <details>
-<summary><strong>See the settings</strong> · Timing, lyric matching, chimes and first launch</summary>
+<summary><strong>See the settings</strong> · Timing, lyric picker, chimes, auto-hide, search, diagnostics & first launch</summary>
 
 <table>
   <tr>
-    <td width="50%" align="center" valign="top"><strong>Adjust timing by player</strong><br/><a href="site/v210/detail-timing-en.png"><img src="site/v210/detail-timing-en.png" width="400" alt="Adjust timing by player" /></a><br/><a href="https://shima.miruku.tech/#whatsnew-timing">View demo</a></td>
-    <td width="50%" align="center" valign="top"><strong>Choose lyric sources and versions</strong><br/><a href="site/v210/detail-sources-en.png"><img src="site/v210/detail-sources-en.png" width="400" alt="Choose lyric sources and versions" /></a><br/><a href="https://shima.miruku.tech/#whatsnew-timing">View demo</a></td>
+    <td width="50%" align="center" valign="top"><strong>Adjust timing by player (±2000 ms)</strong><br/><a href="site/v210/detail-timing-en.png"><img src="site/v210/detail-timing-en.png" width="400" alt="Adjust timing by player" /></a><br/><a href="https://shima.miruku.tech/#whatsnew-timing">View demo</a></td>
+    <td width="50%" align="center" valign="top"><strong>Find another lyric version (NetEase)</strong><br/><a href="site/v210/lyric-versions-en.png"><img src="site/v210/lyric-versions-en.png" width="400" alt="NetEase lyric candidate picker" /></a><br/><a href="https://shima.miruku.tech/#whatsnew-timing">View demo</a></td>
   </tr>
   <tr>
-    <td width="50%" align="center" valign="top"><strong>Schedule chimes and custom times</strong><br/><a href="site/v210/detail-chime-en.png"><img src="site/v210/detail-chime-en.png" width="400" alt="Schedule chimes and custom times" /></a><br/><a href="https://shima.miruku.tech/#whatsnew-chime">View demo</a></td>
-    <td width="50%" align="center" valign="top"><strong>Choose your first-run settings</strong><br/><a href="site/v210/onboarding-en.png"><img src="site/v210/onboarding-en.png" width="283" alt="Choose your first-run settings" /></a><br/><a href="site/v210/onboarding-en.png">Full size</a></td>
+    <td width="50%" align="center" valign="top"><strong>Chimes, active hours & custom notes</strong><br/><a href="site/v210/detail-chime-en.png"><img src="site/v210/detail-chime-en.png" width="400" alt="Schedule chimes and custom times" /></a><br/><a href="https://shima.miruku.tech/#whatsnew-chime">View demo</a></td>
+    <td width="50%" align="center" valign="top"><strong>Top-edge auto-hide</strong><br/><a href="site/v210/detail-edge-en.png"><img src="site/v210/detail-edge-en.png" width="400" alt="Auto-hide settings" /></a><br/><a href="https://shima.miruku.tech/#whatsnew-edge">View demo</a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><strong>Settings fuzzy search (Ctrl+K / Ctrl+F)</strong><br/><a href="site/v210/detail-search-en.png"><img src="site/v210/detail-search-en.png" width="400" alt="Settings fuzzy search" /></a></td>
+    <td width="50%" align="center" valign="top"><strong>Redacted diagnostic export</strong><br/><a href="site/v210/detail-diagnostics-en.png"><img src="site/v210/detail-diagnostics-en.png" width="400" alt="Export redacted diagnostics under About &amp; data" /></a></td>
+  </tr>
+  <tr>
+    <td width="50%" align="center" valign="top"><strong>Hidden accounts (hides quota &amp; plan)</strong><br/><a href="site/v210/detail-codex-hidden-en.png"><img src="site/v210/detail-codex-hidden-en.png" width="400" alt="Hidden accounts settings" /></a></td>
+    <td width="50%" align="center" valign="top"><strong>Choose your first-run settings</strong><br/><a href="site/v210/onboarding-en.png"><img src="site/v210/onboarding-en.png" width="283" alt="Choose your first-run settings" /></a></td>
+  </tr>
+</table>
+
+</details>
+
+<details>
+<summary><strong>Time-of-day sign-in greetings</strong> · Morning, afternoon, evening &amp; night</summary>
+
+<table>
+  <tr>
+    <td width="25%" align="center" valign="middle"><strong>Morning</strong><br/><picture><source media="(prefers-color-scheme: dark)" srcset="site/v210/morning-en-light.png" /><img src="site/v210/morning-en-dark.png" width="180" alt="Morning handwritten greeting" /></picture></td>
+    <td width="25%" align="center" valign="middle"><strong>Afternoon</strong><br/><picture><source media="(prefers-color-scheme: dark)" srcset="site/v210/afternoon-en-light.png" /><img src="site/v210/afternoon-en-dark.png" width="180" alt="Afternoon handwritten greeting" /></picture></td>
+    <td width="25%" align="center" valign="middle"><strong>Evening</strong><br/><picture><source media="(prefers-color-scheme: dark)" srcset="site/v210/evening-en-light.png" /><img src="site/v210/evening-en-dark.png" width="180" alt="Evening handwritten greeting" /></picture></td>
+    <td width="25%" align="center" valign="middle"><strong>Night</strong><br/><picture><source media="(prefers-color-scheme: dark)" srcset="site/v210/night-en-light.png" /><img src="site/v210/night-en-dark.png" width="180" alt="Night handwritten greeting" /></picture></td>
   </tr>
 </table>
 
@@ -180,9 +221,9 @@ gh attestation verify Shima-Setup.exe --repo Miruku-H/Shima
 - **Local data.** Shima collects no telemetry. Settings and file shelf records stay on your device. Clipboard history is on by default. Windows DPAPI encrypts saved text for the current user. Shima skips content marked sensitive or excluded from history. You can disable the feature in Settings.
 - **Lyrics and weather.** When enabled, live lyrics may use NetEase Music, AMLL TTML DB and LRCLIB. Weather, precipitation forecasts and alerts are opt-in under **Features → Weather**, with weather data by [Open-Meteo](https://open-meteo.com/) (CC BY 4.0) and reverse geocoding by [OpenStreetMap](https://www.openstreetmap.org/copyright) (© OpenStreetMap contributors, ODbL).
 - **Antigravity.** When Shima detects `~/.gemini/antigravity`, it reads local session databases and synced data in read-only mode. It prefers `shima-quota-sync` and also supports `agy-powertools`. This module makes no network requests, reads no credentials and displays no email addresses. You can turn it off.
-- **Plugins.** The Codex companion requires separate consent. It runs with your user permissions and can access files and the network. Quota comes from the local client. Usage and context statistics come from local session logs. DPAPI encrypts note and task text. Shared settings exclude that text and plugin permissions.
+- **Plugins & shared settings.** The Codex companion requires separate consent. It runs with your user permissions and can access files and the network. Quota comes from the local client, usage and context statistics come from local session logs, and hiding an account hides its quota and plan on the island too. DPAPI encrypts note and task text; shared settings exclude that text and plugin permissions while preserving the recipient’s lyrics, weather, clipboard and retention preferences.
 - **Updates and feedback.** On startup, Shima anonymously checks an Ed25519-signed update manifest. You can disable this check. Feedback is sent only when you submit it.
-- **What’s New and diagnostics.** Open **Settings → About & data** to review changes or save a redacted diagnostic report locally.
+- **What’s New and diagnostics.** Open **Settings → About & data** to review changes or save a redacted diagnostic report locally (with redaction for multiple cookies, quoted credentials and partial log lines).
 
 </details>
 
