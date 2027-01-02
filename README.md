@@ -219,6 +219,7 @@ gh attestation verify Shima-Setup.exe --repo Miruku-H/Shima
 <summary><strong>隐私与联网</strong>　哪些数据留在本机？</summary>
 
 - **本机数据。** Shima 不收集遥测。设置和文件中转记录保存在本机。剪贴板历史默认开启，落盘文本由 Windows DPAPI 按当前用户加密，跳过标记为敏感或禁止进入历史的内容。可在设置中关闭。
+- **个人音乐动效（开发版）。** 个人动效包由 Windows 按当前用户加密，单独保存在本机。更新程序会保留它，分享配置不会带上它。没有动效包时，歌词和间奏彩窗照常显示。
 - **歌词与天气。** 开启逐句歌词后，Shima 可查询网易云音乐、AMLL TTML DB 与 LRCLIB。天气、降水预报与预警需要在「功能 → 天气」中开启，天气数据由 [Open-Meteo](https://open-meteo.com/)（CC BY 4.0）提供，逆地理编码地名来自 [OpenStreetMap](https://www.openstreetmap.org/copyright)（© OpenStreetMap contributors，ODbL）。
 - **Antigravity。** 检测到 `~/.gemini/antigravity` 后，模块会只读访问本地会话数据库和同步数据，优先使用 `shima-quota-sync`，兼容 `agy-powertools`。模块不联网、不读凭据、不展示邮箱，可随时关闭。
 - **插件与分享配置。** Codex 伴生程序需要单独确认，以当前用户权限运行，可访问文件和网络；额度来自本机客户端，用量和上下文来自本地会话日志，隐藏账号后其额度与套餐同步从岛上隐藏。待办与便签正文由 DPAPI 加密；分享配置不含正文与插件授权，并保留接收者原有的歌词、天气、剪贴板开关及历史保留期限。

@@ -1635,7 +1635,7 @@
             <p class="x-eyebrow" data-i="prEy">隐私</p>
             <h2 class="x-h2 x-rev" data-i="prH" style="margin-bottom: 64px">哪些数据留在本机，哪些功能需要联网？</h2>
             <div class="x-priv">
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">本地存储</h3><p data-i="pr1P">设置、剪贴板历史和文件中转记录保存在本机，Shima 不收集遥测数据。剪贴板历史默认开启，落盘文本由 Windows DPAPI 按当前用户加密，跳过敏感内容并可随时关闭。分享配置会保留接收者的歌词、天气、剪贴板开关与保留期限，诊断报告也先在本地脱敏再导出。</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">本地存储</h3><p data-i="pr1P">设置、剪贴板历史和文件中转记录保存在本机，Shima 不收集遥测数据。剪贴板历史默认开启，落盘文本由 Windows DPAPI 按当前用户加密，跳过敏感内容并可随时关闭。分享配置会保留接收者的歌词、天气、剪贴板开关与保留期限，诊断报告也先在本地脱敏再导出。开发版会单独加密保存个人音乐动效，更新时保留，分享配置时不会带上。</p></div>
               <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">歌词、天气与更新</h3><p data-i="pr2P">歌词和天气默认关闭。开启后，Shima 会向相应服务查询歌词或天气（天气数据由 <a class="x-ul" href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a>（CC BY 4.0）提供，地名解析来自 <a class="x-ul" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a>（ODbL））。自动更新单独检查带数字签名的版本清单，可在设置中关闭。</p></div>
               <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr3T">Antigravity 用量</h3><p data-i="pr3P">Shima 在本机只读获取用量与任务进度，不读取账号密码或访问令牌。你可以为账号设置本机别名，隐藏账号后其额度与套餐也会同步从岛上隐藏。</p></div>
             </div>
@@ -2022,7 +2022,7 @@
           prEy: "Privacy",
           prH: "What stays on your PC and what goes online",
           pr1T: "Stored on your PC",
-          pr1P: "Settings, clipboard history, and file shelf entries stay on your PC; Shima collects no telemetry. Clipboard history is on by default, encrypted locally per user with Windows DPAPI, skips sensitive items and can be disabled anytime. Shared settings preserve the recipient’s lyrics, weather, clipboard and retention preferences, and diagnostic reports are redacted locally before export.",
+          pr1P: "Settings, clipboard history and file shelf entries stay on your PC. Shima collects no telemetry. Clipboard history is on by default, encrypted locally per user with Windows DPAPI, skips sensitive items and can be disabled anytime. Shared settings preserve the recipient’s lyrics, weather, clipboard and retention preferences, and diagnostic reports are redacted locally before export. In development builds, personal music visuals stay encrypted on your PC across updates and are excluded from shared settings.",
           pr2T: "Online services",
           pr2P: "Lyrics and weather are off by default. Enabling either lets Shima query the relevant service (weather by <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a> (CC BY 4.0) and reverse geocoding by <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a> (ODbL)). Update checks use a digitally signed release manifest and can be disabled separately.",
           pr3T: "Antigravity data",
