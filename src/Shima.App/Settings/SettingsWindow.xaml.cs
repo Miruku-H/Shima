@@ -1514,6 +1514,7 @@ public partial class SettingsWindow : Window
         AboutAuthorCopyrightText.Text = Loc.Settings.AboutAuthorCopyright;
         AboutContributorsCreditText.Text = Loc.Settings.AboutContributorsCredit;
         AboutVisualCreditsText.Text = Loc.Settings.AboutVisualCredits;
+        AboutVisualCreditsText.Visibility = AboutVisualCreditsText.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         AboutPrivacyPromiseText.Text = Loc.Settings.AboutPrivacyPromise;
         DataPrivacyHintText.Text = Loc.Settings.DataPrivacyHint;
         LocalDataSizeLabelText.Text = Loc.Settings.LocalDataSizeLabel;

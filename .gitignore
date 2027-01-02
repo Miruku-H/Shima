@@ -73,6 +73,9 @@ Thumbs.db
 .DS_Store
 Desktop.ini
 
+# Personal visual packs belong outside the repository and distribution tree
+scene-*.local
+
 # 编辑器
 .vs/
 .idea/

@@ -21,7 +21,7 @@ namespace Shima.Tests;
 /// 2. NormalizeTrackMetadata 在空专辑且存在带空白 U+2014 长破折号时的首段拆分与多破折号专辑保留；
 /// 3. 边界护栏：非空专辑不拆、非 Apple 播放器不拆、空左侧/空右侧/无空白破折号/连字符/短破折号/null 与纯空白；
 /// 4. MediaSessionProvider 集成链路：快照发布、TrackLyricOffsetTarget、RecentMediaStore、LyricsService 查询入参，
-///    以及下游艺人开场（KAF / Alan Walker / Miku）与 Rrhar'il 匹配兼容性。
+///    以及下游艺人开场（KAF / Alan Walker / Miku）与 Day'light 匹配兼容性。
 /// </summary>
 public sealed class AppleMusicMetadataTests(Xunit.Abstractions.ITestOutputHelper output)
 {
@@ -219,12 +219,13 @@ public sealed class AppleMusicMetadataTests(Xunit.Abstractions.ITestOutputHelper
             introOk,
             $"kaf=({kafArtist}/{kafAlbum}), aw=({awArtist}/{awAlbum}), miku=({mikuArtist}/{mikuAlbum})");
 
-        var (rrArtist, rrAlbum) = MediaSessionProvider.NormalizeTrackMetadata(AppleMusicAumid, "Team Grimoire \u2014 Phigros OST", "");
-        var (rrExtArtist, rrExtAlbum) = MediaSessionProvider.NormalizeTrackMetadata(AppleMusicAumid, "Team Grimoire \u2014 Rrhar'il (Extended)", "");
-        var rrMatch = RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il", rrArtist, rrAlbum, null);
-        var rrRejectExtended = !RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il", rrExtArtist, rrExtAlbum, TimeSpan.FromSeconds(132.6));
+        using var scene = new TrackSceneFixture();
+        var (rrArtist, rrAlbum) = MediaSessionProvider.NormalizeTrackMetadata(AppleMusicAumid, "Demo Band \u2014 Arcade OST", "");
+        var (rrExtArtist, rrExtAlbum) = MediaSessionProvider.NormalizeTrackMetadata(AppleMusicAumid, "Demo Band \u2014 Day'light (Extended)", "");
+        var rrMatch = TrackSceneTimeline.Matches("Day'light", rrArtist, rrAlbum, null);
+        var rrRejectExtended = !TrackSceneTimeline.Matches("Day'light", rrExtArtist, rrExtAlbum, TimeSpan.FromSeconds(125.6));
 
-        check("下游 RrharilTrackMatcher 受益于拆分后的 Album 字段（放行 Phigros 专辑并拦截 Extended 专辑）",
+        check("下游 TrackSceneTimeline 受益于拆分后的 Album 字段（放行 Arcade 专辑并拦截 Extended 专辑）",
             rrMatch && rrRejectExtended,
             $"rrMatch={rrMatch} ({rrArtist}/{rrAlbum}), rrRejectExtended={rrRejectExtended} ({rrExtArtist}/{rrExtAlbum})");
     }

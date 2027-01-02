@@ -34,7 +34,7 @@ public partial class IslandWindow
         AlanWalker,
         Kaf,
         Miku,
-        Rrharil,
+        TrackScene,
     }
 
     private ArtistIntroKind _artistIntroKind;
@@ -206,7 +206,7 @@ public partial class IslandWindow
     private bool HighFpsLyricFxMoving => _echoActive
         || _kineticActive
         || IsArtistIntroActive
-        || IsRrharilShowAnimating
+        || IsTrackSceneAnimating
         || _roseExitActive
         || IsIntroTideAnimating
         || IsExpandedInstrumentalSheenAnimating
@@ -584,8 +584,8 @@ public partial class IslandWindow
         var emblemKind = ArtistIntroKind.None;
         if (_activity is not null && string.Equals(_activity.ProviderId, MediaViewId, StringComparison.Ordinal))
         {
-            emblemKind = IsRrharilShowTrack(_activity)
-                ? ArtistIntroKind.Rrharil
+            emblemKind = HasTrackScene(_activity)
+                ? ArtistIntroKind.TrackScene
                 : GetCachedArtistIntroKind(_activity.Title, _activity.Subtitle);
         }
 
@@ -2098,7 +2098,7 @@ public partial class IslandWindow
         IslandVisualState state,
         bool specialBanner,
         bool showPluginPeek,
-        bool rrharilOverride,
+        bool trackSceneOverride,
         bool inInterlude,
         bool instrumental)
     {
@@ -2108,7 +2108,7 @@ public partial class IslandWindow
             || showPluginPeek
             || PluginCardOpen
             || IsArtistIntroActive
-            || rrharilOverride
+            || trackSceneOverride
             || inInterlude
             || instrumental
             || _roseExitActive

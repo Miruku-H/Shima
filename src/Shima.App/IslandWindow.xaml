@@ -180,8 +180,8 @@
                   Cursor="Hand"
                   ClipToBounds="False">
 
-                <!-- Rrhar'il 发光台词 10 秒期间岛外放射光晕（位于 BodyShape 下方，非激活时段 Collapsed 0% CPU） -->
-                <r:RrharilGlowOverlayView x:Name="RrharilGlowOverlay"
+                <!-- Local scene glow is collapsed during ordinary playback. -->
+                <r:TrackSceneGlowOverlayView x:Name="TrackSceneGlowOverlay"
                                           Width="680" Height="168"
                                           HorizontalAlignment="Center"
                                           VerticalAlignment="Center"
@@ -1623,8 +1623,8 @@
                                                Opacity="0"
                                                Visibility="Collapsed"
                                                IsHitTestVisible="False"/>
-                        <!-- Phigros 版 Rrhar'il 单曲专属五幕演出视图（时钟双滑键 / Rrhar'il + AT 17 / 发光动态作业 / 02:10.105 敲钟 φ） -->
-                        <r:RrharilShowView x:Name="RrharilShow"
+                        <!-- Local scene content, clipped to the island. -->
+                        <r:TrackSceneView x:Name="TrackScene"
                                            Width="560" Height="140"
                                            HorizontalAlignment="Center"
                                            VerticalAlignment="Center"
@@ -1632,10 +1632,10 @@
                                            Opacity="0"
                                            Visibility="Collapsed"
                                            IsHitTestVisible="False">
-                            <r:RrharilShowView.RenderTransform>
-                                <ScaleTransform x:Name="RrharilShowScale"/>
-                            </r:RrharilShowView.RenderTransform>
-                        </r:RrharilShowView>
+                            <r:TrackSceneView.RenderTransform>
+                                <ScaleTransform x:Name="TrackSceneScale"/>
+                            </r:TrackSceneView.RenderTransform>
+                        </r:TrackSceneView>
                     </Grid>
 
                     <!-- ===== 展开态（宽度由代码按标题实测宽度设置）===== -->

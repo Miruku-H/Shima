@@ -2098,7 +2098,7 @@ public partial class IslandWindow : Window
         }
 
         HandleArtistIntroOnActivity(activity, prevActivity);
-        HandleRrharilOnActivity(activity);
+        HandleTrackSceneOnActivity(activity);
 
         RefreshProgress();
 
@@ -3091,7 +3091,7 @@ public partial class IslandWindow : Window
     {
         var hasArt = activity.Artwork is not null || !string.IsNullOrEmpty(activity.Glyph);
         var media = string.Equals(activity.ProviderId, MediaViewId, StringComparison.Ordinal);
-        var hasEmblem = media && (IsRrharilShowTrack(activity) || ResolveArtistIntroKind(activity.Title, activity.Subtitle) != ArtistIntroKind.None);
+        var hasEmblem = media && (HasTrackScene(activity) || ResolveArtistIntroKind(activity.Title, activity.Subtitle) != ArtistIntroKind.None);
         var hasBadge = media && activity.SourceAppIcon is not null;
         var rightReserve = ComputeExpandedHeaderRightReserve(hasBadge, hasEmblem);
         var rightBudget = Math.Max(120.0, _expandedWidth - (ExpandedPad * 2.0) - (hasArt ? ExpandedArtSize + ExpandedGap : 0) - rightReserve);
@@ -3246,7 +3246,7 @@ public partial class IslandWindow : Window
         {
             var titleSingle = MeasureText(activity.Title, 15, FontWeights.SemiBold, ppd);
             var subSingle = MeasureText(activity.Subtitle ?? "", 12, FontWeights.Normal, ppd);
-            var hasEmblem = IsRrharilShowTrack(activity) || ResolveArtistIntroKind(activity.Title, activity.Subtitle) != ArtistIntroKind.None;
+            var hasEmblem = HasTrackScene(activity) || ResolveArtistIntroKind(activity.Title, activity.Subtitle) != ArtistIntroKind.None;
             var hasBadge = activity.SourceAppIcon is not null;
             var rightReserve = ComputeExpandedHeaderRightReserve(hasBadge, hasEmblem);
             var rightNeeded = Math.Max(subSingle, Math.Ceiling(titleSingle * 0.54)) + rightReserve;
@@ -5016,8 +5016,8 @@ public partial class IslandWindow : Window
         }
 
         var wasRoseVisible = _roseMix.Target > 0.5 || _roseMix.Current > 0.45;
-        var rrharilOverride = IsRrharilShowOverrideActive;
-        var inInterlude = !MotionPreferences.IsReducedMotion && !specialBanner && !showPluginPeek && !PluginCardOpen && !IsArtistIntroActive && !rrharilOverride && state == IslandVisualState.Pill && _activity?.Cue?.End is not null;
+        var trackSceneOverride = IsTrackSceneOverrideActive;
+        var inInterlude = !MotionPreferences.IsReducedMotion && !specialBanner && !showPluginPeek && !PluginCardOpen && !IsArtistIntroActive && !trackSceneOverride && state == IslandVisualState.Pill && _activity?.Cue?.End is not null;
         var roseOpening = inInterlude && _activity!.IsPlaying && _activity.OpeningAfterInterlude;
         var rose = inInterlude && !roseOpening;
         if (rose)
@@ -5069,11 +5069,11 @@ public partial class IslandWindow : Window
             }
         }
 
-        var instrumental = !specialBanner && !showPluginPeek && !PluginCardOpen && !IsArtistIntroActive && !rrharilOverride && state == IslandVisualState.Pill && _activity?.IsInstrumental == true && !inInterlude;
+        var instrumental = !specialBanner && !showPluginPeek && !PluginCardOpen && !IsArtistIntroActive && !trackSceneOverride && state == IslandVisualState.Pill && _activity?.IsInstrumental == true && !inInterlude;
         _instrumentalMix.Configure(instrumental ? 220 : 380, instrumental ? 29 : 39);
         _instrumentalMix.SetTarget(instrumental ? 1 : 0);
 
-        UpdateIntroLiquidTideEligibility(state, specialBanner, showPluginPeek, rrharilOverride, inInterlude, instrumental);
+        UpdateIntroLiquidTideEligibility(state, specialBanner, showPluginPeek, trackSceneOverride, inInterlude, instrumental);
 
         // 严格互斥：最近播放卡片优先于 AGY 额度卡片（防止点击音乐标签但无实况播放时回落到 AGY 额度视图）
         var showRecentMedia = !specialBanner
@@ -5338,9 +5338,9 @@ public partial class IslandWindow : Window
                         targetRadius = PillRadius;
                         break;
                     }
-                    if (rrharilOverride)
+                    if (trackSceneOverride)
                     {
-                        var (rw, rh, rr) = GetActiveRrharilPillSize();
+                        var (rw, rh, rr) = GetActiveTrackScenePillSize();
                         var maxRrW = PillMaxWidth;
                         if (wantSplit)
                         {
@@ -6482,7 +6482,7 @@ public partial class IslandWindow : Window
             HighFpsLyricFxMoving,
             IsScrolling,
             IsLyricScrolling,
-            _kineticActive || IsArtistIntroActive || IsRrharilShowAnimating || _roseExitActive || IsWifiLiquidAnimating,
+            _kineticActive || IsArtistIntroActive || IsTrackSceneAnimating || _roseExitActive || IsWifiLiquidAnimating,
             IsAgyAnimating,
             IsAgyTaskSheenAnimating || IsModelTierFxAnimating,
             IsMarqueeScrolling);
@@ -6532,7 +6532,7 @@ public partial class IslandWindow : Window
         StepEcho(dt);
         StepKineticTitleToLyric(dt);
         StepArtistIntro(dt);
-        StepRrharilShow(dt);
+        StepTrackScene(dt);
         StepRoseExit(dt);
         StepInstrumental(dt);
         StepIntroLiquidTide(dt);
@@ -6934,7 +6934,7 @@ public partial class IslandWindow : Window
             ApplyInstrumental(w, compact * oldGate);
             ApplyRose(w, compact * oldGate, frameDt);
             ApplyArtistIntro(w, _height.Current, compact * oldGate);
-            ApplyRrharilShow(compact * oldGate);
+            ApplyTrackScene(compact * oldGate);
             ApplyIntroLiquidTide(w, _height.Current, compact * oldGate, frameDt);
             ApplyCompactModelTierVisuals(
                 w,

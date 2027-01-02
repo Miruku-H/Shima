@@ -449,8 +449,8 @@ public sealed class UpdateUiTests(Xunit.Abstractions.ITestOutputHelper output)
 
                 var defaultAutoCheck = win.AutoCheckUpdatesBox.IsChecked == true;
                 var neutralAgyEn = Loc.Settings.AgySyncToolButton == "Standalone Quota Sync";
-                var privacyMentionsUpdate = win.AboutVisualCreditsText.Text.Contains("Phigros by Pigeon Games", StringComparison.Ordinal)
-                    && win.AboutVisualCreditsText.Text.Contains("unofficial", StringComparison.Ordinal)
+                var privacyMentionsUpdate = win.AboutVisualCreditsText.Visibility == Visibility.Collapsed
+                    && string.IsNullOrEmpty(win.AboutVisualCreditsText.Text)
                     && win.AboutPrivacyPromiseText.Text.Contains("turned off above", StringComparison.OrdinalIgnoreCase)
                     && !win.AboutPrivacyPromiseText.Text.Contains("turned off below", StringComparison.OrdinalIgnoreCase)
                     && win.AboutPrivacyPromiseText.Text.Contains("zero telemetry", StringComparison.OrdinalIgnoreCase);
@@ -478,9 +478,7 @@ public sealed class UpdateUiTests(Xunit.Abstractions.ITestOutputHelper output)
                 Loc.SetLanguage(UiLanguage.Zh);
                 FlushUi(DispatcherPriority.Loaded);
                 var zhNotesOk = win.UpdateNotesText.Text.Contains("手写", StringComparison.Ordinal)
-                    && win.AboutVisualCreditsText.Text.Contains("非官方", StringComparison.Ordinal)
-                    && win.AboutVisualCreditsText.Text.Contains("原作游戏《Phigros》", StringComparison.Ordinal)
-                    && win.AboutVisualCreditsText.Text.Contains("Pigeon Games", StringComparison.Ordinal)
+                    && win.AboutVisualCreditsText.Visibility == Visibility.Collapsed
                     && Loc.Settings.AgySyncToolButton == "独立额度同步组件";
 
                 // Downloading 42%

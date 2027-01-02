@@ -3,21 +3,17 @@ using System.Buffers.Binary;
 using System.IO;
 using System.Globalization;
 using System.Windows;
-using System.Reflection;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
 namespace Shima.Rendering;
 
-/// <summary>
-/// 懒加载 Rrhar'il 单曲彩蛋的内嵌贴图、系统字体文字与 10 秒 20fps 动态帧包：
-/// 普通歌曲与空闲态零加载（0 B 内存、0% CPU），播放结束时可释放帧缓存。
-/// </summary>
-internal static class RrharilAssets
+/// <summary>Decode only on demand and release the current frame when playback moves on.</summary>
+internal static class TrackSceneAssets
 {
     private static readonly object Sync = new();
-    private static BitmapImage? _flickSprite;
-    private static BitmapImage? _phiSprite;
+    private static BitmapImage? _handSprite;
+    private static BitmapImage? _emblem;
     private static Geometry? _cachedPhraseGeometry;
     private static int _cachedPhraseDpiBucket = -1;
     private static LinearGradientBrush? _rightFeatherMask;
@@ -36,10 +32,6 @@ internal static class RrharilAssets
         get { lock (Sync) return _framePackBytes is not null && _frameCount > 0; }
     }
 
-    /// <summary>
-    /// 后台预加载 1.5 MB 动态帧包并预解码第 0 帧，避免第 4 幕 13.895s 重音当拍在 UI 线程同步阻塞。
-    /// 幂等且仅在真正播放《Rrhar'il》临近第 4 幕时触发，常规听歌仍保持 0 B 内存常驻。
-    /// </summary>
     internal static void PreloadVideoFramesAsync()
     {
         lock (Sync)
@@ -58,28 +50,28 @@ internal static class RrharilAssets
                 _preloadScheduled = false;
                 if (_cachedFrameBitmap is not null) return;
                 try { _ = GetVideoFrameAt(0.0); }
-                catch (Exception ex) { Core.Diag.RecordSwallowed(nameof(RrharilAssets), ex); }
+                catch (Exception ex) { Core.Diag.RecordSwallowed(nameof(TrackSceneAssets), ex); }
             }
         });
     }
 
-    internal static BitmapImage? GetFlickSprite()
+    internal static BitmapImage? GetHandSprite()
     {
-        if (_flickSprite is not null) return _flickSprite;
+        if (_handSprite is not null) return _handSprite;
         lock (Sync)
         {
-            _flickSprite ??= LoadEmbeddedBitmap("Shima.Rrharil.Flick");
-            return _flickSprite;
+            _handSprite ??= LoadBitmap(TrackScenePack.Current?.HandSprite);
+            return _handSprite;
         }
     }
 
-    internal static BitmapImage? GetPhiSprite()
+    internal static BitmapImage? GetEmblem()
     {
-        if (_phiSprite is not null) return _phiSprite;
+        if (_emblem is not null) return _emblem;
         lock (Sync)
         {
-            _phiSprite ??= LoadEmbeddedBitmap("Shima.Rrharil.Phi");
-            return _phiSprite;
+            _emblem ??= LoadBitmap(TrackScenePack.Current?.Emblem);
+            return _emblem;
         }
     }
 
@@ -123,7 +115,7 @@ internal static class RrharilAssets
                 FontWeights.Bold,
                 FontStretches.Normal);
             var ft = new FormattedText(
-                RrharilChoreography.RadiantPhraseText,
+                TrackScenePack.Active.Caption,
                 CultureInfo.CurrentUICulture,
                 FlowDirection.LeftToRight,
                 typeface,
@@ -158,7 +150,7 @@ internal static class RrharilAssets
             if (_framePackBytes is null || _frameOffsets is null || _frameLengths is null || _frameCount <= 0)
                 return null;
 
-            var clamped = Math.Clamp(phraseSeconds, 0.0, 9.999);
+            var clamped = Math.Clamp(phraseSeconds, 0.0, TrackScenePack.Active.PhraseDurationSeconds);
             var idx = Math.Clamp((int)Math.Floor(clamped * _frameFps), 0, _frameCount - 1);
             if (idx == _cachedFrameIndex && _cachedFrameBitmap is not null)
                 return _cachedFrameBitmap;
@@ -166,12 +158,7 @@ internal static class RrharilAssets
             var offset = _frameOffsets[idx];
             var length = _frameLengths[idx];
             using var ms = new MemoryStream(_framePackBytes, offset, length, writable: false);
-            var bmp = new BitmapImage();
-            bmp.BeginInit();
-            bmp.CacheOption = BitmapCacheOption.OnLoad;
-            bmp.StreamSource = ms;
-            bmp.EndInit();
-            bmp.Freeze();
+            var bmp = Decode(ms, jpeg: true);
 
             _cachedFrameIndex = idx;
             _cachedFrameBitmap = bmp;
@@ -196,18 +183,11 @@ internal static class RrharilAssets
     private static void EnsureFramePackLoadedLocked()
     {
         if (_framePackBytes is not null) return;
-        var asm = Assembly.GetExecutingAssembly();
-        using var stream = asm.GetManifestResourceStream("Shima.Rrharil.Frames");
-        if (stream is null) return;
-
-        using var ms = new MemoryStream((int)stream.Length);
-        stream.CopyTo(ms);
-        var buf = ms.ToArray();
-        if (buf.Length < 16) return;
-
+        var buf = TrackScenePack.Current?.Clip;
+        if (buf is null) return;
         var count = (int)BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(0, 4));
         var fps = (int)BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(4, 4));
-        if (count <= 0 || fps <= 0 || buf.Length < 16 + (count * 4)) return;
+        if (count is <= 0 or > 1200 || fps <= 0 || buf.Length < 16 + (count * 4)) return;
 
         var offsets = new int[count];
         var lengths = new int[count];
@@ -215,7 +195,7 @@ internal static class RrharilAssets
         for (var i = 0; i < count; i++)
         {
             var len = (int)BinaryPrimitives.ReadUInt32LittleEndian(buf.AsSpan(16 + (i * 4), 4));
-            if (len <= 0 || cursor + len > buf.Length) return;
+            if (len <= 0 || len > buf.Length - cursor) return;
             offsets[i] = cursor;
             lengths[i] = len;
             cursor += len;
@@ -230,17 +210,36 @@ internal static class RrharilAssets
         _cachedFrameBitmap = null;
     }
 
-    private static BitmapImage? LoadEmbeddedBitmap(string resourceName)
+    private static BitmapImage? LoadBitmap(byte[]? bytes)
     {
-        var asm = Assembly.GetExecutingAssembly();
-        using var stream = asm.GetManifestResourceStream(resourceName);
-        if (stream is null) return null;
-        var bmp = new BitmapImage();
-        bmp.BeginInit();
-        bmp.CacheOption = BitmapCacheOption.OnLoad;
-        bmp.StreamSource = stream;
-        bmp.EndInit();
-        bmp.Freeze();
-        return bmp;
+        if (bytes is null) return null;
+        using var stream = new MemoryStream(bytes, writable: false);
+        return Decode(stream, jpeg: false);
+    }
+
+    private static BitmapImage? Decode(Stream source, bool jpeg)
+    {
+        try
+        {
+            var start = source.Position;
+            BitmapDecoder decoder = jpeg
+                ? new JpegBitmapDecoder(source, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None)
+                : new PngBitmapDecoder(source, BitmapCreateOptions.DelayCreation, BitmapCacheOption.None);
+            if (decoder.Frames.Count != 1 || decoder.Frames[0].PixelWidth is <= 0 or > 2048
+                || decoder.Frames[0].PixelHeight is <= 0 or > 2048) return null;
+            source.Position = start;
+            var bmp = new BitmapImage();
+            bmp.BeginInit();
+            bmp.CacheOption = BitmapCacheOption.OnLoad;
+            bmp.StreamSource = source;
+            bmp.EndInit();
+            bmp.Freeze();
+            return bmp;
+        }
+        catch (Exception ex) when (ex is IOException or ArgumentException or FormatException
+            or NotSupportedException or InvalidOperationException or System.Runtime.InteropServices.COMException)
+        {
+            return null;
+        }
     }
 }

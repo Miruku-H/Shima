@@ -4418,7 +4418,7 @@ public sealed partial class MediaSessionProvider : IIslandProvider
             if (isPlaying)
             {
                 var hasLyrics = lyrics is not null;
-                var fastSongShow = Rendering.RrharilTrackMatcher.IsPhigrosRrharil(title, artist, album, showTrackDuration);
+                var fastSongShow = Rendering.TrackSceneTimeline.Matches(title, artist, album, showTrackDuration);
                 var dueMs = ComputeNextTickDelayMs(
                     isPlaying: true,
                     hasLyrics: hasLyrics,

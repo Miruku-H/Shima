@@ -778,12 +778,12 @@ public sealed class AudioLatencyTests(Xunit.Abstractions.ITestOutputHelper outpu
         // ---- 18. 单曲独立歌词偏移记忆（AppConfig 键隔离/容量/重置/导出导入 + MediaSessionProvider 叠加生效 + Loc 状态）----
         {
             // (a) 键生成与隔离：有曲目 ID 优先 id:，无 ID 回落规范化 t:title|artist
-            var keyId1 = AppConfig.BuildTrackLyricOffsetKey("Rrhar'il", "Team Grimoire", "ncm:1890892652");
-            var keyId2 = AppConfig.BuildTrackLyricOffsetKey("Rrhar'il", "Team Grimoire", "ncm:9999999999");
+            var keyId1 = AppConfig.BuildTrackLyricOffsetKey("Day'light", "Demo Band", "ncm:1234567890");
+            var keyId2 = AppConfig.BuildTrackLyricOffsetKey("Day'light", "Demo Band", "ncm:9999999999");
             var keyTitleArtist = AppConfig.BuildTrackLyricOffsetKey("  Night   Dancer ", " imase ", null);
             var keyTitleOnly = AppConfig.BuildTrackLyricOffsetKey("Instrumental", "", null);
             var keyEmpty = AppConfig.BuildTrackLyricOffsetKey("  ", "Artist", null);
-            var keyOk = keyId1 == "id:ncm:1890892652"
+            var keyOk = keyId1 == "id:ncm:1234567890"
                 && keyId2 == "id:ncm:9999999999"
                 && keyId1 != keyId2
                 && keyTitleArtist == "t:night dancer|imase"
@@ -834,22 +834,22 @@ public sealed class AudioLatencyTests(Xunit.Abstractions.ITestOutputHelper outpu
                 provider.ActivityChanged += a => lastAct = a;
                 provider.CurrentTrackChanged += () => trackChangedCount++;
 
-                // 曲目 1（ncm:1890892652，单曲偏移 +140ms，叠加全局 -200ms -> 生效 -60ms）
-                provider.SetSyntheticTrackForTest("cloudmusic.exe", "Rrhar'il", "Team Grimoire", genre: "NCM-1890892652", trackDuration: TimeSpan.FromSeconds(152));
+                // 曲目 1（ncm:1234567890，单曲偏移 +140ms，叠加全局 -200ms -> 生效 -60ms）
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "Day'light", "Demo Band", genre: "NCM-1234567890", trackDuration: TimeSpan.FromSeconds(152));
                 provider.PublishSyntheticStateForTest(Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(152), DateTime.UtcNow);
                 var target1 = provider.GetCurrentTrackOffsetTarget();
                 var posWithTrackOffset = lastAct?.TrackPosition;
 
                 // 切到同歌名不同 ID 曲目 2（ncm:9999999999，单曲偏移 0 -> 仅全局 -200ms）
                 clk += 100;
-                provider.SetSyntheticTrackForTest("cloudmusic.exe", "Rrhar'il", "Team Grimoire", genre: "NCM-9999999999", trackDuration: TimeSpan.FromSeconds(152));
+                provider.SetSyntheticTrackForTest("cloudmusic.exe", "Day'light", "Demo Band", genre: "NCM-9999999999", trackDuration: TimeSpan.FromSeconds(152));
                 provider.PublishSyntheticStateForTest(Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(152), DateTime.UtcNow);
                 var target2 = provider.GetCurrentTrackOffsetTarget();
                 var posWithoutTrackOffset = lastAct?.TrackPosition;
 
                 // +140ms 单曲偏移延后歌词/听感位置 140ms，故 posWithout - posWith 应约等于 140ms
                 var diffMs = (posWithoutTrackOffset - posWithTrackOffset)?.TotalMilliseconds ?? double.NaN;
-                mediaAdditiveOk = target1 is { TrackKey: "id:ncm:1890892652", Title: "Rrhar'il" }
+                mediaAdditiveOk = target1 is { TrackKey: "id:ncm:1234567890", Title: "Day'light" }
                     && target2 is { TrackKey: "id:ncm:9999999999" }
                     && trackChangedCount >= 2
                     && Math.Abs(diffMs - 140.0) <= 5.0;

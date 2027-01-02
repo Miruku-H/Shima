@@ -18,7 +18,7 @@ namespace Shima.Tests;
 /// <summary>
 /// Option B 展开音乐卡片右上角播放平台图标 WPF UI 专项回归测试与 2x 离屏视觉验收套件：
 /// 1. 显示边界：仅展开音乐卡且 SourceAppIcon 非空时显示 20×20 徽章；浏览器/未命中白名单及非音乐卡（时钟/天气/电池/插件）与空态均 Collapsed 占 0px 且零残留；
-/// 2. 并排共生：普通曲目徽章贴右对齐，艺人专属徽章（KAF K01 / Miku / AW / Rrhar'il）可见时精准左移 8 DIP 并排且垂直居中，零遮挡封面；
+/// 2. 并排共生：普通曲目徽章贴右对齐，艺人专属徽章（KAF K01 / Miku / AW / Day'light）可见时精准左移 8 DIP 并排且垂直居中，零遮挡封面；
 /// 3. 跑马灯/标题预算：UpdateExpandedMarqueeBudgets 精确扣除单徽章（30 DIP）、单艺人章（38 DIP）与双章并排（66 DIP）宽度，超长歌名/副标题零重叠；
 /// 4. 深浅自适应细描边：0.75px G3 圆角细环在深色岛（#1AFFFFFF）与浅色白岛（#24000000）之间干净切换，白底 Apple Music 图标在白岛上边缘清晰；
 /// 5. 零闲置开销：稳定态无常驻渲染钩子（IsRenderHooked == false），无额外计时器；

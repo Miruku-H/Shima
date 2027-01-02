@@ -657,7 +657,7 @@ public sealed class LyricEffectsTests(Xunit.Abstractions.ITestOutputHelper outpu
             var kafPal = ArtistExitPalette.For(IslandWindow.ArtistIntroKind.Kaf);
             var mikuPal = ArtistExitPalette.For(IslandWindow.ArtistIntroKind.Miku);
             var awPal = ArtistExitPalette.For(IslandWindow.ArtistIntroKind.AlanWalker);
-            var futureAccentPal = ArtistExitPalette.For(IslandWindow.ArtistIntroKind.Rrharil, Color.FromRgb(0xF5, 0x9E, 0x0B));
+            var futureAccentPal = ArtistExitPalette.For(IslandWindow.ArtistIntroKind.TrackScene, Color.FromRgb(0xF5, 0x9E, 0x0B));
             var futureNeutralPal = ArtistExitPalette.For(IslandWindow.ArtistIntroKind.None, Color.FromRgb(0x90, 0x90, 0x90));
 
             var palettesOk = kafPal.DarkBokeh.Length == 5

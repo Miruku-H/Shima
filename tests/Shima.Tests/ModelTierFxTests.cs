@@ -28,6 +28,7 @@ public sealed class ModelTierFxTests(Xunit.Abstractions.ITestOutputHelper output
     public void BackgroundSongCannotResizeCodexPeek()
     {
         using var guard = new ShimaTestHarness.ConfigGuardScope(nameof(BackgroundSongCannotResizeCodexPeek));
+        using var scene = new TrackSceneFixture();
         ShimaTestHarness.RunSta(() =>
         {
             ShimaTestHarness.EnsureWpfApplication();
@@ -66,9 +67,9 @@ public sealed class ModelTierFxTests(Xunit.Abstractions.ITestOutputHelper output
                         Xunit.Assert.Equal(width, win.TargetWidthForTest, 2);
                         SnapIsland(win);
                         Xunit.Assert.True(win.PluginPeekActive);
-                        Xunit.Assert.False(win.IsRrharilShowActiveForTest);
-                        Xunit.Assert.Equal(Visibility.Collapsed, win.RrharilShow.Visibility);
-                        Xunit.Assert.Equal(Visibility.Collapsed, win.RrharilGlowOverlay.Visibility);
+                        Xunit.Assert.False(win.IsTrackSceneActiveForTest);
+                        Xunit.Assert.Equal(Visibility.Collapsed, win.TrackScene.Visibility);
+                        Xunit.Assert.Equal(Visibility.Collapsed, win.TrackSceneGlowOverlay.Visibility);
                         Xunit.Assert.Equal(height, win.CurrentHeight, 2);
                         Xunit.Assert.Equal(width, win.CurrentWidth, 2);
                     }
@@ -76,10 +77,10 @@ public sealed class ModelTierFxTests(Xunit.Abstractions.ITestOutputHelper output
                     void Emit(double seconds, bool playing) => win.SetActivityForTest(new IslandActivity
                     {
                         Id = "media:current", ProviderId = "media",
-                        Title = "Rrhar'il", Subtitle = "Team Grimoire",
-                        TrackDuration = TimeSpan.FromSeconds(132.63),
+                        Title = "Day'light", Subtitle = "Demo Band",
+                        TrackDuration = TimeSpan.FromSeconds(125.63),
                         TrackPosition = TimeSpan.FromSeconds(seconds),
-                        Progress = seconds / 132.63, IsPlaying = playing,
+                        Progress = seconds / 125.63, IsPlaying = playing,
                         HasTransportControls = true, IsInstrumental = true, WantsMainSlot = true,
                     }, agyRunningOverride: false);
 
@@ -91,20 +92,20 @@ public sealed class ModelTierFxTests(Xunit.Abstractions.ITestOutputHelper output
                     AssertPeek();
                     win.ExitPluginPeek();
                     SnapIsland(win);
-                    Xunit.Assert.True(win.IsRrharilShowActiveForTest);
-                    Xunit.Assert.Equal(RrharilPhase.Phrase, win.RrharilFrameForTest.Phase);
+                    Xunit.Assert.True(win.IsTrackSceneActiveForTest);
+                    Xunit.Assert.Equal(TrackScenePhase.Phrase, win.TrackSceneFrameForTest.Phase);
 
                     win.ToggleDedicatedPluginFromToolbar(CodexPackage.Id, preferPeek: true);
                     AssertPeek();
-                    Emit(130.5, false);
+                    Emit(120.5, false);
                     AssertPeek();
                     win.ExitPluginPeek();
                     SnapIsland(win);
-                    Xunit.Assert.True(win.IsRrharilShowActiveForTest);
-                    Xunit.Assert.Equal(RrharilPhase.Phi, win.RrharilFrameForTest.Phase);
+                    Xunit.Assert.True(win.IsTrackSceneActiveForTest);
+                    Xunit.Assert.Equal(TrackScenePhase.End, win.TrackSceneFrameForTest.Phase);
                     Emit(70, true);
                     SnapIsland(win);
-                    Xunit.Assert.False(win.IsRrharilShowActiveForTest);
+                    Xunit.Assert.False(win.IsTrackSceneActiveForTest);
                     Xunit.Assert.Equal(40, win.CurrentHeight, 2);
                 }
                 finally { win.Close(); }

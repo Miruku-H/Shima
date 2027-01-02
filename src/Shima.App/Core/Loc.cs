@@ -901,9 +901,8 @@ public static class Loc
         public static string AboutContributorsCredit => Pick(
             "Community contributor: @the-snowpear (AGY context & checklist)",
             "社区贡献者：@the-snowpear（AGY 上下文窗口与任务清单）");
-        public static string AboutVisualCredits => Pick(
-            "Some music effects are unofficial fan works based on Phigros by Pigeon Games. Pigeon Games has not authorized or endorsed Shima and plays no role in its development or operation.",
-            "部分音乐动效为非官方同人创作。原作游戏《Phigros》，原作团队 Pigeon Games（鸽游）。Shima 未获官方授权或背书，与原作团队无合作或运营关系。");
+        public static string AboutVisualCredits => Rendering.TrackScenePack.Current is { } scene
+            ? Pick(scene.CreditEn, scene.CreditZh) : string.Empty;
         public static string AboutStarTitle => Pick(
             "If you really like Shima, consider giving it a star on GitHub!",
             "如果你很喜欢 Shima，可以在 GitHub 给我一个 Star！");

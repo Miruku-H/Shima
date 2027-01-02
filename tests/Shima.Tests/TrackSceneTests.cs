@@ -12,13 +12,14 @@ using Shima.Rendering;
 
 namespace Shima.Tests;
 
-public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output)
+public sealed class TrackSceneTests(Xunit.Abstractions.ITestOutputHelper output)
 {
     [Xunit.Fact]
-    public void AllChecksPass() => ShimaTestHarness.RunSuite(nameof(RrharilShowTests), () => Run(), output);
+    public void AllChecksPass() => ShimaTestHarness.RunSuite(nameof(TrackSceneTests), () => Run(), output);
 
     internal static bool Run(string? shotDir = null)
     {
+        using var scene = new TrackSceneFixture();
         var passed = 0;
         var failed = 0;
 
@@ -36,55 +37,55 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
             }
         }
 
-        Console.WriteLine("=== RrharilShowTests (Phigros 单曲五幕彩蛋 + 展开徽章) ===");
+        Console.WriteLine("=== TrackSceneTests (Arcade 单曲五幕彩蛋 + 展开徽章) ===");
 
-        // 1. 全平台 Phigros 版本严格匹配与非游戏版排除
+        // 1. 全平台 Arcade 版本严格匹配与非游戏版排除
         var matchPositive =
-            RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il", "Team Grimoire", "Rrhar'il", TimeSpan.FromSeconds(132.63))
-            && RrharilTrackMatcher.IsPhigrosRrharil("Rrhar’il", "Team Grimoire", null, TimeSpan.FromSeconds(132.0))
-            && RrharilTrackMatcher.IsPhigrosRrharil("[Official] Team Grimoire - Rrhar'il (game ver.)[from Phigros]", "YouTube Channel", null, TimeSpan.FromSeconds(133.0))
-            && RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il (game ver.)", "Team Grimoire", "Phigros", null)
-            && RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il [Phigros]", "Team Grimoire", null, null);
+            TrackSceneTimeline.Matches("Day'light", "Demo Band", "Day'light", TimeSpan.FromSeconds(125.63))
+            && TrackSceneTimeline.Matches("Day’light", "Demo Band", null, TimeSpan.FromSeconds(132.0))
+            && TrackSceneTimeline.Matches("[Official] Demo Band - Day'light (game ver.)[from Arcade]", "YouTube Channel", null, TimeSpan.FromSeconds(133.0))
+            && TrackSceneTimeline.Matches("Day'light (game ver.)", "Demo Band", "Arcade", null)
+            && TrackSceneTimeline.Matches("Day'light [Arcade]", "Demo Band", null, null);
 
         var matchNegative =
-            !RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il", "Team Grimoire", "Rrhar'il", TimeSpan.FromSeconds(252.0))
-            && !RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il (Extended ver.)", "Team Grimoire", null, TimeSpan.FromSeconds(132.6))
-            && !RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il (Original)", "Team Grimoire", null, TimeSpan.FromSeconds(132.6))
-            && !RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il (Piano Cover)", "Team Grimoire", null, TimeSpan.FromSeconds(132.6))
-            && !RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il", "Team Grimoire", "Rrhar'il", null)
-            && !RrharilTrackMatcher.IsPhigrosRrharil("Rrhar'il", "Random Artist", null, TimeSpan.FromSeconds(132.6))
-            && !RrharilTrackMatcher.IsPhigrosRrharil("Igallta", "Se-U-Ra", "Phigros", TimeSpan.FromSeconds(132.6));
+            !TrackSceneTimeline.Matches("Day'light", "Demo Band", "Day'light", TimeSpan.FromSeconds(252.0))
+            && !TrackSceneTimeline.Matches("Day'light (Extended ver.)", "Demo Band", null, TimeSpan.FromSeconds(125.6))
+            && !TrackSceneTimeline.Matches("Day'light (Original)", "Demo Band", null, TimeSpan.FromSeconds(125.6))
+            && !TrackSceneTimeline.Matches("Day'light (Piano Cover)", "Demo Band", null, TimeSpan.FromSeconds(125.6))
+            && !TrackSceneTimeline.Matches("Day'light", "Demo Band", "Day'light", null)
+            && !TrackSceneTimeline.Matches("Day'light", "Random Artist", null, TimeSpan.FromSeconds(125.6))
+            && !TrackSceneTimeline.Matches("Other track", "Other artist", "Arcade", TimeSpan.FromSeconds(125.6));
 
-        Check("全平台 Phigros 版本匹配与原曲/加长版/翻唱严格排除", matchPositive && matchNegative,
+        Check("全平台 Arcade 版本匹配与原曲/加长版/翻唱严格排除", matchPositive && matchNegative,
             $"pos={matchPositive}, neg={matchNegative}");
 
-        // 2. 五幕时间轴、右滑严格平行与 02:10.105 敲钟 φ 精确卡点
-        var fClock = RrharilTrackMatcher.EvaluateFrame(2.4);
-        var fTitle = RrharilTrackMatcher.EvaluateFrame(7.2);
-        var fAtMid = RrharilTrackMatcher.EvaluateFrame(9.1);
-        var fPhrase = RrharilTrackMatcher.EvaluateFrame(15.5);
-        var fNormal = RrharilTrackMatcher.EvaluateFrame(60.0);
-        var fBeforeBell = RrharilTrackMatcher.EvaluateFrame(130.05);
-        var fAtBell = RrharilTrackMatcher.EvaluateFrame(130.11);
+        // 2. 五幕时间轴、右滑严格平行与 收尾 敲钟 精确卡点
+        var fClock = TrackSceneTimeline.EvaluateFrame(2.4);
+        var fTitle = TrackSceneTimeline.EvaluateFrame(7.2);
+        var fAtMid = TrackSceneTimeline.EvaluateFrame(9.1);
+        var fPhrase = TrackSceneTimeline.EvaluateFrame(15.5);
+        var fNormal = TrackSceneTimeline.EvaluateFrame(60.0);
+        var fBeforeBell = TrackSceneTimeline.EvaluateFrame(119.95);
+        var fAtBell = TrackSceneTimeline.EvaluateFrame(120.01);
 
         var slideParallel = true;
         for (var i = 0; i <= 50; i++)
         {
-            var ts = RrharilChoreography.ExtendAtSeconds + (RrharilChoreography.ExtendDurationSeconds * (i / 50.0));
-            var fs = RrharilTrackMatcher.EvaluateFrame(ts);
+            var ts = TrackScenePack.Active.ExtendAtSeconds + (TrackScenePack.Active.ExtendDurationSeconds * (i / 50.0));
+            var fs = TrackSceneTimeline.EvaluateFrame(ts);
             if (Math.Abs(fs.PillHeight - 54.0) > 1e-4) slideParallel = false;
         }
 
-        var beatPulseOk = RrharilTrackMatcher.EvaluateBeatScale(1.263 + 0.044) > RrharilTrackMatcher.EvaluateBeatScale(1.263) + 0.015;
-        var phasesOk = fClock.Phase == RrharilPhase.Clock
-            && fTitle.Phase == RrharilPhase.Title
-            && fAtMid.Phase == RrharilPhase.At
-            && fPhrase.Phase == RrharilPhase.Phrase && Math.Abs(fPhrase.PillWidth - 346.0) < 0.1 && Math.Abs(fPhrase.PillHeight - 74.0) < 0.1
-            && fNormal.Phase == RrharilPhase.Normal && !fNormal.IsOverrideActive
-            && fBeforeBell.Phase == RrharilPhase.Normal
-            && fAtBell.Phase == RrharilPhase.Phi && Math.Abs(fAtBell.PillHeight - 59.0) < 0.1;
+        var beatPulseOk = TrackSceneTimeline.EvaluateBeatScale(1.263 + 0.044) > TrackSceneTimeline.EvaluateBeatScale(1.263) + 0.015;
+        var phasesOk = fClock.Phase == TrackScenePhase.Clock
+            && fTitle.Phase == TrackScenePhase.Title
+            && fAtMid.Phase == TrackScenePhase.Label
+            && fPhrase.Phase == TrackScenePhase.Phrase && Math.Abs(fPhrase.PillWidth - 346.0) < 0.1 && Math.Abs(fPhrase.PillHeight - 74.0) < 0.1
+            && fNormal.Phase == TrackScenePhase.Normal && !fNormal.IsOverrideActive
+            && fBeforeBell.Phase == TrackScenePhase.Normal
+            && fAtBell.Phase == TrackScenePhase.End && Math.Abs(fAtBell.PillHeight - 59.0) < 0.1;
 
-        Check("五幕时间轴、右滑恒高平行（54px 零波动）、重拍缩放与 02:10.105 敲钟 φ",
+        Check("五幕时间轴、右滑恒高平行（54px 零波动）、重拍缩放与 收尾 敲钟徽章",
             phasesOk && slideParallel && beatPulseOk,
             $"phases={phasesOk}, parallel={slideParallel}, beat={beatPulseOk}");
 
@@ -97,21 +98,21 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
                 offsetMs: -323,
                 outputLatencyMs: 188,
                 pipelineCalibrationDeltaMs: 40,
-                genreTag: "NCM-1890892652");
+                genreTag: "NCM-1234567890");
             var lyricPos = Shima.Providers.MediaSessionProvider.ComputeLyricQueryPosition(
                 rawPos,
                 sourceAppId: "cloudmusic.exe",
                 offsetMs: -323,
                 outputLatencyMs: 188,
                 pipelineCalibrationDeltaMs: 40,
-                genreTag: "NCM-1890892652");
+                genreTag: "NCM-1234567890");
             var syncExactOk = Math.Abs((audiblePos - lyricPos).TotalMilliseconds) < 0.01
                 && audiblePos > TimeSpan.FromSeconds(13.89);
 
             var tSwitch = new DateTime(2026, 12, 19, 8, 0, 10, DateTimeKind.Utc);
             var earlyNewTimelineUtc = tSwitch.AddMilliseconds(-60);
             var staleOldTimelineUtc = tSwitch.AddSeconds(-5);
-            // 播放器先推新曲时间轴（pos=0.1s, dur=132.6s）再推新曲名：不得误判为上一首旧时间轴而封杀 2 秒
+            // 播放器先推新曲时间轴（pos=0.1s, dur=125.6s）再推新曲名：不得误判为上一首旧时间轴而封杀 2 秒
             var earlyNewAllowed = !Shima.Providers.MediaSessionProvider.IsStalePreSwitchTimeline(
                 switchedFromPreviousTrack: true,
                 trackChangedUtc: tSwitch,
@@ -121,7 +122,7 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
                 nowTick: 100_060,
                 sampleRaw: TimeSpan.FromMilliseconds(100),
                 prevTrackDuration: TimeSpan.FromSeconds(240),
-                sampleDuration: TimeSpan.FromSeconds(132.6));
+                sampleDuration: TimeSpan.FromSeconds(125.6));
             // 真正的上一首陈旧时间轴（pos=165s, dur=240s, 5s 前更新）仍必须拦截
             var genuineStaleBlocked = Shima.Providers.MediaSessionProvider.IsStalePreSwitchTimeline(
                 switchedFromPreviousTrack: true,
@@ -140,11 +141,11 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
             try
             {
                 var store = new RecentMediaStore(tmpDir);
-                store.RecordTrack("Rrhar'il", "Team Grimoire", "Rrhar'il", "cloudmusic.exe",
-                    sourceTrackId: "ncm:1890892652", durationSeconds: 132.6);
-                var hit = store.TryLookupKnownDuration("Rrhar'il", "Team Grimoire", "cloudmusic.exe", "Rrhar'il", "ncm:1890892652");
-                var missDiffId = store.TryLookupKnownDuration("Rrhar'il", "Team Grimoire", "cloudmusic.exe", "Rrhar'il", "ncm:999999");
-                storeLookupOk = hit is { } d && Math.Abs(d.TotalSeconds - 132.6) < 0.05 && missDiffId is null;
+                store.RecordTrack("Day'light", "Demo Band", "Day'light", "cloudmusic.exe",
+                    sourceTrackId: "ncm:1234567890", durationSeconds: 125.6);
+                var hit = store.TryLookupKnownDuration("Day'light", "Demo Band", "cloudmusic.exe", "Day'light", "ncm:1234567890");
+                var missDiffId = store.TryLookupKnownDuration("Day'light", "Demo Band", "cloudmusic.exe", "Day'light", "ncm:999999");
+                storeLookupOk = hit is { } d && Math.Abs(d.TotalSeconds - 125.6) < 0.05 && missDiffId is null;
             }
             finally
             {
@@ -159,24 +160,24 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
         // 3. 内嵌贴图、系统字形与 20fps 视频帧包加载与释放（STA 线程）
         var staOk = RunOnSta(() =>
         {
-            var flick = RrharilAssets.GetFlickSprite();
-            var phi = RrharilAssets.GetPhiSprite();
-            var glyphs = RrharilAssets.GetPhraseGeometry();
-            var frame0 = RrharilAssets.GetVideoFrameAt(0.25);
-            var frame3 = RrharilAssets.GetVideoFrameAt(3.0);
-            RrharilAssets.ReleaseVideoFrames();
-            var frameReload = RrharilAssets.GetVideoFrameAt(5.0);
+            var hand = TrackSceneAssets.GetHandSprite();
+            var emblem = TrackSceneAssets.GetEmblem();
+            var glyphs = TrackSceneAssets.GetPhraseGeometry();
+            var frame0 = TrackSceneAssets.GetVideoFrameAt(0.25);
+            var frame3 = TrackSceneAssets.GetVideoFrameAt(3.0);
+            TrackSceneAssets.ReleaseVideoFrames();
+            var frameReload = TrackSceneAssets.GetVideoFrameAt(5.0);
 
-            var assetsOk = flick is { PixelWidth: 989, PixelHeight: 200 }
-                && phi is { PixelWidth: 256, PixelHeight: 256 }
+            var assetsOk = hand is { PixelWidth: 24, PixelHeight: 12 }
+                && emblem is { PixelWidth: 24, PixelHeight: 12 }
                 && glyphs.IsFrozen && glyphs.Bounds.Width > 100 && glyphs.Bounds.Width < 240 && glyphs.Bounds.Height > 10
-                && frame0 is { PixelWidth: 240, PixelHeight: 160 }
-                && frame3 is { PixelWidth: 240, PixelHeight: 160 }
-                && frameReload is { PixelWidth: 240, PixelHeight: 160 };
-            Check("内嵌资源加载（Phigros 原版滑键 / 黄色 φ / 11 字黑体轮廓 / 200 帧动态视频与释放重载）", assetsOk,
-                $"flick={flick?.PixelWidth}x{flick?.PixelHeight}, phi={phi?.PixelWidth}x{phi?.PixelHeight}, glyphs={glyphs.Bounds.Width}, vid={frame3?.PixelWidth}x{frame3?.PixelHeight}");
+                && frame0 is { PixelWidth: 24, PixelHeight: 12 }
+                && frame3 is { PixelWidth: 24, PixelHeight: 12 }
+                && frameReload is { PixelWidth: 24, PixelHeight: 12 };
+            Check("本地测试图形、字幕轮廓及视频缓存释放重载", assetsOk,
+                $"hand={hand?.PixelWidth}x{hand?.PixelHeight}, emblem={emblem?.PixelWidth}x{emblem?.PixelHeight}, glyphs={glyphs.Bounds.Width}, vid={frame3?.PixelWidth}x{frame3?.PixelHeight}");
 
-            // 4. ActivityScheduler SongShowPhase 唤醒与真窗口渲染（深浅双主题 + 展开 φ 徽章）
+            // 4. ActivityScheduler SongShowPhase 唤醒与真窗口渲染（深浅双主题 + 展开 徽章）
             var provider = new FakeMediaProvider();
             using var scheduler = new ActivityScheduler();
             scheduler.Register(provider);
@@ -187,12 +188,12 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
             {
                 Id = "media:current",
                 ProviderId = "media",
-                Title = "Rrhar'il",
-                Subtitle = "Team Grimoire",
-                AlbumTitle = "Rrhar'il",
-                TrackDuration = TimeSpan.FromSeconds(132.63),
+                Title = "Day'light",
+                Subtitle = "Demo Band",
+                AlbumTitle = "Day'light",
+                TrackDuration = TimeSpan.FromSeconds(125.63),
                 TrackPosition = TimeSpan.FromSeconds(60.0),
-                Progress = 60.0 / 132.63,
+                Progress = 60.0 / 125.63,
                 Artwork = CreateCoverBitmap(),
                 HasTransportControls = true,
                 IsPlaying = true,
@@ -201,10 +202,10 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
             };
             provider.Push(baseAct);
             var wakesBeforeBell = wakeCount;
-            provider.Push(baseAct with { TrackPosition = TimeSpan.FromSeconds(130.15) });
+            provider.Push(baseAct with { TrackPosition = TimeSpan.FromSeconds(120.15) });
             var bellWokeScheduler = wakeCount > wakesBeforeBell
-                && (scheduler.Peek()?.SongShowPhase == RrharilPhase.Phi);
-            Check("ActivityScheduler 在 02:10.105 Normal→Phi 跃迁必唤醒 UI", bellWokeScheduler,
+                && (scheduler.Peek()?.SongShowPhase == TrackScenePhase.End);
+            Check("ActivityScheduler 在 收尾 Normal→End 跃迁必唤醒 UI", bellWokeScheduler,
                 $"wakes={wakesBeforeBell}->{wakeCount}, phase={scheduler.Peek()?.SongShowPhase}");
 
             long nowMs = 1_000_000;
@@ -215,7 +216,7 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
                 win.Width = 880;
                 win.Height = 200;
 
-                // 4a. 切歌淡入兼容：从常规曲目（40px 高）切入 Rrhar'il 时，首帧必须弹簧平滑展开 + 交叉淡入，绝不一帧 SnapTo 硬切
+                // 4a. 切歌淡入兼容：从常规曲目（40px 高）切入 Day'light 时，首帧必须弹簧平滑展开 + 交叉淡入，绝不一帧 SnapTo 硬切
                 var normalPrevTrack = baseAct with
                 {
                     Title = "Previous Normal Track",
@@ -228,18 +229,18 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
                 };
                 win.SetActivityForTest(normalPrevTrack);
                 StepFrames(win, ref nowMs, 35);
-                var prevH = win.RrharilCurrentPillHeightForTest;
+                var prevH = win.TrackSceneCurrentPillHeightForTest;
 
-                win.SetActivityForTest(baseAct with { TrackPosition = TimeSpan.FromSeconds(0.25), Progress = 0.25 / 132.63 });
+                win.SetActivityForTest(baseAct with { TrackPosition = TimeSpan.FromSeconds(0.25), Progress = 0.25 / 125.63 });
                 StepFrames(win, ref nowMs, 1);
-                var hFrame1 = win.RrharilCurrentPillHeightForTest;
-                var enterFrame1 = win.RrharilEnterProgressForTest;
-                var rrOpFrame1 = win.RrharilShow.Opacity;
+                var hFrame1 = win.TrackSceneCurrentPillHeightForTest;
+                var enterFrame1 = win.TrackSceneEnterProgressForTest;
+                var rrOpFrame1 = win.TrackScene.Opacity;
                 var artOpFrame1 = win.CompactArt.Opacity;
 
                 StepFrames(win, ref nowMs, 30);
-                var hSettled = win.RrharilCurrentPillHeightForTest;
-                var enterSettled = win.RrharilEnterProgressForTest;
+                var hSettled = win.TrackSceneCurrentPillHeightForTest;
+                var enterSettled = win.TrackSceneEnterProgressForTest;
                 var artOpSettled = win.CompactArt.Opacity;
 
                 var smoothEntryOk = prevH < 45.0
@@ -250,104 +251,104 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
                 Check("切歌进场弹簧平滑展开（40→64px 不硬切）且与常规胶囊交叉淡入淡出", smoothEntryOk,
                     $"h={prevH:F1}->{hFrame1:F1}->{hSettled:F1}, enter={enterFrame1:F2}->{enterSettled:F2}, rrOp1={rrOpFrame1:F2}, artOp={artOpFrame1:F2}->{artOpSettled:F2}");
 
-                // 4b. At 阶段后台预加载 frames.bin，消除 13.895s 当拍 UI 线程冷加载阻塞
-                RrharilAssets.ReleaseVideoFrames();
-                var releasedBeforePreload = !RrharilAssets.IsVideoFramePackLoadedForTest;
-                win.ForceRrharilTimeForTest(9.5);
+                // 4b. At 阶段后台预加载 frames.bin，消除 当拍 UI 线程冷加载阻塞
+                TrackSceneAssets.ReleaseVideoFrames();
+                var releasedBeforePreload = !TrackSceneAssets.IsVideoFramePackLoadedForTest;
+                win.ForceTrackSceneTimeForTest(9.5);
                 StepFrames(win, ref nowMs, 2);
                 var swPreload = System.Diagnostics.Stopwatch.StartNew();
-                while (!RrharilAssets.IsVideoFramePackLoadedForTest && swPreload.ElapsedMilliseconds < 2000)
+                while (!TrackSceneAssets.IsVideoFramePackLoadedForTest && swPreload.ElapsedMilliseconds < 2000)
                     Thread.Sleep(15);
-                var preloadedInAt = releasedBeforePreload && RrharilAssets.IsVideoFramePackLoadedForTest;
-                Check("At 阶段后台静默预加载 1.5MB 动态帧包（第 4 幕 13.895s 当拍零阻塞）", preloadedInAt,
-                    $"released={releasedBeforePreload}, loaded={RrharilAssets.IsVideoFramePackLoadedForTest}, waitMs={swPreload.ElapsedMilliseconds}");
+                var preloadedInAt = releasedBeforePreload && TrackSceneAssets.IsVideoFramePackLoadedForTest;
+                Check("At 阶段后台静默预加载 动态帧包（第 4 幕 当拍零阻塞）", preloadedInAt,
+                    $"released={releasedBeforePreload}, loaded={TrackSceneAssets.IsVideoFramePackLoadedForTest}, waitMs={swPreload.ElapsedMilliseconds}");
 
                 win.SetActivityForTest(baseAct with { TrackPosition = TimeSpan.FromSeconds(2.4) });
-                win.ForceRrharilTimeForTest(2.4);
+                win.ForceTrackSceneTimeForTest(2.4);
                 StepFrames(win, ref nowMs, 4);
-                var clockActive = win.IsRrharilShowActiveForTest && win.RrharilFrameForTest.Phase == RrharilPhase.Clock;
+                var clockActive = win.IsTrackSceneActiveForTest && win.TrackSceneFrameForTest.Phase == TrackScenePhase.Clock;
 
                 if (!string.IsNullOrEmpty(shotDir))
                 {
                     Directory.CreateDirectory(shotDir);
-                    SaveShot(win, Path.Combine(shotDir, "rrharil_clock_dark.png"), Color.FromRgb(0x18, 0x16, 0x22));
+                    SaveShot(win, Path.Combine(shotDir, "scene_clock_dark.png"), Color.FromRgb(0x18, 0x16, 0x22));
                 }
 
-                // 开场 0..1.28s 往上的判定线（L1/L5/L6）必须完整贯穿 310px 胶囊左右，绝不在胶囊中部截断
-                win.ForceRrharilTimeForTest(96.0 * RrharilChoreography.TickUnitSeconds);
+                // 开场 0..1.28s 往上的判定线（合成样本）必须完整贯穿 310px 胶囊左右，绝不在胶囊中部截断
+                win.ForceTrackSceneTimeForTest(96.0 * TrackScenePack.Active.TickUnitSeconds);
                 StepFrames(win, ref nowMs, 4);
                 if (!string.IsNullOrEmpty(shotDir))
-                    SaveShot(win, Path.Combine(shotDir, "rrharil_opening_lines_dark.png"), Color.FromRgb(0x18, 0x16, 0x22));
+                    SaveShot(win, Path.Combine(shotDir, "scene_opening_lines_dark.png"), Color.FromRgb(0x18, 0x16, 0x22));
 
                 var openingLinesFullSpanOk = VerifyOpeningLinesNotTruncated(win, out var openingDetail);
-                Check("开场向上扫动判定线（L1/L5/L6）完整贯穿整个胶囊左右，零截断", openingLinesFullSpanOk, openingDetail);
+                Check("开场向上扫动判定线（合成样本）完整贯穿整个胶囊左右，零截断", openingLinesFullSpanOk, openingDetail);
 
-                win.ForceRrharilTimeForTest(10.5);
+                win.ForceTrackSceneTimeForTest(10.5);
                 StepFrames(win, ref nowMs, 4);
-                var atActive = win.IsRrharilShowActiveForTest
-                    && win.RrharilFrameForTest.Phase == RrharilPhase.At
-                    && Math.Abs(win.RrharilFrameForTest.PillHeight - 54.0) < 0.05;
+                var atActive = win.IsTrackSceneActiveForTest
+                    && win.TrackSceneFrameForTest.Phase == TrackScenePhase.Label
+                    && Math.Abs(win.TrackSceneFrameForTest.PillHeight - 54.0) < 0.05;
 
-                win.ForceRrharilTimeForTest(16.9);
+                win.ForceTrackSceneTimeForTest(16.9);
                 StepFrames(win, ref nowMs, 4);
-                var phraseActive = win.IsRrharilShowActiveForTest
-                    && win.RrharilFrameForTest.Phase == RrharilPhase.Phrase
-                    && win.RrharilGlowOverlay.Visibility == Visibility.Visible;
+                var phraseActive = win.IsTrackSceneActiveForTest
+                    && win.TrackSceneFrameForTest.Phase == TrackScenePhase.Phrase
+                    && win.TrackSceneGlowOverlay.Visibility == Visibility.Visible;
 
                 if (!string.IsNullOrEmpty(shotDir))
-                    SaveShot(win, Path.Combine(shotDir, "rrharil_phrase_dark.png"), Color.FromRgb(0x18, 0x16, 0x22));
+                    SaveShot(win, Path.Combine(shotDir, "scene_phrase_dark.png"), Color.FromRgb(0x18, 0x16, 0x22));
 
-                win.ForceRrharilTimeForTest(130.55);
+                win.ForceTrackSceneTimeForTest(120.55);
                 StepFrames(win, ref nowMs, 4);
-                var phiActive = win.IsRrharilShowActiveForTest
-                    && win.RrharilFrameForTest.Phase == RrharilPhase.Phi
-                    && win.RrharilGlowOverlay.Visibility == Visibility.Collapsed;
+                var emblemActive = win.IsTrackSceneActiveForTest
+                    && win.TrackSceneFrameForTest.Phase == TrackScenePhase.End
+                    && win.TrackSceneGlowOverlay.Visibility == Visibility.Collapsed;
 
                 if (!string.IsNullOrEmpty(shotDir))
-                    SaveShot(win, Path.Combine(shotDir, "rrharil_phi_dark.png"), Color.FromRgb(0x18, 0x16, 0x22));
+                    SaveShot(win, Path.Combine(shotDir, "scene_emblem_dark.png"), Color.FromRgb(0x18, 0x16, 0x22));
 
-                // 切换浅色主题截屏验收 Clock / AT 17 / Phrase / Expanded Emblem
+                // 切换浅色主题截屏验收 Clock / 标签 / Phrase / Expanded Emblem
                 win.SetLightSurfaceForTest(light: true, immediate: true);
                 StepFrames(win, ref nowMs, 4);
 
                 if (!string.IsNullOrEmpty(shotDir))
                 {
-                    win.ForceRrharilTimeForTest(2.4);
+                    win.ForceTrackSceneTimeForTest(2.4);
                     StepFrames(win, ref nowMs, 4);
-                    SaveShot(win, Path.Combine(shotDir, "rrharil_clock_light.png"), Color.FromRgb(0xF1, 0xEE, 0xE6));
+                    SaveShot(win, Path.Combine(shotDir, "scene_clock_light.png"), Color.FromRgb(0xF1, 0xEE, 0xE6));
 
-                    win.ForceRrharilTimeForTest(10.5);
+                    win.ForceTrackSceneTimeForTest(10.5);
                     StepFrames(win, ref nowMs, 4);
-                    SaveShot(win, Path.Combine(shotDir, "rrharil_at_light.png"), Color.FromRgb(0xF1, 0xEE, 0xE6));
+                    SaveShot(win, Path.Combine(shotDir, "scene_at_light.png"), Color.FromRgb(0xF1, 0xEE, 0xE6));
 
-                    win.ForceRrharilTimeForTest(16.9);
+                    win.ForceTrackSceneTimeForTest(16.9);
                     StepFrames(win, ref nowMs, 4);
-                    SaveShot(win, Path.Combine(shotDir, "rrharil_phrase_light.png"), Color.FromRgb(0xF1, 0xEE, 0xE6));
+                    SaveShot(win, Path.Combine(shotDir, "scene_phrase_light.png"), Color.FromRgb(0xF1, 0xEE, 0xE6));
                 }
 
-                // 展开音乐卡片应让位关闭演出并展示右上角专属 φ 徽章
+                // 展开音乐卡片应让位关闭演出并展示右上角专属 徽章
                 win.ToggleExpanded();
                 StepFrames(win, ref nowMs, 40);
-                var expandedEmblemOk = !win.IsRrharilShowActiveForTest
+                var expandedEmblemOk = !win.IsTrackSceneActiveForTest
                     && win.ExpandedArtistEmblem.Visibility == Visibility.Visible
-                    && win.ExpandedArtistEmblem.CurrentKindForTest == IslandWindow.ArtistIntroKind.Rrharil;
+                    && win.ExpandedArtistEmblem.CurrentKindForTest == IslandWindow.ArtistIntroKind.TrackScene;
 
                 if (!string.IsNullOrEmpty(shotDir))
-                    SaveExpandedShot(win, Path.Combine(shotDir, "rrharil_expanded_light.png"), Color.FromRgb(0xF1, 0xEE, 0xE6));
+                    SaveExpandedShot(win, Path.Combine(shotDir, "scene_expanded_light.png"), Color.FromRgb(0xF1, 0xEE, 0xE6));
 
-                Check("IslandWindow 真窗口五幕接管、岛外光晕联动与展开卡右上角 φ 徽章",
-                    clockActive && atActive && phraseActive && phiActive && expandedEmblemOk,
-                    $"clock={clockActive}, at={atActive}, phrase={phraseActive}, phi={phiActive}, emblem={expandedEmblemOk}");
+                Check("IslandWindow 真窗口五幕接管、岛外光晕联动与展开卡右上角 徽章",
+                    clockActive && atActive && phraseActive && emblemActive && expandedEmblemOk,
+                    $"clock={clockActive}, at={atActive}, phrase={phraseActive}, emblem={emblemActive}, emblem={expandedEmblemOk}");
             }
             finally
             {
                 win.Close();
-                RrharilAssets.ReleaseVideoFrames();
+                TrackSceneAssets.ReleaseVideoFrames();
             }
         });
 
         Check("STA 真窗口集成测试无未捕获异常", staOk);
-        Console.WriteLine($"RrharilShowTests: {passed} passed, {failed} failed.");
+        Console.WriteLine($"TrackSceneTests: {passed} passed, {failed} failed.");
         return failed == 0;
     }
 
@@ -471,8 +472,8 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
     {
         var w = 310;
         var h = 64;
-        var view = new RrharilShowView { Width = w, Height = h };
-        var frame = RrharilTrackMatcher.EvaluateFrame(96.0 * RrharilChoreography.TickUnitSeconds, 132.63);
+        var view = new TrackSceneView { Width = w, Height = h };
+        var frame = TrackSceneTimeline.EvaluateFrame(96.0 * TrackScenePack.Active.TickUnitSeconds, 125.63);
         view.UpdateState(frame, lightSurface: 0.0, pixelsPerDip: 1.0, artwork: null);
         view.Measure(new Size(w, h));
         view.Arrange(new Rect(0, 0, w, h));
@@ -484,8 +485,7 @@ public sealed class RrharilShowTests(Xunit.Abstractions.ITestOutputHelper output
         var pixels = new byte[stride * h];
         rtb.CopyPixels(pixels, stride, 0);
 
-        // tick=96 时向上移动的三条线 L1(py=-10.1), L5(py=-8.5), L6(py=-7.2) 位于上半胶囊 y ∈ [16, 28]（相对中心 cy=32）
-        // 若线半长仅 175，L5/L6 在 x = 155 + 49 = 204 处截断，导致左区 [40..130] 只有 1 条线、右区 [220..290] 有 3 条线
+        // Shifted lines must still reach both edges of the clip.
         static int CountInk(byte[] buf, int stride, int x0, int x1, int y0, int y1)
         {
             var count = 0;

@@ -4,6 +4,9 @@
 
 ## Unreleased
 
+- 个人音乐动效包与程序分开保存。公开构建不再内置专用素材和时间轴。更新时保留当前 Windows 用户的本机动效包，缺失或损坏时回到常规播放界面。
+- Personal music visuals and their timelines now stay in a separate, per-user pack. Public builds ship without it. Updates preserve the local pack, and playback falls back to the standard view if the pack is missing or invalid.
+
 ## v2.1.0 — 2027-01-01
 
 <!-- notesZh: Shima 2.1.0 可以在进度条上预览歌词，还会记住每个播放器的歌词偏移。闲置时可收成顶边细条，AI 任务结束、蓝牙设备断开时会在右侧提醒。还新增了自定义报时和手写问候，改善了 Apple Music 歌词匹配与切歌同步。 -->

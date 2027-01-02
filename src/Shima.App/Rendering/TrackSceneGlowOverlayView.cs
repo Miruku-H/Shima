@@ -6,9 +6,9 @@ namespace Shima.Rendering;
 
 /// <summary>
 /// 岛外放射光晕层（位于 BodyShape 下方、不被主胶囊裁切）：
-/// 仅在 Rrhar'il 发光台词 10 秒期间渲染向四周发散的暖金/玫粉光束、冲击波环与星尘，其余时段 Collapsed 0% CPU。
+/// 仅在 本地字幕期间渲染向四周发散的暖金/玫粉光束、冲击波环与星尘，其余时段 Collapsed 0% CPU。
 /// </summary>
-internal sealed class RrharilGlowOverlayView : FrameworkElement
+internal sealed class TrackSceneGlowOverlayView : FrameworkElement
 {
     private static readonly Color[] RayPalette =
     [
@@ -35,7 +35,7 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
     private double _beatScale = 1.0;
     private double _centerYOffset;
 
-    public RrharilGlowOverlayView()
+    public TrackSceneGlowOverlayView()
     {
         IsHitTestVisible = false;
         SnapsToDevicePixels = false;
@@ -43,7 +43,7 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
 
     internal void UpdateState(double phraseAge, double beatScale, double centerYOffset)
     {
-        var active = phraseAge >= 0.0 && phraseAge < RrharilChoreography.PhraseDurationSeconds;
+        var active = phraseAge >= 0.0 && phraseAge < TrackScenePack.Active.PhraseDurationSeconds;
         var nextAge = active ? phraseAge : -1.0;
         if (Math.Abs(nextAge - _phraseAge) < 1e-4
             && Math.Abs(beatScale - _beatScale) < 1e-4
@@ -69,13 +69,13 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
     protected override void OnRender(DrawingContext dc)
     {
         var u = _phraseAge;
-        if (u < 0.0 || u >= RrharilChoreography.PhraseDurationSeconds) return;
+        if (u < 0.0 || u >= TrackScenePack.Active.PhraseDurationSeconds) return;
 
-        var air = 1.0 - RrharilTrackMatcher.Rise(u, 9.15, 9.95);
+        var air = 1.0 - TrackSceneTimeline.Rise(u, TrackScenePack.Active.PhraseDurationSeconds - 0.85, TrackScenePack.Active.PhraseDurationSeconds - 0.05);
         if (air <= 0.002) return;
 
         var attack = Math.Exp(-3.7 * u);
-        var pulse = RrharilTrackMatcher.EvaluateBeatEnvelope(u);
+        var pulse = TrackSceneTimeline.EvaluateBeatEnvelope(u);
         var intensity = Math.Clamp((0.68 + (0.18 * pulse) + (0.20 * attack)) * air, 0.0, 1.0);
 
         var cx = ActualWidth * 0.5;
@@ -93,7 +93,7 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
         dc.Pop();
 
         // 2. Radiating light rays
-        var zoom = 0.70 + (0.30 * RrharilTrackMatcher.EaseOut4(RrharilTrackMatcher.Ramp(u, 0.0, 0.48))) + (0.024 * Math.Sin(u * 2.8));
+        var zoom = 0.70 + (0.30 * TrackSceneTimeline.EaseOut4(TrackSceneTimeline.Ramp(u, 0.0, 0.48))) + (0.024 * Math.Sin(u * 2.8));
         var rayAlpha = Math.Clamp(air * (0.42 + (0.58 * attack) + (0.08 * pulse)), 0.0, 1.0);
         dc.PushOpacity(rayAlpha);
         dc.PushTransform(new ScaleTransform(zoom, zoom));
@@ -130,7 +130,7 @@ internal sealed class RrharilGlowOverlayView : FrameworkElement
 
         if (u < 1.05)
         {
-            var k = RrharilTrackMatcher.Out(u, 0.0, 1.05);
+            var k = TrackSceneTimeline.Out(u, 0.0, 1.05);
             var ringAlpha = Math.Clamp((1.0 - k) * 0.84, 0.0, 1.0);
             var ringBrush = new SolidColorBrush(Color.FromArgb((byte)Math.Round(255 * ringAlpha), 0xFF, 0xF3, 0xBF));
             ringBrush.Freeze();

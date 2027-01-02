@@ -119,13 +119,13 @@ public sealed record IslandActivity
         && IntroVocalEnd is { } end
         && LyricPosition >= TimeSpan.FromMilliseconds(IntroWaveEmergeDelayMs)
         && LyricPosition < end;
-    internal Rendering.RrharilPhase SongShowPhase =>
+    internal Rendering.TrackScenePhase SongShowPhase =>
         string.Equals(ProviderId, "media", StringComparison.Ordinal)
-        && Rendering.RrharilTrackMatcher.IsPhigrosRrharil(Title, Subtitle, AlbumTitle, TrackDuration)
-            ? Rendering.RrharilTrackMatcher.ResolvePhase(
+        && Rendering.TrackSceneTimeline.Matches(Title, Subtitle, AlbumTitle, TrackDuration)
+            ? Rendering.TrackSceneTimeline.ResolvePhase(
                 (TrackPosition ?? LyricPosition).TotalSeconds,
                 TrackDuration?.TotalSeconds)
-            : Rendering.RrharilPhase.None;
+            : Rendering.TrackScenePhase.None;
 
     /// <summary>
     /// 展开态里的迷你柱状图，值域 0–1。天气用它画未来几小时的降水预报。

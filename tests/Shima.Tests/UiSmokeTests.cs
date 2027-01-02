@@ -237,7 +237,7 @@ public sealed class UiSmokeTests(Xunit.Abstractions.ITestOutputHelper output)
                         cfg.LyricTranslation = LyricTranslationMode.Both;
                         cfg.LyricOffsetMs = -150;
                         cfg.LyricOffsetHeadphoneMs = -16;
-                        cfg.SetTrackLyricOffsetMs("id:ncm:1890892652", 120);
+                        cfg.SetTrackLyricOffsetMs("id:ncm:1234567890", 120);
                         cfg.SetTrackLyricOffsetMs("t:night dancer|imase", -80);
                         cfg.WeatherEnabled = true;
                         cfg.Latitude = 31.2304;
@@ -247,7 +247,7 @@ public sealed class UiSmokeTests(Xunit.Abstractions.ITestOutputHelper output)
                         var sampleAudio = new AudioOutputState(
                             "sample-ap", "MirukuのAirPods", true, true, "sample-spk", "Speaker", false,
                             OutputLatencyMs: 184, LatencyProfileLabel: "AirPods (3rd Gen)", Transport: AudioTransportKind.BluetoothA2dp);
-                        var sampleTrack = new TrackLyricOffsetTarget("id:ncm:1890892652", "Rrhar'il", "Team Grimoire");
+                        var sampleTrack = new TrackLyricOffsetTarget("id:ncm:1234567890", "Day'light", "Demo Band");
                         var bridge = CreateSampleBridge(
                             cfg,
                             agyEnabled: true,
