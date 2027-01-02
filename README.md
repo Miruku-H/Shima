@@ -284,3 +284,11 @@ Shima 最初起步于 [fttawa 的 IslandX](https://github.com/fttawa/IslandX)（
   <sub><a href="LICENSE">MIT</a> · © 2026 fttawa（上游）与 Miruku-H（新增及修改）</sub><br/>
   <sub>Shima 为独立开源项目，与 Apple、Google、OpenAI 无任何关联、授权或赞助关系。</sub>
 </p>
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- Authors: Miruku-H
+- Reviewers: Miruku-H
+- Approvers: Miruku-H
