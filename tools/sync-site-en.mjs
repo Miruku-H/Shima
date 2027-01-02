@@ -108,15 +108,15 @@ enHtml = mustReplace(
 
 enHtml = mustReplace(
   enHtml,
-  '<meta name="description" content="Shima 是一款免费的 Windows 10 和 11 桌面工具。在屏幕顶部控制音乐、查看双语歌词、AirPods 电量和 Antigravity 额度，或在应用之间传递文字和文件。" />',
-  '<meta name="description" content="Shima is a free, open-source Dynamic Island for Windows 10 and 11. Control music, follow live lyrics, check AirPods and Antigravity usage, and move files between apps." />',
+  '<meta name="description" content="Shima 是 Windows 10 和 11 上的免费开源灵动岛。拖动进度条预览双语歌词，查看蓝牙电量、Antigravity 和 Codex 并行任务，闲置时自动贴边。" />',
+  '<meta name="description" content="Shima is a free, open-source Dynamic Island for Windows 10 and 11. Preview lyrics as you scrub, see Bluetooth alerts and track Antigravity and Codex tasks side by side." />',
   "meta description"
 );
 
 enHtml = mustReplace(
   enHtml,
-  '<meta name="keywords" content="Shima, Windows 灵动岛, 双语歌词, AirPods 电量, Antigravity 额度, 文件中转站" />',
-  '<meta name="keywords" content="Shima, Dynamic Island for Windows, live lyrics, AirPods battery, Antigravity quota, file shelf" />',
+  '<meta name="keywords" content="Shima, Windows 灵动岛, 歌词预览, AirPods 电量, 蓝牙提醒, Antigravity 额度, Codex 并行任务, 闲置贴边" />',
+  '<meta name="keywords" content="Shima, Dynamic Island for Windows, lyric previews, AirPods battery, Bluetooth alerts, Antigravity quota, Codex tasks, auto-hide" />',
   "meta keywords"
 );
 
@@ -143,8 +143,8 @@ enHtml = mustReplace(
 
 enHtml = mustReplace(
   enHtml,
-  '<meta property="og:description" content="Shima 是一款免费的 Windows 10 和 11 桌面工具。在屏幕顶部控制音乐、查看双语歌词、AirPods 电量和 Antigravity 额度，或在应用之间传递文字和文件。" />',
-  '<meta property="og:description" content="Shima is a free, open-source Dynamic Island for Windows 10 and 11. Control music, follow live lyrics, check AirPods and Antigravity usage, and move files between apps." />',
+  '<meta property="og:description" content="Shima 是 Windows 10 和 11 上的免费开源灵动岛。拖动进度条预览双语歌词，查看蓝牙电量、Antigravity 和 Codex 并行任务，闲置时自动贴边。" />',
+  '<meta property="og:description" content="Shima is a free, open-source Dynamic Island for Windows 10 and 11. Preview lyrics as you scrub, see Bluetooth alerts and track Antigravity and Codex tasks side by side." />',
   "og:description"
 );
 
@@ -157,8 +157,8 @@ enHtml = mustReplace(
 
 enHtml = mustReplace(
   enHtml,
-  '<meta property="og:image:alt" content="Shima 的双语歌词、AirPods 电量和 Antigravity 额度卡片" />',
-  '<meta property="og:image:alt" content="Shima showing bilingual lyrics, AirPods battery levels, and Antigravity usage" />',
+  '<meta property="og:image:alt" content="Shima 2.1.0 的进度条歌词预览与 Codex 任务完成提示" />',
+  '<meta property="og:image:alt" content="Shima 2.1.0 showing a lyric preview and a Codex task completion alert" />',
   "og:image:alt"
 );
 
@@ -171,8 +171,8 @@ enHtml = mustReplace(
 
 enHtml = mustReplace(
   enHtml,
-  '<meta name="twitter:description" content="Shima 是一款免费的 Windows 10 和 11 桌面工具。在屏幕顶部控制音乐、查看双语歌词、AirPods 电量和 Antigravity 额度，或在应用之间传递文字和文件。" />',
-  '<meta name="twitter:description" content="Shima is a free, open-source Dynamic Island for Windows 10 and 11. Control music, follow live lyrics, check AirPods and Antigravity usage, and move files between apps." />',
+  '<meta name="twitter:description" content="Shima 是 Windows 10 和 11 上的免费开源灵动岛。拖动进度条预览双语歌词，查看蓝牙电量、Antigravity 和 Codex 并行任务，闲置时自动贴边。" />',
+  '<meta name="twitter:description" content="Shima is a free, open-source Dynamic Island for Windows 10 and 11. Preview lyrics as you scrub, see Bluetooth alerts and track Antigravity and Codex tasks side by side." />',
   "twitter:description"
 );
 
@@ -184,7 +184,7 @@ const enJsonLd = {
       "@type": "SoftwareApplication",
       name: "Shima 島",
       alternateName: ["Shima", "Shima Dynamic Island"],
-      description: "Shima is a free, open-source Dynamic Island for Windows 10 and 11. Control music, follow live lyrics, check AirPods and Antigravity usage, and move files between apps.",
+      description: "Shima is a free, open-source Dynamic Island for Windows 10 and 11. Preview lyrics as you scrub, see Bluetooth alerts and track Antigravity and Codex tasks side by side.",
       applicationCategory: "UtilitiesApplication",
       operatingSystem: "Windows 10 (1809+), Windows 11 (x64)",
       softwareVersion: JSON.parse(fs.readFileSync(path.join(repoRoot, "site", "update.json"), "utf8")).version,
@@ -194,7 +194,7 @@ const enJsonLd = {
       url: "https://shima.miruku.tech/",
       downloadUrl: "https://shima.miruku.tech/download/latest/Shima-Setup.exe",
       codeRepository: "https://github.com/Miruku-H/Shima",
-      image: "https://shima.miruku.tech/og-card.png",
+      image: "https://shima.miruku.tech/v210/og-card-en.png?v=210",
       author: {
         "@type": "Person",
         name: "Miruku-H",
@@ -206,11 +206,11 @@ const enJsonLd = {
         priceCurrency: "USD",
       },
       featureList: [
-        "Playback controls, bilingual lyrics, a spectrum, and six stained-glass interludes",
+        "Lyric previews, per-player timing, bilingual lyrics and six stained-glass interludes",
         "AirPods battery levels and playback that pauses when you take an earbud out",
-        "Antigravity quota, context usage, and task progress",
+        "Antigravity and Codex quota, context usage, parallel tasks and alerts",
         "Encrypted clipboard text and a temporary file shelf",
-        "Clock, weather, device status, and privacy indicators",
+        "Auto-hide, Bluetooth alerts, scheduled chimes and handwritten greetings",
         "Adaptive themes, multiple displays, and full-screen settings",
       ],
     },
@@ -248,7 +248,12 @@ enHtml = mustReplace(
 
 // 6. Localize static image alt texts and sim-agy button
 const altPairs = [
-  ['src="/codex-dark-zh.png?v=200"', 'src="/codex-dark-en.png?v=200"'],
+  ['src="/v210/seek16-zh-dark.png"', 'src="/v210/seek16-en-dark.png"'],
+  ['alt="预览第 16 秒的歌词"', 'alt="Lyric preview at 16 seconds"'],
+  ['aria-label="上一个功能"', 'aria-label="Previous feature"'],
+  ['aria-label="下一个功能"', 'aria-label="Next feature"'],
+  ['aria-label="更多设置"', 'aria-label="Explore more settings"'],
+  ['src="/codex-dark-zh.png?v=210"', 'src="/codex-dark-en.png?v=210"'],
   ['alt="Codex 额度与重置时间"', 'alt="Codex quota and reset times"'],
   [
     'alt="海岛上的双塔教堂，白昼映在清澈浅滩，夜晚银河横过海面"',
@@ -265,7 +270,7 @@ const altPairs = [
   ['alt="Antigravity 双池额度卡片"', 'alt="Antigravity dual-pool quota card"'],
   ['alt="Antigravity 上下文窗口与任务清单进度（深色岛）"', 'alt="Antigravity context window usage &amp; task checklist progress (dark island)"'],
   ['alt="Antigravity 上下文窗口与任务清单进度（浅色岛）"', 'alt="Antigravity context window usage &amp; task checklist progress (light island)"'],
-  ['src="/settings-general-zh.png?v=201"', 'src="/settings-general-en.png?v=201"'],
+  ['src="/settings-general-zh.png?v=210"', 'src="/settings-general-en.png?v=210"'],
   ['alt="剪贴板历史卡片"', 'alt="Clipboard history card"'],
   ['alt="文件中转站"', 'alt="Temporary file shelf"'],
   ['alt="分体隐私指示点"', 'alt="Separate camera, microphone and location privacy dots"'],
@@ -281,6 +286,20 @@ const altPairs = [
 ];
 for (const [a, b] of altPairs) {
   enHtml = mustReplace(enHtml, a, b, `alt/label ${a.slice(0, 30)}`);
+}
+
+// Localized Windows captures are served in the right language even without JavaScript.
+enHtml = enHtml.replace(/data-capture="([\w-]+)" src="\/\1\.png\?v=210"/g,
+  'data-capture="$1" src="/v210/en-$1.png?v=210"');
+enHtml = enHtml.replaceAll("https://shima.miruku.tech/og-card.png?v=210", "https://shima.miruku.tech/v210/og-card-en.png?v=210");
+
+for (const [, name] of src.matchAll(/data-capture="([\w-]+)"/g)) {
+  for (const [page, file] of [[src, name], [enHtml, "v210/en-" + name]]) {
+    if (!page.includes('data-capture="' + name + '" src="/' + file + '.png?') ||
+        !fs.existsSync(path.join(repoRoot, "site", file + ".png"))) {
+      throw new Error("Missing localized screenshot: " + file);
+    }
+  }
 }
 
 // 6b. Convert static Chinese release date(s) inside <span data-date> to English for crawlers

@@ -1,6 +1,6 @@
 # Shima 島 — Open-Source Dynamic Island for Windows
 
-> Shima is a free, open-source Dynamic Island for Windows. It puts playback controls, bilingual lyrics, AirPods battery levels, and Antigravity usage at the top of the screen. It also provides clipboard history and a temporary file shelf for moving content between apps.
+> Shima is a free, open-source Dynamic Island for Windows. It puts playback controls, bilingual lyrics, Bluetooth alerts, and Antigravity and Codex tasks at the top of the screen. It also provides clipboard history and a temporary file shelf for moving content between apps.
 
 ## Quick Facts
 
@@ -8,7 +8,7 @@
 - **Category**: Open-source Windows desktop utility / Dynamic Island (`Windows 灵动岛`)
 - **License**: MIT (free, open source, no ads, no paywalls)
 - **Platform**: Windows 10 (1809+) / Windows 11 (x64)
-- **Distribution**: Single self-contained `Shima.exe` (no separate .NET runtime install required)
+- **Distribution**: Installer or a self-contained `Shima.exe` (no separate .NET runtime install required)
 - **Official Website (English default)**: https://shima.miruku.tech/
 - **Official Website (Chinese)**: https://shima.miruku.tech/zh/
 - **GitHub Repository**: https://github.com/Miruku-H/Shima
@@ -49,6 +49,9 @@
 - **Anonymous update check**: Optional startup check reads only the static JSON manifest (`https://shima.miruku.tech/update.json`) and can be disabled in Settings.
 
 ## Website demos
+
+- [Shima 2.1.0 in English](https://shima.miruku.tech/#whatsnew) and [中文新功能演示](https://shima.miruku.tech/zh/#whatsnew) include lyric scrubbing, player timing, auto-hide, Bluetooth and AI alerts, custom chimes, handwritten greetings and first-launch screens.
+- [Parallel tasks](https://shima.miruku.tech/#whatsnew-tasks) shows Gemini and Opus from Antigravity together with GPT from Codex. The six rows use sample data. Each provider tracks its own quota.
 
 - [中文互动演示](https://shima.miruku.tech/zh/#demo) and [English interactive demo](https://shima.miruku.tech/#demo) show playback controls, AirPods battery levels, Antigravity usage, the local clock, clipboard history, file transfer, weather, and Energy Saver.
 - [Interlude preview](https://shima.miruku.tech/#rose-showcase) lets you select any of six designs: Cathedral Window, Vesper, Polaris, Solstice, Wisteria, and Lotus.

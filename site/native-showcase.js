@@ -9,8 +9,12 @@
   const rm = matchMedia('(prefers-reduced-motion: reduce)');
   const night = () => document.documentElement.classList.contains('x-night');
   const tone = () => (night() ? 'light' : 'dark');
-  const url = (name, animated = false) =>
-    '/native/' + name + (animated && !rm.matches ? '-motion' : '') + '.png';
+  const demos = { seekDemo: 'seek', taskDemo: 'tasks', greeting: 'year' };
+  const demoId = (mode, surface) => 'v210-' + demos[mode] + '-' + lng() + '-' + surface;
+  const saveData = () => navigator.connection?.saveData === true;
+  const url = (name, animated = false) => name.startsWith('v210-')
+    ? '/v210/motion/' + name.slice(5) + (animated ? '' : '-still') + '.png'
+    : '/native/' + name + (animated && !rm.matches ? '-motion' : '') + '.png';
   const press = (el, yes) => el.setAttribute('aria-pressed', String(yes));
   const group = (sel, key, value) => all(sel).forEach((el) => press(el, el.dataset[key] === String(value)));
   const scrIn = $('#scr-in'),
@@ -100,8 +104,8 @@
   // Keep the capture at its original aspect ratio. Only the empty WPF surface
   // behind the two recordings changes shape. Split islands keep their transparent gaps.
   // Spring physics mirror src/Shima.App/Core/SpringValue.cs & IslandWindow.ConfigureFeel.
-  const separate = (id) => /^(dock|context|privacy|running|orb|rose|exit)-/.test(id);
-  const topPinnedCard = (id) => /^(agy|alt|files|clipboard|swatch|keys|dock|context)-/.test(id);
+  const separate = (id) => /^(dock|context|privacy|running|orb|rose|exit|v210-tasks)-/.test(id);
+  const topPinnedCard = (id) => /^(agy|alt|files|clipboard|swatch|keys|dock|context|v210-tasks|v210-seek)-/.test(id);
   function captureMotion(button) {
     let frame = 0, previous, current, goal, outgoing, elapsed, lastTick, startedAt;
     let params, outAlpha, outVel, inAlpha, inVel, inParams, outParams, outDir, inDir, pinTop;
@@ -463,6 +467,18 @@
     image.alt = '';
     const stage = container.closest('.x-stage-item');
     let near = !('IntersectionObserver' in window), last, pending, active, stopped = true;
+    const hero = container.id === 'hero-isl';
+    // Preserve the transparent gap between the task island and its list. On small
+    // screens the available height can constrain this capture before its width.
+    function fitDemo(view) {
+      const height = container.clientHeight - (hero ? 0 : 28);
+      const width = Math.min(view.naturalWidth / 2, height * view.naturalWidth / view.naturalHeight);
+      if (width > 0) view.style.setProperty('--recording-width', Math.floor(width) + 'px');
+    }
+    if ((hero || container.dataset.demo === 'agy') && 'ResizeObserver' in window)
+      new ResizeObserver(() => {
+        if (button.dataset.frame?.startsWith('v210-') && image.naturalWidth) fitDemo(image);
+      }).observe(container);
     const visible = () => near && !document.hidden && !stage?.inert;
     function update() {
       if (!last) return;
@@ -478,12 +494,13 @@
         api.onVisibility?.(false);
         return;
       }
-      const animated = animate && !rm.matches;
+      const demo = id.startsWith('v210-');
+      const animated = animate && !rm.matches && !(demo && saveData());
       const key = id + (animated ? ':live' : ':still');
       if (pending?.key === key) return;
       pending?.abort();
       pending = null;
-      if (active?.key === key && (!stopped || !animated)) {
+      if (active?.key === key && (!animated || (!stopped && !active.signal.aborted))) {
         stopped = false;
         api.onVisibility?.(true);
         return;
@@ -492,16 +509,17 @@
       const job = pending = new AbortController();
       job.key = key;
       const { signal } = job;
-      function present(view, play, width) {
+      function present(view, play, width, provisional = false) {
         if (signal.aborted) return;
         if (active !== job) active?.abort();
         active = job;
-        pending = null;
+        pending = provisional ? job : null;
         stopped = false;
         view.setAttribute('aria-hidden', 'true');
         view.draggable = false;
         const natural = view.naturalWidth || view.videoWidth || view.width;
         view.style.setProperty('--recording-width', Math.round((width || natural / 2) * scale) + 'px');
+        if (demo) fitDemo(view);
         motion.swap(image, view, id, live);
         image = view;
         play?.();
@@ -518,7 +536,35 @@
           }
         });
       }
-      if (animated && /^(player|clock|intro|lyrics|orb|jp)-/.test(id)) {
+      if (demo && animated) {
+        // Large APNGs can take a moment to decode. Keep each button responsive
+        // without downloading both files on fast connections.
+        let complete = false, poster;
+        const preview = () => {
+          if (signal.aborted || complete) return;
+          poster ??= bitmap(url(id)).then(still => {
+            if (!complete && !signal.aborted) present(still, null, null, true);
+          }).catch(() => {});
+          return poster;
+        };
+        const timer = setTimeout(preview, 240);
+        const capture = new Image();
+        capture.decoding = 'async';
+        signal.addEventListener('abort', () => {
+          clearTimeout(timer);
+          if (!complete) capture.removeAttribute('src');
+        }, { once: true });
+        capture.src = url(id, true);
+        capture.decode().then(() => {
+          clearTimeout(timer);
+          complete = true;
+          present(capture);
+        }, async () => {
+          clearTimeout(timer);
+          await preview();
+          if (pending === job) pending = null;
+        });
+      } else if (animated && /^(player|clock|intro|lyrics|orb|jp)-/.test(id)) {
         recording(id, signal).then(({ view, play }) => present(view, play)).catch(fallback);
       } else if (animated && id.startsWith('rose-')) {
         // Give the compact demos the same immediate feedback as the gallery.
@@ -587,6 +633,9 @@
 
 
   const views = {
+    seekDemo: ['歌词预览', 'Lyric preview'],
+    taskDemo: ['并行任务', 'Parallel tasks'],
+    greeting: ['你好2027', 'Hello 2027'],
     idle: ['时钟', 'Clock'],
     clock: ['本地时间', 'Local time'],
     lyrics: ['双语歌词', 'Live lyrics'],
@@ -641,6 +690,9 @@
       }
       const next = {
         intro: 'lyrics',
+        seekDemo: 'player',
+        taskDemo: 'context',
+        greeting: 'lyrics',
         idle: 'clock',
         clock: 'idle',
         lyrics: 'player',
@@ -712,6 +764,7 @@
         suffix = '-' + t;
       const label = mode === 'intro' ? text('你好，Shima', 'Hello, Shima') : text(...(views[mode] || views.player));
       if (mode === 'intro') clip.show('intro' + suffix, label, true);
+      else if (Object.hasOwn(demos, mode)) clip.show(demoId(mode, t), label, true);
       else if (mode === 'player' && seek !== null) clip.show('seek-' + seek + suffix, label);
       else if (mode === 'player') {
         if (!track && playing && !muted && vol === 68 && !buds) clip.show('player' + suffix, label, true);
@@ -811,6 +864,9 @@
         clip.button.addEventListener(e, () => clearTimeout(pressTimer));
       const tour = [
         'lyrics',
+        'seekDemo',
+        'taskDemo',
+        'greeting',
         'player',
         'orb',
         'rose',
@@ -822,6 +878,7 @@
         'files',
         'running',
       ];
+      const holds = { seekDemo: 7500, taskDemo: 6100, greeting: 4300, rose: 5300 };
       let index = 0;
       function auto() {
         clearTimeout(hold);
@@ -839,7 +896,7 @@
             draw();
             auto();
           },
-          mode === 'rose' ? 5300 : 3800,
+          holds[mode] || 3800,
         );
       }
       clip.skipIntro = () => {
@@ -1134,7 +1191,9 @@
     });
     accounts.render = () => {
       group('#quota-views [data-a]', 'a', state);
-      if (state === 'context')
+      if (state === 'mixed')
+        accounts.show(demoId('taskDemo', tone()), text(...views.taskDemo), true);
+      else if (state === 'context')
         accounts.show('context-' + (lng() === 'zh' ? 'dark' : 'light'), text(...views.context));
       else accounts.show((state === 'alt' ? 'alt' : 'agy') + '-' + tone(), text(...views.agy));
     };
@@ -1472,8 +1531,9 @@
     if (start === 'power') $('#sys-saver').click();
     if (start === 'privacy') all('[data-priv]').forEach((b) => b.click());
   }
-  if (location.hash === '#antigravity' && start === 'context') $('[data-a=context]').click();
-  if (location.hash === '#demo' && ['dock', 'clock'].includes(start)) screens[0].select(start);
+  if (location.hash === '#antigravity' && ['context', 'mixed'].includes(start))
+    $('#quota-views [data-a="' + start + '"]')?.click();
+  if (location.hash === '#demo' && (['dock', 'clock'].includes(start) || Object.hasOwn(demos, start))) screens[0].select(start);
   let wasNight = night();
   new MutationObserver(() => {
     if (night() !== wasNight) {
@@ -1483,5 +1543,6 @@
   }).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
   document.addEventListener('shima:lang', refresh);
   rm.addEventListener('change', refresh);
+  navigator.connection?.addEventListener?.('change', refresh);
   document.dispatchEvent(new CustomEvent('shima:engine'));
 })();

@@ -1,0 +1,143 @@
+#whatsnew {
+  background: linear-gradient(transparent, color-mix(in srgb, var(--cream) 68%, transparent) 25%, color-mix(in srgb, var(--cream) 68%, transparent) 75%, transparent);
+  scroll-margin-top: 68px;
+  padding-top: clamp(48px, 7vw, 96px);
+}
+.new-grid {
+  display: grid;
+  grid-template-columns: minmax(0, .86fr) minmax(0, 1.14fr);
+  align-items: center;
+  gap: clamp(32px, 5vw, 76px);
+}
+#whatsnew .x-eyebrow { color: var(--x-gold); letter-spacing: .11em; }
+#whatsnew h2 { font-size: clamp(32px, 3.3vw, 46px); text-wrap: balance; }
+#whatsnew .x-lead { font-size: 17px; line-height: 1.75; text-wrap: pretty; }
+.new-copy { min-height: 164px; }
+.new-choices { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 8px; margin: 20px 0 24px; }
+.new-choices button, .new-controls button, .new-arrow {
+  border: 1px solid var(--x-line);
+  border-radius: 50px;
+  padding: 11px 4px;
+  color: var(--ink);
+  font: 500 14px/1.25 var(--ui);
+  background: none;
+  cursor: pointer;
+}
+.new-choices button:hover { border-color: currentColor; }
+.new-choices [aria-pressed=true] { background: var(--ink); color: var(--cream); }
+.new-art {
+  position: relative;
+  height: clamp(420px, 36vw, 466px);
+  border-radius: 28px;
+  isolation: isolate;
+  overflow: hidden;
+  background: #b5daeb url(/shima-hero-day-hd.webp) center 55% / cover;
+}
+.x-night .new-art { background-image: url(/shima-hero-night.jpg?v=131); background-color: #203450; }
+.new-art::before {
+  content: "";
+  position: absolute;
+  inset: -14px;
+  z-index: -1;
+  background: linear-gradient(#f2eedc36, #f0e3c558);
+  backdrop-filter: blur(7px);
+}
+.x-night .new-art::before { background: #14173455; }
+.new-count { position: absolute; left: 23px; top: 26px; font: 500 13px/1 var(--mono); color: #1b2636; }
+.x-night .new-count { color: #fff; }
+.new-arrow, .new-controls {
+  background: #fffdf5ed;
+  color: #26231f;
+  box-shadow: 0 3px 14px #493f301c;
+  position: absolute;
+  border: 0;
+}
+.new-arrow { top: 13px; right: 15px; width: 38px; height: 38px; padding: 0; font: 20px/1 system-ui; z-index: 1; }
+.new-arrow:first-of-type { right: 60px; }
+.new-arrow:hover, .new-controls button:hover { background: #e7e2d7; }
+.new-shot {
+  position: absolute;
+  inset: 58px 3% 86px;
+  display: grid;
+  place-items: center;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  padding: 0;
+  margin: 0;
+  background: transparent;
+  border: 0;
+  cursor: zoom-in;
+}
+.new-shot img { width: auto; max-width: 100%; max-height: 100%; filter: drop-shadow(0 9px 15px #1e1a2533); }
+.new-art[data-frame=edge] .new-shot img { max-width: 84px; }
+.new-art[data-frame=rest] .new-shot img { width: 100%; }
+.new-page .new-shot img { border-radius: 9px; }
+.new-art:is([data-frame=edge],[data-frame=rest]) .new-shot { inset: 0 0 auto; margin: auto; align-items: start; width: min(220px, 55%); min-height: 48px; cursor: pointer; }
+.new-art[data-frame=rest] .new-shot { top: 5px; }
+@media (max-width: 520px) {
+  .new-art:is([data-frame=edge],[data-frame=rest]) .new-shot { width: 46%; left: -5%; }
+  .new-art[data-frame=rest] .new-count { visibility: hidden; }
+}
+.new-controls {
+  border-radius: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  width: max-content;
+  max-width: calc(100% - 16px);
+  padding: 4px;
+  left: 50%;
+  bottom: 23px;
+  transform: translateX(-50%);
+}
+.new-controls button { color: inherit; border: 0; padding: 11px 13px; }
+.new-controls [aria-pressed=true], .new-controls [aria-pressed=true]:hover { color: white; background: #282620; }
+.new-scrub { display: flex; gap: 14px; align-items: center; padding: 0 14px; font: 500 13px/1.3 var(--ui); }
+.new-scrub input { width: clamp(98px, 20vw, 210px); height: 40px; cursor: ew-resize; margin: 0; accent-color: #282620; }
+.new-scrub output { font-family: var(--mono); }
+.new-caption { text-align: center; margin: 12px 0 0; }
+.new-more { font-size: 15px; }
+.new-choices button:not([aria-pressed=true]) { background: color-mix(in srgb, var(--cream) 45%, transparent); }
+.new-choices button:focus-visible, .new-arrow:focus-visible, .new-controls button:focus-visible, .new-shot:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.new-settings { text-align: center; margin: -6px auto 24px; }
+.new-settings select { max-width: 100%; font: 14px var(--ui); padding: 10px 16px; border-radius: 24px; color: var(--ink); background: var(--cream); border: 1px solid var(--x-line); }
+#quota-views { max-width: 100%; flex-wrap: wrap; justify-content: center; border-radius: 22px; }
+#quota-views button { padding-inline: 10px; }
+@media (prefers-reduced-motion: no-preference) {
+  .new-choices button, .new-controls button, .new-arrow { transition: color .18s, background .18s, border-color .18s; }
+}
+@media (max-width: 980px) {
+  .x-demo-rail { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); width: min(100%, 460px); border-radius: 20px; }
+  .x-demo-rail button { padding-inline: 3px; }
+  .new-controls button { padding: 11px 9px; font-size: 13px; }
+}
+@media (max-width: 850px) {
+  #whatsnew { padding-top: 32px; }
+  .new-grid { grid-template-columns: minmax(0,1fr); gap: 18px; max-width: 620px; }
+  .new-copy { min-height: 0; }
+  .new-art { height: 385px; }
+  .new-choices { margin: 16px 0; }
+}
+@media (max-width: 520px) {
+  #whatsnew { padding-top: 24px; }
+  #whatsnew h2 { font-size: clamp(26px, 8vw, 32px); }
+  #whatsnew .x-wrap { padding-inline: 16px; }
+  #whatsnew .x-eyebrow, #whatsnew h2 { margin-bottom: 12px; }
+  #whatsnew .x-lead { font-size: 16px; }
+  .new-art { height: 322px; border-radius: 21px; }
+  .new-count { left: 14px; }
+  .new-choices { gap: 6px; }
+  .new-choices button { font-size: 13px; padding: 10px 2px; }
+  .new-controls { bottom: 14px; }
+  .new-controls button { padding: 10px 8px; font-size: 12px; }
+  .new-scrub { gap: 9px; padding-inline: 9px; }
+  .new-shot { bottom: 72px; }
+  .new-caption { font-size: 11px; }
+  #quota-views button { padding-inline: 6px; min-width: 44px; }
+}
+@media (max-width: 360px) {
+  .new-controls button { padding-inline: 5px; }
+  .new-choices button { font-size: 12px; }
+  .new-art:is([data-frame=edge],[data-frame=rest]) .new-shot { width: 40%; }
+}

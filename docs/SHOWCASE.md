@@ -1,13 +1,13 @@
 # Shima preview assets
 
-The README and website share the files in `site/native/`. The island itself comes from the Windows client. The page uses the images as controls and switches between captured states. Volume, playback position, files, account data and times are fixed samples.
+The README and website share the recordings in `site/native/` and [site/v210](../site/v210). The island itself comes from the Windows client. The page uses the images as controls and switches between captured states. Volume, playback position, files, account data and times are fixed samples.
 
 ## Sources
 
-- The base artwork and stills come from Shima 2.0.1. The high-refresh recordings and expand/collapse animations use the real WPF `IslandWindow` springs and views with synthetic inputs.
+- Shima 2.1.0 supplies the release tour, localized screenshots and settings details. The existing 2.0.1 playback and stained-glass recordings remain available. The high-refresh recordings and expand/collapse animations use the real WPF `IslandWindow` springs and views with synthetic inputs.
 - [ShowcaseShotsExporter](../tools/WeatherProbe/ShowcaseShotsExporter.cs) and [ShowcaseMotionExporter](../tools/WeatherProbe/ShowcaseMotionExporter.cs) set up a real WPF `IslandWindow` with demo providers and a temporary shelf. Run `dotnet run --project tools/WeatherProbe -c Release -- --showcase-motion <output-directory> <repo-root>` on Windows to deterministically capture top-anchored 120 Hz / 60 Hz expand, collapse, resize and popover sequences directly from WPF (`ConfigureFeel` asymmetric springs, `BackEase` toolbar and context preview).
 - [PluginProbe](../tools/PluginProbe/IslandTests.cs) supplies the Codex card and compact view via `--shots`. Only the structured demo account is used.
-- The cover's landscape is artwork. Its three island states are embedded PNGs from the same capture set.
+- The cover's landscape is artwork. The two language versions cycle through a handwritten greeting, lyrics, stained glass, the clock and a mixed task capsule. The APNGs under [motion](../site/v210/motion) have a still for each language and surface.
 
 ## Handwritten greetings
 
@@ -28,6 +28,10 @@ The local WOFF2 files include Latin fonts and Chinese subsets. Refresh the Noto 
 The two `surface-*.png` files are unmodified frame 000 of the dark and light welcome captures. The site slices this blank surface behind the recordings during a size change. Keep the transparent margin and the 572 × 132 canvas when refreshing these files. At rest only the destination capture remains.
 
 Check the hero clock → player and the compact clock → weather → compact clock in the system demo. Sample the capture button's width and height on animation frames. Expect intermediate sizes in both directions, a small overshoot when space permits, then a stable size and a single image. Test fast reversals, mobile width, transparent gaps around detached controls and reduced motion. With reduced motion the destination should appear directly. Check the handwriting and automatic tour after a fresh load.
+
+## Release tour
+
+[showcase.js](../site/v210/showcase.js) selects a real client frame for each control. Use the links in both READMEs to check every scene on a cold load. Check all eight slider stops, six mixed tasks (three Antigravity and three Codex), four separate Codex rows, the compact pair, both player icons, the edge handle, alert states, chime options, greetings, welcome pages and new-install choices. Check the settings detail selector and zoom with the keyboard. Switch language and theme while a scene is open. Make sure the active controls and screenshots agree. Use only synthetic data.
 
 ## Updating an island
 
