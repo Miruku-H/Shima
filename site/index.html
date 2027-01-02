@@ -136,7 +136,7 @@
                 "name": "How do I check for updates or send feedback?",
                 "acceptedAnswer": {
                   "@type": "Answer",
-                  "text": "Right-click the tray icon and open Settings → About & data. Check for updates, revisit What’s New, export diagnostics or send feedback."
+                  "text": "Right-click the tray icon and open Settings → About & data. Check for updates, revisit What’s New, export a redacted local diagnostic report, or send feedback."
                 }
               }
             ]
@@ -175,8 +175,8 @@
       @font-face { font-family:"Source Serif 4"; src:url("/fonts/source-serif-4-italic.woff2") format("woff2"); font-style:italic; font-weight:200 900; font-display:swap; }
       @font-face { font-family:Inter; src:url("/fonts/inter-normal.woff2") format("woff2"); font-weight:100 900; font-display:swap; }
       @font-face { font-family:"JetBrains Mono"; src:url("/fonts/jetbrains-mono-normal.woff2") format("woff2"); font-weight:100 800; font-display:swap; }
-      @font-face { font-family:"Shima Song"; src:url("/fonts/noto-serif-sc.woff2?v=2") format("woff2"); font-weight:200 900; font-display:swap; unicode-range:U+3000-9FFF,U+FF01-FFEF; }
-      @font-face { font-family:"Shima Hei"; src:url("/fonts/noto-sans-sc.woff2?v=2") format("woff2"); font-weight:100 900; font-display:swap; unicode-range:U+3000-9FFF,U+FF01-FFEF; }
+      @font-face { font-family:"Shima Song"; src:url("/fonts/noto-serif-sc.woff2?v=3") format("woff2"); font-weight:200 900; font-display:swap; unicode-range:U+3000-9FFF,U+FF01-FFEF; }
+      @font-face { font-family:"Shima Hei"; src:url("/fonts/noto-sans-sc.woff2?v=3") format("woff2"); font-weight:100 900; font-display:swap; unicode-range:U+3000-9FFF,U+FF01-FFEF; }
     </style>
     <noscript>
       <style>#x-loader { display: none !important; } .page { opacity: 1 !important; pointer-events: auto !important; } .x-rev, .x-word { opacity: 1 !important; transform: none !important; }</style>
@@ -1100,14 +1100,14 @@
       .x-start li { padding:6px 0 6px 8px; }
       .x-start li::marker { font:14px var(--mono); color:var(--gray); }
       .x-hero__note { margin:10px auto 0; max-width:60ch; font-size:13px; line-height:1.6; color:var(--gray); text-wrap:balance; }
-      .x-verify { margin:24px auto 0; max-width:40em; padding:18px 20px; text-align:left; border:1px solid var(--hair); border-radius:18px; background:var(--cream-2); scroll-margin-top:84px; }
+      .x-verify { margin:24px auto 0; max-width:40em; width:100%; padding:18px 20px; text-align:left; border:1px solid var(--hair); border-radius:18px; background:var(--cream-2); scroll-margin-top:84px; }
       .x-verify__title { font-family:var(--ui); font-size:14px; font-weight:600; color:var(--ink); margin:0 0 6px; }
       .x-verify__lead { font-size:13.5px; line-height:1.65; color:var(--gray); margin:0 0 12px; }
-      .x-verify__cmds { display:grid; gap:8px; }
-      .x-cmd { display:flex; align-items:center; gap:10px; padding:8px 10px 8px 13px; border-radius:11px; border:1px solid var(--x-line); background:var(--x-well); }
-      .x-cmd code { flex:1 1 auto; min-width:0; overflow-x:auto; white-space:nowrap; font-family:var(--mono); font-size:12.5px; line-height:1.5; color:var(--ink); scrollbar-width:none; }
+      .x-verify__cmds { display:grid; grid-template-columns:minmax(0,1fr); gap:8px; min-width:0; }
+      .x-cmd { display:flex; align-items:center; gap:10px; min-width:0; max-width:100%; padding:8px 10px 8px 13px; border-radius:11px; border:1px solid var(--x-line); background:var(--x-well); }
+      .x-cmd code { display:block; flex:1 1 0; min-width:0; overflow-x:auto; white-space:nowrap; font-family:var(--mono); font-size:12.5px; line-height:1.5; color:var(--ink); scrollbar-width:none; -webkit-overflow-scrolling:touch; }
       .x-cmd code::-webkit-scrollbar { display:none; }
-      .x-cmd__copy { flex:none; min-height:32px; padding:0 12px; border-radius:999px; border:1px solid var(--x-line); background:var(--x-paper); color:var(--ink); font-family:var(--ui); font-size:12px; font-weight:500; cursor:pointer; transition:transform .25s var(--spring); }
+      .x-cmd__copy { flex:0 0 auto; flex-shrink:0; white-space:nowrap; min-height:32px; padding:0 12px; border-radius:999px; border:1px solid var(--x-line); background:var(--x-paper); color:var(--ink); font-family:var(--ui); font-size:12px; font-weight:500; cursor:pointer; transition:transform .25s var(--spring); }
       .x-cmd__copy:hover { background:var(--cream); }
       .x-cmd__copy:active { transform:scale(.96); }
       .x-verify__foot { margin:10px 0 0; font-size:12.5px; line-height:1.6; color:var(--gray); }
@@ -1154,7 +1154,7 @@
         .x-faq__q { font-size:19px; padding-block:16px; }
         .x-faq__a { font-size:15px; }
         .x-verify { padding:15px 14px; border-radius:15px; }
-        .x-cmd { padding:7px 8px 7px 10px; }
+        .x-cmd { gap:8px; padding:7px 8px 7px 10px; }
         .x-cmd code { font-size:11.5px; }
       }
     </style>
@@ -1173,7 +1173,7 @@
         document.head.appendChild(winter);
       })(new Date());
     </script>
-    <link rel="stylesheet" href="/v210/showcase.css" />
+    <link rel="stylesheet" href="/v210/showcase.css?v=2" />
   </head>
   <body>
     <div id="x-loader" aria-hidden="true">
@@ -1311,19 +1311,19 @@
                 </div>
                 <div id="copy-tasks" hidden>
                   <h2 class="x-h2" data-i="titletasks">Track tasks side by side</h2>
-                  <p class="x-lead" data-i="desctasks">Open the task list to see Gemini and Opus in Antigravity alongside GPT in Codex. See which tasks are thinking or using tools.</p>
+                  <p class="x-lead" data-i="desctasks">Open the task orb to follow Antigravity and Codex across separate accounts and team seats, with a subtle shimmer for high reasoning tiers (Max, Ultra, Persist, XHigh). Across views, the orb pulses with music — and hiding an account hides its quota and plan on the island too.</p>
                 </div>
                 <div id="copy-timing" hidden>
                   <h2 class="x-h2" data-i="titletiming">Get lyrics in sync</h2>
-                  <p class="x-lead" data-i="desctiming">Set a timing offset once for each player. Adjust a device or a song separately. If the words are wrong, pick another match just for this play.</p>
+                  <p class="x-lead" data-i="desctiming">Stack ±2000 ms offsets per device, player and track. Expanded cards show the player icon, Apple Music metadata and cross-language sync stay aligned, NetEase candidates let you swap a match for this play, and long intros shimmer with water ripples.</p>
                 </div>
                 <div id="copy-edge" hidden>
                   <h2 class="x-h2" data-i="titleedge">Tuck it out of sight</h2>
-                  <p class="x-lead" data-i="descedge">Hover over the handle at the top of the scene or tap to open it. The island can tuck away when idle and stay visible for music or alerts.</p>
+                  <p class="x-lead" data-i="descedge">Hover over the thin handle at the top or tap to open it. Auto-hide triggers after 3, 5, 10 or 30 seconds, stays visible for music or alerts with an optional browser-playback exception, and cannot be combined with fixed Dot mode.</p>
                 </div>
                 <div id="copy-alerts" hidden>
                   <h2 class="x-h2" data-i="titlealerts">Know when to step in</h2>
-                  <p class="x-lead" data-i="descalerts">An alert appears when Codex needs input or finishes a task, or when an Antigravity run ends. Click the alert to return to the app.</p>
+                  <p class="x-lead" data-i="descalerts">An alert appears when Codex needs input, finishes, is interrupted or hits an error, or when an Antigravity run ends. Click it to return to the app, or turn alerts off in Settings → Features.</p>
                 </div>
                 <div id="copy-bluetooth" hidden>
                   <h2 class="x-h2" data-i="titlebluetooth">Catch a low battery</h2>
@@ -1331,7 +1331,7 @@
                 </div>
                 <div id="copy-chime" hidden>
                   <h2 class="x-h2" data-i="titlechime">A note for later</h2>
-                  <p class="x-lead" data-i="descchime">Chime hourly, every half hour, every 15 minutes or just at the times you choose. Add a note to each of up to 24 custom times.</p>
+                  <p class="x-lead" data-i="descchime">Chime hourly, every half hour, every 15 minutes or only at custom times, with active hours and up to 24 notes. USB (E: in / E: out) and Wi-Fi (Wi-Fi / No Wi-Fi) alerts also get a fresh new look.</p>
                 </div>
                 <div id="copy-greeting" hidden>
                   <h2 class="x-h2" data-i="titlegreeting">Hello, 2027</h2>
@@ -1349,7 +1349,7 @@
                 <button type="button" data-scene="edge" data-i="sceneedge" aria-pressed="false">Auto-hide</button>
                 <button type="button" data-scene="alerts" data-i="scenealerts" aria-pressed="false">AI alerts</button>
                 <button type="button" data-scene="bluetooth" data-i="scenebluetooth" aria-pressed="false">Bluetooth</button>
-                <button type="button" data-scene="chime" data-i="scenechime" aria-pressed="false">Chimes</button>
+                <button type="button" data-scene="chime" data-i="scenechime" aria-pressed="false">Chimes & alerts</button>
                 <button type="button" data-scene="greeting" data-i="scenegreeting" aria-pressed="false">Greetings</button>
                 <button type="button" data-scene="update" data-i="sceneupdate" aria-pressed="false">First launch</button>
               </div>
@@ -1408,9 +1408,9 @@
                 <div class="x-step" id="music" data-step="0">
                   <p class="x-mono">01</p>
                   <h3 class="x-h3" data-i="aT">Find a line before you seek</h3>
-                  <p class="x-lead" data-i="aP">Follow the original and translation together. Hover over the timeline for a lyric preview, drag to the line you want, and release to jump.</p>
-                  <p class="x-detail" data-i="aTiming">Shima compensates for Bluetooth delay. Fine-tune each device, player and track by up to two seconds in either direction.</p>
-                  <p class="x-detail" data-i="aNote">Live lyrics are off by default. Turn them on in Settings → Music &amp; Lyrics. Choose Find another version to change the match for this playback only.</p>
+                  <p class="x-lead" data-i="aP">Follow the original and translation together. The expanded card shows the player icon; hover over the timeline for a lyric preview and release to jump, with water ripples during long intros.</p>
+                  <p class="x-detail" data-i="aTiming">Shima compensates for Bluetooth delay and improves Apple Music metadata splitting, cross-language matching and whole-second smoothing. Device, player and track offsets stack up to ±2000 ms each.</p>
+                  <p class="x-detail" data-i="aNote">Live lyrics are off by default. Turn them on in Settings → Music &amp; Lyrics. Choose Find another version to pick a NetEase Music candidate for this playback only.</p>
                   <a class="x-rose-link x-ul" href="#rose-showcase" data-i="roseLink">Explore all six interludes ↓</a>
                   <div class="x-step__vis"></div>
                 </div>
@@ -1431,8 +1431,8 @@
                 <div class="x-step" id="system" data-step="3">
                   <p class="x-mono">04</p>
                   <h3 class="x-h3" data-i="eT">Check for rain before heading out</h3>
-                  <p class="x-lead" data-i="eP">Open the clock for seconds, date and time zone. Schedule chimes in Features. Turn on weather for hourly forecasts, rain and alerts.</p>
-                  <p class="x-detail" data-i="eDetail">A green dot means the camera is in use, orange indicates the microphone, and blue indicates location access. Shima also shows USB and network changes and lets you toggle Energy Saver on Windows 11.</p>
+                  <p class="x-lead" data-i="eP">Open the clock for seconds, date and time zone, and schedule chimes with active hours and up to 24 notes in Features. Turn on weather for hourly forecasts, rain and alerts.</p>
+                  <p class="x-detail" data-i="eDetail">A green dot means the camera is in use, orange indicates the microphone, and blue indicates location access. USB (E: in / E: out) and Wi-Fi (Wi-Fi / No Wi-Fi) changes appear in redesigned capsule alerts, and Windows 11 adds one-click Energy Saver.</p>
                   <p class="x-detail" data-i="eAttr">Weather data by <a class="x-ul" href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0); reverse geocoding by <a class="x-ul" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> (ODbL).</p>
                   <div class="x-step__vis"></div>
                 </div>
@@ -1440,14 +1440,14 @@
                   <p class="x-mono">05</p>
                   <h3 class="x-h3" data-i="fT">Stay legible on light and dark backgrounds</h3>
                   <p class="x-lead" data-i="fP">Switch from a white document to a dark editor and the island changes from black to white. Prefer a consistent look? Choose a fixed light or dark theme.</p>
-                  <p class="x-detail" data-i="fDetail">Auto-hide leaves a thin handle after 3, 5, 10 or 30 seconds. Hover to reveal or click to expand. Pin the island to a monitor or let it follow your pointer.</p>
+                  <p class="x-detail" data-i="fDetail">Auto-hide leaves a thin handle after 3, 5, 10 or 30 seconds — hover to reveal or click to expand — with an optional browser-playback exception (mutually exclusive with fixed Dot mode). Pin the island to a monitor or follow your pointer, and enable Reduce motion in Settings → General.</p>
                   <div class="x-step__vis"></div>
                 </div>
                 <div class="x-step" id="antigravity" data-step="5">
                   <p class="x-mono">06</p>
                   <h3 class="x-h3" data-i="cT">Keep track of AI tasks</h3>
-                  <p class="x-lead" data-i="cP">See Gemini and Opus tasks from Antigravity alongside GPT tasks from Codex. Each row has its own status, context usage and elapsed time.</p>
-                  <p class="x-detail" data-i="cDetail">Switch accounts to check remaining limits and reset times for both the 5-hour and 7-day windows. Choose Mixed tasks to see six tasks running together.</p>
+                  <p class="x-lead" data-i="cP">See Gemini and Opus from Antigravity alongside GPT from Codex in one list, with a subtle shimmer for high reasoning tiers (Max, Ultra, Persist, XHigh). Across views, the task orb pulses with background music.</p>
+                  <p class="x-detail" data-i="cDetail">Keep separate Codex accounts and team seats distinct across 5-hour and 7-day limits; hiding an account hides its quota and plan on the island too. Get alerts for Codex input, completion, interruption, errors and AGY runs. Choose Mixed tasks to preview six running together.</p>
                   <div class="x-step__vis"></div>
                 </div>
               </div>
@@ -1635,9 +1635,9 @@
             <p class="x-eyebrow" data-i="prEy">Privacy</p>
             <h2 class="x-h2 x-rev" data-i="prH" style="margin-bottom: 64px">What stays on your PC and what goes online</h2>
             <div class="x-priv">
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">Stored on your PC</h3><p data-i="pr1P">Settings, clipboard history, and file shelf entries stay on your PC; Shima collects no telemetry. Clipboard history is enabled by default, stored locally with Windows DPAPI encryption for your user account, skips items marked sensitive or excluded from history, and can be turned off anytime in Settings → Features.</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr1T">Stored on your PC</h3><p data-i="pr1P">Settings, clipboard history, and file shelf entries stay on your PC; Shima collects no telemetry. Clipboard history is on by default, encrypted locally per user with Windows DPAPI, skips sensitive items and can be disabled anytime. Shared settings preserve the recipient’s lyrics, weather, clipboard and retention preferences, and diagnostic reports are redacted locally before export.</p></div>
               <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr2T">Online services</h3><p data-i="pr2P">Lyrics and weather are off by default. Enabling either lets Shima query the relevant service (weather by <a class="x-ul" href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (CC BY 4.0) and reverse geocoding by <a class="x-ul" href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">© OpenStreetMap contributors</a> (ODbL)). Update checks use a digitally signed release manifest and can be disabled separately.</p></div>
-              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr3T">Antigravity data</h3><p data-i="pr3P">Shima reads usage and task progress locally. It does not read passwords or access tokens. Account aliases let you switch profiles without displaying email addresses.</p></div>
+              <div class="x-rev"><hr class="x-hair" style="margin-bottom: 22px" /><h3 class="x-h3" data-i="pr3T">Antigravity data</h3><p data-i="pr3P">Shima reads usage and task progress locally without touching passwords or access tokens. Account aliases hide email addresses, and hiding an account also hides its quota and plan on the island.</p></div>
             </div>
           </div>
         </section>
@@ -1653,7 +1653,7 @@
               <div>
                 <h3 data-i="pluginsTitle">Five optional plugins</h3>
                 <p data-i="pluginsTools">Add furigana or romaji to Japanese lyrics, trim memory from the clock, set break reminders or jot down tasks. Preview each card before turning it on.</p>
-                <p data-i="pluginsQuota">Enable Codex quota monitoring and open the card from the right-click toolbar to see remaining limits, reset times and usage estimates. Give each account a local alias.</p>
+                <p data-i="pluginsQuota">Enable Codex quota monitoring to keep separate accounts and team seats clear, and open the card from the toolbar for remaining limits, reset times and estimates. Set local aliases, or hide an account to hide its quota and plan on the island too.</p>
               </div>
               <figure>
                 <img id="quota-preview" src="/codex-dark-en.png?v=210" alt="Codex quota and reset times" loading="lazy" width="1120" height="496" />
@@ -1676,9 +1676,11 @@
                 <option value="detail-search" data-i="setsearch">Settings search</option>
                 <option value="detail-timing" data-i="settiming">Lyric timing</option>
                 <option value="detail-sources" data-i="setsources">Lyric sources and playback</option>
+                <option value="lyric-versions" data-i="setlyricversions">Lyric candidates</option>
                 <option value="detail-edge" data-i="setedge">Auto-hide</option>
                 <option value="detail-devices" data-i="setdevices">Bluetooth devices</option>
                 <option value="detail-agy" data-i="setagy">Antigravity</option>
+                <option value="detail-codex-hidden" data-i="setcodexhidden">Hidden accounts</option>
                 <option value="detail-chime" data-i="setchime">Chime schedule</option>
                 <option value="detail-weather" data-i="setweather">Weather</option>
                 <option value="detail-display" data-i="setdisplay">Displays</option>
@@ -1686,6 +1688,7 @@
                 <option value="detail-hotkeys" data-i="sethotkeys">Keyboard shortcuts</option>
                 <option value="detail-retention" data-i="setretention">Retention</option>
                 <option value="detail-backup" data-i="setbackup">Backups</option>
+                <option value="detail-diagnostics" data-i="setdiagnostics">Redacted diagnostics</option>
                 <option value="detail-feedback" data-i="setfeedback">Feedback</option>
                 <option value="onboarding" data-i="setonboarding">First install</option>
               </select>
@@ -1698,7 +1701,7 @@
                 </div>
               </div>
             </div>
-            <p class="x-mono" style="text-align: center; margin-top: 24px" data-i="setCap">Right-click the tray icon to open Settings. Press Ctrl+K or Ctrl+F to search. Select the screenshot to zoom in.</p>
+            <p class="x-mono" style="text-align: center; margin-top: 24px" data-i="setCap">Right-click the tray icon to open Settings, press Ctrl+K or Ctrl+F to search, toggle Reduce motion under General, or share settings while preserving the recipient’s lyrics, weather, clipboard and retention preferences. Select the screenshot to zoom in.</p>
           </div>
         </section>
 
@@ -1771,7 +1774,7 @@
               </details>
               <details class="x-faq__item" id="feedback">
                 <summary class="x-faq__q" data-i="fq8">How do I check for updates or send feedback?</summary>
-                <p class="x-faq__a" data-i="fa8">Right-click the tray icon and open Settings → About &amp; data. Check for updates, revisit What’s New, export diagnostics or send feedback.</p>
+                <p class="x-faq__a" data-i="fa8">Right-click the tray icon and open Settings → About &amp; data. Check for updates, revisit What’s New, export a redacted local diagnostic report, or send feedback.</p>
               </details>
             </div>
           </div>
@@ -1856,22 +1859,22 @@
           desclyrics: "Drag the slider to preview a line. In Shima, hover over the timeline to read ahead and release the slider to jump there.",
           scenetasks: "Tasks",
           titletasks: "Track tasks side by side",
-          desctasks: "Open the task list to see Gemini and Opus in Antigravity alongside GPT in Codex. See which tasks are thinking or using tools.",
+          desctasks: "Open the task orb to follow Antigravity and Codex across separate accounts and team seats, with a subtle shimmer for high reasoning tiers (Max, Ultra, Persist, XHigh). Across views, the orb pulses with music — and hiding an account hides its quota and plan on the island too.",
           scenetiming: "Timing",
           titletiming: "Get lyrics in sync",
-          desctiming: "Set a timing offset once for each player. Adjust a device or a song separately. If the words are wrong, pick another match just for this play.",
+          desctiming: "Stack ±2000 ms offsets per device, player and track. Expanded cards show the player icon, Apple Music metadata and cross-language sync stay aligned, NetEase candidates let you swap a match for this play, and long intros shimmer with water ripples.",
           sceneedge: "Auto-hide",
           titleedge: "Tuck it out of sight",
-          descedge: "Hover over the handle at the top of the scene or tap to open it. The island can tuck away when idle and stay visible for music or alerts.",
+          descedge: "Hover over the thin handle at the top or tap to open it. Auto-hide triggers after 3, 5, 10 or 30 seconds, stays visible for music or alerts with an optional browser-playback exception, and cannot be combined with fixed Dot mode.",
           scenealerts: "AI alerts",
           titlealerts: "Know when to step in",
-          descalerts: "An alert appears when Codex needs input or finishes a task, or when an Antigravity run ends. Click the alert to return to the app.",
+          descalerts: "An alert appears when Codex needs input, finishes, is interrupted or hits an error, or when an Antigravity run ends. Click it to return to the app, or turn alerts off in Settings → Features.",
           scenebluetooth: "Bluetooth",
           titlebluetooth: "Catch a low battery",
           descbluetooth: "See when a paired device connects or disconnects. For devices that report battery levels, Shima also lets you know at 20% or less.",
-          scenechime: "Chimes",
+          scenechime: "Chimes & alerts",
           titlechime: "A note for later",
-          descchime: "Chime hourly, every half hour, every 15 minutes or just at the times you choose. Add a note to each of up to 24 custom times.",
+          descchime: "Chime hourly, every half hour, every 15 minutes or only at custom times, with active hours and up to 24 notes. USB (E: in / E: out) and Wi-Fi (Wi-Fi / No Wi-Fi) alerts also get a fresh new look.",
           scenegreeting: "Greetings",
           titlegreeting: "Hello, 2027",
           descgreeting: "On the first launch after upgrading, Shima writes “Hello 2027” before showing the update. Everyday greetings change with the time of day.",
@@ -1881,9 +1884,11 @@
           setsearch: "Settings search",
           settiming: "Lyric timing",
           setsources: "Lyric sources and playback",
+          setlyricversions: "Lyric candidates",
           setedge: "Auto-hide",
           setdevices: "Bluetooth devices",
           setagy: "Antigravity",
+          setcodexhidden: "Hidden accounts",
           setchime: "Chime schedule",
           setweather: "Weather",
           setdisplay: "Displays",
@@ -1891,6 +1896,7 @@
           sethotkeys: "Keyboard shortcuts",
           setretention: "Retention",
           setbackup: "Backups",
+          setdiagnostics: "Redacted diagnostics",
           setfeedback: "Feedback",
           setonboarding: "First install",
           tourAuto: "Take the tour",
@@ -1934,16 +1940,16 @@
           featEy: "Features",
           featH: "Six ways to use Shima",
           aT: "Find a line before you seek",
-          aP: "Follow the original and translation together. Hover over the timeline for a lyric preview, drag to the line you want, and release to jump.",
-          aNote: "Live lyrics are off by default. Turn them on in Settings → Music &amp; Lyrics. Choose Find another version to change the match for this playback only.",
-          aTiming: "Shima compensates for Bluetooth delay. Fine-tune each device, player and track by up to two seconds in either direction.",
+          aP: "Follow the original and translation together. The expanded card shows the player icon; hover over the timeline for a lyric preview and release to jump, with water ripples during long intros.",
+          aNote: "Live lyrics are off by default. Turn them on in Settings → Music &amp; Lyrics. Choose Find another version to pick a NetEase Music candidate for this playback only.",
+          aTiming: "Shima compensates for Bluetooth delay and improves Apple Music metadata splitting, cross-language matching and whole-second smoothing. Device, player and track offsets stack up to ±2000 ms each.",
           bP: "Open the case to see the charge of each AirPod and the case itself. Take one out to pause. Put it back within 60 seconds and playback resumes where you left off.",
           cT: "Keep track of AI tasks",
-          cP: "See Gemini and Opus tasks from Antigravity alongside GPT tasks from Codex. Each row has its own status, context usage and elapsed time.",
+          cP: "See Gemini and Opus from Antigravity alongside GPT from Codex in one list, with a subtle shimmer for high reasoning tiers (Max, Ultra, Persist, XHigh). Across views, the task orb pulses with background music.",
           dT: "Carry files from one window to the next",
           dP: "Drag a file onto the island, switch to the destination app, then drag it out. Files stay on the shelf for five hours by default. You can change that in Settings.",
           eT: "Check for rain before heading out",
-          eP: "Open the clock for seconds, date and time zone. Schedule chimes in Features. Turn on weather for hourly forecasts, rain and alerts.",
+          eP: "Open the clock for seconds, date and time zone, and schedule chimes with active hours and up to 24 notes in Features. Turn on weather for hourly forecasts, rain and alerts.",
           fT: "Stay legible on light and dark backgrounds",
           fP: "Switch from a white document to a dark editor and the island changes from black to white. Prefer a consistent look? Choose a fixed light or dark theme.",
           tDark: "Dark",
@@ -2016,23 +2022,23 @@
           prEy: "Privacy",
           prH: "What stays on your PC and what goes online",
           pr1T: "Stored on your PC",
-          pr1P: "Settings, clipboard history, and file shelf entries stay on your PC; Shima collects no telemetry. Clipboard history is enabled by default, stored locally with Windows DPAPI encryption for your user account, skips items marked sensitive or excluded from history, and can be turned off anytime in Settings → Features.",
+          pr1P: "Settings, clipboard history, and file shelf entries stay on your PC; Shima collects no telemetry. Clipboard history is on by default, encrypted locally per user with Windows DPAPI, skips sensitive items and can be disabled anytime. Shared settings preserve the recipient’s lyrics, weather, clipboard and retention preferences, and diagnostic reports are redacted locally before export.",
           pr2T: "Online services",
           pr2P: "Lyrics and weather are off by default. Enabling either lets Shima query the relevant service (weather by <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a> (CC BY 4.0) and reverse geocoding by <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a> (ODbL)). Update checks use a digitally signed release manifest and can be disabled separately.",
           pr3T: "Antigravity data",
-          pr3P: "Shima reads usage and task progress locally. It does not read passwords or access tokens. Account aliases let you switch profiles without displaying email addresses.",
+          pr3P: "Shima reads usage and task progress locally without touching passwords or access tokens. Account aliases hide email addresses, and hiding an account also hides its quota and plan on the island.",
           stGen: "General",
           stFeatures: "Features",
           stPlugins: "Plugins",
           pluginsTitle: "Five optional plugins",
           pluginsTools: "Add furigana or romaji to Japanese lyrics, trim memory from the clock, set break reminders or jot down tasks. Preview each card before turning it on.",
-          pluginsQuota: "Enable Codex quota monitoring and open the card from the right-click toolbar to see remaining limits, reset times and usage estimates. Give each account a local alias.",
+          pluginsQuota: "Enable Codex quota monitoring to keep separate accounts and team seats clear, and open the card from the toolbar for remaining limits, reset times and estimates. Set local aliases, or hide an account to hide its quota and plan on the island too.",
           quotaExample: "Codex · Example data",
           quotaTone: "Show light card",
           stMus: "Music and lyrics",
           stAbt: "About & data",
           stTray: "Tray menu",
-          setCap: "Right-click the tray icon to open Settings. Press Ctrl+K or Ctrl+F to search. Select the screenshot to zoom in.",
+          setCap: "Right-click the tray icon to open Settings, press Ctrl+K or Ctrl+F to search, toggle Reduce motion under General, or share settings while preserving the recipient’s lyrics, weather, clipboard and retention preferences. Select the screenshot to zoom in.",
           dlH: "Download Shima",
           dlCap: "Windows 10 (1809 or later) or Windows 11 · x64",
           verifyTitle: "First run &amp; verification",
@@ -2060,7 +2066,7 @@
           fq7: "How do I quit or remove Shima?",
           fa7: "Right-click the tray icon and choose Quit Shima. Uninstall the installer version from Apps in Windows Settings. For portable use, turn off Launch at startup, quit, and delete Shima.exe. Both versions share settings, and removing the app keeps your local settings.",
           fq8: "How do I check for updates or send feedback?",
-          fa8: "Right-click the tray icon and open Settings → About &amp; data. Check for updates, revisit What’s New, export diagnostics or send feedback.",
+          fa8: "Right-click the tray icon and open Settings → About &amp; data. Check for updates, revisit What’s New, export a redacted local diagnostic report, or send feedback.",
           lic: "MIT license and copyright notices",
           footAttr: "Weather data by <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a> (CC BY 4.0) · Reverse geocoding <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a> (ODbL)",
           footDisclaimer: "Shima is an independent open-source project and is not affiliated with, endorsed by, or sponsored by Apple Inc., Google LLC, or OpenAI.",
@@ -2073,16 +2079,16 @@
           jumpTheme: "Appearance and displays",
           bT: "Check your AirPods at a glance",
           bDetail: "Switch to newly connected headphones automatically. Other paired Bluetooth devices can signal connections, disconnections and battery levels at or below 20% when available.",
-          cDetail: "Switch accounts to check remaining limits and reset times for both the 5-hour and 7-day windows. Choose Mixed tasks to see six tasks running together.",
+          cDetail: "Keep separate Codex accounts and team seats distinct across 5-hour and 7-day limits; hiding an account hides its quota and plan on the island too. Get alerts for Codex input, completion, interruption, errors and AGY runs. Choose Mixed tasks to preview six running together.",
           dDetail: "In the Windows app, click a clipboard entry to paste it into the active window, or right-click to copy it again.",
-          eDetail: "A green dot means the camera is in use, orange indicates the microphone, and blue indicates location access. Shima also shows USB and network changes and lets you toggle Energy Saver on Windows 11.",
+          eDetail: "A green dot means the camera is in use, orange indicates the microphone, and blue indicates location access. USB (E: in / E: out) and Wi-Fi (Wi-Fi / No Wi-Fi) changes appear in redesigned capsule alerts, and Windows 11 adds one-click Energy Saver.",
           eAttr: "Weather data by <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a> (CC BY 4.0); reverse geocoding by <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a> (ODbL).",
-          fDetail: "Auto-hide leaves a thin handle after 3, 5, 10 or 30 seconds. Hover to reveal or click to expand. Pin the island to a monitor or let it follow your pointer.",
+          fDetail: "Auto-hide leaves a thin handle after 3, 5, 10 or 30 seconds — hover to reveal or click to expand — with an optional browser-playback exception (mutually exclusive with fixed Dot mode). Pin the island to a monitor or follow your pointer, and enable Reduce motion in Settings → General.",
           setEy: "Shima 2.1.0",
           setH: "Settings and plugins"
         };
         /* __ZH_INIT_START__ */
-        var ZH = {"statement":"音乐响起，歌词浮现。打开耳机盒，电量一目了然。用完，岛又变回一枚小小的时钟。","navNew":"新功能","nav1":"功能","nav2":"设计","nav3":"隐私","nav4":"帮助","navdl":"下载","ch2":"免费开源","ch5":"无广告","h1":"Windows 上的灵动岛","sub":"在屏幕顶端看歌词、切歌、查耳机电量。文件可以拖到岛上暂存，AI 任务有了结果，也会在这里提醒你。","dlSetup":"下载 Windows 安装版","dl1":"下载 Windows 免安装版","tryDemo":"在线体验","copyLink":"复制电脑端下载链接","herofine":"<span data-ver>v2.1.0</span> · x64 安装版 60 MB · 免安装版 206 MB","mobileDl":"下载选项","dl2":"GitHub 源码 ↗","heroSmart":"<a class=\"x-ul\" href=\"#whatsnew\">试试 2.1.0 的新功能 ↓</a>　未签名构建 · <a class=\"x-ul\" href=\"#verify\">核验下载来源</a>","tourAuto":"自动演示","tourClock":"时钟","tourMusic":"音乐","tourSeek":"找歌词","tourTasks":"并行任务","tourYear":"你好2027","tourWeather":"天气","tourBattery":"电池","visit":"查看壁纸原作 ↗","thAuto":"跟随背景","thDark":"深色","thLight":"浅色","tryRose":"预览间奏彩窗","demoCredit":"取自 Shima Windows 客户端，使用示例数据。可切换已录制的状态，无音频。","rcHint":"单击展开，右键切换视图","keyHint":"在「设置 → 功能 → 快捷键」中自定义操作","tapHint":"轻点展开，长按切换视图","newEy":"Shima 2.1.0 · 新功能","titlelyrics":"从这一句听起","desclyrics":"拖动预览滑块，看看每一刻唱到哪一句。在 Shima 里，指向进度条就能预览歌词，松手才会跳转。","titletasks":"并行任务，逐行看","desctasks":"点开任务球，Antigravity 的 Gemini、Opus 和 Codex 的 GPT 可以同屏显示。看看谁在思考，谁在调用工具。","titletiming":"让歌词跟上耳机","desctiming":"为每个播放器调一次，之后每首歌都会沿用。设备和单曲可以另外微调。歌词没对上？换个版本，只影响这次播放。","titleedge":"留一条细线就好","descedge":"把指针移到画面顶端的细条上，或者轻点一下。闲置时可以让岛自动贴边，播放音乐或收到提醒时保持可见。","titlealerts":"等它来找你","descalerts":"Codex 等你确认、任务完成，或 Antigravity 运行结束时，岛的右边会亮起提示。点一下就能回到对应应用。","titlebluetooth":"键盘也会提醒你","descbluetooth":"已配对的设备连上或断开时，右侧会轻轻提醒。设备能上报电量时，剩余 20% 或更低也会收到提示。","titlechime":"给时间加个备注","descchime":"整点、半点、每刻钟，或者只在你选的时刻报时。最多设置 24 个自定义时刻，每个都能写一句备注。","titlegreeting":"你好，2027","descgreeting":"升级后的第一次启动，岛会先写下「你好2027」。平时开机，清晨到深夜各有一句问候。","titleupdate":"翻一翻新变化","descupdate":"升级后点「查看更新」就能翻看新版亮点，也可从设置里回看。全新安装时，先选要不要开启歌词、天气和剪贴板历史。","scenelyrics":"歌词预览","scenetasks":"并行任务","scenetiming":"播放器校时","sceneedge":"闲置贴边","scenealerts":"任务提醒","scenebluetooth":"蓝牙设备","scenechime":"自定义报时","scenegreeting":"手写问候","sceneupdate":"更新亮点","newLink":"查看完整更新记录 ↗","newCaption":"Windows 客户端实拍 · 示例数据 · 点击放大","benefit1":"听歌","f1":"原文与译文同屏显示","benefit2":"工作","f2":"跨窗口拖放文件","benefit3":"游戏","f3":"全屏时可自动隐藏","benefit4":"隐私","f4":"不收集使用数据","featEy":"功能","featH":"灵动岛的六种用法","jumpMusic":"音乐与歌词","jumpPods":"AirPods 电量","jumpClip":"剪贴板与文件中转","jumpSystem":"时间、天气与系统状态","jumpTheme":"外观与多屏设置","jumpAgy":"AI 用量与任务提醒","aT":"想听哪一句，先在进度条上找","aP":"原文和译文一起滚动。展开音乐卡，指向进度条就能看到那一刻的歌词，拖到想听的地方，松手再跳转。","aTiming":"Shima 会补偿蓝牙延迟。还能按设备、播放器和单曲分别微调，每项最多前后两秒。","aNote":"逐句歌词默认关闭，可在「设置 → 音乐与歌词」开启。歌词不对时，点「换个歌词版本」，只影响这一次播放。","roseLink":"查看六款间奏彩窗 ↓","bT":"打开耳机盒，看看还能听多久","bP":"打开 AirPods 充电盒，左耳、右耳和充电盒的剩余电量会分别显示。摘下一只耳机，音乐自动暂停；60 秒内戴回，接着上次的位置播放。","bDetail":"可设置自动切换到新连接的耳机。其他已配对的蓝牙设备连接、断开或电量降到 20% 时，也能收到轻提示。","dT":"跨窗口传文件，少来回切几次","dP":"把文件拖到灵动岛，切换到目标窗口，再把文件拖出来。文件默认暂存 5 小时，保留时间可以调整。","dDetail":"在 Windows 客户端里，单击剪贴板记录可直接粘贴到当前窗口，右键则重新复制。","eT":"出门前，看一眼何时下雨","eP":"点开时钟查看日期、秒数与时区，还能在「功能」里自定义报时时刻。打开天气，查看逐小时预报、降雨趋势与预警。","eDetail":"绿点代表摄像头，橙点代表麦克风，蓝点代表定位。连接 U 盘或网络状态变化时，岛上也会显示提示。在 Windows 11 上还能直接切换省电模式。","eAttr":"天气数据由 <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a>（CC BY 4.0）提供，逆地理编码地名来自 <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a>（ODbL）。","fT":"换个背景，依然看得清","fP":"从浅色文档切换到深色编辑器，灵动岛会随背景由黑变白。也可以固定使用深色或浅色。","fDetail":"开启「闲置自动贴边」，3、5、10 或 30 秒后只留一条细线。悬停唤回，点击展开。多屏可以固定位置，也能跟随鼠标。","cT":"看看 AI 还在忙什么","cP":"在同一张任务列表里看到 Antigravity 的 Gemini、Opus 和 Codex 的 GPT。每行分别显示状态、上下文占用和耗时。","cDetail":"切换账号查看 5 小时与 7 天的剩余额度和重置时间。点「混合任务」试试六个任务同时运行的样子。","tDark":"深色","tLight":"浅色","demoTrack":"演示内容","hMusic":"点击胶囊展开，再点封面收起。进度与音量按录制档位切换。","realShot":"客户端截图 · 示例数据","caseOpen":"打开充电盒","podsRm":"左耳放回盒中","podsBack":"取出左耳机","brdL":"拖到灵动岛暂存","brdO":"再拖回桌面","vClip":"剪贴板","vShelf":"中转站","smpLink":"链接示例","smpText":"文字示例","hClip":"点击或拖动示例文件试用中转站。演示使用固定样本，不读取你的文件。","pCam":"摄像头","pMic":"麦克风","pLoc":"定位","pSave":"省电模式","usb":"插入 U 盘","hAdapt":"点击背景移动灵动岛，或拖动中间的分界线。","tasksView":"上下文","mixTasks":"混合任务","demoData":"客户端截图 · 示例数据","intEy":"操作指南","intH":"鼠标操作与快捷键","k1":"悬停","v1":"轻微放大灵动岛。灵动点模式下悬停会展开为胶囊，也可开启「仅点击灵动点展开」避免遮挡浏览器标签栏。","k2":"单击","v2":"展开或收起当前卡片。","k3":"右键","v3":"打开工具栏，切换音乐、天气、时钟、电池、Antigravity、剪贴板、中转站或已启用的插件。","k4":"拖入文件","v4":"将文件暂存到中转站。","k5":"快捷键","v5":"新安装时默认不绑定。可在「设置 → 功能 → 快捷键」中设置展开、收起或切换灵动点等操作；在设置页按 Ctrl+K / Ctrl+F 可模糊搜索所有设置项。","k6":"右键双击","v6":"在快捷键设置中选中一项操作，再选择「右键双击灵动岛」即可绑定。","craftEy":"设计与性能","craftH":"从一行歌词到完整播放器","g3T":"圆润的轮廓","g3P":"切换查看圆角对照图和客户端的播放器实景。","cPlain":"圆角对照","cG3":"播放器实景","replay":"重播动画","spT":"轻点展开，用完收起","spP":"点一下，灵动岛先向两侧舒展，再展开播放控件。再点一下，它就收回屏幕顶部。画面静止时，Shima 会停止逐帧绘制，减少后台占用。","ngT":"用彩窗显示间奏进度","ngP":"遇到较长的间奏，Shima 会随机显示六款彩窗中的一款。花瓣和外圈的刻度依次点亮，提示距离下一句还有多久。点亮的刻度随音乐向内伸缩。人声响起前，彩窗展开，歌词重新出现。","rw5":"教堂彩窗","rw0":"暮色玫瑰","rw1":"北极星","rw2":"夏至日轮","rw3":"紫藤花瀑","rw4":"青莲水镜","rwExit":"预览如何切回歌词","rwAuto":"自动轮播","visitCathedral":"前往教堂 ↗","rwEgg":"选择一款彩窗单独预览，或开启自动轮播。","prEy":"隐私","prH":"哪些数据留在本机，哪些功能需要联网？","pr1T":"本地存储","pr1P":"设置、剪贴板历史和文件中转记录保存在本机，Shima 不收集遥测数据。剪贴板历史默认开启，落盘文本由 Windows DPAPI 按当前用户加密，自动跳过标记为敏感或禁止进入历史的内容，也可随时在「设置 → 功能」中关闭。","pr2T":"歌词、天气与更新","pr2P":"歌词和天气默认关闭。开启后，Shima 会向相应服务查询歌词或天气（天气数据由 <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a>（CC BY 4.0）提供，地名解析来自 <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a>（ODbL））。自动更新单独检查带数字签名的版本清单，可在设置中关闭。","pr3T":"Antigravity 用量","pr3P":"Shima 在本机读取用量与任务进度，不读取账号密码或访问令牌。切换账号时，界面显示你设置的别名。","setEy":"Shima 2.1.0","setH":"设置与插件","pluginsTitle":"五款插件，按需开启","pluginsTools":"给日语歌词标上假名或罗马音，在时钟里清理内存，定时提醒自己起身，或在岛上记一条待办。每个插件都能先看预览，再决定是否开启。","pluginsQuota":"启用 Codex 额度监控后，右键打开卡片就能看到剩余额度、重置时间和用量预估。可为不同账号设置本机别名。","quotaExample":"Codex · 演示数据","quotaTone":"查看浅色卡片","stGen":"通用","stFeatures":"功能","stMus":"音乐与歌词","stPlugins":"插件","stAbt":"关于与数据","stTray":"托盘菜单","moreSettings":"更多设置详情","setsearch":"设置搜索","settiming":"歌词校时","setsources":"词库与播放选项","setedge":"闲置自动贴边","setdevices":"蓝牙设备","setagy":"Antigravity","setchime":"自定义报时","setweather":"天气","setdisplay":"显示器","settools":"工具栏","sethotkeys":"快捷键","setretention":"保留期限","setbackup":"配置备份","setfeedback":"意见反馈","setonboarding":"首次安装","setCap":"右键托盘图标打开设置，按 Ctrl+K 或 Ctrl+F 搜索。点上方截图可放大查看。","dlH":"下载 Shima","dlSetupB":"<span>下载安装版 · <span data-ver>v2.1.0</span> · 60 MB</span>","dl1b":"下载免安装版 · 206 MB","dlGh":"备用下载 · GitHub","dlCap":"适用于 64 位 Windows 10（1809 及以上）和 Windows 11","verifyTitle":"首次运行与文件校验","verifyLead":"Shima 是未签名的开源构建，首次运行可能触发 Windows SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息 → 仍要运行」即可。你也可以对照 <a class=\"x-ul\" href=\"/download/v2.1.0/SHA256SUMS.txt\" data-dl-sums target=\"_blank\" rel=\"noopener\">SHA256SUMS.txt</a> 自行校验哈希与 GitHub 构建来源证明：","copyCmd":"复制","verifyFoot":"下载免安装版时，将上述命令中的 Shima-Setup.exe 替换为 Shima.exe。","start1":"安装版双击 Shima-Setup.exe 按提示安装；免安装版将 Shima.exe 保存到固定文件夹双击即可运行。两种版本共用设置。","start2":"点击屏幕顶部的灵动岛展开卡片，右键切换视图。","start3":"右键点击托盘图标打开设置。歌词和天气默认关闭，可分别在「音乐与歌词」和「天气与位置」中开启。","seeSettings":"查看设置示例 ↑","faqEy":"使用帮助","faqH":"常见问题","fq1":"Shima 收费吗？","fa1":"免费。Shima 按 MIT 许可证开源，源码托管在 GitHub，没有广告或付费功能。","fq2":"为什么播放音乐时没有歌词？","fa2":"逐句歌词默认关闭。右键单击托盘图标，打开「设置 → 音乐与歌词」，开启「显示逐句歌词」。如果个别歌曲仍然没有歌词，请检查已启用的歌词来源是否收录了这首歌。","fq3":"支持哪些耳机？","fa3":"支持 AirPods 第 1 至第 4 代、AirPods Pro、AirPods Max 和部分 Beats 耳机。开盖电量和入耳检测等功能取决于耳机型号及蓝牙连接状态。","fq4":"怎样避免挡住全屏游戏或视频？","fa4":"在「设置 → 通用与外观 → 全屏避让」中选择「自动避让」，全屏时岛会隐藏。选择「仅游戏避让」可以在全屏看视频时保留灵动岛。","fq5":"我的播放器能用吗？","fa5":"Shima 通过 Windows 的媒体控件获取歌曲信息。如果系统能显示歌名并控制播放，就可以先试试切歌和暂停。浏览器和播放器提供的信息不同，歌词匹配还需要正确的歌名与歌手。","fq6":"剪贴板和中转站的内容会上传吗？","fa6":"不会上传，所有记录仅保存在本机。剪贴板历史默认开启，写入磁盘的文本由 Windows DPAPI 按当前用户加密，并自动跳过标记为敏感或禁止进入历史的内容。你可以随时在「设置 → 功能」中关闭剪贴板历史或其他不需要的功能。","fq7":"如何退出或移除 Shima？","fa7":"右键点击系统托盘里的 Shima 图标，选择「退出 Shima」。安装版可在 Windows 设置的「应用」中卸载；免安装版请先关闭「开机自动启动」，再退出并删除 Shima.exe。两种版本共用设置，删除程序不会清除本地设置。","fq8":"如何检查更新或反馈问题？","fa8":"右键托盘图标，进入「设置 → 关于与数据」。这里可以检查更新、回看更新亮点、导出诊断信息，或直接提交意见反馈。","releases":"全部版本","changes":"更新记录","designNotes":"设计手记","feedback":"意见反馈","lic":"MIT 许可证与版权声明","footAttr":"天气数据由 <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a>（CC BY 4.0）提供 · 逆地理编码数据 <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a>（ODbL）","footDisclaimer":"Shima 为独立开源项目，与 Apple、Google、OpenAI 无任何关联、授权或赞助关系。"};
+        var ZH = {"statement":"音乐响起，歌词浮现。打开耳机盒，电量一目了然。用完，岛又变回一枚小小的时钟。","navNew":"新功能","nav1":"功能","nav2":"设计","nav3":"隐私","nav4":"帮助","navdl":"下载","ch2":"免费开源","ch5":"无广告","h1":"Windows 上的灵动岛","sub":"在屏幕顶端看歌词、切歌、查耳机电量。文件可以拖到岛上暂存，AI 任务有了结果，也会在这里提醒你。","dlSetup":"下载 Windows 安装版","dl1":"下载 Windows 免安装版","tryDemo":"在线体验","copyLink":"复制电脑端下载链接","herofine":"<span data-ver>v2.1.0</span> · x64 安装版 60 MB · 免安装版 206 MB","mobileDl":"下载选项","dl2":"GitHub 源码 ↗","heroSmart":"<a class=\"x-ul\" href=\"#whatsnew\">试试 2.1.0 的新功能 ↓</a>　未签名构建 · <a class=\"x-ul\" href=\"#verify\">核验下载来源</a>","tourAuto":"自动演示","tourClock":"时钟","tourMusic":"音乐","tourSeek":"找歌词","tourTasks":"并行任务","tourYear":"你好2027","tourWeather":"天气","tourBattery":"电池","visit":"查看壁纸原作 ↗","thAuto":"跟随背景","thDark":"深色","thLight":"浅色","tryRose":"预览间奏彩窗","demoCredit":"取自 Shima Windows 客户端，使用示例数据。可切换已录制的状态，无音频。","rcHint":"单击展开，右键切换视图","keyHint":"在「设置 → 功能 → 快捷键」中自定义操作","tapHint":"轻点展开，长按切换视图","newEy":"Shima 2.1.0 · 新功能","titlelyrics":"从这一句听起","desclyrics":"拖动预览滑块，看看每一刻唱到哪一句。在 Shima 里，指向进度条就能预览歌词，松手才会跳转。","titletasks":"并行任务，逐行看","desctasks":"点开任务球，Antigravity 与 Codex 多账号、同团队多席位清晰区分，高推理档位（Max / Ultra / Persist / XHigh）带流光提示。切到其他视图时任务球也会随音乐律动；隐藏账号同步隐藏岛上额度与套餐。","titletiming":"让歌词跟上耳机","desctiming":"设备、播放器与单曲各支持 ±2000 ms 叠加校时，展开卡右上角显示播放器图标，并改善 Apple Music 拆分与跨语言匹配。歌词不对可从网易云候选中临时换一版（仅本次生效），长前奏还会泛起水纹。","titleedge":"留一条细线就好","descedge":"把指针移到画面顶端的细条上，或者轻点一下。支持 3 / 5 / 10 / 30 秒后自动贴边，听歌或收到提醒时保持可见，也可开启浏览器播放例外；该选项与固定灵动点互斥。","titlealerts":"等它来找你","descalerts":"Codex 等待确认、任务完成、中断或异常，以及 Antigravity 运行结束时，岛的右侧会亮起提示。点一下就能回到对应应用，也可在「设置 → 功能」关闭。","titlebluetooth":"键盘也会提醒你","descbluetooth":"已配对的设备连上或断开时，右侧会轻轻提醒。设备能上报电量时，剩余 20% 或更低也会收到提示。","titlechime":"给时间加个备注","descchime":"支持整点、半点、每 15 分钟或仅自定义报时，可设生效时段并添加最多 24 条备注。U 盘（E: in / E: out）与 Wi-Fi（Wi-Fi / No Wi-Fi）提示也换上新版样式。","titlegreeting":"你好，2027","descgreeting":"升级后的第一次启动，岛会先写下「你好2027」。平时开机，清晨到深夜各有一句问候。","titleupdate":"翻一翻新变化","descupdate":"升级后点「查看更新」就能翻看新版亮点，也可从设置里回看。全新安装时，先选要不要开启歌词、天气和剪贴板历史。","scenelyrics":"歌词预览","scenetasks":"并行任务","scenetiming":"播放器校时","sceneedge":"闲置贴边","scenealerts":"任务提醒","scenebluetooth":"蓝牙设备","scenechime":"报时与提示","scenegreeting":"手写问候","sceneupdate":"更新亮点","newLink":"查看完整更新记录 ↗","newCaption":"Windows 客户端实拍 · 示例数据 · 点击放大","benefit1":"听歌","f1":"原文与译文同屏显示","benefit2":"工作","f2":"跨窗口拖放文件","benefit3":"游戏","f3":"全屏时可自动隐藏","benefit4":"隐私","f4":"不收集使用数据","featEy":"功能","featH":"灵动岛的六种用法","jumpMusic":"音乐与歌词","jumpPods":"AirPods 电量","jumpClip":"剪贴板与文件中转","jumpSystem":"时间、天气与系统状态","jumpTheme":"外观与多屏设置","jumpAgy":"AI 用量与任务提醒","aT":"想听哪一句，先在进度条上找","aP":"原文和译文一起滚动。展开音乐卡右上角显示播放器图标，指向进度条就能预览那一刻的歌词，拖到想听的地方松手再跳转；长前奏还会泛起水纹。","aTiming":"Shima 会补偿蓝牙延迟，并改善 Apple Music 专辑歌手拆分、跨语言歌词匹配与整秒平滑。设备、播放器和单曲偏移可叠加，每项支持 ±2000 ms。","aNote":"逐句歌词默认关闭，可在「设置 → 音乐与歌词」开启。歌词不对时，点「换个歌词版本」从网易云候选中临时切换，只影响这一次播放。","roseLink":"查看六款间奏彩窗 ↓","bT":"打开耳机盒，看看还能听多久","bP":"打开 AirPods 充电盒，左耳、右耳和充电盒的剩余电量会分别显示。摘下一只耳机，音乐自动暂停；60 秒内戴回，接着上次的位置播放。","bDetail":"可设置自动切换到新连接的耳机。其他已配对的蓝牙设备连接、断开或电量降到 20% 时，也能收到轻提示。","dT":"跨窗口传文件，少来回切几次","dP":"把文件拖到灵动岛，切换到目标窗口，再把文件拖出来。文件默认暂存 5 小时，保留时间可以调整。","dDetail":"在 Windows 客户端里，单击剪贴板记录可直接粘贴到当前窗口，右键则重新复制。","eT":"出门前，看一眼何时下雨","eP":"点开时钟查看日期、秒数与时区，还能在「功能」里安排报时、生效时段与最多 24 条备注。打开天气，查看逐小时预报、降雨趋势与预警。","eDetail":"绿点代表摄像头，橙点代表麦克风，蓝点代表定位。插入或弹出 U 盘（E: in / E: out）与 Wi-Fi 状态变化（Wi-Fi / No Wi-Fi）会以新版分体胶囊提示。在 Windows 11 上还能直接切换省电模式。","eAttr":"天气数据由 <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a>（CC BY 4.0）提供，逆地理编码地名来自 <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a>（ODbL）。","fT":"换个背景，依然看得清","fP":"从浅色文档切换到深色编辑器，灵动岛会随背景由黑变白。也可以固定使用深色或浅色。","fDetail":"开启「闲置自动贴边」，3、5、10 或 30 秒后只留一条细线，悬停唤回、点击展开，支持浏览器播放例外（与固定灵动点互斥）。多屏可固定位置或跟随鼠标，并可在「设置 → 通用」开启「减弱动态效果」。","cT":"看看 AI 还在忙什么","cP":"在同一张任务列表里看到 Antigravity 的 Gemini、Opus 和 Codex 的 GPT，高推理档位（Max / Ultra / Persist / XHigh）带流光提示。切到其他视图听歌时，右侧任务球也会随音乐律动。","cDetail":"清晰区分 Codex 多账号与同团队多席位的 5 小时与 7 天额度；隐藏账号会同步隐藏岛上的额度与套餐。Codex 确认、完成、中断或异常与 AGY 运行结束均会提醒。点「混合任务」试试六个任务同时运行。","tDark":"深色","tLight":"浅色","demoTrack":"演示内容","hMusic":"点击胶囊展开，再点封面收起。进度与音量按录制档位切换。","realShot":"客户端截图 · 示例数据","caseOpen":"打开充电盒","podsRm":"左耳放回盒中","podsBack":"取出左耳机","brdL":"拖到灵动岛暂存","brdO":"再拖回桌面","vClip":"剪贴板","vShelf":"中转站","smpLink":"链接示例","smpText":"文字示例","hClip":"点击或拖动示例文件试用中转站。演示使用固定样本，不读取你的文件。","pCam":"摄像头","pMic":"麦克风","pLoc":"定位","pSave":"省电模式","usb":"插入 U 盘","hAdapt":"点击背景移动灵动岛，或拖动中间的分界线。","tasksView":"上下文","mixTasks":"混合任务","demoData":"客户端截图 · 示例数据","intEy":"操作指南","intH":"鼠标操作与快捷键","k1":"悬停","v1":"轻微放大灵动岛。灵动点模式下悬停会展开为胶囊，也可开启「仅点击灵动点展开」避免遮挡浏览器标签栏。","k2":"单击","v2":"展开或收起当前卡片。","k3":"右键","v3":"打开工具栏，切换音乐、天气、时钟、电池、Antigravity、剪贴板、中转站或已启用的插件。","k4":"拖入文件","v4":"将文件暂存到中转站。","k5":"快捷键","v5":"新安装时默认不绑定。可在「设置 → 功能 → 快捷键」中设置展开、收起或切换灵动点等操作；在设置页按 Ctrl+K / Ctrl+F 可模糊搜索所有设置项。","k6":"右键双击","v6":"在快捷键设置中选中一项操作，再选择「右键双击灵动岛」即可绑定。","craftEy":"设计与性能","craftH":"从一行歌词到完整播放器","g3T":"圆润的轮廓","g3P":"切换查看圆角对照图和客户端的播放器实景。","cPlain":"圆角对照","cG3":"播放器实景","replay":"重播动画","spT":"轻点展开，用完收起","spP":"点一下，灵动岛先向两侧舒展，再展开播放控件。再点一下，它就收回屏幕顶部。画面静止时，Shima 会停止逐帧绘制，减少后台占用。","ngT":"用彩窗显示间奏进度","ngP":"遇到较长的间奏，Shima 会随机显示六款彩窗中的一款。花瓣和外圈的刻度依次点亮，提示距离下一句还有多久。点亮的刻度随音乐向内伸缩。人声响起前，彩窗展开，歌词重新出现。","rw5":"教堂彩窗","rw0":"暮色玫瑰","rw1":"北极星","rw2":"夏至日轮","rw3":"紫藤花瀑","rw4":"青莲水镜","rwExit":"预览如何切回歌词","rwAuto":"自动轮播","visitCathedral":"前往教堂 ↗","rwEgg":"选择一款彩窗单独预览，或开启自动轮播。","prEy":"隐私","prH":"哪些数据留在本机，哪些功能需要联网？","pr1T":"本地存储","pr1P":"设置、剪贴板历史和文件中转记录保存在本机，Shima 不收集遥测数据。剪贴板历史默认开启，落盘文本由 Windows DPAPI 按当前用户加密，跳过敏感内容并可随时关闭。分享配置会保留接收者的歌词、天气、剪贴板开关与保留期限，诊断报告也先在本地脱敏再导出。","pr2T":"歌词、天气与更新","pr2P":"歌词和天气默认关闭。开启后，Shima 会向相应服务查询歌词或天气（天气数据由 <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a>（CC BY 4.0）提供，地名解析来自 <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a>（ODbL））。自动更新单独检查带数字签名的版本清单，可在设置中关闭。","pr3T":"Antigravity 用量","pr3P":"Shima 在本机只读获取用量与任务进度，不读取账号密码或访问令牌。你可以为账号设置本机别名，隐藏账号后其额度与套餐也会同步从岛上隐藏。","setEy":"Shima 2.1.0","setH":"设置与插件","pluginsTitle":"五款插件，按需开启","pluginsTools":"给日语歌词标上假名或罗马音，在时钟里清理内存，定时提醒自己起身，或在岛上记一条待办。每个插件都能先看预览，再决定是否开启。","pluginsQuota":"启用 Codex 额度监控后，可清晰区分多账号与同团队多席位，右键打开卡片查看剩余额度、重置时间和用量预估；支持设置本机别名，隐藏账号也会同步隐藏岛上额度与套餐。","quotaExample":"Codex · 演示数据","quotaTone":"查看浅色卡片","stGen":"通用","stFeatures":"功能","stMus":"音乐与歌词","stPlugins":"插件","stAbt":"关于与数据","stTray":"托盘菜单","moreSettings":"更多设置详情","setsearch":"设置搜索","settiming":"歌词校时","setsources":"词库与播放选项","setlyricversions":"换个歌词版本","setedge":"闲置自动贴边","setdevices":"蓝牙设备","setagy":"Antigravity","setcodexhidden":"隐藏账号","setchime":"自定义报时","setweather":"天气","setdisplay":"显示器","settools":"工具栏","sethotkeys":"快捷键","setretention":"保留期限","setbackup":"配置备份","setdiagnostics":"导出脱敏诊断信息","setfeedback":"意见反馈","setonboarding":"首次安装","setCap":"右键托盘图标打开设置，按 Ctrl+K 或 Ctrl+F 搜索；「通用」支持减弱动态效果，分享配置保留接收者的歌词、天气、剪贴板与保留期限偏好。点上方截图可放大查看。","dlH":"下载 Shima","dlSetupB":"<span>下载安装版 · <span data-ver>v2.1.0</span> · 60 MB</span>","dl1b":"下载免安装版 · 206 MB","dlGh":"备用下载 · GitHub","dlCap":"适用于 64 位 Windows 10（1809 及以上）和 Windows 11","verifyTitle":"首次运行与文件校验","verifyLead":"Shima 是未签名的开源构建，首次运行可能触发 Windows SmartScreen「Windows 已保护你的电脑」提示，点击「更多信息 → 仍要运行」即可。你也可以对照 <a class=\"x-ul\" href=\"/download/v2.1.0/SHA256SUMS.txt\" data-dl-sums target=\"_blank\" rel=\"noopener\">SHA256SUMS.txt</a> 自行校验哈希与 GitHub 构建来源证明：","copyCmd":"复制","verifyFoot":"下载免安装版时，将上述命令中的 Shima-Setup.exe 替换为 Shima.exe。","start1":"安装版双击 Shima-Setup.exe 按提示安装；免安装版将 Shima.exe 保存到固定文件夹双击即可运行。两种版本共用设置。","start2":"点击屏幕顶部的灵动岛展开卡片，右键切换视图。","start3":"右键点击托盘图标打开设置。歌词和天气默认关闭，可分别在「音乐与歌词」和「天气与位置」中开启。","seeSettings":"查看设置示例 ↑","faqEy":"使用帮助","faqH":"常见问题","fq1":"Shima 收费吗？","fa1":"免费。Shima 按 MIT 许可证开源，源码托管在 GitHub，没有广告或付费功能。","fq2":"为什么播放音乐时没有歌词？","fa2":"逐句歌词默认关闭。右键单击托盘图标，打开「设置 → 音乐与歌词」，开启「显示逐句歌词」。如果个别歌曲仍然没有歌词，请检查已启用的歌词来源是否收录了这首歌。","fq3":"支持哪些耳机？","fa3":"支持 AirPods 第 1 至第 4 代、AirPods Pro、AirPods Max 和部分 Beats 耳机。开盖电量和入耳检测等功能取决于耳机型号及蓝牙连接状态。","fq4":"怎样避免挡住全屏游戏或视频？","fa4":"在「设置 → 通用与外观 → 全屏避让」中选择「自动避让」，全屏时岛会隐藏。选择「仅游戏避让」可以在全屏看视频时保留灵动岛。","fq5":"我的播放器能用吗？","fa5":"Shima 通过 Windows 的媒体控件获取歌曲信息。如果系统能显示歌名并控制播放，就可以先试试切歌和暂停。浏览器和播放器提供的信息不同，歌词匹配还需要正确的歌名与歌手。","fq6":"剪贴板和中转站的内容会上传吗？","fa6":"不会上传，所有记录仅保存在本机。剪贴板历史默认开启，写入磁盘的文本由 Windows DPAPI 按当前用户加密，并自动跳过标记为敏感或禁止进入历史的内容。你可以随时在「设置 → 功能」中关闭剪贴板历史或其他不需要的功能。","fq7":"如何退出或移除 Shima？","fa7":"右键点击系统托盘里的 Shima 图标，选择「退出 Shima」。安装版可在 Windows 设置的「应用」中卸载；免安装版请先关闭「开机自动启动」，再退出并删除 Shima.exe。两种版本共用设置，删除程序不会清除本地设置。","fq8":"如何检查更新或反馈问题？","fa8":"右键托盘图标，进入「设置 → 关于与数据」。这里可以检查更新、回看更新亮点、导出经脱敏处理的本地诊断报告，或直接提交意见反馈。","releases":"全部版本","changes":"更新记录","designNotes":"设计手记","feedback":"意见反馈","lic":"MIT 许可证与版权声明","footAttr":"天气数据由 <a class=\"x-ul\" href=\"https://open-meteo.com/\" target=\"_blank\" rel=\"noopener\">Open-Meteo</a>（CC BY 4.0）提供 · 逆地理编码数据 <a class=\"x-ul\" href=\"https://www.openstreetmap.org/copyright\" target=\"_blank\" rel=\"noopener\">© OpenStreetMap contributors</a>（ODbL）","footDisclaimer":"Shima 为独立开源项目，与 Apple、Google、OpenAI 无任何关联、授权或赞助关系。"};
         var stEl = $("#statement-text");
         /* __ZH_INIT_END__ */
         var T = { zh: { date: "周三 12月2日", copied: "已复制", title: "Shima 島 — Windows 上的开源灵动岛", alt: "海岛上的双塔教堂，白昼映在清澈浅滩，夜晚银河横过海面" },
@@ -2565,8 +2571,8 @@
         });
       })();
     </script>
-    <script src="/native-showcase.js?v=210" defer></script>
-    <script src="/v210/showcase.js" defer></script>
+    <script src="/native-showcase.js?v=211" defer></script>
+    <script src="/v210/showcase.js?v=2" defer></script>
     <script src="/hero-birds.js?v=1" defer></script>
     <script>
       /* current-release labels & download URLs always revalidate /update.json, falling back to raw GitHub manifest and Releases API */

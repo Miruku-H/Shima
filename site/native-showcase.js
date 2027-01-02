@@ -104,7 +104,7 @@
   // Keep the capture at its original aspect ratio. Only the empty WPF surface
   // behind the two recordings changes shape. Split islands keep their transparent gaps.
   // Spring physics mirror src/Shima.App/Core/SpringValue.cs & IslandWindow.ConfigureFeel.
-  const separate = (id) => /^(dock|context|privacy|running|orb|rose|exit|v210-tasks)-/.test(id);
+  const separate = (id) => /^(dock|context|privacy|running|orb|rose|exit|usb|v210-tasks)-/.test(id);
   const topPinnedCard = (id) => /^(agy|alt|files|clipboard|swatch|keys|dock|context|v210-tasks|v210-seek)-/.test(id);
   function captureMotion(button) {
     let frame = 0, previous, current, goal, outgoing, elapsed, lastTick, startedAt;

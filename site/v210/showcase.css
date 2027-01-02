@@ -130,14 +130,14 @@
   .new-choices { gap: 6px; }
   .new-choices button { font-size: 13px; padding: 10px 2px; }
   .new-controls { bottom: 14px; }
-  .new-controls button { padding: 10px 8px; font-size: 12px; }
+  .new-controls button { padding: 9px 7px; font-size: 11.5px; white-space: nowrap; }
   .new-scrub { gap: 9px; padding-inline: 9px; }
   .new-shot { bottom: 72px; }
   .new-caption { font-size: 11px; }
   #quota-views button { padding-inline: 6px; min-width: 44px; }
 }
 @media (max-width: 360px) {
-  .new-controls button { padding-inline: 5px; }
+  .new-controls button { padding-inline: 5px; font-size: 11px; }
   .new-choices button { font-size: 12px; }
   .new-art:is([data-frame=edge],[data-frame=rest]) .new-shot { width: 40%; }
 }

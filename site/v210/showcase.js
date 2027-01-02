@@ -14,15 +14,42 @@
   const light = () => document.documentElement.classList.contains('x-night');
   const times = [5, 11, 16, 26, 33, 41, 49, 55];
   const variants = {
-    tasks: [['mixed', '混合 ×6', 'Mixed ×6'], ['four', 'Codex ×4'], ['duo', 'Codex ×2']],
-    timing: [['detail-timing', '校时', 'Timing'], ['apple-seek', 'Apple Music'], ['netease-seek', '网易云', 'NetEase'], ['detail-sources', '词库', 'Sources']],
+    tasks: [
+      ['mixed', '混合 ×6', 'Mixed ×6'],
+      ['four', 'Codex ×4'],
+      ['duo', 'Codex ×2'],
+      ['music-orb', '律动球', 'Music orb'],
+      ['codex-hidden', '隐藏账号', 'Hidden'],
+    ],
+    timing: [
+      ['detail-timing', '校时', 'Timing'],
+      ['apple-seek', 'Apple Music'],
+      ['netease-seek', '网易云', 'NetEase'],
+      ['lyric-versions', '换歌词', 'Matches'],
+      ['intro-ripple', '前奏水纹', 'Ripples'],
+    ],
     edge: [['edge', '贴边', 'Hide'], ['rest', '唤回', 'Reveal'], ['player', '展开', 'Expand']],
-    alerts: [['input', '等待确认', 'Input'], ['done', '任务完成', 'Done'], ['finished', '运行结束', 'Run ended']],
+    alerts: [
+      ['input', '等待确认', 'Input'],
+      ['done', '任务完成', 'Done'],
+      ['alert-codex-interrupted', '已中断', 'Interrupted'],
+      ['alert-codex-error', '异常', 'Error'],
+      ['finished', '运行结束', 'Run ended'],
+    ],
     bluetooth: [['connected', '已连接', 'Connected'], ['low', '低电量', 'Low battery'], ['disconnected', '已断开', 'Offline']],
-    chime: [['chime', '报时提醒', 'Chime'], ['detail-chime', '自定义时刻', 'Schedule']],
+    chime: [
+      ['chime', '报时', 'Chime'],
+      ['detail-chime', '生效时段', 'Schedule'],
+      ['system-alerts', 'U 盘·Wi-Fi', 'USB & Wi-Fi'],
+      ['usb-out', '弹出', 'Eject'],
+      ['wifi-off', '断网', 'No Wi-Fi'],
+    ],
     greeting: [['year', '2027'], ['morning', '早晨', 'Morning'], ['afternoon', '午后', 'Noon'], ['evening', '傍晚', 'Evening'], ['night', '深夜', 'Night']],
     update: [['update', '提示', 'Notice'], ['page1', '01'], ['page2', '02'], ['page3', '03'], ['onboarding', '新装', 'First run']],
   };
+  const noLang = new Set(['intro-ripple', 'system-alerts', 'usb-in', 'usb-out', 'wifi-on', 'wifi-off']);
+  const motionFrames = new Set(['year', 'intro-ripple', 'music-orb', 'system-alerts']);
+  const motionStill = new Set(['system-alerts']);
   const position = { lyrics: 2 };
   let current = 0;
   const scene = () => choices[current].dataset.scene;
@@ -43,9 +70,14 @@
       [...controls.children].forEach((b, n) => b.setAttribute('aria-pressed', String(n === i)));
     }
     const tone = light() ? '-light' : '-dark';
-    const lang = en() ? '-en' : '-zh';
-    const settings = file.startsWith('detail-') || file === 'onboarding';
-    const path = '/v210/' + (file === 'year' && play() ? 'motion/' : '') + file + lang + (settings ? '' : tone) + '.png';
+    const lang = noLang.has(file) ? '' : (en() ? '-en' : '-zh');
+    const settings = file.startsWith('detail-') || file === 'onboarding' || file === 'lyric-versions';
+    const animated = motionFrames.has(file);
+    const useMotion = animated && play();
+    const useStill = animated && !useMotion && motionStill.has(file);
+    const folder = (useMotion || useStill) ? 'motion/' : '';
+    const suffix = useStill ? '-still.png' : '.png';
+    const path = '/v210/' + folder + file + lang + (settings ? '' : tone) + suffix;
     stage.dataset.frame = file;
     stage.classList.toggle('new-page', settings || file.startsWith('page'));
     image.alt = choices[current].textContent + ' · ' + state;
@@ -56,10 +88,15 @@
     zoom.setAttribute('aria-haspopup', handle ? 'false' : 'dialog');
     if (handle) zoom.title = label('点击展开', 'Click to expand');
   }
-  // If the handwritten animation is unavailable, keep its completed still visible.
+  // If an animated APNG is unavailable, keep its static frame visible.
   image.addEventListener('error', () => {
     const path = image.getAttribute('src');
-    if (path?.startsWith('/v210/motion/')) image.src = path.replace('/motion/', '/');
+    if (!path?.startsWith('/v210/motion/')) return;
+    if (motionStill.has(stage.dataset.frame) && !path.endsWith('-still.png')) {
+      image.src = path.replace(/\.png$/, '-still.png');
+    } else if (!path.endsWith('-still.png')) {
+      image.src = path.replace('/motion/', '/');
+    }
   });
   function change(index) {
     position[scene()] = index;

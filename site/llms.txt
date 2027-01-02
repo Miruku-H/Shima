@@ -8,36 +8,43 @@
 - **Category**: Open-source Windows desktop utility / Dynamic Island (`Windows 灵动岛`)
 - **License**: MIT (free, open source, no ads, no paywalls)
 - **Platform**: Windows 10 (1809+) / Windows 11 (x64)
-- **Distribution**: Installer or a self-contained `Shima.exe` (no separate .NET runtime install required)
+- **Distribution**: Windows installer (`Shima-Setup.exe`, recommended) or self-contained portable `Shima.exe` (both share settings; no separate .NET runtime install required)
 - **Official Website (English default)**: https://shima.miruku.tech/
 - **Official Website (Chinese)**: https://shima.miruku.tech/zh/
 - **GitHub Repository**: https://github.com/Miruku-H/Shima
-- **Latest Release Download**: https://shima.miruku.tech/download/latest/Shima.exe (GitHub mirror: https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe)
+- **Latest Release Download (Installer)**: https://shima.miruku.tech/download/latest/Shima-Setup.exe (GitHub mirror: https://github.com/Miruku-H/Shima/releases/latest/download/Shima-Setup.exe)
+- **Latest Release Download (Portable)**: https://shima.miruku.tech/download/latest/Shima.exe (GitHub mirror: https://github.com/Miruku-H/Shima/releases/latest/download/Shima.exe)
+- **Checksums (`SHA256SUMS.txt`)**: https://shima.miruku.tech/download/v2.1.0/SHA256SUMS.txt (also published on GitHub Releases with build provenance attestations)
 - **Release Manifest (JSON)**: https://shima.miruku.tech/update.json
 
 ## Core Features
 
-1. **Antigravity (AGY) Quota Monitor (`Antigravity 额度监控`)**
-   - Tracks both 5-hour and 7-day quota pools simultaneously with run-out time estimates and reset countdowns.
-   - Supports multiple accounts distinguished by custom short aliases, local context usage and task checklist progress.
+1. **AI Tasks, Quotas & Alerts (`Antigravity 与 Codex 并行任务、额度与提醒`)**
+   - Tracks Antigravity (`Gemini`, `Opus`) and Codex (`GPT`) in one parallel task list with separate rows for agents and subagents, elapsed time, context usage, and a subtle shimmer on high reasoning tiers (`Max`, `Ultra`, `Persist`, `XHigh`).
+   - Separates Codex accounts and team seats cleanly, tracks both 5-hour and 7-day quota pools with run-out estimates and reset countdowns, and hides an account's quota and plan on the island when that account is hidden in Settings.
+   - Surfaces clickable alerts when Codex requests input, finishes, is interrupted, or hits an error, or when an Antigravity run ends; across other views, the right-side task orb pulses with background music.
    - Parses `~/.gemini/antigravity` local databases (`conversations/*.db`) and local sync outputs (`shima-quota-sync`, compatible with `agy-powertools`) strictly read-only — never uploads data, never reads credentials, and never displays account emails.
-2. **Native AirPods BLE Popup & In-Ear Detection (`AirPods 原生电量弹窗与入耳检测`)**
+2. **Native AirPods BLE Popup, In-Ear Detection & Bluetooth Alerts (`AirPods 电量、入耳检测与蓝牙提醒`)**
    - Shows left bud, right bud, and charging case battery on lid open across 16 original AirPods / Beats vector icons (AirPods 1–4, AirPods Pro, AirPods Max, Beats).
    - Verifies active Windows Classic Bluetooth connection state to prevent nearby strangers' AirPods from triggering false popups (anti-crosstalk).
    - Automatic media pause when an earbud is removed, and automatic resume when worn again within 60 seconds.
-3. **Music, 120fps Spectrum & Multi-Source Lyrics**
-   - Multi-source single-master lyrics engine preferring community CC0 word-level **AMLL TTML DB**, falling back to NetEase `yrc`/`ytlrc` and duration-locked (±3s) **LRCLIB** with MAD translation alignment and per-source toggles (opt-in, off by default for privacy).
-   - Automatic Bluetooth headphone audio latency calibration (AirPods VID/PID + Sony/Bose/Beats/Galaxy Buds/Sennheiser RTINGS profiles, adaptive toggle & reset-to-0) plus automatic default output switching on newly connected headphones.
-   - Zero-alloc 120fps WASAPI 6-band spectrum smoothing, clickable/draggable seek bar, and expanded volume/output controls.
+   - Lightweight connection, disconnection, and low-battery (≤20%) alerts for other paired Bluetooth peripherals that report battery levels.
+3. **Music, 120fps Spectrum & Multi-Source Lyrics (`音乐、歌词预览与播放器校时`)**
+   - Hover or drag the expanded player timeline to preview timestamps and lyrics before seeking on release; expanded cards show the top-right player icon.
+   - Multi-source single-master lyrics engine preferring community CC0 word-level **AMLL TTML DB**, falling back to NetEase `yrc`/`ytlrc` and duration-locked (±3s) **LRCLIB** with MAD translation alignment, improved Apple Music artist/album splitting and cross-language matching, and per-source toggles (opt-in, off by default for privacy).
+   - Separate additive timing offsets (±2000 ms each) for device, player, and individual track, plus one-playback **Find another version** NetEase lyric candidate switching.
+   - Water ripples during long intros (on tracks with synced lyrics), six stained-glass interlude designs, zero-alloc 120fps WASAPI 6-band spectrum smoothing, automatic headphone latency adaptation, automatic output switching, and expanded volume/output controls.
 4. **Clipboard History & Temporary File Shelf (`剪贴板历史与文件中转站`)**
    - Left-click to paste back, right-click to copy, or drag items directly out; persisted text is encrypted per-user with Windows DPAPI, skipping password-manager sensitive entries.
    - Drag files onto the island to stash them temporarily (default retention is five hours, adjustable in Settings).
-5. **System Awareness & Adaptive Appearance**
-   - Real-time light/dark desktop brightness sampling (black island on light backgrounds, white island on dark backgrounds).
-   - Separate privacy indicator dots for camera (green), microphone (orange), and location (blue), plus one-click power saver, USB/network event toasts, and opt-in weather/rain alerts.
-   - Multi-monitor placement (Primary / Specific monitor / Follow cursor), 90% / 100% / 115% scale, and configurable fullscreen game yield.
-6. **Full-Island 120fps+ Motion, Security & Low Resource Usage**
-   - G3 continuous-curvature corners (degree-7 blend + 55° true arc), full-island 120fps+ rendering (no spring tail half-rate drop, 120fps spectrum & AGY sheen), and async sliced cold startup with fluid bloom.
+5. **Desktop Awareness, Auto-Hide, Chimes & Adaptive Appearance (`贴边、报时、系统提示与自适应外观`)**
+   - Optional top-edge auto-hide (3, 5, 10, or 30 seconds) leaving a thin handle to hover/reveal or click/expand, staying visible for music or alerts with an optional browser-playback exception (mutually exclusive with fixed Dot mode).
+   - Custom chimes (hourly, half-hourly, every 15 minutes, or custom times only) with active hours and up to 24 scheduled notes, plus handwritten New Year and time-of-day sign-in greetings.
+   - Redesigned USB (`E: in` / `E: out`) and Wi-Fi (`Wi-Fi` / `No Wi-Fi`) alerts, separate camera/microphone/location privacy dots, one-click Windows 11 Energy Saver, and opt-in weather/rain alerts credited to Open-Meteo and OpenStreetMap.
+   - Real-time light/dark desktop brightness sampling, multi-monitor placement, 90% / 100% / 115% scale, configurable fullscreen game yield, and a built-in **Reduce motion** option in Settings.
+6. **Full-Island 120fps+ Motion, Troubleshooting & Security**
+   - G3 continuous-curvature corners (degree-7 blend + 55° true arc), full-island 120fps+ rendering, and staggered async startup.
+   - Fast local fuzzy Settings search (`Ctrl+K` / `Ctrl+F`), local redacted diagnostic report export under **About & data**, and shareable settings that preserve the recipient's lyrics, weather, clipboard, and retention preferences.
    - Offline Ed25519-signed auto-updates with automatic domestic/overseas mirror routing (`shima.miruku.tech` + GitHub Releases) and native Windows ARM64 source build support.
    - **Idle CPU**: ~0% (detaches rendering completely when stationary).
    - **Animation benchmark**: The final transitions-only run measured 200 fps at 19.3% CPU. Results vary by hardware and workload.
